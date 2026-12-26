@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// The mint guard's floor at botocore 1.44.15, the gate's pin
+// The mint guard's floor at botocore 1.45.8, the gate's pin
 // (docs/design/aws-proxy.md §8): the output secret members of the locked rows
 // that return a new credential on the IAM, STS and SSM hosts, from the gate's
 // reviewed list. SSM's TokenValue is not one, since ssm.session is deny, not
@@ -19,6 +19,8 @@ var (
 	MintMarkers = []string{
 		"ActivationCode",
 		"Base32StringSeed",
+		"Certificate",
+		"ContextAssertion",
 		"QRCodePNG",
 		"SecretAccessKey",
 		"ServiceCredentialSecret",

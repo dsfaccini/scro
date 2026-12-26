@@ -253,12 +253,21 @@ const undocumentedBodies: Readonly<Record<string, Pick<CloudflareOperation, "req
 
 /**
  * Operations whose JSON body is a model's input, read with no member check.
- * Each Workers AI model takes its own inputs, and the OpenAPI lists the union
- * of some models' inputs only (Clef's `state` and `questions` are missing).
- * The action and the target come from the path, and no member changes them
- * (C388).
+ * Each Workers AI model and OpenAI/Anthropic-compatible endpoint takes model-
+ * or SDK-specific parameters that Cloudflare's OpenAPI omits (such as `tools`,
+ * `response_format`, `reasoning_effort`, or model-specific inputs like Clef's
+ * `state` and `questions`). For `/ai/run/{model}`, the target comes from the
+ * path (C388); for `/ai/v1/*`, `aiBodyModel` still reads and validates
+ * `body.model` (including case-variant rejection) and fails closed on cut,
+ * missing, or invalid models.
  */
-const modelInputBodies: ReadonlySet<string> = new Set(["workers-ai-post-run-model"])
+const modelInputBodies: ReadonlySet<string> = new Set([
+  "workers-ai-post-run-model",
+  "workers-ai-post-openai-chat",
+  "workers-ai-post-openai-embeddings",
+  "workers-ai-post-anthropic-messages",
+  "workers-ai-post-openai-response",
+])
 
 const readBody = (call: CloudflareCall, op: CloudflareOperation, headers: ReadonlyMap<string, string>): CloudflareBody => {
   const bytes = authorizeRequestBody(call)

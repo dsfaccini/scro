@@ -14,5 +14,7 @@ export function ProposalStatus({ proposal }: { readonly proposal: ProposalSummar
       )
     case "Rejected":
       return <Badge>rejected</Badge>
+    case "Withdrawn":
+      return <Badge>withdrawn</Badge>
   }
 }

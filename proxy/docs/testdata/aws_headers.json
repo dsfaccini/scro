@@ -1,6 +1,6 @@
 {
   "description": "The AWS gate's declared headers (proxy/docs/design/aws-proxy.md section 10, gate/docs/design/aws-gate.md section 9 item 4): x-amz-target and every header member of the service models at the pinned botocore, less the forwarded set, content-length, the S3 Object Lambda headers and the header members on the gate's secret-member list. A prefix covers every header name that starts with it. Written by gate/packages/core/scripts/generate-aws-models.ts; do not edit.",
-  "botocore": "1.44.15",
+  "botocore": "1.45.8",
   "names": [
     "cache-control",
     "content-disposition",

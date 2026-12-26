@@ -37,6 +37,7 @@ export type AuditKind =
   | "approval.consume"
   | "approval.settle"
   | "approval.withdraw"
+  | "proposal.withdraw"
   | "approval.end"
   | "approval.repeat"
   | "approval.ask_again"

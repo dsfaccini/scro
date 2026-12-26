@@ -2,6 +2,13 @@ import { Clock, Console, Effect, FileSystem, Option, Ref, Result, Runtime, Schem
 import { Argument, CliConfig, Command, Flag, GlobalFlag, Param, Prompt, TerminalCapabilities } from "effect/cli"
 import { type AgentApproval, conditionTokens, editGuide } from "@scro/core/github"
 import packageJson from "../package.json" with { type: "json" }
+import { VerificationError } from "./attestation/encoding"
+import {
+  type SetupAttestationOptions,
+  parseAttestationHttpsOrigin,
+  parseAttestationProxyHostPort,
+  verifyLiveAttestation,
+} from "./attestation/live"
 import { verifyAttestation } from "./attestation/verify"
 import { makeBundleCommand } from "./bundles"
 import { type ClientError, isUpdateNotice, outage } from "./client"
@@ -40,6 +47,7 @@ import {
   formatKeyListTable,
   formatPolicy,
   formatProposalCreated,
+  formatProposalWithdrawn,
   formatProposals,
   formatProposalsTable,
   formatUnfreezeRequested,
@@ -67,9 +75,11 @@ import { setupAwsConfig } from "./setup/aws-config"
 import { preflightAwsShimDir, scopeAwsShimLines, scopeAwsShimRefusal, setupAwsShim } from "./shims/aws"
 import { setupCloudflareShim } from "./shims/cloudflare"
 import { setupE2bShim } from "./shims/e2b"
+import { setupFlyShim } from "./shims/fly"
 import { preflightGcloudShimDir, scopeGcloudShimLines, scopeGcloudShimRefusal, setupGcloudShim } from "./shims/gcloud"
 import { setupGhShim } from "./shims/gh"
 import { setupHcloudShim } from "./shims/hcloud"
+import { setupRailwayShim } from "./shims/railway"
 import type { ManageShimOutcome, ShimChoice } from "./shims/managed-shim"
 import { setupAzureLogin } from "./setup/azure"
 import { setupGcloudConfig } from "./setup/gcloud-config"
@@ -90,10 +100,13 @@ import {
   listGateActions,
   listKeys,
   listProposals,
+  parseBaseVersion,
+  parseDesiredPolicyInput,
   parseDuration,
   parseExportKinds,
   parseTimeBound,
   propose,
+  proposePolicy,
   proposeToGate,
   requestAuditExport,
   requestUnfreeze,
@@ -106,6 +119,7 @@ import {
   whoamiWithToken,
   withdrawApproval,
   withdrawAuditExport,
+  withdrawProposal,
 } from "./operations"
 import { escapeLines, escapeTerminal, shellArg, terminalJson } from "./terminal"
 import { askCommand, pickCommand, Question } from "./wizard"
@@ -217,29 +231,132 @@ const readAttestationJson = (name: "bundle" | "manifest", path: string) =>
 
 const attestExitCodes = { pass: 0, warn: 2, fail: 1 }
 
+const resolveSetupAttestation = (input: {
+  readonly manifest: Option.Option<string>
+  readonly vault: Option.Option<string>
+  readonly fallbackVault?: string | undefined
+  readonly ui: Option.Option<string>
+  readonly settingsSha256: Option.Option<string>
+  readonly vaultTlsSpkiSha256: Option.Option<string>
+  readonly uiTlsSpkiSha256: Option.Option<string>
+  readonly allowed: boolean
+  readonly disallowedMessage: string
+  readonly missingVaultMessage: string
+}) =>
+  Effect.gen(function* () {
+    const hasAny = [
+      input.manifest,
+      input.vault,
+      input.ui,
+      input.settingsSha256,
+      input.vaultTlsSpkiSha256,
+      input.uiTlsSpkiSha256,
+    ].some(Option.isSome)
+    if (!hasAny) return undefined
+    if (!input.allowed) return yield* new UsageError({ message: input.disallowedMessage })
+    if (Option.isNone(input.manifest)) {
+      return yield* new UsageError({ message: "--attest-* flags require --attest-manifest <file>" })
+    }
+    const vaultUrl = Option.getOrUndefined(input.vault) ?? input.fallbackVault
+    if (vaultUrl === undefined || vaultUrl.trim() === "") {
+      return yield* new UsageError({ message: input.missingVaultMessage })
+    }
+    const manifestJson = yield* readAttestationJson("manifest", input.manifest.value)
+    return {
+      vaultUrl,
+      manifestJson,
+      uiUrl: Option.getOrUndefined(input.ui),
+      settingsSha256: Option.getOrUndefined(input.settingsSha256),
+      vaultTlsSpkiSha256: Option.getOrUndefined(input.vaultTlsSpkiSha256),
+      uiTlsSpkiSha256: Option.getOrUndefined(input.uiTlsSpkiSha256),
+    } satisfies SetupAttestationOptions
+  })
+
 const attestCommand = Command.make(
   "attest",
   {
-    bundle: Flag.String("bundle").pipe(Flag.withDescription("Path to the attestation bundle JSON")),
+    bundle: Flag.String("bundle").pipe(
+      Flag.withDescription("Path to the attestation bundle JSON (offline mode; mutually exclusive with --vault)"),
+      Flag.optional,
+    ),
+    vault: Flag.String("vault").pipe(
+      Flag.withDescription("Vault https:// origin serving GET /v1/attestation (live mode; mutually exclusive with --bundle)"),
+      Flag.optional,
+    ),
     manifest: Flag.String("manifest").pipe(Flag.withDescription("Path to the signed release-measurement manifest JSON")),
+    challenge: Flag.String("challenge").pipe(
+      Flag.withDescription("Expected challenge nonce for offline --bundle verification (live --vault generates a fresh challenge)"),
+      Flag.optional,
+    ),
+    ui: Flag.String("ui").pipe(
+      Flag.withDescription("With --vault: UI https:// origin whose live TLS leaf SPKI must match ui_tls_spki_sha256"),
+      Flag.optional,
+    ),
+    proxy: Flag.String("proxy").pipe(
+      Flag.withDescription("With --vault: proxy listener HOST:PORT whose live proxy CA SHA-256 must match proxy_ca_sha256"),
+      Flag.optional,
+    ),
     proxyCaSha256: Flag.String("proxy-ca-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex proxy CA DER SHA-256"), Flag.optional),
     settingsSha256: Flag.String("settings-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex canonical hosted settings SHA-256"), Flag.optional),
     vaultTlsSpkiSha256: Flag.String("vault-tls-spki-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex vault TLS leaf SPKI SHA-256"), Flag.optional),
     uiTlsSpkiSha256: Flag.String("ui-tls-spki-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex UI TLS leaf SPKI SHA-256"), Flag.optional),
   },
-  ({ bundle, manifest, proxyCaSha256, settingsSha256, vaultTlsSpkiSha256, uiTlsSpkiSha256 }) =>
+  ({ bundle, vault, manifest, challenge, ui, proxy, proxyCaSha256, settingsSha256, vaultTlsSpkiSha256, uiTlsSpkiSha256 }) =>
     reported(
       exited(
         Effect.gen(function* () {
           yield* validateOutputFlags()
-          const bundleJson = yield* readAttestationJson("bundle", bundle)
+          const hasBundle = Option.isSome(bundle)
+          const hasVault = Option.isSome(vault)
+          if (hasBundle === hasVault) {
+            return yield* new UsageError({
+              message: "Specify exactly one of --bundle <file> (offline) or --vault <https-url> (live)",
+            })
+          }
+          if (hasVault && Option.isSome(challenge)) {
+            return yield* new UsageError({
+              message: "--challenge cannot be combined with --vault; live verification generates a fresh random challenge",
+            })
+          }
+          if (hasBundle && (Option.isSome(ui) || Option.isSome(proxy))) {
+            return yield* new UsageError({
+              message: "--ui and --proxy require --vault for live attestation verification",
+            })
+          }
           const manifestJson = yield* readAttestationJson("manifest", manifest)
-          const result = verifyAttestation(bundleJson, manifestJson, {
-            proxyCaSha256: Option.getOrUndefined(proxyCaSha256),
-            settingsSha256: Option.getOrUndefined(settingsSha256),
-            vaultTlsSpkiSha256: Option.getOrUndefined(vaultTlsSpkiSha256),
-            uiTlsSpkiSha256: Option.getOrUndefined(uiTlsSpkiSha256),
-          })
+          const result = Option.isSome(bundle)
+            ? verifyAttestation(yield* readAttestationJson("bundle", bundle.value), manifestJson, {
+                challenge: Option.getOrUndefined(challenge),
+                proxyCaSha256: Option.getOrUndefined(proxyCaSha256),
+                settingsSha256: Option.getOrUndefined(settingsSha256),
+                vaultTlsSpkiSha256: Option.getOrUndefined(vaultTlsSpkiSha256),
+                uiTlsSpkiSha256: Option.getOrUndefined(uiTlsSpkiSha256),
+              })
+            : Option.isSome(vault)
+              ? yield* Effect.gen(function* () {
+                  const proxyEndpoint = Option.isSome(proxy)
+                    ? yield* Effect.try({
+                        try: () => parseAttestationProxyHostPort(proxy.value, "--proxy"),
+                        catch: (error) =>
+                          new UsageError({
+                            message: error instanceof VerificationError ? error.message : "--proxy must be HOST:PORT",
+                          }),
+                      })
+                    : undefined
+                  return yield* verifyLiveAttestation({
+                    vaultUrl: vault.value,
+                    manifestJson,
+                    uiUrl: Option.getOrUndefined(ui),
+                    proxyEndpoint,
+                    proxyCaSha256: Option.getOrUndefined(proxyCaSha256),
+                    settingsSha256: Option.getOrUndefined(settingsSha256),
+                    vaultTlsSpkiSha256: Option.getOrUndefined(vaultTlsSpkiSha256),
+                    uiTlsSpkiSha256: Option.getOrUndefined(uiTlsSpkiSha256),
+                  })
+                })
+              : yield* new UsageError({
+                  message: "Specify exactly one of --bundle <file> (offline) or --vault <https-url> (live)",
+                })
           yield* output(result, ({ status, tier, message, warnings }) => [
             `${status.toUpperCase()}${tier === undefined ? "" : ` (${tier})`}`,
             escapeTerminal(message),
@@ -252,10 +369,11 @@ const attestCommand = Command.make(
 ).pipe(
   Command.withDescription(
     [
-      "Verify Azure Endorsed or AWS Attested evidence offline against a signed release-measurement manifest.",
+      "Verify Azure Endorsed or AWS Attested evidence live via GET /v1/attestation (--vault) or offline (--bundle) against a signed release-measurement manifest.",
+      "Live mode sends a fresh caller-generated challenge and binds observed TLS leaf SPKIs, proxy CA SHA-256, and pinned settings_sha256 against REPORT_DATA.",
       "Set SCRO_ATTEST_MANIFEST_KEY_SHA256 to the trusted signing key's lowercase SHA-256 fingerprint of its DER-encoded SubjectPublicKeyInfo.",
-      "Exit codes are 0 for pass, 2 for warnings, and 1 for failure. Live evidence retrieval via /v1/attestation is planned.",
-      "See gate/apps/cli/attestation.md in the scro repository for the file format and an example.",
+      "Exit codes are 0 for pass, 2 for warnings, and 1 for failure.",
+      "See gate/apps/cli/attestation.md in the scro repository for the file format and examples.",
     ].join(" "),
   ),
 )
@@ -384,26 +502,86 @@ const makeCheckCommand = <const Name extends string>(name: Name) =>
 const policyCheckCommand = makeCheckCommand("check")
 const canCommand = makeCheckCommand("can").pipe(Command.unlisted)
 
+const maxPolicyJsonBytes = 256 * 1024
+
+const readJsonInput = (path: string) =>
+  Effect.gen(function* () {
+    const bytes =
+      path === "-"
+        ? yield* KeyInput.use((k) => k.all(maxPolicyJsonBytes)).pipe(
+            Effect.flatMap((buf) =>
+              buf.byteLength > maxPolicyJsonBytes
+                ? Effect.fail(new UsageError({ message: `stdin exceeds the ${maxPolicyJsonBytes}-byte limit` }))
+                : Effect.succeed(buf),
+            ),
+          )
+        : yield* readFile(path).pipe(
+            Effect.flatMap((buf) =>
+              buf.byteLength > maxPolicyJsonBytes
+                ? Effect.fail(new UsageError({ message: `${path} exceeds the ${maxPolicyJsonBytes}-byte limit` }))
+                : Effect.succeed(buf),
+            ),
+          )
+    const text = yield* Effect.try({
+      try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      catch: () => new UsageError({ message: `${path === "-" ? "stdin" : path} is not valid UTF-8` }),
+    })
+    return yield* Effect.try({
+      try: (): unknown => JSON.parse(text),
+      catch: () => new UsageError({ message: `${path === "-" ? "stdin" : path} is not JSON` }),
+    })
+  })
+
 const makeProposeCommand = <const Name extends string>(name: Name) =>
   Command.make(
     name,
     {
       edits: Argument.String("edits.json").pipe(
         Argument.withDescription(
-          "A JSON file holding an array of 1 to 50 edits, applied in order to the policy in force. Each example below is one edit.",
+          "A JSON file holding an array of 1 to 50 edits, applied in order to the policy in force. Omit when using --json-file.",
         ),
+        Argument.optional,
+      ),
+      jsonFile: Flag.String("json-file").pipe(
+        Flag.withDescription(
+          "Desired policy JSON file (or - for stdin): edited output from scro policy show --json, {gate?, baseVersion, policy}, or a raw policy body with --base-version",
+        ),
+        Flag.optional,
+      ),
+      baseVersion: Flag.String("base-version").pipe(
+        Flag.withDescription("With --json-file: exact base policy version (positive integer or null) when submitting a raw policy body"),
+        Flag.optional,
       ),
       reason: Flag.String("reason").pipe(Flag.withDescription("Why the person should accept the change")),
       gate: gateFlag,
     },
-    ({ edits, reason, gate }) =>
+    ({ edits, jsonFile, baseVersion, reason, gate }) =>
       reported(
         Effect.gen(function* () {
-          const text = new TextDecoder().decode(yield* readFile(edits))
-          const parsed = yield* Effect.try({
-            try: (): unknown => JSON.parse(text),
-            catch: () => new UsageError({ message: `${edits} is not JSON` }),
-          })
+          if (Option.isSome(edits) && Option.isSome(jsonFile)) {
+            return yield* new UsageError({ message: "Pass either edits.json or --json-file, not both" })
+          }
+          if (Option.isNone(edits) && Option.isNone(jsonFile)) {
+            return yield* new UsageError({ message: "Pass an edits.json file or --json-file <path|->" })
+          }
+          if (Option.isSome(jsonFile)) {
+            const parsed = yield* readJsonInput(jsonFile.value)
+            const parsedBase = Option.isSome(baseVersion) ? yield* parseBaseVersion(baseVersion.value) : undefined
+            const resolved = yield* parseDesiredPolicyInput(parsed, {
+              gate: Option.getOrUndefined(gate),
+              baseVersion: parsedBase,
+            })
+            const created = yield* proposePolicy({ ...resolved, reason })
+            return yield* output(created, formatProposalCreated)
+          }
+          if (Option.isNone(edits)) {
+            return yield* new UsageError({ message: "Pass an edits.json file or --json-file <path|->" })
+          }
+          if (Option.isSome(baseVersion)) {
+            return yield* new UsageError({ message: "--base-version applies only with --json-file" })
+          }
+          const editsPath = edits.value
+          const parsed = yield* readJsonInput(editsPath)
           const created = yield* Option.match(Option.filter(gate, (g) => !isGitHubGate(g)), {
             onNone: () => propose(parsed, reason),
             onSome: (g) => proposeToGate(g, parsed, reason),
@@ -415,6 +593,7 @@ const makeProposeCommand = <const Name extends string>(name: Name) =>
     Command.withDescription(
       [
         "Propose a change to a gate's policy, GitHub's without --gate. Nothing changes until the person reviews and signs it on their approver device.",
+        "Pass either an edits.json array or --json-file <path|-> with a desired policy JSON (from scro policy show --json) and exact base version.",
         "Read the policy first (scro policy show --json, with the same --gate): RemoveRule and RemoveChatopsCommand name an entry exactly as it prints.",
         "scro policy actions --json lists each action's conditions and built-in grant cap; with --gate, one example of each edit kind of that gate. The examples below are GitHub's.",
         `Condition values that are not patterns: ${conditionTokens.map((t) => `${t.token} (${t.conditions.join(", ")}: ${t.meaning})`).join("; ")}.`,
@@ -427,6 +606,10 @@ const makeProposeCommand = <const Name extends string>(name: Name) =>
       {
         command: 'scro policy propose edits.json --reason "Let laptop-claude manage the labels on acme/web"',
         description: "Propose the edits in edits.json; it prints the page where the person reviews and signs them",
+      },
+      {
+        command: 'scro policy propose --gate aws --json-file policy.json --reason "Allow read-only S3 access for web-assets"',
+        description: "Propose a desired policy JSON edited from scro policy show --gate aws --json",
       },
     ]),
   )
@@ -442,11 +625,26 @@ const makeProposalsCommand = <const Name extends string>(name: Name) =>
 const policyProposalsCommand = makeProposalsCommand("proposals")
 const proposalsCommand = makeProposalsCommand("proposals").pipe(Command.unlisted)
 
+const policyWithdrawCommand = Command.make(
+  "withdraw",
+  {
+    id: Argument.String("proposal-id").pipe(Argument.withDescription("The proposal id from scro policy proposals")),
+  },
+  ({ id }) => reported(Effect.flatMap(withdrawProposal(id), (proposal) => output(proposal, formatProposalWithdrawn))),
+).pipe(
+  Command.withDescription(
+    "Withdraw an open policy proposal you filed (including a stale one), removing it from the person's pending queue and freeing its open slot",
+  ),
+  Command.withExamples([
+    { command: "scro policy withdraw <proposal-id>", description: "Withdraw an open policy proposal you filed" },
+  ]),
+)
+
 const policyCommand = Command.make("policy", {}, () =>
   reported(Effect.flatMap(getPolicy, (reply) => output(reply, formatPolicy))),
 ).pipe(
   Command.withDescription(
-    "Inspect and propose policy changes: show prints the policy in force, actions lists the actions, check runs a dry run, propose proposes edits, proposals lists your proposals to every policy. show, actions and propose take --gate, GitHub's without it; check asks about GitHub only.",
+    "Inspect and propose policy changes: show prints the policy in force, actions lists the actions, check runs a dry run, propose proposes edits or desired policy JSON, proposals lists your proposals to every policy, withdraw withdraws an open proposal you filed. show, actions and propose take --gate, GitHub's without it; check asks about GitHub only.",
   ),
   Command.withSubcommands([
     policyShowCommand,
@@ -454,6 +652,7 @@ const policyCommand = Command.make("policy", {}, () =>
     policyCheckCommand,
     policyProposeCommand,
     policyProposalsCommand,
+    policyWithdrawCommand,
   ]),
 )
 
@@ -913,11 +1112,54 @@ const setupEnvCommand = Command.make(
       Flag.withDescription("With --connect: read the setup line from one line of stdin instead of a hidden prompt"),
       Flag.withDefault(false),
     ),
+    attestManifest: Flag.String("attest-manifest").pipe(
+      Flag.withDescription("With --connect: verify live GET /v1/attestation against this release manifest before writing the CA or env file"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestVault: Flag.String("attest-vault").pipe(
+      Flag.withDescription("With --attest-manifest: vault https:// origin serving GET /v1/attestation"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestUi: Flag.String("attest-ui").pipe(
+      Flag.withDescription("With --attest-manifest: UI https:// origin whose live TLS leaf SPKI must match ui_tls_spki_sha256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestSettingsSha256: Flag.String("attest-settings-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex canonical hosted settings SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestVaultTlsSpkiSha256: Flag.String("attest-vault-tls-spki-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex vault TLS leaf SPKI SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestUiTlsSpkiSha256: Flag.String("attest-ui-tls-spki-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex UI TLS leaf SPKI SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
     // Hidden refusals so an old `--proxy ... --ca-sha256 ...` command fails clearly without printing the token.
     proxy: Flag.String("proxy").pipe(Flag.optional, Flag.withHidden),
     caSha256: Flag.String("ca-sha256").pipe(Flag.optional, Flag.withHidden),
   },
-  ({ fromRun, connect, everyShell, stdin, proxy, caSha256 }) =>
+  ({
+    fromRun,
+    connect,
+    everyShell,
+    stdin,
+    attestManifest,
+    attestVault,
+    attestUi,
+    attestSettingsSha256,
+    attestVaultTlsSpkiSha256,
+    attestUiTlsSpkiSha256,
+    proxy,
+    caSha256,
+  }) =>
     reported(
       Effect.gen(function* () {
         if (Option.isSome(proxy) || Option.isSome(caSha256)) {
@@ -926,6 +1168,17 @@ const setupEnvCommand = Command.make(
           })
         }
         const connecting = connect || everyShell || stdin
+        const attest = yield* resolveSetupAttestation({
+          manifest: attestManifest,
+          vault: attestVault,
+          ui: attestUi,
+          settingsSha256: attestSettingsSha256,
+          vaultTlsSpkiSha256: attestVaultTlsSpkiSha256,
+          uiTlsSpkiSha256: attestUiTlsSpkiSha256,
+          allowed: connect,
+          disallowedMessage: "--attest-* flags require --connect",
+          missingVaultMessage: "--attest-manifest requires --attest-vault <https-url>",
+        })
         if (!connecting) {
           return yield* exited(withEnvFileLoaded(["setup", "env", ...(fromRun ? ["--from-run"] : [])], setupEnvInProcess(fromRun)))
         }
@@ -933,7 +1186,12 @@ const setupEnvCommand = Command.make(
           return yield* new UsageError({ message: "--from-run cannot be combined with --connect" })
         }
         const forwarderSys = yield* ForwarderSystem
-        const setup = yield* connectFromPrompt({ everyShell, stdin, forwarderStatusPath: forwarderSys.paths.statusPath })
+        const setup = yield* connectFromPrompt({
+          everyShell,
+          stdin,
+          forwarderStatusPath: forwarderSys.paths.statusPath,
+          ...(attest !== undefined ? { attest } : {}),
+        })
         yield* exited(withEnvFileLoaded(["setup", "env"], setupEnvInProcess(false, setup.path), undefined, setup.path))
         yield* printLines(setupDoneLines(setup))
       }),
@@ -1115,14 +1373,116 @@ const setupForwarderCommand = Command.make(
       Flag.withDefault(false),
       Param.annotate(Question, { need: () => "skip" }),
     ),
+    attestManifest: Flag.String("attest-manifest").pipe(
+      Flag.withDescription("Verify live GET /v1/attestation against this release manifest before writing the forwarder store or env file"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestVault: Flag.String("attest-vault").pipe(
+      Flag.withDescription("With --attest-manifest: vault https:// origin serving GET /v1/attestation (defaults to --vault with --enroll)"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestUi: Flag.String("attest-ui").pipe(
+      Flag.withDescription("With --attest-manifest: UI https:// origin whose live TLS leaf SPKI must match ui_tls_spki_sha256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestSettingsSha256: Flag.String("attest-settings-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex canonical hosted settings SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestVaultTlsSpkiSha256: Flag.String("attest-vault-tls-spki-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex vault TLS leaf SPKI SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestUiTlsSpkiSha256: Flag.String("attest-ui-tls-spki-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex UI TLS leaf SPKI SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
   },
-  ({ user, agent, enroll, vault, proxy, caSha256, replace, newSecret, refreshCa, upgrade, remove, stdin, confinement, leasePool, canaries, canaryPolicy, rotateCanaries, disableCanaries }) =>
+  ({
+    user,
+    agent,
+    enroll,
+    vault,
+    proxy,
+    caSha256,
+    replace,
+    newSecret,
+    refreshCa,
+    upgrade,
+    remove,
+    stdin,
+    confinement,
+    leasePool,
+    canaries,
+    canaryPolicy,
+    rotateCanaries,
+    disableCanaries,
+    attestManifest,
+    attestVault,
+    attestUi,
+    attestSettingsSha256,
+    attestVaultTlsSpkiSha256,
+    attestUiTlsSpkiSha256,
+  }) =>
     reported(
       Effect.gen(function* () {
         if (!enroll && (Option.isSome(proxy) || Option.isSome(caSha256))) {
           return yield* new UsageError({
             message: "--proxy puts the machine token in the process list and shell history; run sudo scro setup forwarder --user NAME and paste the setup line at the hidden prompt instead",
           })
+        }
+        const isStandaloneCanary =
+          !enroll &&
+          !newSecret &&
+          Option.isNone(refreshCa) &&
+          !upgrade &&
+          !remove &&
+          !rotateCanaries &&
+          !disableCanaries &&
+          !stdin &&
+          Option.isNone(vault) &&
+          Option.isNone(replace) &&
+          (canaries || Option.isSome(canaryPolicy))
+        const attestAllowed =
+          !(newSecret || Option.isSome(refreshCa) || upgrade || remove || rotateCanaries || disableCanaries || isStandaloneCanary)
+        const attest = yield* resolveSetupAttestation({
+          manifest: attestManifest,
+          vault: attestVault,
+          fallbackVault: enroll ? Option.getOrUndefined(vault) : undefined,
+          ui: attestUi,
+          settingsSha256: attestSettingsSha256,
+          vaultTlsSpkiSha256: attestVaultTlsSpkiSha256,
+          uiTlsSpkiSha256: attestUiTlsSpkiSha256,
+          allowed: attestAllowed,
+          disallowedMessage: "--attest-* flags can only be used when installing or enrolling a forwarder",
+          missingVaultMessage: "--attest-manifest requires --attest-vault <https-url> (or --vault with --enroll)",
+        })
+        if (enroll && attest !== undefined && Option.isSome(vault)) {
+          const parsedVault = yield* Effect.try({
+            try: () => parseAttestationHttpsOrigin(vault.value, "--vault"),
+            catch: (error) =>
+              new UsageError({
+                message: error instanceof VerificationError ? error.message : "--vault must be a valid https:// origin URL when used with --attest-manifest",
+              }),
+          })
+          const parsedAttestVault = yield* Effect.try({
+            try: () => parseAttestationHttpsOrigin(attest.vaultUrl, "--attest-vault"),
+            catch: (error) =>
+              new UsageError({
+                message: error instanceof VerificationError ? error.message : "--attest-vault must be a valid https:// origin URL",
+              }),
+          })
+          if (parsedVault.origin !== parsedAttestVault.origin) {
+            return yield* new UsageError({
+              message: `--attest-vault (${parsedAttestVault.origin}) must match --vault (${parsedVault.origin}) during --enroll`,
+            })
+          }
         }
         const result = yield* setupForwarder({
           user,
@@ -1143,6 +1503,7 @@ const setupForwarderCommand = Command.make(
           canaryPolicy: Option.getOrUndefined(canaryPolicy),
           rotateCanaries,
           disableCanaries,
+          ...(attest !== undefined ? { attest } : {}),
         })
         if (!(yield* Json)) yield* warn(result.warnings)
         yield* output(result, (r) => r.lines.map(escapeTerminal))
@@ -1314,20 +1675,114 @@ const setupHcloudCommand = makeShimSetupCommand({
   ].join(" "),
 })
 
+const setupRailwayCommand = makeShimSetupCommand({
+  subcommand: "railway",
+  command: "railway",
+  run: setupRailwayShim,
+  description: [
+    "For a credential with the preset railway or railway-project: offer or manage a railway shim on PATH (default ~/.local/bin/railway) that runs",
+    "the real installed Railway CLI through scro run, forwarding arguments and exit status without re-selecting the shim. Pass --shim or --no-shim",
+    "noninteractively, or --remove to uninstall an unmodified managed shim while preserving pre-existing wrappers, unrelated executables, symlinks",
+    "and user edits.",
+  ].join(" "),
+})
+
+const setupFlyCommand = Command.make(
+  "fly",
+  {
+    dir: Flag.String("dir").pipe(
+      Flag.withDescription("Absolute directory path on PATH to write or remove the managed fly and flyctl shims (default: ~/.local/bin)"),
+      Flag.optional,
+    ),
+    shim: Flag.Boolean("shim").pipe(
+      Flag.withDescription("Install or update the managed fly and flyctl shims without prompting (required for noninteractive installs)"),
+      Flag.withDefault(false),
+    ),
+    noShim: Flag.Boolean("no-shim").pipe(
+      Flag.withDescription("Decline installing the managed fly and flyctl shims and print the manual command to run through scro"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Remove unmodified managed fly and flyctl shims; preserves unrelated executables, symlinks and user-modified shims"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ dir, shim, noShim, remove }) =>
+    reported(
+      Effect.gen(function* () {
+        yield* validateOutputFlags()
+        if (shim && noShim) return yield* new UsageError({ message: "Pass at most one of --shim or --no-shim." })
+        if (remove && (shim || noShim)) return yield* new UsageError({ message: "--remove cannot be combined with --shim or --no-shim." })
+        const choice: ShimChoice = shim ? "install" : noShim ? "decline" : "prompt"
+        const outcome = yield* setupFlyShim({ dir: Option.getOrUndefined(dir), remove, choice })
+        if (outcome.refused !== undefined) return yield* new UsageError({ message: outcome.refused })
+        const reply = {
+          action: outcome.action,
+          path: outcome.path,
+          flyctlPath: outcome.flyctlPath,
+          ...(outcome.onPath === undefined ? {} : { onPath: outcome.onPath }),
+          ...(outcome.shadowedBy === undefined ? {} : { shadowedBy: outcome.shadowedBy }),
+          ...(outcome.flyctlShadowedBy === undefined ? {} : { flyctlShadowedBy: outcome.flyctlShadowedBy }),
+          ...(outcome.backupPath === undefined ? {} : { backupPath: outcome.backupPath }),
+          ...(outcome.flyctlBackupPath === undefined ? {} : { flyctlBackupPath: outcome.flyctlBackupPath }),
+          ...(outcome.shims === undefined
+            ? {}
+            : {
+                shims: {
+                  fly: {
+                    action: outcome.shims.fly.action,
+                    path: outcome.shims.fly.path,
+                    ...(outcome.shims.fly.onPath === undefined ? {} : { onPath: outcome.shims.fly.onPath }),
+                    ...(outcome.shims.fly.shadowedBy === undefined ? {} : { shadowedBy: outcome.shims.fly.shadowedBy }),
+                    ...(outcome.shims.fly.backupPath === undefined ? {} : { backupPath: outcome.shims.fly.backupPath }),
+                  },
+                  flyctl: {
+                    action: outcome.shims.flyctl.action,
+                    path: outcome.shims.flyctl.path,
+                    ...(outcome.shims.flyctl.onPath === undefined ? {} : { onPath: outcome.shims.flyctl.onPath }),
+                    ...(outcome.shims.flyctl.shadowedBy === undefined ? {} : { shadowedBy: outcome.shims.flyctl.shadowedBy }),
+                    ...(outcome.shims.flyctl.backupPath === undefined ? {} : { backupPath: outcome.shims.flyctl.backupPath }),
+                  },
+                },
+              }),
+        }
+        yield* output(reply, () => outcome.lines.map(escapeTerminal))
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    [
+      "For a credential with the preset fly: offer or manage paired fly and flyctl shims on PATH (default ~/.local/bin/fly and",
+      "~/.local/bin/flyctl) that run the real installed Fly.io CLI through scro run, forwarding arguments and exit status without re-selecting",
+      "the shims. The fly shim prefers a non-shim flyctl on PATH and falls back to fly; flyctl resolves only flyctl. Pass --shim or --no-shim",
+      "noninteractively, or --remove to uninstall unmodified managed shims while preserving pre-existing wrappers, unrelated executables, symlinks",
+      "and user edits.",
+    ].join(" "),
+  ),
+  Command.withExamples([
+    { command: "scro setup fly", description: "Prompt to install the managed fly and flyctl shims in ~/.local/bin" },
+    { command: "scro setup fly --shim", description: "Install the managed fly and flyctl shims noninteractively" },
+    { command: "scro setup fly --no-shim", description: "Decline the shims and print the manual scro run command" },
+    { command: "scro setup fly --remove", description: "Remove the managed fly and flyctl shims" },
+  ]),
+)
+
 const setupCommand = Command.make("setup").pipe(
   Command.withDescription(
-    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, gh and hcloud their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
+    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, fly, gh, hcloud and railway their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
   ),
   Command.withSubcommands([
     setupEnvCommand,
     setupAwsCommand,
     setupCloudflareCommand,
     setupE2bCommand,
+    setupFlyCommand,
     setupGhCommand,
     setupGcloudCommand,
     setupGoogleWorkspaceCommand,
     setupAzureCommand,
     setupHcloudCommand,
+    setupRailwayCommand,
     setupSkillCommand,
     setupGatewayCommand,
     setupForwarderCommand,
@@ -1546,7 +2001,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       ),
       inject: Flag.String("inject").pipe(
         Flag.withDescription(
-          "For custom: how the key is sent, as the vault page writes injections: host scheme [name], such as \"api.example.com header x-api-key\", or scheme [name] for every --host. Schemes: bearer, token, basic, header.",
+          "For custom: how the key is sent, as the vault page writes injections: host scheme [name], such as \"api.example.com header x-api-key\", or scheme [name] for every --host. Schemes: bearer, token, key, basic, header.",
         ),
         Flag.atLeast(0),
         askedWith("custom", "required"),

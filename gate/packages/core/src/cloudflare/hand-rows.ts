@@ -79,8 +79,4 @@ export const handRows: ReadonlyArray<HandRow> = [
   { id: "scro:containers-account", method: "GET", template: "/accounts/{account_id}/containers/me" },
   // Single-asset uploads with the session's JWT, packages/deploy-helpers/src/deploy/helpers/assets.ts at 12e6b5a3.
   { id: "scro:assets-upload-one", method: "POST", template: "/accounts/{account_id}/workers/assets/upload/{hash}", security: ["assets_jwt"], pass: true },
-  // Workers AI's OpenAI-compatible routes, https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/
-  // (the paths are inference until the dogfood, §15).
-  { id: "scro:ai-chat-completions", method: "POST", template: "/accounts/{account_id}/ai/v1/chat/completions", requestTypes: ["application/json"] },
-  { id: "scro:ai-embeddings", method: "POST", template: "/accounts/{account_id}/ai/v1/embeddings", requestTypes: ["application/json"] },
 ]

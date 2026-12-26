@@ -1310,3 +1310,40 @@ describe("scro doctor: az", () => {
     }).pipe(Effect.scoped),
   )
 })
+
+describe("scro doctor: Key auth scheme and PlanetScale token prefix", () => {
+  it.effect("reports Authorization: Key secrets and pscale_tkn_ prefixes while ignoring Key placeholders", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(f.root, { recursive: true, force: true })))
+      f.gh(undefined)
+      const pscaleTok = `pscale_tkn_${"a".repeat(24)}`
+      const falKey = "fal_real_secret_key_value_123456"
+      f.write(
+        "home/.config/goose/config.yaml",
+        [
+          "extensions:",
+          "  falOk:",
+          "    type: streamable_http",
+          "    uri: https://fal.run/fal-ai/flux",
+          "    headers:",
+          "      Authorization: Key scro-fal-k3n9x2ab",
+          "  falReal:",
+          "    type: streamable_http",
+          "    uri: https://fal.run/fal-ai/flux",
+          "    headers:",
+          `      Authorization: Key ${falKey}`,
+          "",
+        ].join("\n"),
+      )
+      const result = yield* run({ OTHER_VAR: pscaleTok }, f)
+      assert.strictEqual(result.code, doctorFoundExitCode)
+      const printed = result.out.join("\n")
+      assert.include(printed, "extensions.falReal.headers.Authorization: a value under a secret's name.")
+      assert.include(printed, "environment: OTHER_VAR: a PlanetScale service token.")
+      assert.notInclude(printed, "extensions.falOk.headers.Authorization")
+      assert.notInclude(printed, falKey)
+      assert.notInclude(printed, pscaleTok)
+    }).pipe(Effect.scoped),
+  )
+})

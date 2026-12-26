@@ -17,6 +17,13 @@ import { connect as connectTls } from "node:tls"
 import { isDeepStrictEqual } from "node:util"
 import { Console, Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
 import packageJson from "../../package.json" with { type: "json" }
+import { VerificationError } from "../attestation/encoding"
+import {
+  type SetupAttestationOptions,
+  parseAttestationHttpsOrigin,
+  verifyLiveAttestation,
+  verifyPreEnrollAttestation,
+} from "../attestation/live"
 import { type ConfinementMode } from "../confinement/config"
 import type { Finding } from "../doctor"
 import { pickFreeLoopbackPort } from "../gateway/config"
@@ -65,8 +72,8 @@ import {
 } from "./canaries"
 import { pickInactiveCanaryPaths } from "./canary-paths"
 import { sendForwarderCanaryRequest } from "./canary-report"
-import { keyTierDisplayName, makeProxyEnrollFetch, openMachineOffer, waitForMachineOffer } from "./enroll"
-import { createMachineKey, type KeyTier, loadMachineSigner, type StoredKeyFile, tokenIdFromCapabilityToken, writeMachineKeyFile } from "./keys"
+import { type EnrollFetch, keyTierDisplayName, makeProxyEnrollFetch, openMachineOffer, waitForMachineOffer } from "./enroll"
+import { createMachineKey, type KeyTier, loadMachineSigner, type StoredKeyFile, tokenIdFromCapabilityToken } from "./keys"
 import { startForwarderServer } from "./server"
 import {
   agentRecordPath,
@@ -678,6 +685,7 @@ export class ForwarderSystem extends Context.Service<
       readonly secret: string
       readonly caPem: string
     }) => Effect.Effect<ReadonlyArray<string> | undefined>
+    readonly enrollFetch?: EnrollFetch | undefined
   }
 >()("@scro/cli/forwarder/ForwarderSystem") {
   static readonly layer = Layer.sync(ForwarderSystem, () => {
@@ -1624,6 +1632,7 @@ export const setupForwarder = (input: {
   readonly canaryPolicy?: string | undefined
   readonly rotateCanaries?: boolean | undefined
   readonly disableCanaries?: boolean | undefined
+  readonly attest?: SetupAttestationOptions | undefined
 }) =>
   Effect.gen(function* () {
     const refreshCa = input.refreshCa
@@ -1665,6 +1674,26 @@ export const setupForwarder = (input: {
         message: "--enroll, --new-secret, --refresh-ca, --upgrade, --remove, --rotate-canaries and --disable-canaries are mutually exclusive",
       })
     }
+    const isStandaloneCanary =
+      modes === 0 &&
+      !input.stdin &&
+      input.vault === undefined &&
+      input.replace === undefined &&
+      (input.canaries === true || input.canaryPolicy !== undefined)
+    if (
+      input.attest !== undefined &&
+      (input.newSecret ||
+        refreshCa !== undefined ||
+        input.upgrade ||
+        input.remove ||
+        input.rotateCanaries === true ||
+        input.disableCanaries === true ||
+        isStandaloneCanary)
+    ) {
+      return yield* new UsageError({
+        message: "--attest-* flags can only be used when installing or enrolling a forwarder",
+      })
+    }
     if (enroll && input.stdin) {
       return yield* new UsageError({ message: "--enroll cannot be combined with --stdin" })
     }
@@ -1696,6 +1725,27 @@ export const setupForwarder = (input: {
         const parsedProxy = parseEnrollProxyHostPort(input.proxy)
         if (typeof parsedProxy === "string") return yield* new UsageError({ message: parsedProxy })
         enrollProxyEndpoint = parsedProxy
+      }
+    }
+    if (enroll && input.attest !== undefined && hasVault && input.vault !== undefined) {
+      const parsedVault = yield* Effect.try({
+        try: () => parseAttestationHttpsOrigin(input.vault ?? "", "--vault"),
+        catch: (error) =>
+          new UsageError({
+            message: error instanceof VerificationError ? error.message : "--vault must be a valid https:// origin URL when used with --attest-manifest",
+          }),
+      })
+      const parsedAttestVault = yield* Effect.try({
+        try: () => parseAttestationHttpsOrigin(input.attest?.vaultUrl ?? "", "--attest-vault"),
+        catch: (error) =>
+          new UsageError({
+            message: error instanceof VerificationError ? error.message : "--attest-vault must be a valid https:// origin URL",
+          }),
+      })
+      if (parsedVault.origin !== parsedAttestVault.origin) {
+        return yield* new UsageError({
+          message: `--attest-vault (${parsedAttestVault.origin}) must match --vault (${parsedVault.origin}) during --enroll`,
+        })
       }
     }
     if (!enroll && (input.vault !== undefined || input.replace !== undefined)) {
@@ -2417,6 +2467,7 @@ export const setupForwarder = (input: {
     let host: string
     let proxyPort: number
     let caSha256: string
+    let attestedCaSha256: string | undefined
     let rawSetupLine: string | undefined
     let enrolledKey: { readonly file: StoredKeyFile; readonly tier: KeyTier; readonly publicKey: string; readonly tokenId: string } | undefined
 
@@ -2456,8 +2507,7 @@ export const setupForwarder = (input: {
               }),
           ),
         )
-      const stagedSeLib = yield* stageDarwinSecureEnclaveLib(targetUser)
-      let enrollFetch: ReturnType<typeof makeProxyEnrollFetch> | undefined
+      let enrollFetch: EnrollFetch | undefined = sys.enrollFetch
       if (enrollProxyEndpoint !== undefined && input.caSha256 !== undefined) {
         const pinnedEnrollCa = yield* pinnedProxyCA({
           host: enrollProxyEndpoint.host,
@@ -2472,12 +2522,39 @@ export const setupForwarder = (input: {
               }),
           ),
         )
+        if (input.attest !== undefined) {
+          const preEnrollAttest = yield* verifyLiveAttestation({
+            ...input.attest,
+            proxyCaSha256: input.caSha256,
+          })
+          if (preEnrollAttest.status === "fail") {
+            return yield* new UsageError({
+              message: `Attestation verification failed: ${preEnrollAttest.message} Nothing was written`,
+            })
+          }
+          for (const warning of preEnrollAttest.warnings) {
+            warnings.push(warning)
+          }
+          attestedCaSha256 = input.caSha256
+        }
         enrollFetch = makeProxyEnrollFetch({
           proxyHost: enrollProxyEndpoint.host,
           proxyPort: enrollProxyEndpoint.port,
           caPem: pinnedEnrollCa,
         })
+      } else if (input.attest !== undefined) {
+        const preEnroll = yield* verifyPreEnrollAttestation(input.attest)
+        if (preEnroll.result.status === "fail") {
+          return yield* new UsageError({
+            message: `Attestation verification failed: ${preEnroll.result.message} Nothing was written`,
+          })
+        }
+        for (const warning of preEnroll.result.warnings) {
+          warnings.push(warning)
+        }
+        attestedCaSha256 = preEnroll.proxyCaSha256
       }
+      const stagedSeLib = yield* stageDarwinSecureEnclaveLib(targetUser)
       const created = yield* Effect.tryPromise({
         try: () =>
           createMachineKey({
@@ -2524,6 +2601,11 @@ export const setupForwarder = (input: {
       if (resolvedHost === undefined || resolvedCaSha256 === undefined) {
         return yield* new UsageError({
           message: "vault admitted the machine but did not return proxy_host or ca_sha256",
+        })
+      }
+      if (attestedCaSha256 !== undefined && resolvedCaSha256 !== attestedCaSha256) {
+        return yield* new UsageError({
+          message: `Vault enrollment returned proxy CA SHA-256 ${resolvedCaSha256}, which does not match the attested proxy_ca_sha256 ${attestedCaSha256}. Nothing was written`,
         })
       }
       agent = admitted.agentId.toLowerCase()
@@ -2587,6 +2669,20 @@ export const setupForwarder = (input: {
           }),
       ),
     )
+    if (input.attest !== undefined && attestedCaSha256 !== caSha256) {
+      const attResult = yield* verifyLiveAttestation({
+        ...input.attest,
+        proxyCaSha256: caSha256,
+      })
+      if (attResult.status === "fail") {
+        return yield* new UsageError({
+          message: `Attestation verification failed: ${attResult.message} Nothing was written`,
+        })
+      }
+      for (const warning of attResult.warnings) {
+        warnings.push(warning)
+      }
+    }
 
     yield* lockForwarderSetup
     const existingRecord = yield* readOwnedRecord
@@ -2691,10 +2787,12 @@ export const setupForwarder = (input: {
     let keyFileName: string | undefined
     if (enrolledKey !== undefined) {
       keyFileName = `${agent}.key`
-      yield* writeMachineKeyFile(sys.paths.storeDir, agent, enrolledKey.file, {
-        uid: forwarderUser.uid,
-        gid: forwarderUser.gid,
-      }).pipe(Effect.mapError((m) => new UsageError({ message: `machine key file could not be written: ${m}` })))
+      yield* sys
+        .writeStoreJson(join(sys.paths.storeDir, keyFileName), enrolledKey.file, 0o600, {
+          uid: forwarderUser.uid,
+          gid: forwarderUser.gid,
+        })
+        .pipe(Effect.mapError((m) => new UsageError({ message: `machine key file could not be written: ${m}` })))
     }
     yield* sys
       .writeStoreJson(
