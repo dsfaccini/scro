@@ -17,6 +17,7 @@ on:
       - CHANGELOG.md
       - scripts/check-ui-static.mjs
       - scripts/browser-a11y-checks.mjs
+      - scripts/ui-fixture-preview.mjs
       - docs/design/tokens.json
       # apps/web/src/lib/version.test.ts reads its export-subst line.
       - .gitattributes
@@ -159,3 +160,8 @@ jobs:
           key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gate/scripts/headless-chromium.sh') }}
       - name: Browser tests in headless Chromium (phone layout, axe, shutdown on a signal)
         run: scripts/headless-chromium.sh bunx vitest run --config apps/web/browser/vitest.config.ts --fileParallelism --maxWorkers=2 --isolate
+      - name: Fixture-driven UI preview layout-defect gate (smoke pack)
+        run: |
+          out_dir="$(mktemp -d)"
+          trap 'rm -rf "$out_dir"' EXIT
+          scripts/headless-chromium.sh bun run preview:ui --pack smoke --skip-build --out "$out_dir"
