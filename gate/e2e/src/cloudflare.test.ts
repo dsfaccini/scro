@@ -64,7 +64,16 @@ const Audit = Schema.Struct({ entries: Schema.Array(Schema.Struct({ kind: Schema
 /** The width an approval page opens with picked, at the cap (C351, C386). */
 const Preselected = Schema.Struct({
   options: Schema.NullOr(
-    Schema.Struct({ forAWhile: Schema.NullOr(Schema.Struct({ preselected: Schema.NullOr(Schema.Struct({ key: Schema.String, minutes: Schema.Int })) })) }),
+    Schema.Struct({
+      forAWhile: Schema.NullOr(
+        Schema.Struct({
+          widths: Schema.Array(Schema.Struct({ key: Schema.String })),
+          durations: Schema.Array(Schema.Int),
+          uses: Schema.Int,
+          preselected: Schema.NullOr(Schema.Struct({ key: Schema.String, minutes: Schema.Int })),
+        }),
+      ),
+    }),
   ),
 })
 /** What the vault page's approval begin carries about the grant the approval page picked. */
@@ -402,11 +411,16 @@ describe("cf and Wrangler through the proxy process and the gate cloudflare to t
     expect(readFileSync(join(work(), "dump.sql"), "utf8")).toBe(cloudflareWorld.sql)
   })
 
-  it("j. wrangler d1 insights sends a GraphQL query, which asks as analytics.query; approved, it goes out", async () => {
+  it("j. wrangler d1 insights sends a GraphQL query, which asks as analytics.query with an exact 8h/200 timed grant; approved, it goes out", async () => {
     const mark = fake.requests.length
     const querying = wrangler(["d1", "insights", database.name])
     const detail = await nextApproval()
     expect(detail.intent).toContain("analytics.query")
+    expect(detail.intent).toContain(account.id)
+    const { options } = await stack.browser.get(`/api/approval?id=${encodeURIComponent(detail.id)}`, Preselected)
+    expect(options?.forAWhile?.widths.map((w) => w.key)).toEqual(["exact"])
+    expect(options?.forAWhile?.durations).toContain(480)
+    expect(options?.forAWhile?.uses).toBe(200)
     await approve(detail.id)
     const result = await querying
     expect(result.code, output(result)).toBe(0)

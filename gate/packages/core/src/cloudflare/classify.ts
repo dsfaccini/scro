@@ -874,11 +874,22 @@ type GraphqlValue =
   | ReadonlyArray<GraphqlValue>
   | ReadonlyMap<string, GraphqlValue>
 
-type GraphqlLevel = "root" | "viewer"
+type GraphqlLevel = "root" | "viewer" | "account" | "zone"
+
+/** Strictly non-zone account-level GraphQL fields allowed to omit `"zone"` from `unknown` (enabling timed grants). */
+const pureAccountAnalyticsFields: ReadonlySet<string> = new Set([
+  "accountTag",
+  "__typename",
+  "d1QueriesAdaptiveGroups",
+  "d1AnalyticsAdaptiveGroups",
+  "d1StorageAdaptiveGroups",
+])
 
 interface GraphqlTargets {
   readonly account?: string
   readonly zoneId?: string
+  /** True when any direct selection under `accounts` is outside `pureAccountAnalyticsFields`. */
+  readonly zoneUnknown?: true
 }
 
 const jsonToGraphqlValue = (value: JsonValue, depth = 0): GraphqlValue | undefined => {
@@ -992,11 +1003,15 @@ const operationVariablesOf = (
 }
 
 /**
- * Extracts a single statically resolvable `accountTag` or `zoneTag` from the
- * executed GraphQL query operation. Returns `undefined` (fail closed) on any
- * ambiguous operation, fragment cycle/unknown/duplicate, unknown root or
- * viewer field, missing/dynamic/negated/OR/AND filter, multiple distinct tags,
- * or mixed `accounts` + `zones` scopes.
+ * Extracts a single statically resolvable canonical `accountTag` or `zoneTag`
+ * from the executed GraphQL query operation. Returns `undefined` (fail closed,
+ * leaving `account` and `zone` unknown) on any ambiguous operation, mixed
+ * anonymous and named operations, fragment cycle/unknown/duplicate, unknown
+ * root or viewer field, nested `zones`/`accounts` inside `accounts` or `zones`,
+ * missing/dynamic/negated/OR/AND filter, non-canonical tag, multiple distinct
+ * tags, or mixed `accounts` + `zones` scopes. For `accounts`, any direct field
+ * outside `pureAccountAnalyticsFields` sets `zoneUnknown: true` so
+ * `zone`-scoped `deny`/`ask` rules still match and timed grants stay disabled.
  */
 const extractGraphqlTargets = (
   doc: DocumentNode,
@@ -1034,6 +1049,7 @@ const extractGraphqlTargets = (
   const zoneTags = new Set<string>()
   const visiting = new Set<string>()
   const memo = new Set<string>()
+  let zoneUnknown = false
 
   const walk = (selectionSet: SelectionSetNode, level: GraphqlLevel, depth = 0): boolean => {
     if (depth > maxGraphqlDepth) return false
@@ -1057,6 +1073,15 @@ const extractGraphqlTargets = (
         continue
       }
       const fieldName = sel.name.value
+      if (level === "account") {
+        if (fieldName === "zones" || fieldName === "accounts") return false
+        if (!pureAccountAnalyticsFields.has(fieldName)) zoneUnknown = true
+        continue
+      }
+      if (level === "zone") {
+        if (fieldName === "accounts" || fieldName === "zones") return false
+        continue
+      }
       if (fieldName === "__typename") continue
       if (level === "root" && fieldName === "viewer") {
         if ((sel.arguments?.length ?? 0) > 0 || sel.selectionSet === undefined) return false
@@ -1072,8 +1097,13 @@ const extractGraphqlTargets = (
         const filter = resolveGraphqlValue(arg.value, variables)
         const tag = readGraphqlTagFilter(filter, fieldName)
         if (tag === undefined) return false
-        if (fieldName === "accounts") accountTags.add(tag)
-        else zoneTags.add(tag)
+        if (fieldName === "accounts") {
+          accountTags.add(tag)
+          if (!walk(sel.selectionSet, "account", depth + 1)) return false
+        } else {
+          zoneTags.add(tag)
+          if (!walk(sel.selectionSet, "zone", depth + 1)) return false
+        }
         continue
       }
       return false
@@ -1084,7 +1114,7 @@ const extractGraphqlTargets = (
   if (!walk(executed.selectionSet, "root")) return undefined
   if (accountTags.size === 1 && zoneTags.size === 0) {
     const [account] = accountTags
-    return account === undefined ? undefined : { account }
+    return account === undefined ? undefined : zoneUnknown ? { account, zoneUnknown: true } : { account }
   }
   if (zoneTags.size === 1 && accountTags.size === 0) {
     const [zoneId] = zoneTags
@@ -1119,7 +1149,7 @@ const graphql = (b: Builder, base: CloudflareActionName): void => {
   for (const o of operations) if (o.operation !== OperationTypeNode.QUERY) refuse("graphql", `a GraphQL ${o.operation}: the Analytics API through scro only answers queries`)
   const targets = extractGraphqlTargets(doc, operationName, variables)
   if (targets?.account !== undefined) {
-    add(b, base, { account: targets.account })
+    add(b, base, { account: targets.account, ...(targets.zoneUnknown === true ? { unknown: ["zone"] } : {}) })
   } else if (targets?.zoneId !== undefined) {
     add(b, base, { zoneId: targets.zoneId, unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: targets.zoneId }] })
   } else {

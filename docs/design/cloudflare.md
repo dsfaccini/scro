@@ -648,12 +648,24 @@ As A§3 "Parser spec", R§5:
   `zones(filter: { zoneTag | zoneTag_in })` selections (at root or under
   `viewer`, through named and inline fragments, walking all selections even
   when annotated with `@skip`/`@include`) resolve statically from string
-  literals, `variables`, and declared defaults. One valid `accountTag` sets
-  `account`; one valid `zoneTag` sets `zoneId` and triggers a zone lookup.
-  Ambiguous operations, non-executable definitions, fragment cycles or
-  unknown/duplicate fragments, duplicate variable definitions or object
-  fields, enum literals, unknown root or `viewer` fields, mixed `accounts` and
-  `zones` selections, `OR`/`AND`/negated/empty/dynamic filters, extra
+  literals, `variables`, and declared defaults against canonical lowercase
+  32-hex IDs (`/^[0-9a-f]{32}$/`). Direct selections under `accounts` and
+  `zones` are walked too (expanding fragments per level across `root`,
+  `viewer`, `account`, and `zone`): nested `zones` or `accounts` under either
+  scope leave `account` and `zone` unknown. One valid `accountTag` sets
+  `account` with `unknown: []` only when every direct field under `accounts`
+  is in the strictly non-zone allowlist (`accountTag`, `__typename`,
+  `d1QueriesAdaptiveGroups`, `d1AnalyticsAdaptiveGroups`,
+  `d1StorageAdaptiveGroups`); any other direct field (such as
+  `httpRequests*`, `firewallEvents*`, or `workersInvocationsAdaptive`) leaves
+  `"zone"` in `unknown` so `zone`-scoped `deny`/`ask` rules still match and
+  timed grants stay disabled while account-scoped allows still match. One
+  valid `zoneTag` sets `zoneId` and triggers a zone lookup. Ambiguous
+  operations, mixed anonymous and named operations, non-executable
+  definitions, fragment cycles or unknown/duplicate fragments, duplicate
+  variable definitions or AST object fields, enum literals, unknown root or
+  `viewer` fields, mixed `accounts` and `zones` selections,
+  `OR`/`AND`/negated/empty/dynamic filters, non-canonical tags, extra
   arguments, excessive nesting, missing selection sets, and multiple distinct
   tags leave `account` and `zone` unknown.
 - **Other reads:** account update `settings.enforce_twofactor`; R2 public
@@ -1254,8 +1266,11 @@ Each step lands on `main` with its folder's check green.
    mutation, a batch over the 50 by-id cap, a cut body on an `allow` row).
    Since built: the weekly model job, `cloudflare-models.md` (C354, §8.1),
    with the upkeep checks that read the model in `upkeep.ts`, reading a
-   GraphQL document's single `zoneTag` or `accountTag` (`classify.ts`), which
-   resolves `analytics.query` targets for scoped rules and timed grants, and
+   GraphQL document's single canonical `zoneTag` or `accountTag`
+   (`classify.ts`), which resolves `analytics.query` targets for scoped rules
+   (and timed grants on `zoneTag` queries or `accounts` queries limited to the
+   five allowlisted non-zone fields; unlisted `accounts` fields keep
+   `unknown: ["zone"]`, and nested `zones`/`accounts` leave both unknown), and
    reading an account-level route publish's `zone_id` (lookup) or display-only
    `zone_name` (leaving `zone` unknown) from its body (`accountRoute` in
    `classify.ts`).

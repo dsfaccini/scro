@@ -371,6 +371,51 @@ describe("grants", () => {
         grantCaps: [],
       }
       assert.strictEqual((yield* decide(allowWithAcctAsk, upperAcct)).mode, "ask")
+
+      // Zone-scoped deny/ask on prod.example.com blocks unlisted/zone-crossing accounts and nested zones, while pure D1 stays allowed and grant-scoped.
+      const httpOnAcct = authorize({
+        method: "POST",
+        url: `${api}/graphql`,
+        body: { query: `{ viewer { accounts(filter: { accountTag: "${account}" }) { httpRequests1mGroups { sum { requests } } } } }` },
+      })
+      const nestedZones = authorize({
+        method: "POST",
+        url: `${api}/graphql`,
+        body: { query: `{ viewer { accounts(filter: { accountTag: "${account}" }) { zones(filter: { zoneTag: "${zone}" }) { __typename } } } }` },
+      })
+      const acctAllowZoneDeny: CloudflarePolicy = {
+        rules: [
+          { action: "analytics.query", account, mode: "allow" },
+          { action: "analytics.query", zone: "prod.example.com", mode: "deny" },
+        ],
+        grantCaps: [],
+      }
+      assert.strictEqual((yield* decide(acctAllowZoneDeny, acctQuery(account))).mode, "allow")
+      assert.strictEqual((yield* decide(acctAllowZoneDeny, httpOnAcct)).mode, "deny")
+      assert.strictEqual((yield* decide(acctAllowZoneDeny, nestedZones)).mode, "deny")
+
+      const acctAllowZoneAsk: CloudflarePolicy = {
+        rules: [
+          { action: "analytics.query", account, mode: "allow" },
+          { action: "analytics.query", zone: "prod.example.com", mode: "ask" },
+        ],
+        grantCaps: [],
+      }
+      assert.strictEqual((yield* decide(acctAllowZoneAsk, acctQuery(account))).mode, "allow")
+      assert.strictEqual((yield* decide(acctAllowZoneAsk, httpOnAcct)).mode, "ask")
+
+      // Exact grant on pure D1 query does NOT cover httpRequests1mGroups on the same account or nested zones.
+      assert.strictEqual(yield* covered(acctGrant, httpOnAcct), undefined)
+      assert.strictEqual(yield* covered(acctGrant, nestedZones), undefined)
+      const [httpAction] = yield* actionsOf(httpOnAcct)
+      if (httpAction === undefined) return assert.fail("no http action")
+      assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: httpAction, width: "exact", limit: { minutes: 1, uses: 1 } })))
+
+      // Store-choice allow rule ({ action: "analytics.query", account, mode: "allow" }) allows single-account queries without nested zones/accounts, and still asks on nested zones/accounts.
+      const storeChoicePolicy = withRules([{ action: "analytics.query", account, mode: "allow" }])
+      assert.strictEqual((yield* decide(storeChoicePolicy, acctQuery(account))).mode, "allow")
+      assert.strictEqual((yield* decide(storeChoicePolicy, httpOnAcct)).mode, "allow")
+      assert.strictEqual((yield* decide(storeChoicePolicy, nestedZones)).mode, "ask")
     }),
   )
 })

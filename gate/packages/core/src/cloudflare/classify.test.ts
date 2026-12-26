@@ -259,6 +259,45 @@ describe("targets", () => {
     const acctInline = gql({ query: `{ viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } } } }` })
     assert.deepInclude(acctInline, { action: "analytics.query", account, zoneId: undefined, zone: undefined, resource: "", unknown: [], unresolved: [], lookups: [] })
 
+    // All 5 allowlisted non-zone account fields (direct and via inline/named fragments) stay unknown: []
+    const allPure = gql({
+      query: `query { viewer { accounts(filter: { accountTag: "${account}" }) { accountTag __typename d1QueriesAdaptiveGroups { count } ... on Account { d1AnalyticsAdaptiveGroups { count } } ...PureFrag } } } fragment PureFrag on Account { d1StorageAdaptiveGroups { max { databaseSizeBytes } } }`,
+    })
+    assert.deepInclude(allPure, { account, unknown: [], unresolved: [], lookups: [] })
+
+    // Unlisted or zone-crossing fields under accounts (direct, mixed, multiple accounts selections, or via fragment) keep unknown: ["zone"]
+    for (const query of [
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { httpRequests1mGroups { sum { requests } } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { workersInvocationsAdaptive { sum { requests } } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } httpRequests1mGroups { sum { requests } } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } ... on Account { firewallEventsAdaptive { action } } } } }`,
+      `query { viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } ...Cross } } } fragment Cross on Account { httpRequests1mGroups { sum { requests } } }`,
+      `query { viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } ... @include(if: false) { workersInvocationsAdaptive { sum { requests } } } } } }`,
+      `{ viewer { a1: accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } } a2: accounts(filter: { accountTag: "${account}" }) { httpRequests1mGroups { sum { requests } } } } }`,
+      `{ viewer { a1: accounts(filter: { accountTag: "${account}" }) { httpRequests1mGroups { sum { requests } } } a2: accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } } } }`,
+    ]) {
+      const a = gql({ query })
+      assert.deepInclude(a, { account, zoneId: undefined, zone: undefined, unknown: ["zone"], unresolved: [], lookups: [] }, query)
+    }
+
+    // Nested zones/accounts under accounts or zones (direct, aliased, or via inline/named fragments/@skip) fail closed to unknown: ["account", "zone"]
+    for (const query of [
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { zones(filter: { zoneTag: "${zone}" }) { __typename } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { z: zones { __typename } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { accounts(filter: { accountTag: "${account}" }) { __typename } } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { ... on Account { zones(filter: { zoneTag: "${zone}" }) { __typename } } } } }`,
+      `query { viewer { accounts(filter: { accountTag: "${account}" }) { ...NestedZ } } } fragment NestedZ on Account { zones(filter: { zoneTag: "${zone}" }) { __typename } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}" }) { ... @skip(if: true) { zones { __typename } } } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { accounts(filter: { accountTag: "${account}" }) { __typename } } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { a: accounts { __typename } } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { zones(filter: { zoneTag: "${zone}" }) { __typename } } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { ... on Zone { accounts { accountTag } } } } }`,
+      `query { viewer { zones(filter: { zoneTag: "${zone}" }) { ...NestedA } } } fragment NestedA on Zone { accounts { accountTag } }`,
+    ]) {
+      const a = gql({ query })
+      assert.deepInclude(a, { account: undefined, zoneId: undefined, unknown: ["account", "zone"] }, query)
+    }
+
     const zoneInline = gql({ query: `{ viewer { zones(filter: { zoneTag: "${zone}" }) { httpRequests1dGroups(limit: 7) { sum { requests } } } } }` })
     assert.deepInclude(zoneInline, { action: "analytics.query", account: undefined, zoneId: zone, zone: undefined, resource: "", unknown: [], unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: zone }] })
 
