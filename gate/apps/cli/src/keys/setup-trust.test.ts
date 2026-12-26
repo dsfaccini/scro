@@ -8,6 +8,7 @@ import {
   type GroupEntry,
   isUserPrivateGroup,
   isVerifiedUserPrivateGroup,
+  linuxListingHasNoExtendedAcl,
   parseGroupLine,
   parseNsswitch,
   parsePasswdLine,
@@ -90,13 +91,26 @@ describe("setup-trust group database parsing and UPG verification", () => {
     assert.isUndefined(parseGroupLine("alice:x:1001:+@netgroup"))
   })
 
-  it("classifies /etc/nsswitch.conf and fails closed on non-enumerating or compat backends", () => {
-    assert.strictEqual(parseNsswitch("passwd: files\ngroup: files\n"), "files-only")
+  it("classifies /etc/nsswitch.conf and fails closed on non-enumerating, mismatched, or malformed directives", () => {
+    assert.strictEqual(parseNsswitch("# comment\npasswd: files # inline comment\ngroup: files\n"), "files-only")
     assert.strictEqual(parseNsswitch("passwd: files systemd\ngroup: files systemd\n"), "local-enumerable")
     assert.strictEqual(
-      parseNsswitch("passwd: files [SUCCESS=return] systemd\ngroup: files systemd\ninitgroups: files systemd\n"),
+      parseNsswitch("passwd: files [SUCCESS=return] systemd\ngroup: files [success=merge NOTFOUND=continue] systemd\ninitgroups: files\n"),
       "local-enumerable",
     )
+    assert.strictEqual(parseNsswitch("passwd: files\ngroup: files\ninitgroups: files systemd\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files systemd\ngroup: files [NOTFOUND=return] systemd\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files systemd\ngroup: files [!UNAVAIL=return] systemd\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files systemd\ngroup: files [UNAVAIL=return] systemd\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("hosts: files \\\ninitgroups: files sss\npasswd: files\ngroup: files\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("hosts: files \\\ngroup_compat: files\npasswd: files\ngroup: files\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files\ngroup: files\ngroup_compat: files\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files\npasswd: files\ngroup: files\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files\ngroup: files [] systemd\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files\ngroup: files [SUCCESS=return systemd\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files\ngroup: files SUCCESS=return] systemd\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files\ngroup: files [[SUCCESS=return]] systemd\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files\ngroup: [SUCCESS=return]\n"), "unsafe")
     assert.strictEqual(parseNsswitch("passwd: files sss\ngroup: files sss\n"), "unsafe")
     assert.strictEqual(parseNsswitch("passwd: files\ngroup: files\ninitgroups: files sss\n"), "unsafe")
     assert.strictEqual(parseNsswitch("passwd: files winbind\ngroup: files winbind\n"), "unsafe")
@@ -106,6 +120,17 @@ describe("setup-trust group database parsing and UPG verification", () => {
     assert.strictEqual(parseNsswitch("passwd: files\ngroup: files\npasswd_compat: files\n"), "unsafe")
     assert.strictEqual(parseNsswitch("passwd:\ngroup: files\n"), "unsafe")
     assert.strictEqual(parseNsswitch("passwd: files\n"), "unsafe")
+  })
+
+  it("verifies Linux ls -ldq mode fields for extended POSIX ACL markers", () => {
+    assert.isTrue(linuxListingHasNoExtendedAcl("drwxrwxr-x 2 alice alice 4096 Dec 26 12:00 /var/empty/.config\n"))
+    assert.isTrue(linuxListingHasNoExtendedAcl("drwxrwxr-x. 2 alice alice 4096 Dec 26 12:00 /var/empty/.config\n"))
+    assert.isFalse(linuxListingHasNoExtendedAcl("drwxrwxr-x+ 2 alice alice 4096 Dec 26 12:00 /var/empty/.config\n"))
+    assert.isFalse(linuxListingHasNoExtendedAcl("drwxrwxr-x@ 2 alice alice 4096 Dec 26 12:00 /var/empty/.config\n"))
+    assert.isFalse(linuxListingHasNoExtendedAcl("lrwxrwxrwx 1 alice alice 12 Dec 26 12:00 /var/empty/.config\n"))
+    assert.isFalse(linuxListingHasNoExtendedAcl("-rwxrwxr-x 1 alice alice 12 Dec 26 12:00 /var/empty/.config\n"))
+    assert.isFalse(linuxListingHasNoExtendedAcl(""))
+    assert.isFalse(linuxListingHasNoExtendedAcl("drwxrwxr-x 2 alice alice 4096 Dec 26 12:00 a\ndrwxrwxr-x 2 alice alice 4096 Dec 26 12:00 b\n"))
   })
 
   it("recognizes sole-member User Private Groups and rejects shared, duplicate, root, or incomplete entries", () => {
@@ -237,26 +262,69 @@ describe("prepareSetupDirectory trust boundaries", () => {
     assert.strictEqual(statSync(scro).mode & 0o777, 0o700)
   })
 
-  it("accepts Ubuntu UPG 0775 parent and config directories (sole member) and tightens ~/.config/scro to 0700", async () => {
+  it("accepts Ubuntu UPG 0775 parent and config directories (sole member), memoizes table reads, and tightens ~/.config/scro to 0700", async () => {
     const { home, config, scro, uid, gid } = makeTempHome()
-    const upgDb = makeGroupDb({
-      users: [
-        { name: "root", uid: 0, gid: 0 },
-        { name: "alice", uid, gid },
-        { name: "bob", uid: uid + 1, gid: gid + 1 },
-      ],
-      groups: [{ name: "alice", gid, members: [] }],
-    })
+    let userReads = 0
+    let groupReads = 0
+    const upgDb: GroupDatabase = {
+      listUsers: async () => {
+        userReads++
+        return [
+          { name: "root", uid: 0, gid: 0 },
+          { name: "alice", uid, gid },
+          { name: "bob", uid: uid + 1, gid: gid + 1 },
+        ]
+      },
+      listGroups: async () => {
+        groupReads++
+        return [{ name: "alice", gid, members: [] }]
+      },
+    }
 
     chmodSync(home, 0o775)
     chmodSync(config, 0o775)
     chmodSync(scro, 0o775)
 
     assert.strictEqual(await prepareSetupDirectory(home, false, uid, { groupDatabase: upgDb }), scro)
+    assert.strictEqual(userReads, 1)
+    assert.strictEqual(groupReads, 1)
     // Parent directories stay at their existing UPG permissions; ~/.config/scro is tightened to 0700.
     assert.strictEqual(statSync(home).mode & 0o777, 0o775)
     assert.strictEqual(statSync(config).mode & 0o777, 0o775)
     assert.strictEqual(statSync(scro).mode & 0o777, 0o700)
+  })
+
+  it("refuses UPG 0775 directories carrying a Linux extended POSIX ACL", async () => {
+    const { home, config, scro, uid, gid } = makeTempHome()
+    const upgDb = makeGroupDb({
+      users: [
+        { name: "root", uid: 0, gid: 0 },
+        { name: "alice", uid, gid },
+      ],
+      groups: [{ name: "alice", gid, members: [] }],
+    })
+
+    chmodSync(config, 0o775)
+    chmodSync(scro, 0o755)
+    const configAclReason = await failureReason(() =>
+      prepareSetupDirectory(home, false, uid, {
+        groupDatabase: upgDb,
+        checkNoLinuxAcl: async (dirPath) => dirPath !== config,
+      }),
+    )
+    assert.strictEqual(configAclReason, "~/.config grants write permission to other users. Run chmod go-w ~/.config")
+    assert.strictEqual(statSync(scro).mode & 0o777, 0o755)
+
+    chmodSync(config, 0o755)
+    chmodSync(scro, 0o775)
+    const scroAclReason = await failureReason(() =>
+      prepareSetupDirectory(home, false, uid, {
+        groupDatabase: upgDb,
+        checkNoLinuxAcl: async (dirPath) => dirPath !== scro,
+      }),
+    )
+    assert.match(scroAclReason, /^~\/\.config\/scro grants write permission/)
+    assert.strictEqual(statSync(scro).mode & 0o777, 0o775)
   })
 
   it("refuses shared-group 0775 parent directory with a one-step chmod remedy and leaves ~/.config/scro untouched", async () => {

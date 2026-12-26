@@ -117,6 +117,12 @@ describe("confinement config store", () => {
     }
     await chmod(configDir, 0o775)
     expect((await readConfinementConfig(home, configStat.uid, { groupDatabase: upgDb })).mode).toBe("sandbox")
+    await expect(
+      readConfinementConfig(home, configStat.uid, {
+        groupDatabase: upgDb,
+        checkNoLinuxAcl: async () => false,
+      }),
+    ).rejects.toThrow(/writable by group or others/)
     await expect(readConfinementConfig(home, configStat.uid, { groupDatabase: sharedDb })).rejects.toThrow(
       /writable by group or others/,
     )

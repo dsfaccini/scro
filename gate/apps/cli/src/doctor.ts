@@ -3180,12 +3180,24 @@ const fromImportSources = Effect.gen(function* () {
   return { findings: out, ghFound: gh.length > 0 }
 })
 
-export const scroDirNotes = (home: string, groupDatabase?: GroupDatabase) =>
+export const scroDirNotes = (
+  home: string,
+  groupDatabase?: GroupDatabase,
+  checkNoLinuxAcl?: (dirPath: string) => Promise<boolean>,
+) =>
   Effect.tryPromise(async (): Promise<ReadonlyArray<Finding>> => {
-    const info = await stat(join(home, ".config", "scro"))
+    const dir = join(home, ".config", "scro")
+    const info = await stat(dir)
     if (!info.isDirectory()) return []
     const uid = process.geteuid?.()
-    if (!(await isDirectoryWritableByOthers(info, uid, createPrivateGroupChecker(groupDatabase)))) return []
+    if (
+      !(await isDirectoryWritableByOthers(info, uid, dir, {
+        checkPrivateGroup: createPrivateGroupChecker(groupDatabase),
+        ...(checkNoLinuxAcl === undefined ? {} : { checkNoLinuxAcl }),
+      }))
+    ) {
+      return []
+    }
     return [{
       source: "~/.config/scro",
       what: "the scro config directory grants write permission to the group or other users",

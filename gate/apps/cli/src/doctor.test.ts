@@ -79,6 +79,7 @@ describe("scro doctor (A2)", () => {
         listGroups: async () => [{ name: "alice", gid: dirInfo.gid, members: ["bob"] }],
       }
       assert.deepStrictEqual(yield* scroDirNotes(f.home, upgDb), [])
+      assert.strictEqual((yield* scroDirNotes(f.home, upgDb, async () => false)).length, 1)
       assert.strictEqual((yield* scroDirNotes(f.home, sharedDb)).length, 1)
     }).pipe(Effect.scoped),
   )

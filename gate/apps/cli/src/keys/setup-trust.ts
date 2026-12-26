@@ -29,9 +29,49 @@ export interface GroupDatabase {
 export interface SetupTrustOptions {
   readonly replacesBundle?: boolean
   readonly groupDatabase?: GroupDatabase
+  readonly checkNoLinuxAcl?: (dirPath: string) => Promise<boolean>
 }
 
 export type NssMode = "files-only" | "local-enumerable" | "unsafe"
+
+const allowedNssActions = new Set([
+  "success=return",
+  "success=merge",
+  "success=continue",
+  "notfound=continue",
+  "unavail=continue",
+  "tryagain=continue",
+])
+
+const parseNssDirectiveValue = (rest: string): ReadonlySet<string> | undefined => {
+  const sources = new Set<string>()
+  let index = 0
+  const len = rest.length
+  while (index < len) {
+    while (index < len && /\s/.test(rest[index] ?? "")) index++
+    if (index >= len) break
+    const ch = rest[index]
+    if (ch === "]") return undefined
+    if (ch === "[") {
+      const close = rest.indexOf("]", index + 1)
+      if (close === -1) return undefined
+      const inner = rest.slice(index + 1, close).trim()
+      if (inner === "" || inner.includes("[")) return undefined
+      for (const item of inner.split(/\s+/)) {
+        if (!allowedNssActions.has(item.toLowerCase())) return undefined
+      }
+      index = close + 1
+      continue
+    }
+    let end = index
+    while (end < len && !/\s/.test(rest[end] ?? "") && rest[end] !== "[" && rest[end] !== "]") end++
+    const token = rest.slice(index, end)
+    if (token !== "files" && token !== "systemd") return undefined
+    sources.add(token)
+    index = end
+  }
+  return sources.size > 0 ? sources : undefined
+}
 
 export const parseGroupLine = (line: string): GroupEntry | undefined => {
   const parts = line.replace(/\r$/, "").split(":")
@@ -101,30 +141,19 @@ const parseGroupTable = (text: string): ReadonlyArray<GroupEntry> | undefined =>
 
 /**
  * Classifies `/etc/nsswitch.conf` for safe, complete local user/group enumeration.
- * Only `files` (and `systemd` when enumerated via `getent`) are accepted for `passwd`,
- * `group`, and `initgroups`; any remote, non-enumerating, or compat backend fails closed.
+ * Parses physical lines (matching glibc, which does not apply `\` line continuations),
+ * requires `passwd:` and `group:` to list only `files`/`systemd` with enumeration-preserving
+ * `[...]` actions, rejects `passwd_compat:`/`group_compat:` and duplicate directives, and
+ * requires any `initgroups:` source to also appear in `group:`.
  */
 export const parseNsswitch = (text: string): NssMode => {
-  const logicalLines: Array<string> = []
-  let current = ""
-  for (const raw of text.replace(/\r/g, "").split("\n")) {
-    const noComment = raw.replace(/#.*$/, "")
-    if (noComment.endsWith("\\")) {
-      current += noComment.slice(0, -1)
-    } else {
-      logicalLines.push(current + noComment)
-      current = ""
-    }
-  }
-  if (current !== "") logicalLines.push(current)
-
   const seen = new Set<string>()
-  let hasPasswd = false
-  let hasGroup = false
-  let usesSystemd = false
+  let passwdSources: ReadonlySet<string> | undefined
+  let groupSources: ReadonlySet<string> | undefined
+  let initgroupsSources: ReadonlySet<string> | undefined
 
-  for (const line of logicalLines) {
-    const trimmed = line.trim()
+  for (const raw of text.replace(/\r/g, "").split("\n")) {
+    const trimmed = raw.replace(/#.*$/, "").trim()
     if (trimmed === "") continue
     const match = /^(passwd|group|initgroups|passwd_compat|group_compat)\s*:(.*)$/.exec(trimmed)
     if (match === null) continue
@@ -133,25 +162,20 @@ export const parseNsswitch = (text: string): NssMode => {
     if (key === "passwd_compat" || key === "group_compat") return "unsafe"
     if (seen.has(key)) return "unsafe"
     seen.add(key)
-    // Strip NSS action brackets like `[SUCCESS=return]`; reject malformed brackets.
-    const withoutActions = rest.replace(/\[[^\]]*\]/g, " ")
-    if (withoutActions.includes("[") || withoutActions.includes("]")) return "unsafe"
-    const sources = withoutActions.split(/\s+/).filter((source) => source !== "")
-    if (sources.length === 0) return "unsafe"
-    for (const source of sources) {
-      if (source === "files") continue
-      if (source === "systemd") {
-        usesSystemd = true
-        continue
-      }
-      return "unsafe"
-    }
-    if (key === "passwd") hasPasswd = true
-    if (key === "group") hasGroup = true
+    const sources = parseNssDirectiveValue(rest)
+    if (sources === undefined) return "unsafe"
+    if (key === "passwd") passwdSources = sources
+    else if (key === "group") groupSources = sources
+    else initgroupsSources = sources
   }
 
-  if (!hasPasswd || !hasGroup) return "unsafe"
-  return usesSystemd ? "local-enumerable" : "files-only"
+  if (passwdSources === undefined || groupSources === undefined) return "unsafe"
+  if (initgroupsSources !== undefined) {
+    for (const source of initgroupsSources) {
+      if (!groupSources.has(source)) return "unsafe"
+    }
+  }
+  return passwdSources.has("systemd") || groupSources.has("systemd") ? "local-enumerable" : "files-only"
 }
 
 const readNssMode = async (): Promise<NssMode> => {
@@ -287,19 +311,56 @@ export const createPrivateGroupChecker = (
 }
 
 /**
+ * Parses Linux `ls -ldq -- <path>` output: returns true only when the single directory mode
+ * field has no extended POSIX ACL marker (`+`). Accepts plain (`drwxrwxr-x`) and SELinux-only
+ * (`drwxrwxr-x.`) modes; fails closed on `+`, unexpected flags, or malformed/multi-line output.
+ */
+export const linuxListingHasNoExtendedAcl = (listing: string): boolean => {
+  const lines = listing.replace(/\r/g, "").split("\n").filter((line) => line !== "")
+  if (lines.length !== 1) return false
+  const firstLine = lines[0]
+  if (firstLine === undefined) return false
+  const modeField = firstLine.split(/\s+/)[0]
+  if (modeField === undefined) return false
+  return /^d[rwxstST-]{9}\.?$/.test(modeField)
+}
+
+const hasNoLinuxExtendedAcl = async (dirPath: string): Promise<boolean> => {
+  if (process.platform !== "linux") return true
+  try {
+    const { stdout, stderr } = await run("ls", ["-ldq", "--", dirPath], {
+      env: { LC_ALL: "C", PATH: "/usr/bin:/bin" },
+      timeout: 5_000,
+    })
+    if (stderr !== "") return false
+    return linuxListingHasNoExtendedAcl(stdout)
+  } catch {
+    return false
+  }
+}
+
+/**
  * Whether a directory grants write permission to any user other than `uid`.
  * World-write (`0o002`) is always refused. Group-write (`0o020`) is allowed only when the
- * directory is owned by `uid` and its group is verified as a sole-member User Private Group.
+ * directory is owned by `uid`, its group is verified as a sole-member User Private Group,
+ * and on Linux it carries no extended POSIX ACL (where `stat.mode` `0o070` reflects `ACL_MASK`).
  */
 export const isDirectoryWritableByOthers = async (
   info: Pick<Stats, "mode" | "uid" | "gid">,
   uid: number | undefined,
-  checkPrivateGroup: (ownerUid: number, gid: number) => Promise<boolean> = isUserPrivateGroup,
+  dirPath: string,
+  options?: {
+    readonly checkPrivateGroup?: (ownerUid: number, gid: number) => Promise<boolean>
+    readonly checkNoLinuxAcl?: (path: string) => Promise<boolean>
+  },
 ): Promise<boolean> => {
   if ((info.mode & 0o002) !== 0) return true
   if ((info.mode & 0o020) === 0) return false
   if (uid === undefined || info.uid !== uid) return true
-  return !(await checkPrivateGroup(uid, info.gid))
+  const checkPrivateGroup = options?.checkPrivateGroup ?? isUserPrivateGroup
+  if (!(await checkPrivateGroup(uid, info.gid))) return true
+  const checkNoLinuxAcl = options?.checkNoLinuxAcl ?? hasNoLinuxExtendedAcl
+  return !(await checkNoLinuxAcl(dirPath))
 }
 
 const safeUnquotedPath = /^[A-Za-z0-9._/@:+-]+$/
@@ -361,6 +422,7 @@ const verify = async (
   refusedBits = 0o022,
   checkPrivateGroup: (ownerUid: number, gid: number) => Promise<boolean> = isUserPrivateGroup,
   isParentDir = false,
+  checkNoLinuxAcl?: (dirPath: string) => Promise<boolean>,
 ) => {
   const shown = displayPath(path, home)
   if (directory ? !info.isDirectory() : !info.isFile()) {
@@ -368,7 +430,12 @@ const verify = async (
   }
   if (info.uid !== uid) throw new Error(`${shown} must be owned by the current user`)
   if (directory) {
-    if (await isDirectoryWritableByOthers(info, uid, checkPrivateGroup)) {
+    if (
+      await isDirectoryWritableByOthers(info, uid, path, {
+        checkPrivateGroup,
+        ...(checkNoLinuxAcl === undefined ? {} : { checkNoLinuxAcl }),
+      })
+    ) {
       if (isParentDir) throw new ParentDirectoryWritableError(shown)
       throw new Error(`${shown} grants write permission to the group or other users`)
     }
@@ -382,6 +449,7 @@ const verifyAncestors = async (
   home: string,
   uid: number,
   checkPrivateGroup: (ownerUid: number, gid: number) => Promise<boolean>,
+  checkNoLinuxAcl?: (dirPath: string) => Promise<boolean>,
 ) => {
   let path = "/"
   let links = 0
@@ -400,7 +468,13 @@ const verifyAncestors = async (
       if (!info.isDirectory()) throw new Error(`${shown} must be a directory`)
       // The Linux sticky bit protects the next owned entry in directories such as /tmp.
       const protectedByStickyBit = process.platform === "linux" && (info.mode & 0o1000) !== 0
-      if (!protectedByStickyBit && (await isDirectoryWritableByOthers(info, uid, checkPrivateGroup))) {
+      if (
+        !protectedByStickyBit &&
+        (await isDirectoryWritableByOthers(info, uid, path, {
+          checkPrivateGroup,
+          ...(checkNoLinuxAcl === undefined ? {} : { checkNoLinuxAcl }),
+        }))
+      ) {
         throw new ParentDirectoryWritableError(shown)
       }
     }
@@ -425,10 +499,11 @@ export const verifyCertDirectory = async (
   dir: string,
   uid = ownerId(),
   checkPrivateGroup: (ownerUid: number, gid: number) => Promise<boolean> = isUserPrivateGroup,
+  checkNoLinuxAcl?: (dirPath: string) => Promise<boolean>,
 ): Promise<boolean> => {
   const info = await nodeAt(dir)
   if (info === undefined) return false
-  await verify(info, home, dir, true, uid, 0o022, checkPrivateGroup)
+  await verify(info, home, dir, true, uid, 0o022, checkPrivateGroup, false, checkNoLinuxAcl)
   await verifyAcl(home, dir)
   for (const name of await readdir(dir)) await verifySetupFile(home, join(dir, name), uid)
   return true
@@ -455,10 +530,10 @@ export const prepareSetupDirectory = async (
   if (!isAbsolute(homePath) || homePath.split("/").includes("..")) throw new Error("HOME must be an absolute path without parent traversal")
   const home = normalize(homePath).replace(/\/+$/, "") || "/"
   const checkPrivateGroup = createPrivateGroupChecker(options.groupDatabase)
-  await verifyAncestors(home, uid, checkPrivateGroup)
+  await verifyAncestors(home, uid, checkPrivateGroup, options.checkNoLinuxAcl)
   const homeInfo = await nodeAt(home)
   if (homeInfo === undefined) throw new Error("The home directory does not exist")
-  await verify(homeInfo, home, home, true, uid, 0o022, checkPrivateGroup, true)
+  await verify(homeInfo, home, home, true, uid, 0o022, checkPrivateGroup, true, options.checkNoLinuxAcl)
   await verifyAcl(home, home)
   const config = join(home, ".config")
   const dir = join(config, "scro")
@@ -472,13 +547,13 @@ export const prepareSetupDirectory = async (
     }
     if (info === undefined) return undefined
     const isParentDir = path === config
-    await verify(info, home, path, true, uid, 0o022, checkPrivateGroup, isParentDir)
+    await verify(info, home, path, true, uid, 0o022, checkPrivateGroup, isParentDir, options.checkNoLinuxAcl)
     await verifyAcl(home, path)
     if (path === dir && (info.mode & 0o7777) !== 0o700) {
       const handle = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
       try {
         const opened = await handle.stat()
-        await verify(opened, home, path, true, uid, 0o022, checkPrivateGroup, false)
+        await verify(opened, home, path, true, uid, 0o022, checkPrivateGroup, false, options.checkNoLinuxAcl)
         if (opened.dev !== info.dev || opened.ino !== info.ino) throw new Error("The scro config directory changed during verification")
         await handle.chmod(0o700)
       } finally {
@@ -495,7 +570,7 @@ export const prepareSetupDirectory = async (
     await verifyAcl(home, certs)
     const target = await readlink(certs)
     if (!/^certs\.[0-9a-f]{8}$/.test(target)) throw new Error("~/.config/scro/certs must point to a hashed certificate directory inside ~/.config/scro")
-    await verifyCertDirectory(home, join(dir, target), uid, checkPrivateGroup)
+    await verifyCertDirectory(home, join(dir, target), uid, checkPrivateGroup, options.checkNoLinuxAcl)
   }
   return dir
 }
