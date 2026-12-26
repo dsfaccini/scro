@@ -249,7 +249,7 @@ describe("scro add-key", () => {
     Effect.gen(function* () {
       const { r, world, asked } = yield* addKey({}, { typed: [key] }, "typesafee")
       assert.notStrictEqual(r.code, 0)
-      assert.match(r.err.join("\n"), /Invalid value for argument <preset>: "typesafee"\. Expected: "anthropic" \| "aws" \|.* \| "custom"/)
+      assert.match(r.err.join("\n"), /Invalid value for argument <preset>: "typesafee"\. Expected: "agent37" \| "anthropic" \|.* \| "custom"/)
       assert.deepStrictEqual([asked, world.calls], [[], []])
     }).pipe(Effect.scoped),
   )
@@ -389,11 +389,12 @@ describe("scro add-key", () => {
 
     it.effect("reads --inject as the vault page writes injections, and refuses flags that do not go with it", () =>
       Effect.gen(function* () {
-        const named = yield* addKey({}, { typed: [] }, "custom", "--host", "a.example.com", "--host", "b.example.com", "--allow", "GET a.example.com/**",
-          "--allow", "GET b.example.com/**", "--inject", "a.example.com header x-api-key", "--inject", "b.example.com: bearer")
+        const named = yield* addKey({}, { typed: [] }, "custom", "--host", "a.example.com", "--host", "b.example.com", "--host", "c.example.com", "--allow", "GET a.example.com/**",
+          "--allow", "GET b.example.com/**", "--allow", "POST c.example.com/**", "--inject", "a.example.com header x-api-key", "--inject", "b.example.com: bearer", "--inject", "c.example.com key")
         assert.deepStrictEqual(named.world.check?.["inject"], [
           { host: "a.example.com", scheme: "header", name: "x-api-key" },
           { host: "b.example.com", scheme: "bearer" },
+          { host: "c.example.com", scheme: "key" },
         ])
         for (const [args, says] of [
           [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**"], /needs --host, --allow and --inject/],

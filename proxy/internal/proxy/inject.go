@@ -266,6 +266,8 @@ func Inject(r *http.Request, inj store.Injection, secret []byte, now time.Time) 
 		r.Header.Set("Authorization", "Bearer "+string(secret))
 	case store.SchemeToken:
 		r.Header.Set("Authorization", "token "+string(secret))
+	case store.SchemeKey:
+		r.Header.Set("Authorization", "Key "+string(secret))
 	case store.SchemeBasic:
 		if inj.Name == "" {
 			return "", errors.New("basic injection needs a user name")
@@ -302,10 +304,10 @@ func injectedHeader(inj store.Injection) string {
 }
 
 // authSchemes are the scheme words Inject writes before a secret in Authorization.
-var authSchemes = map[store.Scheme]string{store.SchemeBearer: "Bearer", store.SchemeToken: "token", store.SchemeBasic: "Basic", store.SchemeGoogleOAuth: "Bearer", store.SchemeAzureOAuth: "Bearer", store.SchemeFlyV1: "FlyV1", store.SchemeMCPOAuth: "Bearer"}
+var authSchemes = map[store.Scheme]string{store.SchemeBearer: "Bearer", store.SchemeToken: "token", store.SchemeKey: "Key", store.SchemeBasic: "Basic", store.SchemeGoogleOAuth: "Bearer", store.SchemeAzureOAuth: "Bearer", store.SchemeFlyV1: "FlyV1", store.SchemeMCPOAuth: "Bearer"}
 
 // carried returns the value h carries where inj would put a secret: for
-// bearer and token the one Authorization value after its scheme word, which
+// bearer, token and key the one Authorization value after its scheme word, which
 // must be inj's, compared ignoring case; for flyv1 after FlyV1 or Bearer,
 // since flyctl sends a token that is no macaroon, such as a placeholder, as
 // a bearer token (fly-go tokens.go); for basic the password of the one
