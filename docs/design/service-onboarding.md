@@ -482,10 +482,10 @@ and Maya wants no asks for it.
    - locked actions, as in every policy;
    - the `deny` rows, `access.app_delete`, `billing.write` and
      `user.write`, which the choice leaves out (C371);
-   - a GraphQL analytics query, whose account the gate cannot read, and a
-     call on a user route or another account, which no rule of the account
-     matches (doubt, CF§8.4): these keep their defaults, so the store
-     screen's and the page's hints say "still asks" (C372).
+   - a GraphQL analytics query without a single readable target, and a call
+     on a user route or another account, which no rule of the account matches
+     (doubt, CF§8.4): these keep their defaults, so the store screen's and
+     the page's hints say "still asks" (C372, C-cloudflare-graphql-targets).
 6. **Later.** History, a block of the machine and a tightening work as for any
    version: Maya edits the Cloudflare policy, and the key stays as stored.
    The rules name the account, not the key, so they reach every Cloudflare
@@ -591,9 +591,10 @@ Proposals, each designed and not built:
   scope (C365). Cloudflare first, scoped to the token's account. Then
   nothing asks, locked actions stay denied, and History and a block of the machine
   keep working. Other gates get it once their designs name the scope.
-  **Built for Cloudflare** (§6.7, C369 to C372): one rule per action on the
-  account, never `*`; the `deny` rows stay denied; GraphQL analytics and
-  calls outside the account still ask, and the screens say so.
+  **Built for Cloudflare** (§6.7, C369 to C372, C-cloudflare-graphql-targets):
+  one rule per action on the account, never `*`; the `deny` rows stay denied;
+  GraphQL analytics queries without a single readable target and calls outside
+  the account still ask, and the screens say so.
 
 ## 9. Terms
 
@@ -632,8 +633,10 @@ Logged:
   picks one when it lists several.
 - C371: one `allow` rule per action on the account, never `*`; the `deny`
   rows stay denied.
-- C372: GraphQL analytics, user routes and other accounts still ask, the
-  screens say so, and the rules reach every key on the account.
+- C372: GraphQL analytics queries without a single readable target, user
+  routes and other accounts still ask, the screens say so, and the rules
+  reach every key on the account (partly superseded by
+  C-cloudflare-graphql-targets).
 - C452: gh's logout runs with `--no-revoke`; `scro import` uploads no gh
   token and lists gh's login as left behind (G1, G2).
 

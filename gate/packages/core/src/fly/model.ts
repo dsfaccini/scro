@@ -62,4 +62,4 @@ export const flySecretMemberNames: ReadonlySet<string> = new Set(["token", "pass
  * connection string or URL. `decisions.test.ts` checks that each hit sits on
  * a row or on the reviewed list.
  */
-export const flySecretFieldPattern = /(token|secret|password|passwd|private_?key|privatekey|psk|credential|macaroon|cert(ificate)?$|^key$|apikey|dsn|connectionstring|url)/i
+export const flySecretFieldPattern = /(token|secret|password|passwd|private_?key|privatekey|priv_?key|pre_?shared_?key|psk|credential|macaroon|cert(ificate)?$|^key$|apikey|dsn|connectionstring|url)/i

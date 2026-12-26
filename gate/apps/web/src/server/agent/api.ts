@@ -23,7 +23,7 @@ import {
   withdrawBundleActivation,
   withdrawBundleProposal,
 } from "./bundles"
-import { can, getPolicy, listActions, listProposals, propose, whoami } from "./handlers"
+import { can, getPolicy, listActions, listProposals, propose, whoami, withdrawProposal } from "./handlers"
 import { authorizeStdioMcp } from "./mcp-authorize"
 import { AgentRateLimits } from "./rate-limit"
 import { type AgentCall, AgentSignatures } from "./signature"
@@ -45,6 +45,8 @@ const routes: ReadonlyMap<string, { readonly GET?: AgentHandler; readonly POST?:
   [`${agentPaths.bundles}/proposals`, { POST: createBundleProposal }],
 ])
 
+/** `/v1/agent/proposals/{id}/withdraw`: withdraw one open proposal. */
+const proposalWithdrawPath = new RegExp(`^${agentPaths.proposals}/([A-Za-z0-9_-]{1,64})/withdraw$`)
 /** `/v1/agent/approvals/{id}`: one approval. */
 const approvalPath = new RegExp(`^${agentPaths.approvals}/([A-Za-z0-9_-]{1,64})$`)
 /** `/v1/agent/approvals/{id}/withdraw`: withdraw one approval. */
@@ -64,6 +66,8 @@ const bundleRequestPath = new RegExp(`^${agentPaths.bundles}/([a-z0-9][a-z0-9_-]
 const bundleItemPath = new RegExp(`^${agentPaths.bundles}/([A-Za-z0-9_-]{1,64})$`)
 
 const lookup = (pathname: string) => {
+  const proposalWithdraw = proposalWithdrawPath.exec(pathname)?.[1]
+  if (proposalWithdraw !== undefined) return { POST: (call: AgentCall) => withdrawProposal(call, proposalWithdraw) }
   const approval = approvalPath.exec(pathname)?.[1]
   if (approval !== undefined) return { GET: (call: AgentCall) => getApproval(call, approval) }
   const withdraw = withdrawPath.exec(pathname)?.[1]

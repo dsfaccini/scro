@@ -6,6 +6,7 @@ import type { ApprovalDetail, ForAWhileWidth } from "../lib/approval-api"
 import {
   axisName,
   countChoices,
+  formatCount,
   type FormChoice,
   formParts,
   isPairedDeleteWidth,
@@ -210,7 +211,7 @@ function LastPick({ detail, pick, disabled, onPick }: { readonly detail: Approva
   return (
     <div className="ask-last" role="region" aria-label="Last pick">
       <p>
-        On {shortDate(remembered.signedAt)} you picked {width.chip} for {spanWords(minutes)}, {uses === 1 ? "once" : `up to ${uses} times`}.
+        On {shortDate(remembered.signedAt)} you picked {width.chip} for {spanWords(minutes)}, {uses === 1 ? "once" : `up to ${formatCount(uses)} times`}.
       </p>
       <div className="ask-last-actions">
         <button type="button" className="ask-link" disabled={disabled} onClick={() => {
@@ -454,7 +455,7 @@ export function ApprovalDecision({
   const opensWider = pick._tag === "ForAWhile" && preselected?.key === pick.key && preselected.minutes === pick.minutes ? preselected.why : undefined
   const cap = options?.forAWhile == null || width === undefined ? null : widthCapOf(options.forAWhile, width).minutes
   const machine = pick._tag === "StopAsking" ? reach?.machines?.find((m) => m.reach === pick.machine) : undefined
-  const times = count.count === 1 ? "1 time" : `${count.count} times`
+  const times = count.count === 1 ? "1 time" : `${formatCount(count.count)} times`
   const spoken = `Let ${who.text} ${sentenceText(parts)} ${time.text}${count.choices.length === 0 ? "" : ` up to ${times}`}`
   const customTime = () => {
     const first = pick._tag === "ForAWhile" ? null : time.choices.find((c) => c.pick?._tag === "ForAWhile")?.pick
@@ -464,7 +465,7 @@ export function ApprovalDecision({
   const instance = detail.instanceId == null ? null : formatInstanceScope(detail.instanceId)
   const locked = notOffered(detail)
   const noTime = options?.forAWhile == null ? detail.noGrant : null
-  const capReason = options?.forAWhile?.capReason ?? null
+  const capReason = width?.capReason ?? options?.forAWhile?.capReason ?? null
 
   return (
     <div className="approval ask">
@@ -566,7 +567,9 @@ export function ApprovalDecision({
             </AskNote>
           )}
           {pick._tag === "ForAWhile" && isPairedDeleteWidth(width) && (
-            <AskNote>Also deletes the servers this grant created{width?.pinnedDetails === undefined ? "" : ` (${width.pinnedDetails})`}, and no others.</AskNote>
+            <AskNote>
+              Also deletes the servers this grant created{width?.pinnedDetails === undefined ? "" : ` (${width.pinnedDetails})`}, and no others. Keeps the approved image, SSH keys, and other create settings pinned.
+            </AskNote>
           )}
           {warnings}
           {reach !== undefined && (reach.parts === undefined || reach.note !== undefined) && <p className="muted">{reach.note ?? machine?.sentence ?? reach.sentence}</p>}

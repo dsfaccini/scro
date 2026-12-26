@@ -316,7 +316,7 @@ An action is a JSON object with a `kind` and the full content of the change.
   challenge from the action it is about to apply. Re-encoding the typed action
   must reproduce the canonical action byte for byte, so a member that is
   missing, unknown, case-folded, or empty where the Go type omits it (an
-  injection `name` for `bearer`, `token` and `sigv4`) is rejected.
+  injection `name` for `bearer`, `token`, `key`, `sigv4`, `google_oauth`, `azure_oauth`, `flyv1` and `mcp_oauth`) is rejected.
 
 ## Passkey offers
 

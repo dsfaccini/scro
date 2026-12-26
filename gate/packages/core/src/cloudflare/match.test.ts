@@ -30,10 +30,10 @@ const refused = (method: string, path: string): string | undefined => {
 
 describe("the vendored model", () => {
   it("is the pinned commit without the generated account-or-zone copies", () => {
-    assert.strictEqual(cloudflareModel.commit, "904c543412786c28ed09dc263c6668df8901cf18")
-    assert.strictEqual(cloudflareModel.operations.length, 3814)
+    assert.strictEqual(cloudflareModel.commit, "194ec6f335455631b89ae8d33a1ceb991831076b")
+    assert.strictEqual(cloudflareModel.operations.length, 4022)
     assert.isFalse(cloudflareModel.operations.some((op) => op.template.startsWith("/{account_or_zone}")))
-    assert.strictEqual(new Set(cloudflareModel.operations.map((op) => op.id)).size, 3814)
+    assert.strictEqual(new Set(cloudflareModel.operations.map((op) => op.id)).size, 4022)
   })
 
   it("rewrites each greedy template's last parameter", () => {
@@ -59,7 +59,7 @@ describe("the vendored model", () => {
   })
 
   it("flags the bare-string results the review counted", () => {
-    assert.strictEqual(cloudflareModel.operations.filter((op) => op.secretMembers?.includes(".result")).length, 38)
+    assert.strictEqual(cloudflareModel.operations.filter((op) => op.secretMembers?.includes(".result")).length, 49)
   })
 })
 
@@ -124,7 +124,7 @@ const crossedPairs = (): number => {
 
 describe("crossed template pairs", () => {
   it("number as the review counted them at the pin", () => {
-    assert.strictEqual(crossedPairs(), 82)
+    assert.strictEqual(crossedPairs(), 97)
   })
 })
 

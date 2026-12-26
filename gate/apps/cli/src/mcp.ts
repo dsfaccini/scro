@@ -7,6 +7,7 @@ import {
   ActionsReply,
   AgentApproval,
   AgentApprovals,
+  AgentProposal,
   AgentProposals,
   CanAnswer,
   editGuide,
@@ -36,6 +37,7 @@ import {
   listGateActions,
   listProposals,
   propose,
+  proposePolicy,
   proposeToGate,
   requestAuditExport,
   type UsageError,
@@ -45,6 +47,7 @@ import {
   whoamiWithToken,
   withdrawApproval,
   withdrawAuditExport,
+  withdrawProposal,
 } from "./operations"
 import { skillText } from "./setup/skill"
 
@@ -56,6 +59,7 @@ const toolWords: ReadonlyArray<readonly [RegExp, string]> = [
   [/\brun scro (?:approval )?wait (\S+?)([,.;]?(?:\s|$))/g, "call wait_for_approval with id $1$2"],
   [/\bscro (?:approval )?wait (\S+?)([,.;]?(?:\s|$))/g, "wait_for_approval with id $1$2"],
   [/\bscro (?:approval )?withdraw (\S+?)([,.;]?(?:\s|$))/g, "withdraw_approval with id $1$2"],
+  [/\bscro policy withdraw (\S+?)([,.;]?(?:\s|$))/g, "withdraw_proposal with id $1$2"],
   [/\bscro (?:approval list|approvals) --pending\b/g, "the approvals tool with pending: true"],
   [/\bscro (?:policy actions|actions)(?: --json)?/g, "the actions tool"],
   [/\bscro (?:policy show|policy)(?: --json)?/g, "the policy tool"],
@@ -160,12 +164,26 @@ const canRequestTool = Tool.make("can_request", {
 
 const proposeTool = Tool.make("propose_policy_change", {
   description:
-    "Propose a change to a gate's policy, GitHub's without gate, when the policy blocks work the person wants done. The person reviews the effective diff and signs it with a passkey on their device; nothing changes until then. Prefer this over asking the person to edit settings by hand. Propose the narrowest edit that unblocks the work.",
+    "Propose a change to a gate's policy, GitHub's without gate, when the policy blocks work the person wants done. Pass either typed edits or a desired policy JSON body with base_version (from the policy tool). The person reviews the effective diff and signs it with a passkey on their device; nothing changes until then. Prefer this over asking the person to edit settings by hand. Propose the narrowest change that unblocks the work.",
   parameters: Schema.Struct({
     gate: gateParameter,
-    edits: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).annotate({
-      description: `1 to 50 edits applied in order to the gate's policy in force. GitHub's, one of each kind: ${editGuide.map((g) => JSON.stringify(g.example)).join(", ")}. The actions tool with the same gate lists that gate's edit kinds with an example of each, and each action's conditions and built-in grant cap.`,
-    }),
+    edits: Schema.optionalKey(
+      Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).annotate({
+        description: `1 to 50 edits applied in order to the gate's policy in force. GitHub's, one of each kind: ${editGuide.map((g) => JSON.stringify(g.example)).join(", ")}. The actions tool with the same gate lists that gate's edit kinds with an example of each, and each action's conditions and built-in grant cap. Omit when providing policy.`,
+      }),
+    ),
+    policy: Schema.optionalKey(
+      Schema.Record(Schema.String, Schema.Unknown).annotate({
+        description:
+          "Desired full policy JSON body (from the policy tool's policy field) to validate and lower into typed edits against base_version. Provide either edits or policy + base_version, not both.",
+      }),
+    ),
+    base_version: Schema.optionalKey(
+      Schema.NullOr(Schema.Int).annotate({
+        description:
+          "With policy: the exact policy version you read (integer, or null for the default policy before version 1). Stale versions are refused.",
+      }),
+    ),
     reason: Schema.String.annotate({ description: "Why the person should accept it, in one or two sentences" }),
   }),
   success: ProposalCreated,
@@ -174,10 +192,20 @@ const proposeTool = Tool.make("propose_policy_change", {
 
 const proposalsTool = Tool.make("proposals", {
   description:
-    "Your proposals and their state: open, stale (the policy changed since), applied or rejected. A rejected one may carry the person's reason: read it before you propose again.",
+    "Your proposals and their state: open, stale (the policy changed since), applied, rejected or withdrawn. A rejected one may carry the person's reason: read it before you propose again.",
   success: AgentProposals,
   failure: ToolFailure,
 }).annotate(Tool.Readonly, true)
+
+const withdrawProposalTool = Tool.make("withdraw_proposal", {
+  description:
+    "Withdraw an open policy proposal you filed (including a stale one), removing it from the person's pending queue and freeing its open slot.",
+  parameters: Schema.Struct({
+    id: Schema.String.annotate({ description: "The proposal id from the proposals tool" }),
+  }),
+  success: AgentProposal,
+  failure: ToolFailure,
+})
 
 const approvalsTool = Tool.make("approvals", {
   description:
@@ -280,6 +308,7 @@ export const ScroToolkit = Toolkit.make(
   canRequestTool,
   proposeTool,
   proposalsTool,
+  withdrawProposalTool,
   approvalsTool,
   waitTool,
   withdrawTool,
@@ -320,11 +349,31 @@ export const toolHandlers = ScroToolkit.toLayer(
             contentType: content_type,
           }),
         ).pipe(Effect.map(canInToolWords)),
-      propose_policy_change: ({ gate, edits, reason }) => {
+      propose_policy_change: ({ gate, edits, policy, base_version, reason }) => {
+        if (edits !== undefined && policy !== undefined) {
+          return Effect.fail(new ToolFailure({ message: "Provide either edits or policy, not both." }))
+        }
+        if (policy !== undefined) {
+          if (base_version === undefined) {
+            return Effect.fail(
+              new ToolFailure({
+                message: "base_version is required when proposing desired policy JSON (use the version field from the policy tool, or null for the default policy).",
+              }),
+            )
+          }
+          return run(proposePolicy({ gate, baseVersion: base_version, policy, reason }))
+        }
+        if (edits === undefined) {
+          return Effect.fail(new ToolFailure({ message: "Provide either edits or policy with base_version." }))
+        }
+        if (base_version !== undefined) {
+          return Effect.fail(new ToolFailure({ message: "base_version applies only with policy, not with edits." }))
+        }
         const other = otherGate(gate)
         return run(other === undefined ? propose(edits, reason) : proposeToGate(other, edits, reason))
       },
       proposals: () => run(listProposals),
+      withdraw_proposal: ({ id }) => run(withdrawProposal(id)),
       approvals: ({ pending, gate, since, until, before, limit }) =>
         run(listApprovals({ pending: pending ?? false, gate, since, until, before, limit })).pipe(
           Effect.map((reply) => ({
