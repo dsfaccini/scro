@@ -26,6 +26,7 @@ import { ghHostsLogoutFixForEnv, ghLogoutForEnv, ghSource } from "./intake/sourc
 import { isPlaceholder } from "./intake/wire"
 import { gitCredentialLines, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { googleSecrets, googleType, jsonObject } from "./keys/google-root"
+import { createPrivateGroupChecker, type GroupDatabase, isDirectoryWritableByOthers } from "./keys/setup-trust"
 import { envFileOf, sessionLabelShape } from "./run"
 import { adcPath, gcloudConfigDir } from "./setup/gcloud-config"
 import { workspaceTokenNames } from "./setup/google-workspace"
@@ -3179,20 +3180,31 @@ const fromImportSources = Effect.gen(function* () {
   return { findings: out, ghFound: gh.length > 0 }
 })
 
-const scroDirNotes = (home: string) =>
-  Effect.tryPromise(() => stat(join(home, ".config", "scro"))).pipe(
-    Effect.map((info): ReadonlyArray<Finding> =>
-      info.isDirectory() && (info.mode & 0o022) !== 0
-        ? [{
-            source: "~/.config/scro",
-            what: "the scro config directory grants write permission to the group or other users",
-            fix: "Move ~/.config/scro aside and reconnect with scro setup env --connect and a fresh vault setup line. For a forwarded machine, run scro setup forwarder again.",
-            note: true,
-          }]
-        : [],
-    ),
-    Effect.orElseSucceed(() => []),
-  )
+export const scroDirNotes = (
+  home: string,
+  groupDatabase?: GroupDatabase,
+  checkNoLinuxAcl?: (dirPath: string) => Promise<boolean>,
+) =>
+  Effect.tryPromise(async (): Promise<ReadonlyArray<Finding>> => {
+    const dir = join(home, ".config", "scro")
+    const info = await stat(dir)
+    if (!info.isDirectory()) return []
+    const uid = process.geteuid?.()
+    if (
+      !(await isDirectoryWritableByOthers(info, uid, dir, {
+        checkPrivateGroup: createPrivateGroupChecker(groupDatabase),
+        ...(checkNoLinuxAcl === undefined ? {} : { checkNoLinuxAcl }),
+      }))
+    ) {
+      return []
+    }
+    return [{
+      source: "~/.config/scro",
+      what: "the scro config directory grants write permission to the group or other users",
+      fix: "Move ~/.config/scro aside and reconnect with scro setup env --connect and a fresh vault setup line. For a forwarded machine, run scro setup forwarder again.",
+      note: true,
+    }]
+  }).pipe(Effect.orElseSucceed(() => []))
 
 /** A `credential.helper` git reads, in git's order: system, global, repo, then the environment's pairs. */
 interface GitCredentialHelper {

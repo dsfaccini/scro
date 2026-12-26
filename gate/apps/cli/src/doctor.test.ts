@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, readFileSync, rmSync, truncateSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { doctorFoundExitCode } from "./cli"
-import { realToken } from "./doctor"
+import { realToken, scroDirNotes } from "./doctor"
 import { fixture } from "./intake/fixtures"
 import { AgentMachine } from "./intake/source"
+import { type GroupDatabase, isDirectoryWritableByOthers } from "./keys/setup-trust"
 import { runCli } from "./run-cli"
 import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudflare"
 import { gcloudRevokeWithheldFix } from "./shims/gcloud"
@@ -46,15 +47,40 @@ describe("scro doctor (A2)", () => {
       f.gh(undefined)
       const dir = join(f.home, ".config", "scro")
       mkdirSync(dir, { recursive: true })
-      for (const mode of [0o700, 0o755, 0o775, 0o702]) {
+      const dirInfo = statSync(dir)
+      const uid = process.geteuid?.()
+      for (const mode of [0o700, 0o755, 0o775, 0o702, 0o777]) {
         chmodSync(dir, mode)
         const result = yield* run({}, f)
         assert.strictEqual(result.code, 0)
+        const expectedNote = yield* Effect.promise(() => isDirectoryWritableByOthers(statSync(dir), uid, dir))
         assert.strictEqual(
           result.out.includes("  ~/.config/scro: the scro config directory grants write permission to the group or other users. Move ~/.config/scro aside and reconnect with scro setup env --connect and a fresh vault setup line. For a forwarded machine, run scro setup forwarder again."),
-          (mode & 0o022) !== 0,
+          expectedNote,
+          `mode 0${mode.toString(8)}`,
         )
       }
+
+      // Deterministically verify both UPG 0775 (accepted) and shared-group 0775 (noted) on any runner.
+      chmodSync(dir, 0o775)
+      const upgDb: GroupDatabase = {
+        listUsers: async () => [
+          { name: "root", uid: 0, gid: 0 },
+          { name: "alice", uid: dirInfo.uid, gid: dirInfo.gid },
+        ],
+        listGroups: async () => [{ name: "alice", gid: dirInfo.gid, members: [] }],
+      }
+      const sharedDb: GroupDatabase = {
+        listUsers: async () => [
+          { name: "root", uid: 0, gid: 0 },
+          { name: "alice", uid: dirInfo.uid, gid: dirInfo.gid },
+          { name: "bob", uid: dirInfo.uid + 1, gid: dirInfo.gid + 1 },
+        ],
+        listGroups: async () => [{ name: "alice", gid: dirInfo.gid, members: ["bob"] }],
+      }
+      assert.deepStrictEqual(yield* scroDirNotes(f.home, upgDb), [])
+      assert.strictEqual((yield* scroDirNotes(f.home, upgDb, async () => false)).length, 1)
+      assert.strictEqual((yield* scroDirNotes(f.home, sharedDb)).length, 1)
     }).pipe(Effect.scoped),
   )
 

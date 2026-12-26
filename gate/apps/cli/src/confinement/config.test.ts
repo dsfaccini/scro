@@ -11,6 +11,7 @@ import { runDoctor } from "../doctor"
 import { executeUserHomeOp } from "../forwarder/user-home"
 import { parseLeasePoolRange, readForwarderConfig, validateLeasePoolBounds } from "../forwarder/store"
 import { AgentMachine } from "../intake/source"
+import { type GroupDatabase } from "../keys/setup-trust"
 import { confinementConfigPath, readConfinementConfig, writeConfinementConfig } from "./config"
 
 const tempHomes: Array<string> = []
@@ -93,6 +94,42 @@ describe("confinement config store", () => {
     await symlink(outside, cfgPath)
     await expect(readConfinementConfig(home)).rejects.toThrow(/symlink/)
     await expect(writeConfinementConfig(home, "none")).rejects.toThrow(/symlink/)
+
+    // Parent ~/.config permissions: UPG 0775 allowed, shared-group 0775 and world-writable 0777 refused
+    await rm(cfgPath)
+    await writeFile(cfgPath, JSON.stringify({ version: 1, mode: "sandbox", updated_at: "2026-12-21T00:00:00Z" }), { mode: 0o600 })
+    const configDir = join(home, ".config")
+    const configStat = await lstat(configDir)
+    const upgDb: GroupDatabase = {
+      listUsers: async () => [
+        { name: "root", uid: 0, gid: 0 },
+        { name: "alice", uid: configStat.uid, gid: configStat.gid },
+      ],
+      listGroups: async () => [{ name: "alice", gid: configStat.gid, members: [] }],
+    }
+    const sharedDb: GroupDatabase = {
+      listUsers: async () => [
+        { name: "root", uid: 0, gid: 0 },
+        { name: "alice", uid: configStat.uid, gid: configStat.gid },
+        { name: "bob", uid: configStat.uid + 1, gid: configStat.gid + 1 },
+      ],
+      listGroups: async () => [{ name: "alice", gid: configStat.gid, members: ["bob"] }],
+    }
+    await chmod(configDir, 0o775)
+    expect((await readConfinementConfig(home, configStat.uid, { groupDatabase: upgDb })).mode).toBe("sandbox")
+    await expect(
+      readConfinementConfig(home, configStat.uid, {
+        groupDatabase: upgDb,
+        checkNoLinuxAcl: async () => false,
+      }),
+    ).rejects.toThrow(/writable by group or others/)
+    await expect(readConfinementConfig(home, configStat.uid, { groupDatabase: sharedDb })).rejects.toThrow(
+      /writable by group or others/,
+    )
+    await chmod(configDir, 0o777)
+    await expect(readConfinementConfig(home, configStat.uid, { groupDatabase: upgDb })).rejects.toThrow(
+      /writable by group or others/,
+    )
   })
 
   it("supports dropped-privilege user-home write-confinement and optional write-setup-home confinement without touching keys", async () => {

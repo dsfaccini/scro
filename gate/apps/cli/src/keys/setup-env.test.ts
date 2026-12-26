@@ -12,7 +12,7 @@ import { Effect, Schema } from "effect"
 import { runCli } from "../run-cli"
 import { caBundleLine, envFileText, gitCredentialLines, isSetupLine } from "./env-file"
 import { serveFakeKeyHost } from "./fake-key-host"
-import { aclOnlyDenies, prepareSetupDirectory } from "./setup-trust"
+import { aclOnlyDenies, isDirectoryWritableByOthers, prepareSetupDirectory } from "./setup-trust"
 import { githubLines, keyMachine, legacyCABundleLine, proxyLine } from "./test-machine"
 
 const vectors = Schema.decodeUnknownSync(Schema.Struct({ cases: Schema.Array(Schema.Struct({ name: Schema.String, lines: Schema.Array(Schema.String) })) }))(
@@ -123,6 +123,23 @@ describe("scro setup env", () => {
       const unchanged = yield* runCli({ url: host.url, machine: m.layer }, "setup", "env")
       assert.deepStrictEqual([unchanged.code, unchanged.out, unchanged.err], [0, ["~/.config/scro/env is up to date."], []])
       assert.strictEqual(statSync(dir).mode & 0o777, 0o700)
+
+      const config = dirname(dir)
+      chmodSync(config, 0o775)
+      chmodSync(dir, 0o775)
+      const uid = process.geteuid?.()
+      const upgAllowed =
+        !(yield* Effect.promise(() => isDirectoryWritableByOthers(statSync(config), uid, config))) &&
+        !(yield* Effect.promise(() => isDirectoryWritableByOthers(statSync(dir), uid, dir)))
+      if (upgAllowed) {
+        const upg = yield* runCli({ url: host.url, machine: m.layer }, "setup", "env")
+        assert.deepStrictEqual([upg.code, upg.out, upg.err], [0, ["~/.config/scro/env is up to date."], []])
+        assert.strictEqual(statSync(config).mode & 0o777, 0o775)
+        assert.strictEqual(statSync(dir).mode & 0o777, 0o700)
+      } else {
+        chmodSync(config, 0o700)
+        chmodSync(dir, 0o700)
+      }
     }).pipe(Effect.scoped),
   )
 
@@ -133,12 +150,12 @@ describe("scro setup env", () => {
       const dir = dirname(m.envFile)
       const marker = join(m.home, "sourced")
       writeFileSync(m.envFile, 'touch "$HOME/sourced"\n')
-      chmodSync(dir, 0o775)
+      chmodSync(dir, 0o777)
       const writable = yield* runCli({ url: "http://127.0.0.1:1", machine: m.layer }, "setup", "env")
       assert.strictEqual(writable.code, 1)
       assert.match(writable.err.join("\n"), /grants write permission.*move .* aside.*setup env --connect/)
       assert.isFalse(existsSync(marker))
-      assert.strictEqual(statSync(dir).mode & 0o777, 0o775)
+      assert.strictEqual(statSync(dir).mode & 0o777, 0o777)
 
       const target = `${dir}-real`
       renameSync(dir, target)
