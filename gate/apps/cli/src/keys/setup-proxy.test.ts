@@ -53,7 +53,7 @@ describe("scro setup env --connect", () => {
       mkdirSync(m.dir, { recursive: true, mode: 0o700 })
       const oldCA = "old fixture CA"
       writeFileSync(join(m.dir, "ca.pem"), oldCA, { mode: 0o644 })
-      chmodSync(m.dir, 0o775)
+      chmodSync(m.dir, 0o777)
       const line = `https://laptop:${token}@127.0.0.1:${listener.port} ca-sha256=${ca.sha256}`
       const connect = () => runCli({ url: host.url, machine: m.layer, keys: scriptedKeys({ stdin: line }).layer }, "setup", "env", "--connect", "--stdin")
       const refused = yield* connect()
@@ -61,7 +61,7 @@ describe("scro setup env --connect", () => {
       assert.match(refused.err.join("\n"), /move .* aside.*fresh setup line/)
       assert.deepStrictEqual(host.world.calls, [])
       assert.strictEqual(readFileSync(join(m.dir, "ca.pem"), "utf8"), oldCA)
-      assert.strictEqual(statSync(m.dir).mode & 0o777, 0o775)
+      assert.strictEqual(statSync(m.dir).mode & 0o777, 0o777)
 
       const saved = `${m.dir}.old`
       renameSync(m.dir, saved)

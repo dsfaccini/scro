@@ -11,6 +11,7 @@ import { runDoctor } from "../doctor"
 import { executeUserHomeOp } from "../forwarder/user-home"
 import { parseLeasePoolRange, readForwarderConfig, validateLeasePoolBounds } from "../forwarder/store"
 import { AgentMachine } from "../intake/source"
+import { isUserPrivateGroup } from "../keys/setup-trust"
 import { confinementConfigPath, readConfinementConfig, writeConfinementConfig } from "./config"
 
 const tempHomes: Array<string> = []
@@ -93,6 +94,18 @@ describe("confinement config store", () => {
     await symlink(outside, cfgPath)
     await expect(readConfinementConfig(home)).rejects.toThrow(/symlink/)
     await expect(writeConfinementConfig(home, "none")).rejects.toThrow(/symlink/)
+
+    // Parent ~/.config permissions: UPG 0775 allowed on Linux UPG hosts, world-writable 0777 always refused
+    await rm(cfgPath)
+    await writeFile(cfgPath, JSON.stringify({ version: 1, mode: "sandbox", updated_at: "2026-12-21T00:00:00Z" }), { mode: 0o600 })
+    const configDir = join(home, ".config")
+    const configStat = await lstat(configDir)
+    if (await isUserPrivateGroup(configStat.uid, configStat.gid)) {
+      await chmod(configDir, 0o775)
+      expect((await readConfinementConfig(home)).mode).toBe("sandbox")
+    }
+    await chmod(configDir, 0o777)
+    await expect(readConfinementConfig(home)).rejects.toThrow(/writable by group or others/)
   })
 
   it("supports dropped-privilege user-home write-confinement and optional write-setup-home confinement without touching keys", async () => {

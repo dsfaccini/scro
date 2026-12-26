@@ -13,7 +13,7 @@ import { dirname, isAbsolute, join, normalize } from "node:path"
 import { Effect, Option, Result, Schema } from "effect"
 import { writeAtomically } from "../intake/rewrite"
 import { withEnvPublicationLock } from "../keys/env-file"
-import { prepareSetupDirectory } from "../keys/setup-trust"
+import { isDirectoryWritableByOthers, prepareSetupDirectory } from "../keys/setup-trust"
 
 export const ConfinementModeSchema = Schema.Literals(["none", "sandbox"])
 export type ConfinementMode = typeof ConfinementModeSchema.Type
@@ -79,7 +79,9 @@ const checkOwnedNonWritableEntry = async (
   if (info.uid !== uid) {
     throw new Error(failClosedMessage(`${displayName} is owned by uid ${info.uid}, not uid ${uid}`))
   }
-  if ((info.mode & 0o022) !== 0) {
+  const writableByOthers =
+    kind === "directory" ? await isDirectoryWritableByOthers(info, uid) : (info.mode & 0o022) !== 0
+  if (writableByOthers) {
     throw new Error(
       failClosedMessage(`${displayName} is writable by group or others (mode ${(info.mode & 0o777).toString(8)})`),
     )

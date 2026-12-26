@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, readFileSync, rmSync, truncateSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { assert, describe, it } from "@effect/vitest"
@@ -8,6 +8,7 @@ import { doctorFoundExitCode } from "./cli"
 import { realToken } from "./doctor"
 import { fixture } from "./intake/fixtures"
 import { AgentMachine } from "./intake/source"
+import { isUserPrivateGroup } from "./keys/setup-trust"
 import { runCli } from "./run-cli"
 import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudflare"
 import { gcloudRevokeWithheldFix } from "./shims/gcloud"
@@ -46,13 +47,17 @@ describe("scro doctor (A2)", () => {
       f.gh(undefined)
       const dir = join(f.home, ".config", "scro")
       mkdirSync(dir, { recursive: true })
-      for (const mode of [0o700, 0o755, 0o775, 0o702]) {
+      const dirInfo = statSync(dir)
+      const isUpg = yield* Effect.promise(() => isUserPrivateGroup(dirInfo.uid, dirInfo.gid))
+      for (const mode of [0o700, 0o755, 0o775, 0o702, 0o777]) {
         chmodSync(dir, mode)
         const result = yield* run({}, f)
         assert.strictEqual(result.code, 0)
+        const expectedNote = (mode & 0o002) !== 0 || ((mode & 0o020) !== 0 && !isUpg)
         assert.strictEqual(
           result.out.includes("  ~/.config/scro: the scro config directory grants write permission to the group or other users. Move ~/.config/scro aside and reconnect with scro setup env --connect and a fresh vault setup line. For a forwarded machine, run scro setup forwarder again."),
-          (mode & 0o022) !== 0,
+          expectedNote,
+          `mode 0${mode.toString(8)}`,
         )
       }
     }).pipe(Effect.scoped),
