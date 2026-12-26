@@ -343,21 +343,36 @@ func (p *Proxy) sessionNamed(name string, s *session, tok store.Token) *session 
 // name in it, "" for none and for a client that opens no TLS connection, and c
 // with the bytes it read still unread.
 func clientHello(c *bufferedConn) (string, *bufferedConn, error) {
-	name, _, from, err := clientHelloWithALPN(c)
+	name, _, from, err := peekClientHello(c, false)
 	return name, from, err
 }
 
 // clientHelloWithALPN reads the TLS ClientHello that opens c, returning its
 // SNI server name, its offered ALPN protocols, and c with all read bytes
-// buffered ahead of the rest of the connection.
+// buffered ahead of the rest of the connection. Unlike clientHello (which
+// treats an initial Peek error as non-TLS for blind tunnels), it returns the
+// Peek error so caller-set deadlines and shutdown aborts close promptly.
 func clientHelloWithALPN(c *bufferedConn) (string, []string, *bufferedConn, error) {
+	return peekClientHello(c, true)
+}
+
+func peekClientHello(c *bufferedConn, failOnPeekErr bool) (string, []string, *bufferedConn, error) {
 	// A TLS record starts with its type, 0x16 for a handshake, and after four
 	// more bytes a handshake message with its own, 1 for a ClientHello.
-	if b, err := c.r.Peek(1); err != nil || b[0] != 0x16 {
+	b, err := c.r.Peek(1)
+	if err != nil {
+		if failOnPeekErr {
+			return "", nil, c, err
+		}
 		return "", nil, c, nil
 	}
-	c.SetReadDeadline(time.Now().Add(handshakeTimeout))
-	defer c.SetReadDeadline(time.Time{})
+	if b[0] != 0x16 {
+		return "", nil, c, nil
+	}
+	if !failOnPeekErr {
+		c.SetReadDeadline(time.Now().Add(handshakeTimeout))
+		defer c.SetReadDeadline(time.Time{})
+	}
 	if b, err := c.r.Peek(6); err != nil || b[5] != 1 {
 		return "", nil, c, err
 	}
@@ -454,7 +469,7 @@ func parseClientHello(hello []byte) (string, []string, bool) {
 				return "", nil, false
 			}
 			name, nameTail, named := field(list[1:], 2)
-			if !named || len(nameTail) != 0 {
+			if !named || len(nameTail) != 0 || len(name) == 0 {
 				return "", nil, false
 			}
 			sni = string(name)

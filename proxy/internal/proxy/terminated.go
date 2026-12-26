@@ -345,6 +345,10 @@ var allowedMethods = map[string]bool{
 // ClientHello on a blind tunnel.
 var handshakeTimeout = 10 * time.Second
 
+// upgradeResponseTimeout bounds writing the handshake and reading the HTTP
+// response headers for an own-login Upgrade on an unlisted Google host.
+var upgradeResponseTimeout = 30 * time.Second
+
 // serveRequest handles one request on a terminated connection and reports
 // whether the connection may serve another.
 func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session) bool {
@@ -1876,8 +1880,12 @@ func gcpTokenCandidates(req *http.Request) []string {
 	}
 	if req.URL != nil && req.URL.RawQuery != "" {
 		if q, err := url.ParseQuery(req.URL.RawQuery); err == nil {
-			for _, name := range []string{"access_token", "oauth_token"} {
-				for _, v := range q[name] {
+			for k, vals := range q {
+				name := strings.TrimPrefix(k, "$")
+				if name != "access_token" && name != "oauth_token" {
+					continue
+				}
+				for _, v := range vals {
 					if v = strings.TrimSpace(v); v != "" {
 						out = append(out, v)
 					}
@@ -1894,7 +1902,8 @@ func gcpTokenCandidates(req *http.Request) []string {
 				if dk, err := url.QueryUnescape(k); err == nil {
 					k = dk
 				}
-				if k != "access_token" && k != "oauth_token" {
+				name := strings.TrimPrefix(k, "$")
+				if name != "access_token" && name != "oauth_token" {
 					continue
 				}
 				if dv, err := url.QueryUnescape(v); err == nil {
@@ -2102,13 +2111,13 @@ func (p *Proxy) serveOwnLogin(ctx context.Context, bw *bufio.Writer, req *http.R
 	return p.forwardBare(ctx, bw, req, s, l, h, "own login")
 }
 
-// serveOwnUpgrade relays a non-placeholder HTTP/1.1 Upgrade request (such as a
-// WebSocket handshake on an unlisted *.googleapis.com host) upstream with the
-// client's own headers and no credential, as a blind tunnel would carry it.
-// Buffered client bytes are spliced upstream ONLY after upstream answers
-// 101 Switching Protocols, so a pipelined placeholder request after a rejected
-// Upgrade cannot slip through. The token is checked as CONNECT checks it, so
-// the vault may be locked.
+// serveOwnUpgrade relays a non-placeholder bodyless GET HTTP/1.1 Upgrade
+// request (such as a WebSocket handshake on an unlisted *.googleapis.com host)
+// upstream with the client's own headers and no credential, as a blind tunnel
+// would carry it. Buffered client bytes are spliced upstream ONLY after
+// upstream answers 101 Switching Protocols, so a pipelined placeholder request
+// after a rejected Upgrade cannot slip through. The token is checked as
+// CONNECT checks it, so the vault may be locked.
 func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, l requestLog) bool {
 	tok, err := p.sessionToken(s, false)
 	if expired, ok := errors.AsType[tokenExpiredError](err); ok {
@@ -2118,11 +2127,25 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 		return p.reject(bw, req, s, refTokenInvalid, err.Error(), &l)
 	}
 	l.agent = tok.CanonicalAgentID()
+	if req.Method != http.MethodGet || req.ContentLength > 0 || len(req.TransferEncoding) > 0 {
+		return p.rejectWith(bw, req, s, refSocketMalformed, refSocketMalformed.messageWith(req, "{what}", "own-login upgrade must be a bodyless GET"), "", &l)
+	}
 	if p.isStopping() {
 		return p.reject(bw, req, s, refRestarting, "", &l)
 	}
-	raw, err := p.dialTunnel(ctx, s.name, s.host)
+	watchCtx := s.watch.start(ctx)
+	reqCtx, cancelReq := p.stopContext(watchCtx, nil)
+	defer cancelReq()
+	raw, err := p.dialTunnel(reqCtx, s.name, s.host)
 	if err != nil {
+		s.watch.stop()
+		if clientGone(watchCtx) {
+			p.logRequest(l, "abandoned", 0, errClientGone.Error())
+			return false
+		}
+		if p.isStopping() {
+			return p.reject(bw, req, s, refRestarting, "", &l)
+		}
 		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
 	}
 	up := tls.Client(raw, &tls.Config{
@@ -2132,13 +2155,21 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 		MinVersion: tls.VersionTLS12,
 	})
 	up.SetDeadline(time.Now().Add(handshakeTimeout))
-	if err := up.HandshakeContext(ctx); err != nil {
+	if err := up.HandshakeContext(reqCtx); err != nil {
 		up.Close()
+		s.watch.stop()
+		if clientGone(watchCtx) {
+			p.logRequest(l, "abandoned", 0, errClientGone.Error())
+			return false
+		}
+		if p.isStopping() {
+			return p.reject(bw, req, s, refRestarting, "", &l)
+		}
 		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
 	}
-	up.SetDeadline(time.Time{})
 	if !p.track(up, false) {
 		up.Close()
+		s.watch.stop()
 		return p.reject(bw, req, s, refRestarting, "", &l)
 	}
 	defer p.untrack(up, false)
@@ -2151,19 +2182,58 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 	}
 	head.WriteString("Host: " + host + "\r\n")
 	h := req.Header.Clone()
-	for _, name := range []string{"Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding"} {
+	for _, name := range []string{"Content-Length", "Expect", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding"} {
 		h.Del(name)
 	}
 	h.Write(&head)
 	head.WriteString("\r\n")
-	if _, err := up.Write(head.Bytes()); err != nil {
-		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+
+	// Bound upstream write + response header read and cancel promptly on client
+	// disconnect or proxy Shutdown.
+	up.SetDeadline(time.Now().Add(upgradeResponseTimeout))
+	readDone := make(chan struct{})
+	cancelDone := make(chan struct{})
+	go func() {
+		defer close(cancelDone)
+		select {
+		case <-reqCtx.Done():
+			_ = up.SetDeadline(time.Unix(1, 0))
+			_ = up.Close()
+		case <-readDone:
+		}
+	}()
+	_, writeErr := up.Write(head.Bytes())
+	var upBR *bufio.Reader
+	var resp *http.Response
+	var readErr error
+	if writeErr == nil {
+		upBR = bufio.NewReader(up)
+		resp, readErr = http.ReadResponse(upBR, req)
 	}
-	upBR := bufio.NewReader(up)
-	resp, err := http.ReadResponse(upBR, req)
-	if err != nil {
-		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+	close(readDone)
+	<-cancelDone
+	s.watch.stop()
+	if clientGone(watchCtx) {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		p.logRequest(l, "abandoned", 0, errClientGone.Error())
+		return false
 	}
+	if p.isStopping() {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return p.reject(bw, req, s, refRestarting, "", &l)
+	}
+	if writeErr != nil {
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(writeErr), &l)
+	}
+	if readErr != nil {
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(readErr), &l)
+	}
+	resp.Header.Del("Scro-Approval-Id")
+	resp.Header.Del("Scro-Approval-Url")
 	p.logRequest(l, "allow", resp.StatusCode, "own login upgrade")
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		defer resp.Body.Close()
@@ -2173,6 +2243,7 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 		_ = resp.Write(bw)
 		return false
 	}
+	up.SetDeadline(time.Time{})
 	var respHead bytes.Buffer
 	respHead.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
 	resp.Header.Write(&respHead)
@@ -2180,7 +2251,6 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 	if _, err := bw.Write(respHead.Bytes()); err != nil || bw.Flush() != nil {
 		return false
 	}
-	s.watch.stop()
 	var once sync.Once
 	closeBoth := func() {
 		once.Do(func() {
@@ -2189,6 +2259,15 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 		})
 	}
 	done := make(chan struct{})
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		select {
+		case <-p.stopping:
+			closeBoth()
+		case <-done:
+		}
+	}()
 	go func() {
 		defer close(done)
 		io.Copy(up, s.watch.br)
@@ -2197,6 +2276,7 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 	io.Copy(s.watch.conn, upBR)
 	closeBoth()
 	<-done
+	<-stopDone
 	return false
 }
 
@@ -2223,7 +2303,11 @@ func (p *Proxy) forwardBare(ctx context.Context, bw *bufio.Writer, req *http.Req
 		return p.reject(bw, req, s, refTargetNotExact, "", &l)
 	}
 	out.Header = header
-	resp, err := p.upstream.Do(out)
+	client := p.upstream
+	if s.unlistedGoogle {
+		client = p.publicUpstream
+	}
+	resp, err := client.Do(out)
 	if clientGone(ctx) {
 		if err == nil {
 			resp.Body.Close()

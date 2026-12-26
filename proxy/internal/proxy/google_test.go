@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
@@ -497,6 +498,8 @@ func TestGoogleUnlistedHostRefusal(t *testing.T) {
 		"oauth scheme":    "POST /v3/projects/p1:translateText HTTP/1.1\r\nHost: {host}\r\nAuthorization: OAuth " + gcpPlaceholder + "\r\nContent-Length: 2\r\n\r\n{}",
 		"query access":    "GET /v3/projects/p1?access_token=" + gcpPlaceholder + " HTTP/1.1\r\nHost: {host}\r\n\r\n",
 		"query oauth":     "GET /v3/projects/p1?oauth_token=" + gcpPlaceholder + " HTTP/1.1\r\nHost: {host}\r\n\r\n",
+		"query $access":   "GET /v3/projects/p1?$access_token=" + gcpPlaceholder + " HTTP/1.1\r\nHost: {host}\r\n\r\n",
+		"query $oauth":    "GET /v3/projects/p1?%24oauth_token=" + gcpPlaceholder + " HTTP/1.1\r\nHost: {host}\r\n\r\n",
 		"semicolon query": "GET /v3/projects/p1?foo=1;access_token=" + gcpPlaceholder + " HTTP/1.1\r\nHost: {host}\r\n\r\n",
 		"cram prefix":     "GET /v3/projects/p1 HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer cram-gcp-legacy\r\n\r\n",
 		"custom holder":   "GET /v3/projects/p1 HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer " + customPlaceholder + "\r\n\r\n",
@@ -774,5 +777,153 @@ func TestGoogleUnlistedHostUpgradesAndH2(t *testing.T) {
 	badTLS := tls.Client(badConn, &tls.Config{ServerName: "storage.googleapis.com", RootCAs: h.brokerRoots, NextProtos: []string{"h2"}})
 	if err := badTLS.Handshake(); err == nil {
 		t.Fatal("expected mismatched SNI h2 handshake to fail")
+	}
+
+	// 5. Body-bearing or non-GET Upgrade requests on an unlisted host are
+	// rejected fail-closed without forwarding mismatched framing upstream.
+	for name, rawReq := range map[string]string{
+		"content-length": "GET /ws/live HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nContent-Length: 4\r\n\r\nbody",
+		"chunked":        "GET /ws/live HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nbody\r\n0\r\n\r\n",
+		"post upgrade":   "POST /ws/live HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nContent-Length: 0\r\n\r\n",
+	} {
+		r := h.awsDo("generativelanguage.googleapis.com", rawReq)
+		checkGoogleRefusal(t, r, refSocketMalformed)
+		if !strings.Contains(r.body, "bodyless GET") {
+			t.Fatalf("%s: unexpected body: %s", name, r.body)
+		}
+	}
+}
+
+// TestGoogleUnlistedHostShutdownAndSilentTimeout verifies that:
+// (1) a silent CONNECT to an unlisted *.googleapis.com host times out at
+// handshakeTimeout instead of leaking a goroutine/FD, and
+// (2) Proxy.Shutdown completes promptly with active unlisted-host WebSocket,
+// h2-only, and silent CONNECT sessions.
+func TestGoogleUnlistedHostShutdownAndSilentTimeout(t *testing.T) {
+	// Mutates package-level handshakeTimeout; do not run t.Parallel().
+	origTimeout := handshakeTimeout
+	handshakeTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { handshakeTimeout = origTimeout })
+
+	gCA := sharedUpstreamCA(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	tlsLn := tls.NewListener(ln, &tls.Config{
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return gCA.Leaf(hello.ServerName) },
+		NextProtos:     []string{"h2", "http/1.1"},
+	})
+	go func() {
+		for {
+			c, err := tlsLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				tc := conn.(*tls.Conn)
+				if err := tc.Handshake(); err != nil {
+					return
+				}
+				if tc.ConnectionState().NegotiatedProtocol == "h2" {
+					// Hold stream open until closed.
+					_, _ = io.Copy(io.Discard, tc)
+					return
+				}
+				br := bufio.NewReader(tc)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+					_, _ = io.WriteString(tc, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dummy\r\n\r\n")
+					_, _ = io.Copy(io.Discard, br)
+				}
+			}(c)
+		}
+	}()
+	addr := ln.Addr().String()
+	h := newHarness(t, func(c *Config) {
+		c.UpstreamRoots.AddCert(gCA.Certificate())
+		c.Resolver = googleResolver{c.Resolver}
+		var d net.Dialer
+		c.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if _, port, _ := net.SplitHostPort(address); port == "443" {
+				address = addr
+			}
+			return d.DialContext(ctx, network, address)
+		}
+	})
+	cred := store.Credential{
+		ID: "gcp-main", Gate: gcp.Gate, Group: gcp.Gate, Placeholder: gcpPlaceholder,
+		Allow:  []allowlist.Rule{{Host: gcpToken, Methods: []string{"POST"}, Path: "/token"}},
+		Inject: []store.Injection{{Host: gcpToken, Scheme: store.SchemeGoogleOAuth}},
+	}
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds, cred)
+	h.state.secrets["gcp-main"] = gcpRoot()
+	tok := h.state.tokens[h.tokenID]
+	tok.Credentials = append(tok.Credentials, "gcp-main")
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+	auth := basicAuth(agentID, h.token)
+
+	// 1. Silent CONNECT sends zero bytes and must be closed by handshakeTimeout.
+	silent, resp := h.connect("translate.googleapis.com:443", auth)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("silent CONNECT = %d", resp.StatusCode)
+	}
+	silent.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var b [1]byte
+	if _, err := silent.Read(b[:]); err == nil {
+		t.Fatal("expected silent unlisted CONNECT to close after handshakeTimeout")
+	}
+	silent.Close()
+
+	// 2. Open an active unlisted-host WebSocket, an active h2-only tunnel, and
+	// a silent CONNECT with a long handshakeTimeout, then call Proxy.Shutdown
+	// and verify it finishes promptly without stalling.
+	handshakeTimeout = origTimeout
+	wsConn, resp := h.connect("generativelanguage.googleapis.com:443", auth)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ws CONNECT = %d", resp.StatusCode)
+	}
+	defer wsConn.Close()
+	wsTLS := tls.Client(wsConn, &tls.Config{ServerName: "generativelanguage.googleapis.com", RootCAs: h.brokerRoots, NextProtos: []string{"http/1.1"}})
+	if err := wsTLS.Handshake(); err != nil {
+		t.Fatalf("ws handshake: %v", err)
+	}
+	if _, err := io.WriteString(wsTLS, "GET /ws/live HTTP/1.1\r\nHost: generativelanguage.googleapis.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"); err != nil {
+		t.Fatalf("ws write: %v", err)
+	}
+	wsResp, err := http.ReadResponse(bufio.NewReader(wsTLS), nil)
+	if err != nil || wsResp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("ws status = %v err = %v", wsResp, err)
+	}
+
+	h2Conn, resp := h.connect("firestore.googleapis.com:443", auth)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("h2 CONNECT = %d", resp.StatusCode)
+	}
+	defer h2Conn.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(gCA.Certificate())
+	h2TLS := tls.Client(h2Conn, &tls.Config{ServerName: "firestore.googleapis.com", RootCAs: roots, NextProtos: []string{"h2"}})
+	if err := h2TLS.Handshake(); err != nil {
+		t.Fatalf("h2 handshake: %v", err)
+	}
+
+	silentShutdown, resp := h.connect("translate.googleapis.com:443", auth)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("silent shutdown CONNECT = %d", resp.StatusCode)
+	}
+	defer silentShutdown.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := h.proxy.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown stalled with active unlisted-host streams: %v", err)
 	}
 }

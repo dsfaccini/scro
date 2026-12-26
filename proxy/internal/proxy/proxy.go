@@ -252,7 +252,11 @@ type Proxy struct {
 	// upstream's transport with its transparent decompression off, so the
 	// proxy process relays the bytes S3 sends (C63).
 	s3Upstream *http.Client
-	agentHTTP  *http.Client
+	// publicUpstream carries own-login requests on unlisted *.googleapis.com
+	// hosts through p.dialTunnel, enforcing the same network guard as blind
+	// tunnels and own-login upgrades.
+	publicUpstream *http.Client
+	agentHTTP      *http.Client
 	// google gets and holds Google access tokens; DropGoogleTokens clears
 	// it when the vault's window closes (docs/design/google-cloud.md §2.2).
 	google *gcp.Exchanger
@@ -467,6 +471,19 @@ func New(cfg Config) (*Proxy, error) {
 	s3 := transport.Clone()
 	s3.DisableCompression = true
 	p.s3Upstream = &http.Client{Transport: s3, CheckRedirect: noRedirect}
+	publicTransport := transport.Clone()
+	publicTransport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		name, portStr, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		c, err := p.dialTunnel(ctx, name, net.JoinHostPort(name, portStr))
+		if err != nil {
+			return nil, err
+		}
+		return &checkedConn{Conn: c}, nil
+	}
+	p.publicUpstream = &http.Client{Transport: publicTransport, CheckRedirect: noRedirect}
 	if cfg.GateClient != nil {
 		c := *cfg.GateClient
 		p.agentHTTP = &c
@@ -725,9 +742,10 @@ type session struct {
 	googleToken bool
 	// unlistedGoogle marks a *.googleapis.com host that no credential of the
 	// token names, for a token that may use a gcp credential: a request
-	// carrying a gcp placeholder bearer token gets a clear refusal naming the
-	// host, and any other request goes upstream as a blind tunnel would carry
-	// it.
+	// carrying a gcp placeholder (in Authorization or query params) gets a
+	// clear refusal naming the host, and any other request goes upstream via
+	// the public network guard (or blind-tunnels if the client offers h2-only
+	// ALPN).
 	unlistedGoogle bool
 	// workspace marks a Google Workspace host on which the token may use a
 	// credential with gate googleworkspace, where every refusal takes
@@ -1052,9 +1070,18 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// serveTerminated; blind-tunnel it once SNI matches the CONNECT host so
 	// non-placeholder gRPC/HTTP/2 traffic is not broken.
 	if s.unlistedGoogle && !s.misnamed {
+		_ = client.SetReadDeadline(time.Now().Add(handshakeTimeout))
+		if !p.setIdle(client.Conn, true) {
+			client.Close()
+			return
+		}
 		sni, alpn, from, err := clientHelloWithALPN(client)
-		if err != nil {
-			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", "unreadable TLS ClientHello")
+		p.setIdle(client.Conn, false)
+		_ = client.SetReadDeadline(time.Time{})
+		if err != nil || p.isStopping() {
+			if err != nil {
+				p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", "unreadable TLS ClientHello")
+			}
 			client.Close()
 			return
 		}
@@ -1062,7 +1089,9 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		h2Only := slices.Contains(alpn, "h2") && !slices.Contains(alpn, "http/1.1")
 		sniOK := sni == "" || strings.EqualFold(strings.TrimSuffix(sni, "."), s.name)
 		if h2Only && sniOK {
-			upstream, err := p.dialTunnel(r.Context(), s.name, s.host)
+			dialCtx, dialCancel := p.stopContext(r.Context(), nil)
+			upstream, err := p.dialTunnel(dialCtx, s.name, s.host)
+			dialCancel()
 			if err != nil {
 				p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "reason", err.Error())
 				client.Close()
@@ -1083,6 +1112,15 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 			done := make(chan struct{})
+			stopDone := make(chan struct{})
+			go func() {
+				defer close(stopDone)
+				select {
+				case <-p.stopping:
+					closeBoth()
+				case <-done:
+				}
+			}()
 			go func() {
 				defer close(done)
 				io.Copy(client, upstream)
@@ -1091,6 +1129,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			io.Copy(upstream, client)
 			closeBoth()
 			<-done
+			<-stopDone
 			return
 		}
 	}
