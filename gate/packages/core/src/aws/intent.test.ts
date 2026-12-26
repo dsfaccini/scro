@@ -199,7 +199,7 @@ describe("the AWS intent", () => {
     Effect.gen(function* () {
       const { intent, text, call } = yield* intentFor(captured("iam CreateRole trusted by another account"))
       assert.deepStrictEqual(intent.request.signing, call.signing)
-      assert.strictEqual(intent.request.userAgent, "Botocore/1.44.15")
+      assert.strictEqual(intent.request.userAgent, "Botocore/1.45.8")
       assert.strictEqual(intent.request.operation, "CreateRole")
       assert.deepStrictEqual(intent.credential, { id: "aws-main", account })
       assert.deepStrictEqual(intent.documents.map((d) => d.key), ["document:AssumeRolePolicyDocument"])

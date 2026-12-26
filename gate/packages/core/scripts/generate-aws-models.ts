@@ -50,7 +50,7 @@ declare const Bun: {
 }
 declare const console: { log(message: string): void }
 
-export const pinnedBotocore = "1.44.15"
+export const pinnedBotocore = "1.45.8"
 
 /** Each service model's directory under `botocore/data/`. */
 const apiVersions: Readonly<Record<ServiceModelName, string>> = {

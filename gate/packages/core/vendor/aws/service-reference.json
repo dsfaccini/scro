@@ -265,6 +265,47 @@
           "accessLevel": "Tagging"
         }
       ],
+      "CreateWorkloadIdentityProvider": [
+        {
+          "service": "iam",
+          "action": "CreateWorkloadIdentityProvider",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "TagWorkloadIdentityProvider",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateWorkloadIdentityProviderOutboundSigner": [
+        {
+          "service": "iam",
+          "action": "CreateWorkloadIdentityProviderOutboundSigner",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateWorkloadIdentityTemplate": [
+        {
+          "service": "iam",
+          "action": "AssociateWorkloadIdentityTemplate",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "CreateWorkloadIdentityTemplate",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "PutWorkloadIdentityTemplateAttestationPolicy",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "iam",
+          "action": "TagWorkloadIdentityTemplate",
+          "accessLevel": "Tagging"
+        }
+      ],
       "DeactivateMFADevice": [
         {
           "service": "iam",
@@ -433,6 +474,46 @@
           "accessLevel": "Write"
         }
       ],
+      "DeleteWorkloadIdentityProvider": [
+        {
+          "service": "iam",
+          "action": "DeleteWorkloadIdentityProvider",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteWorkloadIdentityProviderOutboundSigner": [
+        {
+          "service": "iam",
+          "action": "DeleteWorkloadIdentityProviderOutboundSigner",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteWorkloadIdentityProviderResourcePolicy": [
+        {
+          "service": "iam",
+          "action": "DeleteWorkloadIdentityProviderResourcePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteWorkloadIdentityTemplate": [
+        {
+          "service": "iam",
+          "action": "DeleteWorkloadIdentityTemplate",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "iam",
+          "action": "DisassociateWorkloadIdentityTemplate",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteWorkloadIdentityTemplateAttestationPolicy": [
+        {
+          "service": "iam",
+          "action": "DeleteWorkloadIdentityTemplateAttestationPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
       "DetachGroupPolicy": [
         {
           "service": "iam",
@@ -454,12 +535,38 @@
           "accessLevel": "Permissions management"
         }
       ],
-      "DisableOrganizationsRootCredentialsManagement": [],
-      "DisableOrganizationsRootSessions": [],
+      "DisableOrganizationLevelResources": [
+        {
+          "service": "iam",
+          "action": "DisableOrganizationLevelResources",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableOrganizationsRootCredentialsManagement": [
+        {
+          "service": "iam",
+          "action": "DisableOrganizationsRootCredentialsManagement",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableOrganizationsRootSessions": [
+        {
+          "service": "iam",
+          "action": "DisableOrganizationsRootSessions",
+          "accessLevel": "Write"
+        }
+      ],
       "DisableOutboundWebIdentityFederation": [
         {
           "service": "iam",
           "action": "DisableOutboundWebIdentityFederation",
+          "accessLevel": "Write"
+        }
+      ],
+      "DisableWorkloadIdentityProviderOutboundSigner": [
+        {
+          "service": "iam",
+          "action": "DisableWorkloadIdentityProviderOutboundSigner",
           "accessLevel": "Write"
         }
       ],
@@ -470,12 +577,38 @@
           "accessLevel": "Write"
         }
       ],
-      "EnableOrganizationsRootCredentialsManagement": [],
-      "EnableOrganizationsRootSessions": [],
+      "EnableOrganizationLevelResources": [
+        {
+          "service": "iam",
+          "action": "EnableOrganizationLevelResources",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableOrganizationsRootCredentialsManagement": [
+        {
+          "service": "iam",
+          "action": "EnableOrganizationsRootCredentialsManagement",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableOrganizationsRootSessions": [
+        {
+          "service": "iam",
+          "action": "EnableOrganizationsRootSessions",
+          "accessLevel": "Write"
+        }
+      ],
       "EnableOutboundWebIdentityFederation": [
         {
           "service": "iam",
           "action": "EnableOutboundWebIdentityFederation",
+          "accessLevel": "Write"
+        }
+      ],
+      "EnableWorkloadIdentityProviderOutboundSigner": [
+        {
+          "service": "iam",
+          "action": "EnableWorkloadIdentityProviderOutboundSigner",
           "accessLevel": "Write"
         }
       ],
@@ -717,6 +850,41 @@
           "accessLevel": "Read"
         }
       ],
+      "GetWorkloadIdentityProvider": [
+        {
+          "service": "iam",
+          "action": "GetWorkloadIdentityProvider",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetWorkloadIdentityProviderDeletionStatus": [
+        {
+          "service": "iam",
+          "action": "GetWorkloadIdentityProviderDeletionStatus",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetWorkloadIdentityProviderResourcePolicy": [
+        {
+          "service": "iam",
+          "action": "GetWorkloadIdentityProviderResourcePolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetWorkloadIdentityTemplate": [
+        {
+          "service": "iam",
+          "action": "GetWorkloadIdentityTemplate",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetWorkloadIdentityTemplateAttestationPolicy": [
+        {
+          "service": "iam",
+          "action": "GetWorkloadIdentityTemplateAttestationPolicy",
+          "accessLevel": "Read"
+        }
+      ],
       "ListAccessKeys": [
         {
           "service": "iam",
@@ -836,7 +1004,13 @@
           "accessLevel": "List"
         }
       ],
-      "ListOrganizationsFeatures": [],
+      "ListOrganizationsFeatures": [
+        {
+          "service": "iam",
+          "action": "ListOrganizationsFeatures",
+          "accessLevel": "List"
+        }
+      ],
       "ListPolicies": [
         {
           "service": "iam",
@@ -963,6 +1137,41 @@
           "accessLevel": "List"
         }
       ],
+      "ListWorkloadIdentityProviderOutboundSigners": [
+        {
+          "service": "iam",
+          "action": "ListWorkloadIdentityProviderOutboundSigners",
+          "accessLevel": "List"
+        }
+      ],
+      "ListWorkloadIdentityProviderTags": [
+        {
+          "service": "iam",
+          "action": "ListWorkloadIdentityProviderTags",
+          "accessLevel": "List"
+        }
+      ],
+      "ListWorkloadIdentityProviders": [
+        {
+          "service": "iam",
+          "action": "ListWorkloadIdentityProviders",
+          "accessLevel": "List"
+        }
+      ],
+      "ListWorkloadIdentityTemplateTags": [
+        {
+          "service": "iam",
+          "action": "ListWorkloadIdentityTemplateTags",
+          "accessLevel": "List"
+        }
+      ],
+      "ListWorkloadIdentityTemplates": [
+        {
+          "service": "iam",
+          "action": "ListWorkloadIdentityTemplates",
+          "accessLevel": "List"
+        }
+      ],
       "PutAccountProperties": [
         {
           "service": "iam",
@@ -1007,6 +1216,20 @@
         {
           "service": "iam",
           "action": "PutUserPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutWorkloadIdentityProviderResourcePolicy": [
+        {
+          "service": "iam",
+          "action": "PutWorkloadIdentityProviderResourcePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutWorkloadIdentityTemplateAttestationPolicy": [
+        {
+          "service": "iam",
+          "action": "PutWorkloadIdentityTemplateAttestationPolicy",
           "accessLevel": "Permissions management"
         }
       ],
@@ -1143,6 +1366,20 @@
           "accessLevel": "Tagging"
         }
       ],
+      "TagWorkloadIdentityProvider": [
+        {
+          "service": "iam",
+          "action": "TagWorkloadIdentityProvider",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "TagWorkloadIdentityTemplate": [
+        {
+          "service": "iam",
+          "action": "TagWorkloadIdentityTemplate",
+          "accessLevel": "Tagging"
+        }
+      ],
       "UntagInstanceProfile": [
         {
           "service": "iam",
@@ -1199,6 +1436,20 @@
           "accessLevel": "Tagging"
         }
       ],
+      "UntagWorkloadIdentityProvider": [
+        {
+          "service": "iam",
+          "action": "UntagWorkloadIdentityProvider",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "UntagWorkloadIdentityTemplate": [
+        {
+          "service": "iam",
+          "action": "UntagWorkloadIdentityTemplate",
+          "accessLevel": "Tagging"
+        }
+      ],
       "UpdateAccessKey": [
         {
           "service": "iam",
@@ -1220,7 +1471,13 @@
           "accessLevel": "Permissions management"
         }
       ],
-      "UpdateDelegationRequest": [],
+      "UpdateDelegationRequest": [
+        {
+          "service": "iam",
+          "action": "UpdateDelegationRequest",
+          "accessLevel": "Write"
+        }
+      ],
       "UpdateGroup": [
         {
           "service": "iam",
@@ -1305,6 +1562,13 @@
           "accessLevel": "Write"
         }
       ],
+      "UpdateWorkloadIdentityProviderOutboundSigner": [
+        {
+          "service": "iam",
+          "action": "UpdateWorkloadIdentityProviderOutboundSigner",
+          "accessLevel": "Write"
+        }
+      ],
       "UploadSSHPublicKey": [
         {
           "service": "iam",
@@ -1385,6 +1649,13 @@
           "accessLevel": "Read"
         }
       ],
+      "GetCertificate": [
+        {
+          "service": "sts",
+          "action": "GetCertificate",
+          "accessLevel": "Write"
+        }
+      ],
       "GetDelegatedAccessToken": [
         {
           "service": "sts",
@@ -1418,6 +1689,13 @@
           "accessLevel": "Read"
         }
       ],
+      "GetTrustBundles": [
+        {
+          "service": "sts",
+          "action": "GetTrustBundles",
+          "accessLevel": "Read"
+        }
+      ],
       "GetWebIdentityToken": [
         {
           "service": "sts",
@@ -1433,6 +1711,13 @@
           "service": "sts",
           "action": "TagGetWebIdentityToken",
           "accessLevel": "Tagging"
+        }
+      ],
+      "IssueWorkloadIdentityContext": [
+        {
+          "service": "sts",
+          "action": "IssueWorkloadIdentityContext",
+          "accessLevel": "Write"
         }
       ]
     },
@@ -1500,6 +1785,11 @@
         }
       ],
       "CreateAutomatedReasoningPolicyTestCase": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
         {
           "service": "bedrock",
           "action": "CreateAutomatedReasoningPolicyTestCase",
@@ -2263,6 +2553,11 @@
       "GetProjectDataRetentionStorage": [
         {
           "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
           "action": "GetProjectDataRetentionStorage",
           "accessLevel": "Read"
         }
@@ -2299,6 +2594,11 @@
         }
       ],
       "GetTrustedAccessProgram": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
         {
           "service": "bedrock",
           "action": "GetTrustedAccessProgram",
@@ -2707,11 +3007,21 @@
       "StartTrustedAccessProgramAccountApplication": [
         {
           "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
           "action": "StartTrustedAccessProgramAccountApplication",
           "accessLevel": "Write"
         }
       ],
       "StartTrustedAccessProgramOrganizationApplication": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
         {
           "service": "bedrock",
           "action": "StartTrustedAccessProgramOrganizationApplication",
@@ -2854,7 +3164,18 @@
           "accessLevel": "Write"
         }
       ],
-      "UpdateProject": [],
+      "UpdateProject": [
+        {
+          "service": "bedrock",
+          "action": "CallWithBearerToken",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "bedrock",
+          "action": "UpdateProject",
+          "accessLevel": "Write"
+        }
+      ],
       "UpdateProvisionedModelThroughput": [
         {
           "service": "bedrock",
@@ -4520,1150 +4841,6 @@
           "accessLevel": "Read"
         }
       ]
-    },
-    "s3": {
-      "AbortMultipartUpload": [
-        {
-          "service": "s3-object-lambda",
-          "action": "AbortMultipartUpload",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "AbortMultipartUpload",
-          "accessLevel": "Write"
-        }
-      ],
-      "CompleteMultipartUpload": [
-        {
-          "service": "s3-object-lambda",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        }
-      ],
-      "CopyObject": [
-        {
-          "service": "s3-object-lambda",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "GetObject",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectVersion",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectAcl",
-          "accessLevel": "Permissions management"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectLegalHold",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectRetention",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectTagging",
-          "accessLevel": "Tagging"
-        }
-      ],
-      "CreateBucket": [
-        {
-          "service": "s3",
-          "action": "CreateBucket",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutBucketAcl",
-          "accessLevel": "Permissions management"
-        },
-        {
-          "service": "s3",
-          "action": "PutBucketObjectLockConfiguration",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutBucketOwnershipControls",
-          "accessLevel": "Permissions management"
-        },
-        {
-          "service": "s3",
-          "action": "PutBucketVersioning",
-          "accessLevel": "Write"
-        }
-      ],
-      "CreateBucketMetadataConfiguration": [
-        {
-          "service": "s3",
-          "action": "CreateBucketMetadataTableConfiguration",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "CreateNamespace",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "CreateTable",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "CreateTableBucket",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "GetTable",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3tables",
-          "action": "PutTableEncryption",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "PutTablePolicy",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "CreateBucketMetadataTableConfiguration": [
-        {
-          "service": "s3",
-          "action": "CreateBucketMetadataTableConfiguration",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "CreateNamespace",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "CreateTable",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "GetTable",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3tables",
-          "action": "PutTablePolicy",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "CreateMultipartUpload": [
-        {
-          "service": "s3-object-lambda",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectAcl",
-          "accessLevel": "Permissions management"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectLegalHold",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectRetention",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectTagging",
-          "accessLevel": "Tagging"
-        }
-      ],
-      "CreateSession": [],
-      "DeleteBucket": [
-        {
-          "service": "s3",
-          "action": "DeleteBucket",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketAnalyticsConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutAnalyticsConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketCors": [
-        {
-          "service": "s3",
-          "action": "PutBucketCORS",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketEncryption": [
-        {
-          "service": "s3",
-          "action": "PutEncryptionConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketIntelligentTieringConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutIntelligentTieringConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketInventoryConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutInventoryConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketLifecycle": [
-        {
-          "service": "s3",
-          "action": "PutLifecycleConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketMetadataConfiguration": [
-        {
-          "service": "s3",
-          "action": "DeleteBucketMetadataTableConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketMetadataTableConfiguration": [
-        {
-          "service": "s3",
-          "action": "DeleteBucketMetadataTableConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketMetricsConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutMetricsConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketOwnershipControls": [
-        {
-          "service": "s3",
-          "action": "PutBucketOwnershipControls",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "DeleteBucketPolicy": [
-        {
-          "service": "s3",
-          "action": "DeleteBucketPolicy",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "DeleteBucketReplication": [
-        {
-          "service": "s3",
-          "action": "PutReplicationConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteBucketTagging": [
-        {
-          "service": "s3",
-          "action": "PutBucketTagging",
-          "accessLevel": "Tagging"
-        }
-      ],
-      "DeleteBucketWebsite": [
-        {
-          "service": "s3",
-          "action": "DeleteBucketWebsite",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteObject": [
-        {
-          "service": "s3-object-lambda",
-          "action": "DeleteObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "BypassGovernanceRetention",
-          "accessLevel": "Permissions management"
-        },
-        {
-          "service": "s3",
-          "action": "DeleteObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "DeleteObjectVersion",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeleteObjectAnnotation": [],
-      "DeleteObjectTagging": [
-        {
-          "service": "s3-object-lambda",
-          "action": "DeleteObjectTagging",
-          "accessLevel": "Tagging"
-        },
-        {
-          "service": "s3",
-          "action": "DeleteObjectTagging",
-          "accessLevel": "Tagging"
-        },
-        {
-          "service": "s3",
-          "action": "DeleteObjectVersionTagging",
-          "accessLevel": "Tagging"
-        }
-      ],
-      "DeleteObjects": [
-        {
-          "service": "s3",
-          "action": "BypassGovernanceRetention",
-          "accessLevel": "Permissions management"
-        },
-        {
-          "service": "s3",
-          "action": "DeleteObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "DeleteObjectVersion",
-          "accessLevel": "Write"
-        }
-      ],
-      "DeletePublicAccessBlock": [
-        {
-          "service": "s3",
-          "action": "PutBucketPublicAccessBlock",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "GetBucketAbac": [],
-      "GetBucketAccelerateConfiguration": [
-        {
-          "service": "s3",
-          "action": "GetAccelerateConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketAcl": [
-        {
-          "service": "s3",
-          "action": "GetBucketAcl",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketAnalyticsConfiguration": [
-        {
-          "service": "s3",
-          "action": "GetAnalyticsConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketCors": [
-        {
-          "service": "s3",
-          "action": "GetBucketCORS",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketDefaultStorageClass": [],
-      "GetBucketEncryption": [
-        {
-          "service": "s3",
-          "action": "GetEncryptionConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketIntelligentTieringConfiguration": [
-        {
-          "service": "s3",
-          "action": "GetIntelligentTieringConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketInventoryConfiguration": [
-        {
-          "service": "s3",
-          "action": "GetInventoryConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketLifecycle": [
-        {
-          "service": "s3",
-          "action": "GetLifecycleConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketLifecycleConfiguration": [
-        {
-          "service": "s3",
-          "action": "GetLifecycleConfiguration",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3express",
-          "action": "GetLifecycleConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketLocation": [
-        {
-          "service": "s3",
-          "action": "GetBucketLocation",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketLogging": [
-        {
-          "service": "s3",
-          "action": "GetBucketLogging",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketMetadataConfiguration": [
-        {
-          "service": "s3",
-          "action": "GetBucketMetadataTableConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketMetadataTableConfiguration": [
-        {
-          "service": "s3",
-          "action": "GetBucketMetadataTableConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketMetricsConfiguration": [
-        {
-          "service": "s3",
-          "action": "GetMetricsConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketNotification": [
-        {
-          "service": "s3",
-          "action": "GetBucketNotification",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketNotificationConfiguration": [
-        {
-          "service": "s3",
-          "action": "GetBucketNotification",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketOwnershipControls": [
-        {
-          "service": "s3",
-          "action": "GetBucketOwnershipControls",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketPolicy": [
-        {
-          "service": "s3",
-          "action": "GetBucketPolicy",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketPolicyStatus": [
-        {
-          "service": "s3",
-          "action": "GetBucketPolicyStatus",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketReplication": [
-        {
-          "service": "s3",
-          "action": "GetReplicationConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketRequestPayment": [
-        {
-          "service": "s3",
-          "action": "GetBucketRequestPayment",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketTagging": [
-        {
-          "service": "s3",
-          "action": "GetBucketTagging",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketVersioning": [
-        {
-          "service": "s3",
-          "action": "GetBucketVersioning",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetBucketWebsite": [
-        {
-          "service": "s3",
-          "action": "GetBucketWebsite",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetObject": [
-        {
-          "service": "s3-object-lambda",
-          "action": "GetObject",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObject",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectLegalHold",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectRetention",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectTagging",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectVersion",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetObjectAcl": [
-        {
-          "service": "s3-object-lambda",
-          "action": "GetObjectAcl",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectAcl",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectVersionAcl",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetObjectAnnotation": [],
-      "GetObjectAttributes": [
-        {
-          "service": "s3",
-          "action": "GetObject",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectVersion",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetObjectLegalHold": [
-        {
-          "service": "s3-object-lambda",
-          "action": "GetObjectLegalHold",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectLegalHold",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetObjectLockConfiguration": [
-        {
-          "service": "s3",
-          "action": "GetBucketObjectLockConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetObjectRetention": [
-        {
-          "service": "s3-object-lambda",
-          "action": "GetObjectRetention",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectRetention",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetObjectTagging": [
-        {
-          "service": "s3-object-lambda",
-          "action": "GetObjectTagging",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectTagging",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectVersionTagging",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetObjectTorrent": [
-        {
-          "service": "s3",
-          "action": "GetObject",
-          "accessLevel": "Read"
-        }
-      ],
-      "GetPart": [],
-      "GetPublicAccessBlock": [
-        {
-          "service": "s3",
-          "action": "GetBucketPublicAccessBlock",
-          "accessLevel": "Read"
-        }
-      ],
-      "HeadBucket": [
-        {
-          "service": "s3",
-          "action": "ListBucket",
-          "accessLevel": "List"
-        }
-      ],
-      "HeadObject": [
-        {
-          "service": "s3-object-lambda",
-          "action": "GetObject",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObject",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectLegalHold",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectRetention",
-          "accessLevel": "Read"
-        }
-      ],
-      "ListBucketAnalyticsConfigurations": [
-        {
-          "service": "s3",
-          "action": "GetAnalyticsConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "ListBucketIntelligentTieringConfigurations": [
-        {
-          "service": "s3",
-          "action": "GetIntelligentTieringConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "ListBucketInventoryConfigurations": [
-        {
-          "service": "s3",
-          "action": "GetInventoryConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "ListBucketMetricsConfigurations": [
-        {
-          "service": "s3",
-          "action": "GetMetricsConfiguration",
-          "accessLevel": "Read"
-        }
-      ],
-      "ListBuckets": [
-        {
-          "service": "s3",
-          "action": "ListAllMyBuckets",
-          "accessLevel": "List"
-        }
-      ],
-      "ListDirectoryBuckets": [],
-      "ListMultipartUploads": [
-        {
-          "service": "s3-object-lambda",
-          "action": "ListBucketMultipartUploads",
-          "accessLevel": "List"
-        },
-        {
-          "service": "s3",
-          "action": "ListBucketMultipartUploads",
-          "accessLevel": "List"
-        }
-      ],
-      "ListObjectAnnotations": [],
-      "ListObjectVersions": [
-        {
-          "service": "s3",
-          "action": "ListBucketVersions",
-          "accessLevel": "List"
-        }
-      ],
-      "ListObjects": [
-        {
-          "service": "s3-object-lambda",
-          "action": "ListBucket",
-          "accessLevel": "List"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectAcl",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "ListBucket",
-          "accessLevel": "List"
-        }
-      ],
-      "ListObjectsV2": [
-        {
-          "service": "s3-object-lambda",
-          "action": "ListBucket",
-          "accessLevel": "List"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectAcl",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "ListBucket",
-          "accessLevel": "List"
-        }
-      ],
-      "ListParts": [
-        {
-          "service": "s3-object-lambda",
-          "action": "ListMultipartUploadParts",
-          "accessLevel": "List"
-        },
-        {
-          "service": "s3",
-          "action": "ListMultipartUploadParts",
-          "accessLevel": "List"
-        }
-      ],
-      "PutBucketAbac": [],
-      "PutBucketAccelerateConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutAccelerateConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketAcl": [
-        {
-          "service": "s3",
-          "action": "PutBucketAcl",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "PutBucketAnalyticsConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutAnalyticsConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketCors": [
-        {
-          "service": "s3",
-          "action": "PutBucketCORS",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketDefaultStorageClass": [],
-      "PutBucketEncryption": [
-        {
-          "service": "s3",
-          "action": "PutEncryptionConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketIntelligentTieringConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutIntelligentTieringConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketInventoryConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutInventoryConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketLifecycle": [
-        {
-          "service": "s3",
-          "action": "PutLifecycleConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketLifecycleConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutLifecycleConfiguration",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3express",
-          "action": "PutLifecycleConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketLogging": [
-        {
-          "service": "s3",
-          "action": "PutBucketLogging",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketMetricsConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutMetricsConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketNotification": [],
-      "PutBucketNotificationConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutBucketNotification",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketOwnershipControls": [
-        {
-          "service": "s3",
-          "action": "PutBucketOwnershipControls",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "PutBucketPolicy": [
-        {
-          "service": "s3",
-          "action": "PutBucketPolicy",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "PutBucketReplication": [
-        {
-          "service": "iam",
-          "action": "PassRole",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutReplicationConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketRequestPayment": [
-        {
-          "service": "s3",
-          "action": "PutBucketRequestPayment",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketTagging": [
-        {
-          "service": "s3",
-          "action": "PutBucketTagging",
-          "accessLevel": "Tagging"
-        }
-      ],
-      "PutBucketVersioning": [
-        {
-          "service": "s3",
-          "action": "PutBucketVersioning",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutBucketWebsite": [
-        {
-          "service": "s3",
-          "action": "PutBucketWebsite",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutObject": [
-        {
-          "service": "s3-object-lambda",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectAcl",
-          "accessLevel": "Permissions management"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectLegalHold",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectRetention",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectTagging",
-          "accessLevel": "Tagging"
-        }
-      ],
-      "PutObjectAcl": [
-        {
-          "service": "s3-object-lambda",
-          "action": "PutObjectAcl",
-          "accessLevel": "Permissions management"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectAcl",
-          "accessLevel": "Permissions management"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectVersionAcl",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "PutObjectAnnotation": [],
-      "PutObjectLegalHold": [
-        {
-          "service": "s3-object-lambda",
-          "action": "PutObjectLegalHold",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectLegalHold",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutObjectLockConfiguration": [
-        {
-          "service": "s3",
-          "action": "PutBucketObjectLockConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutObjectRetention": [
-        {
-          "service": "s3-object-lambda",
-          "action": "PutObjectRetention",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "BypassGovernanceRetention",
-          "accessLevel": "Permissions management"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectRetention",
-          "accessLevel": "Write"
-        }
-      ],
-      "PutObjectTagging": [
-        {
-          "service": "s3-object-lambda",
-          "action": "PutObjectTagging",
-          "accessLevel": "Tagging"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectTagging",
-          "accessLevel": "Tagging"
-        },
-        {
-          "service": "s3",
-          "action": "PutObjectVersionTagging",
-          "accessLevel": "Tagging"
-        }
-      ],
-      "PutPublicAccessBlock": [
-        {
-          "service": "s3",
-          "action": "PutBucketPublicAccessBlock",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "RenameObject": [],
-      "RestoreObject": [
-        {
-          "service": "s3-object-lambda",
-          "action": "RestoreObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "RestoreObject",
-          "accessLevel": "Write"
-        }
-      ],
-      "SelectObjectContent": [
-        {
-          "service": "s3",
-          "action": "GetObject",
-          "accessLevel": "Read"
-        }
-      ],
-      "UpdateBucketMetadataAnnotationTableConfiguration": [],
-      "UpdateBucketMetadataInventoryTableConfiguration": [
-        {
-          "service": "s3",
-          "action": "UpdateBucketMetadataInventoryTableConfiguration",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "CreateNamespace",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "CreateTable",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "CreateTableBucket",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "GetTable",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3tables",
-          "action": "PutTableEncryption",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3tables",
-          "action": "PutTablePolicy",
-          "accessLevel": "Permissions management"
-        }
-      ],
-      "UpdateBucketMetadataJournalTableConfiguration": [
-        {
-          "service": "s3",
-          "action": "UpdateBucketMetadataJournalTableConfiguration",
-          "accessLevel": "Write"
-        }
-      ],
-      "UpdateObjectEncryption": [],
-      "UploadPart": [
-        {
-          "service": "s3-object-lambda",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        },
-        {
-          "service": "s3",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        }
-      ],
-      "UploadPartCopy": [
-        {
-          "service": "s3",
-          "action": "GetObject",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "GetObjectVersion",
-          "accessLevel": "Read"
-        },
-        {
-          "service": "s3",
-          "action": "PutObject",
-          "accessLevel": "Write"
-        }
-      ],
-      "WriteGetObjectResponse": []
     },
     "ec2": {
       "AcceptAddressTransfer": [
@@ -9694,6 +8871,8 @@
           "accessLevel": "Write"
         }
       ],
+      "DisableAwsOrganizationsFeature": [],
+      "DisableAwsOrganizationsManagement": [],
       "DisableCapacityManager": [
         {
           "service": "ec2",
@@ -9983,6 +9162,8 @@
           "accessLevel": "Write"
         }
       ],
+      "EnableAwsOrganizationsFeature": [],
+      "EnableAwsOrganizationsManagement": [],
       "EnableCapacityManager": [
         {
           "service": "ec2",
@@ -10170,6 +9351,13 @@
           "accessLevel": "Read"
         }
       ],
+      "FailoverVolumes": [
+        {
+          "service": "ec2",
+          "action": "FailoverVolumes",
+          "accessLevel": "Write"
+        }
+      ],
       "GetActiveVpnTunnelStatus": [
         {
           "service": "ec2",
@@ -10205,6 +9393,7 @@
           "accessLevel": "Read"
         }
       ],
+      "GetAwsOrganizationsFeatureState": [],
       "GetCapacityManagerAttributes": [
         {
           "service": "ec2",
@@ -11148,6 +10337,7 @@
           "accessLevel": "Write"
         }
       ],
+      "ModifySecurityGroupAttribute": [],
       "ModifySecurityGroupRules": [
         {
           "service": "ec2",
@@ -11792,6 +10982,7 @@
           "accessLevel": "Write"
         }
       ],
+      "ResetSecurityGroupAttribute": [],
       "ResetSnapshotAttribute": [
         {
           "service": "ec2",
@@ -12247,6 +11438,1150 @@
           "accessLevel": "Write"
         }
       ]
+    },
+    "s3": {
+      "AbortMultipartUpload": [
+        {
+          "service": "s3-object-lambda",
+          "action": "AbortMultipartUpload",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "AbortMultipartUpload",
+          "accessLevel": "Write"
+        }
+      ],
+      "CompleteMultipartUpload": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        }
+      ],
+      "CopyObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersion",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectLegalHold",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectRetention",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateBucket": [
+        {
+          "service": "s3",
+          "action": "CreateBucket",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutBucketAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutBucketObjectLockConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutBucketOwnershipControls",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutBucketVersioning",
+          "accessLevel": "Write"
+        }
+      ],
+      "CreateBucketMetadataConfiguration": [
+        {
+          "service": "s3",
+          "action": "CreateBucketMetadataTableConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateNamespace",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateTable",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateTableBucket",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "GetTable",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3tables",
+          "action": "PutTableEncryption",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "PutTablePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "CreateBucketMetadataTableConfiguration": [
+        {
+          "service": "s3",
+          "action": "CreateBucketMetadataTableConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateNamespace",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateTable",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "GetTable",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3tables",
+          "action": "PutTablePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "CreateMultipartUpload": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectLegalHold",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectRetention",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "CreateSession": [],
+      "DeleteBucket": [
+        {
+          "service": "s3",
+          "action": "DeleteBucket",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketAnalyticsConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutAnalyticsConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketCors": [
+        {
+          "service": "s3",
+          "action": "PutBucketCORS",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketEncryption": [
+        {
+          "service": "s3",
+          "action": "PutEncryptionConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketIntelligentTieringConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutIntelligentTieringConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketInventoryConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutInventoryConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketLifecycle": [
+        {
+          "service": "s3",
+          "action": "PutLifecycleConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketMetadataConfiguration": [
+        {
+          "service": "s3",
+          "action": "DeleteBucketMetadataTableConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketMetadataTableConfiguration": [
+        {
+          "service": "s3",
+          "action": "DeleteBucketMetadataTableConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketMetricsConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutMetricsConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketOwnershipControls": [
+        {
+          "service": "s3",
+          "action": "PutBucketOwnershipControls",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteBucketPolicy": [
+        {
+          "service": "s3",
+          "action": "DeleteBucketPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "DeleteBucketReplication": [
+        {
+          "service": "s3",
+          "action": "PutReplicationConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteBucketTagging": [
+        {
+          "service": "s3",
+          "action": "PutBucketTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "DeleteBucketWebsite": [
+        {
+          "service": "s3",
+          "action": "DeleteBucketWebsite",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "DeleteObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "BypassGovernanceRetention",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObjectVersion",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeleteObjectAnnotation": [],
+      "DeleteObjectTagging": [
+        {
+          "service": "s3-object-lambda",
+          "action": "DeleteObjectTagging",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObjectTagging",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObjectVersionTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "DeleteObjects": [
+        {
+          "service": "s3",
+          "action": "BypassGovernanceRetention",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "DeleteObjectVersion",
+          "accessLevel": "Write"
+        }
+      ],
+      "DeletePublicAccessBlock": [
+        {
+          "service": "s3",
+          "action": "PutBucketPublicAccessBlock",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "GetBucketAbac": [],
+      "GetBucketAccelerateConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetAccelerateConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketAcl": [
+        {
+          "service": "s3",
+          "action": "GetBucketAcl",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketAnalyticsConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetAnalyticsConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketCors": [
+        {
+          "service": "s3",
+          "action": "GetBucketCORS",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketDefaultStorageClass": [],
+      "GetBucketEncryption": [
+        {
+          "service": "s3",
+          "action": "GetEncryptionConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketIntelligentTieringConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetIntelligentTieringConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketInventoryConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetInventoryConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketLifecycle": [
+        {
+          "service": "s3",
+          "action": "GetLifecycleConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketLifecycleConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetLifecycleConfiguration",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3express",
+          "action": "GetLifecycleConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketLocation": [
+        {
+          "service": "s3",
+          "action": "GetBucketLocation",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketLogging": [
+        {
+          "service": "s3",
+          "action": "GetBucketLogging",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketMetadataConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetBucketMetadataTableConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketMetadataTableConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetBucketMetadataTableConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketMetricsConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetMetricsConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketNotification": [
+        {
+          "service": "s3",
+          "action": "GetBucketNotification",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketNotificationConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetBucketNotification",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketOwnershipControls": [
+        {
+          "service": "s3",
+          "action": "GetBucketOwnershipControls",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketPolicy": [
+        {
+          "service": "s3",
+          "action": "GetBucketPolicy",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketPolicyStatus": [
+        {
+          "service": "s3",
+          "action": "GetBucketPolicyStatus",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketReplication": [
+        {
+          "service": "s3",
+          "action": "GetReplicationConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketRequestPayment": [
+        {
+          "service": "s3",
+          "action": "GetBucketRequestPayment",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketTagging": [
+        {
+          "service": "s3",
+          "action": "GetBucketTagging",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketVersioning": [
+        {
+          "service": "s3",
+          "action": "GetBucketVersioning",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetBucketWebsite": [
+        {
+          "service": "s3",
+          "action": "GetBucketWebsite",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectLegalHold",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectRetention",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectTagging",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersion",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectAcl": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObjectAcl",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectAcl",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersionAcl",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectAnnotation": [],
+      "GetObjectAttributes": [
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersion",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectLegalHold": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObjectLegalHold",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectLegalHold",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectLockConfiguration": [
+        {
+          "service": "s3",
+          "action": "GetBucketObjectLockConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectRetention": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObjectRetention",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectRetention",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectTagging": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObjectTagging",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectTagging",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersionTagging",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetObjectTorrent": [
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        }
+      ],
+      "GetPart": [],
+      "GetPublicAccessBlock": [
+        {
+          "service": "s3",
+          "action": "GetBucketPublicAccessBlock",
+          "accessLevel": "Read"
+        }
+      ],
+      "HeadBucket": [
+        {
+          "service": "s3",
+          "action": "ListBucket",
+          "accessLevel": "List"
+        }
+      ],
+      "HeadObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectLegalHold",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectRetention",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListBucketAnalyticsConfigurations": [
+        {
+          "service": "s3",
+          "action": "GetAnalyticsConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListBucketIntelligentTieringConfigurations": [
+        {
+          "service": "s3",
+          "action": "GetIntelligentTieringConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListBucketInventoryConfigurations": [
+        {
+          "service": "s3",
+          "action": "GetInventoryConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListBucketMetricsConfigurations": [
+        {
+          "service": "s3",
+          "action": "GetMetricsConfiguration",
+          "accessLevel": "Read"
+        }
+      ],
+      "ListBuckets": [
+        {
+          "service": "s3",
+          "action": "ListAllMyBuckets",
+          "accessLevel": "List"
+        }
+      ],
+      "ListDirectoryBuckets": [],
+      "ListMultipartUploads": [
+        {
+          "service": "s3-object-lambda",
+          "action": "ListBucketMultipartUploads",
+          "accessLevel": "List"
+        },
+        {
+          "service": "s3",
+          "action": "ListBucketMultipartUploads",
+          "accessLevel": "List"
+        }
+      ],
+      "ListObjectAnnotations": [],
+      "ListObjectVersions": [
+        {
+          "service": "s3",
+          "action": "ListBucketVersions",
+          "accessLevel": "List"
+        }
+      ],
+      "ListObjects": [
+        {
+          "service": "s3-object-lambda",
+          "action": "ListBucket",
+          "accessLevel": "List"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectAcl",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "ListBucket",
+          "accessLevel": "List"
+        }
+      ],
+      "ListObjectsV2": [
+        {
+          "service": "s3-object-lambda",
+          "action": "ListBucket",
+          "accessLevel": "List"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectAcl",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "ListBucket",
+          "accessLevel": "List"
+        }
+      ],
+      "ListParts": [
+        {
+          "service": "s3-object-lambda",
+          "action": "ListMultipartUploadParts",
+          "accessLevel": "List"
+        },
+        {
+          "service": "s3",
+          "action": "ListMultipartUploadParts",
+          "accessLevel": "List"
+        }
+      ],
+      "PutBucketAbac": [],
+      "PutBucketAccelerateConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutAccelerateConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketAcl": [
+        {
+          "service": "s3",
+          "action": "PutBucketAcl",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutBucketAnalyticsConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutAnalyticsConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketCors": [
+        {
+          "service": "s3",
+          "action": "PutBucketCORS",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketDefaultStorageClass": [],
+      "PutBucketEncryption": [
+        {
+          "service": "s3",
+          "action": "PutEncryptionConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketIntelligentTieringConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutIntelligentTieringConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketInventoryConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutInventoryConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketLifecycle": [
+        {
+          "service": "s3",
+          "action": "PutLifecycleConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketLifecycleConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutLifecycleConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3express",
+          "action": "PutLifecycleConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketLogging": [
+        {
+          "service": "s3",
+          "action": "PutBucketLogging",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketMetricsConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutMetricsConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketNotification": [],
+      "PutBucketNotificationConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutBucketNotification",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketOwnershipControls": [
+        {
+          "service": "s3",
+          "action": "PutBucketOwnershipControls",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutBucketPolicy": [
+        {
+          "service": "s3",
+          "action": "PutBucketPolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutBucketReplication": [
+        {
+          "service": "iam",
+          "action": "PassRole",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutReplicationConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketRequestPayment": [
+        {
+          "service": "s3",
+          "action": "PutBucketRequestPayment",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketTagging": [
+        {
+          "service": "s3",
+          "action": "PutBucketTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "PutBucketVersioning": [
+        {
+          "service": "s3",
+          "action": "PutBucketVersioning",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutBucketWebsite": [
+        {
+          "service": "s3",
+          "action": "PutBucketWebsite",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectLegalHold",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectRetention",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "PutObjectAcl": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObjectAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectAcl",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectVersionAcl",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "PutObjectAnnotation": [],
+      "PutObjectLegalHold": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObjectLegalHold",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectLegalHold",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutObjectLockConfiguration": [
+        {
+          "service": "s3",
+          "action": "PutBucketObjectLockConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutObjectRetention": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObjectRetention",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "BypassGovernanceRetention",
+          "accessLevel": "Permissions management"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectRetention",
+          "accessLevel": "Write"
+        }
+      ],
+      "PutObjectTagging": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObjectTagging",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectTagging",
+          "accessLevel": "Tagging"
+        },
+        {
+          "service": "s3",
+          "action": "PutObjectVersionTagging",
+          "accessLevel": "Tagging"
+        }
+      ],
+      "PutPublicAccessBlock": [
+        {
+          "service": "s3",
+          "action": "PutBucketPublicAccessBlock",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "RenameObject": [],
+      "RestoreObject": [
+        {
+          "service": "s3-object-lambda",
+          "action": "RestoreObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "RestoreObject",
+          "accessLevel": "Write"
+        }
+      ],
+      "SelectObjectContent": [
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        }
+      ],
+      "UpdateBucketMetadataAnnotationTableConfiguration": [],
+      "UpdateBucketMetadataInventoryTableConfiguration": [
+        {
+          "service": "s3",
+          "action": "UpdateBucketMetadataInventoryTableConfiguration",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateNamespace",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateTable",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "CreateTableBucket",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "GetTable",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3tables",
+          "action": "PutTableEncryption",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3tables",
+          "action": "PutTablePolicy",
+          "accessLevel": "Permissions management"
+        }
+      ],
+      "UpdateBucketMetadataJournalTableConfiguration": [
+        {
+          "service": "s3",
+          "action": "UpdateBucketMetadataJournalTableConfiguration",
+          "accessLevel": "Write"
+        }
+      ],
+      "UpdateObjectEncryption": [],
+      "UploadPart": [
+        {
+          "service": "s3-object-lambda",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        }
+      ],
+      "UploadPartCopy": [
+        {
+          "service": "s3",
+          "action": "GetObject",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "GetObjectVersion",
+          "accessLevel": "Read"
+        },
+        {
+          "service": "s3",
+          "action": "PutObject",
+          "accessLevel": "Write"
+        }
+      ],
+      "WriteGetObjectResponse": []
     }
   }
 }

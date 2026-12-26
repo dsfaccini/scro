@@ -424,7 +424,7 @@ describe("Service Quotas classification", () => {
     for (const action of awsActionNames.filter((name) => name.startsWith("ec2."))) assert.isDefined(awsReachWords[action], action)
     assert.strictEqual(
       said("ec2.storage_write", "arn:aws:ec2:us-east-1:123456789012:instance/i-1"),
-      "attach any volume to, detach any volume from, or reboot and create any machine image of arn:aws:ec2:us-east-1:123456789012:instance/i-1",
+      "attach any volume to, detach any volume from, fail over volumes on, or reboot and create any machine image of arn:aws:ec2:us-east-1:123456789012:instance/i-1",
     )
     assert.strictEqual(said("ec2.key_pair_write", "any target in account 123456789012"), "import or delete any SSH key pair in account 123456789012")
   })

@@ -1,6 +1,6 @@
 {
   "description": "botocore requests captured by scripts/capture-aws-requests.py through a local before-send stub; never sent to AWS.",
-  "botocore": "1.44.15",
+  "botocore": "1.45.8",
   "requests": [
     {
       "name": "iam PutRolePolicy",
@@ -10,7 +10,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPVB1dFJvbGVQb2xpY3kmVmVyc2lvbj0yMDEwLTA1LTA4JlJvbGVOYW1lPWNpJlBvbGljeU5hbWU9cCZQb2xpY3lEb2N1bWVudD0lN0IlMjJWZXJzaW9uJTIyJTNBKyUyMjIwMTItMTAtMTclMjIlMkMrJTIyU3RhdGVtZW50JTIyJTNBKyU1QiU3QiUyMkVmZmVjdCUyMiUzQSslMjJBbGxvdyUyMiUyQyslMjJBY3Rpb24lMjIlM0ErJTIyczMlM0FHZXRPYmplY3QlMjIlMkMrJTIyUmVzb3VyY2UlMjIlM0ErJTIyJTJBJTIyJTdEJTVEJTdE"
     },
@@ -22,7 +22,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUNyZWF0ZVBvbGljeSZWZXJzaW9uPTIwMTAtMDUtMDgmUG9saWN5TmFtZT1wJlBvbGljeURvY3VtZW50PSU3QiUyMlZlcnNpb24lMjIlM0ErJTIyMjAxMi0xMC0xNyUyMiUyQyslMjJTdGF0ZW1lbnQlMjIlM0ErJTVCJTdCJTIyRWZmZWN0JTIyJTNBKyUyMkFsbG93JTIyJTJDKyUyMkFjdGlvbiUyMiUzQSslMjJzMyUzQUdldE9iamVjdCUyMiUyQyslMjJSZXNvdXJjZSUyMiUzQSslMjIlMkElMjIlN0QlNUQlN0QmUGF0aD0lMkZ0ZWFtJTJG"
     },
@@ -34,7 +34,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUxpc3RSb2xlcyZWZXJzaW9uPTIwMTAtMDUtMDgmUGF0aFByZWZpeD0lMkYmTWF4SXRlbXM9MTA"
     },
@@ -46,7 +46,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUNyZWF0ZVVzZXImVmVyc2lvbj0yMDEwLTA1LTA4JlVzZXJOYW1lPWJvYiZUYWdzLm1lbWJlci4xLktleT10ZWFtJlRhZ3MubWVtYmVyLjEuVmFsdWU9YStiJlRhZ3MubWVtYmVyLjIuS2V5PWVudiZUYWdzLm1lbWJlci4yLlZhbHVlPWRldg"
     },
@@ -58,7 +58,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUdldFJvbGUmVmVyc2lvbj0yMDEwLTA1LTA4JlJvbGVOYW1lPWNp"
     },
@@ -70,7 +70,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUFjcXVpcmVSb2xlJlZlcnNpb249MjAxMC0wNS0wOCZUZW1wbGF0ZUFybj1hcm4lM0Fhd3MlM0FpYW0lM0ElM0Fhd3MlM0Fyb2xlLXRlbXBsYXRlJTJGdCZSZXBsYWNlbWVudFZhbHVlcy5lbnRyeS4xLmtleT1CdWNrZXQmUmVwbGFjZW1lbnRWYWx1ZXMuZW50cnkuMS52YWx1ZS5WYWx1ZXMubWVtYmVyLjE9YjEmUmVwbGFjZW1lbnRWYWx1ZXMuZW50cnkuMi5rZXk9UHJlZml4JlJlcGxhY2VtZW50VmFsdWVzLmVudHJ5LjIudmFsdWUuVmFsdWVzLm1lbWJlci4xPXAlMkYmUmVwbGFjZW1lbnRWYWx1ZXMuZW50cnkuMi52YWx1ZS5WYWx1ZXMubWVtYmVyLjI9cSUyRg"
     },
@@ -82,7 +82,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUNyZWF0ZVJvbGUmVmVyc2lvbj0yMDEwLTA1LTA4JlJvbGVOYW1lPXImQXNzdW1lUm9sZVBvbGljeURvY3VtZW50PSU3QiUyMlZlcnNpb24lMjIlM0ErJTIyMjAxMi0xMC0xNyUyMiUyQyslMjJTdGF0ZW1lbnQlMjIlM0ErJTVCJTdCJTIyRWZmZWN0JTIyJTNBKyUyMkFsbG93JTIyJTJDKyUyMkFjdGlvbiUyMiUzQSslMjJzMyUzQUdldE9iamVjdCUyMiUyQyslMjJSZXNvdXJjZSUyMiUzQSslMjIlMkElMjIlN0QlNUQlN0QmVGFncz0"
     },
@@ -94,7 +94,7 @@
       "url": "https://sts.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUdldENhbGxlcklkZW50aXR5JlZlcnNpb249MjAxMS0wNi0xNQ"
     },
@@ -106,7 +106,7 @@
       "url": "https://sts.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUFzc3VtZVJvbGUmVmVyc2lvbj0yMDExLTA2LTE1JlJvbGVBcm49YXJuJTNBYXdzJTNBaWFtJTNBJTNBMTIzNDU2Nzg5MDEyJTNBcm9sZSUyRnImUm9sZVNlc3Npb25OYW1lPWNpLXNlc3Npb24mUG9saWN5QXJucy5tZW1iZXIuMS5hcm49YXJuJTNBYXdzJTNBaWFtJTNBJTNBYXdzJTNBcG9saWN5JTJGUmVhZE9ubHlBY2Nlc3M"
     },
@@ -118,10 +118,10 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.PutSecretValue"
       },
-      "body_b64": "eyJTZWNyZXRJZCI6ICJwcm9kL2RiIiwgIlNlY3JldFN0cmluZyI6ICJodW50ZXIyIiwgIkNsaWVudFJlcXVlc3RUb2tlbiI6ICIyYjhjNjFlZi1iMTRmLTRiMDctYmM2My01OTc2YjliOTI5NWIifQ"
+      "body_b64": "eyJTZWNyZXRJZCI6ICJwcm9kL2RiIiwgIlNlY3JldFN0cmluZyI6ICJodW50ZXIyIiwgIkNsaWVudFJlcXVlc3RUb2tlbiI6ICJkYTViYjIwYS1lMzM0LTRlZTItYTllMy1hMGViOTc5Y2JmYjEifQ"
     },
     {
       "name": "secretsmanager GetSecretValue",
@@ -131,7 +131,7 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.GetSecretValue"
       },
       "body_b64": "eyJTZWNyZXRJZCI6ICJwcm9kL2RiIn0"
@@ -144,7 +144,7 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.BatchGetSecretValue"
       },
       "body_b64": "eyJGaWx0ZXJzIjogW3siS2V5IjogIm5hbWUiLCAiVmFsdWVzIjogWyJwcm9kLyJdfV19"
@@ -157,7 +157,7 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.ListSecrets"
       },
       "body_b64": "eyJNYXhSZXN1bHRzIjogNX0"
@@ -170,7 +170,7 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.GetRandomPassword"
       },
       "body_b64": "e30"
@@ -183,7 +183,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.GetParameter"
       },
       "body_b64": "eyJOYW1lIjogIi9hcHAvZGIiLCAiV2l0aERlY3J5cHRpb24iOiB0cnVlfQ"
@@ -196,7 +196,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.GetParameters"
       },
       "body_b64": "eyJOYW1lcyI6IFsiL2EiLCAiL2IiXX0"
@@ -209,7 +209,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.SendCommand"
       },
       "body_b64": "eyJEb2N1bWVudE5hbWUiOiAiQVdTLVJ1blNoZWxsU2NyaXB0IiwgIkluc3RhbmNlSWRzIjogWyJpLTBhYmMiXSwgIlBhcmFtZXRlcnMiOiB7ImNvbW1hbmRzIjogWyJlY2hvIGhpIl19LCAiU2VydmljZVJvbGVBcm4iOiAiYXJuOmF3czppYW06OjEyMzQ1Njc4OTAxMjpyb2xlL3NzbSJ9"
@@ -222,7 +222,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.PutParameter"
       },
       "body_b64": "eyJOYW1lIjogIi9hcHAveCIsICJWYWx1ZSI6ICJ2IiwgIlR5cGUiOiAiU2VjdXJlU3RyaW5nIiwgIlRhZ3MiOiBbeyJLZXkiOiAidGVhbSIsICJWYWx1ZSI6ICJhIn1dfQ"
@@ -235,7 +235,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.DescribeParameters"
       },
       "body_b64": "e30"
@@ -248,9 +248,9 @@
       "url": "https://bedrock.us-east-1.amazonaws.com/model-customization-jobs",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
-      "body_b64": "eyJqb2JOYW1lIjogImoiLCAiY3VzdG9tTW9kZWxOYW1lIjogIm0iLCAicm9sZUFybiI6ICJhcm46YXdzOmlhbTo6MTIzNDU2Nzg5MDEyOnJvbGUvciIsICJiYXNlTW9kZWxJZGVudGlmaWVyIjogImFtYXpvbi50aXRhbiIsICJ0cmFpbmluZ0RhdGFDb25maWciOiB7InMzVXJpIjogInMzOi8vYi90cmFpbiJ9LCAib3V0cHV0RGF0YUNvbmZpZyI6IHsiczNVcmkiOiAiczM6Ly9iL291dCJ9LCAiaHlwZXJQYXJhbWV0ZXJzIjogeyJlcG9jaENvdW50IjogIjEifSwgImNsaWVudFJlcXVlc3RUb2tlbiI6ICI2YjIzODQ2Mi0yOWNjLTQ5ZGMtODBjOC1jZTkyOWU4MTQyMzEifQ"
+      "body_b64": "eyJqb2JOYW1lIjogImoiLCAiY3VzdG9tTW9kZWxOYW1lIjogIm0iLCAicm9sZUFybiI6ICJhcm46YXdzOmlhbTo6MTIzNDU2Nzg5MDEyOnJvbGUvciIsICJiYXNlTW9kZWxJZGVudGlmaWVyIjogImFtYXpvbi50aXRhbiIsICJ0cmFpbmluZ0RhdGFDb25maWciOiB7InMzVXJpIjogInMzOi8vYi90cmFpbiJ9LCAib3V0cHV0RGF0YUNvbmZpZyI6IHsiczNVcmkiOiAiczM6Ly9iL291dCJ9LCAiaHlwZXJQYXJhbWV0ZXJzIjogeyJlcG9jaENvdW50IjogIjEifSwgImNsaWVudFJlcXVlc3RUb2tlbiI6ICJmNTUxNWY1Mi05ZDgxLTQwZjctYmI3OC01NmY5NGQxOTcwOTgifQ"
     },
     {
       "name": "bedrock GetFoundationModel",
@@ -259,7 +259,7 @@
       "method": "GET",
       "url": "https://bedrock.us-east-1.amazonaws.com/foundation-models/anthropic.claude-v2",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -270,7 +270,7 @@
       "method": "GET",
       "url": "https://bedrock.us-east-1.amazonaws.com/foundation-models?byProvider=Anthropic&byOutputModality=TEXT",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -281,7 +281,7 @@
       "method": "GET",
       "url": "https://bedrock.us-east-1.amazonaws.com/inference-profiles/arn%3Aaws%3Abedrock%3Aus-east-1%3A123456789012%3Aapplication-inference-profile%2Fabc123",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -292,7 +292,7 @@
       "method": "GET",
       "url": "https://bedrock.us-east-1.amazonaws.com/logging/modelinvocations",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -303,7 +303,7 @@
       "method": "DELETE",
       "url": "https://bedrock.us-east-1.amazonaws.com/custom-models/arn%3Aaws%3Abedrock%3Aus-east-1%3A123456789012%3Acustom-model%2Famazon.titan%2Fabc",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -314,7 +314,7 @@
       "method": "GET",
       "url": "https://bedrock.us-east-1.amazonaws.com/model-customization-jobs?creationTimeAfter=2026-01-02T00%3A00%3A00Z&maxResults=5",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -326,7 +326,7 @@
       "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-v2/converse",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJtZXNzYWdlcyI6IFt7InJvbGUiOiAidXNlciIsICJjb250ZW50IjogW3sidGV4dCI6ICJoaSJ9XX1dfQ"
     },
@@ -338,7 +338,7 @@
       "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A123456789012%3Aapplication-inference-profile%2Fabc123/converse",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJtZXNzYWdlcyI6IFt7InJvbGUiOiAidXNlciIsICJjb250ZW50IjogW3sidGV4dCI6ICJoaSJ9XX1dfQ"
     },
@@ -350,7 +350,7 @@
       "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-v2/converse",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJtZXNzYWdlcyI6IFt7InJvbGUiOiAidXNlciIsICJjb250ZW50IjogW3siZG9jdW1lbnQiOiB7ImZvcm1hdCI6ICJwZGYiLCAibmFtZSI6ICJkIiwgInNvdXJjZSI6IHsiczNMb2NhdGlvbiI6IHsidXJpIjogInMzOi8vb3RoZXItYnVja2V0L3NlY3JldC5wZGYiLCAiYnVja2V0T3duZXIiOiAiMjEwOTg3NjU0MzIxIn19fX1dfV19"
     },
@@ -363,7 +363,7 @@
       "headers": {
         "accept": "application/json",
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJwcm9tcHQiOiAiaGkifQ"
     },
@@ -375,7 +375,7 @@
       "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-v2/converse-stream",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJtZXNzYWdlcyI6IFt7InJvbGUiOiAidXNlciIsICJjb250ZW50IjogW3sidGV4dCI6ICJoaSJ9XX1dLCAiaW5mZXJlbmNlQ29uZmlnIjogeyJtYXhUb2tlbnMiOiAxMCwgInRlbXBlcmF0dXJlIjogMC41fX0"
     },
@@ -387,7 +387,7 @@
       "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-v2/count-tokens",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJpbnB1dCI6IHsiY29udmVyc2UiOiB7Im1lc3NhZ2VzIjogW3sicm9sZSI6ICJ1c2VyIiwgImNvbnRlbnQiOiBbeyJ0ZXh0IjogImhpIn1dfV19fX0"
     },
@@ -399,7 +399,7 @@
       "url": "https://bedrock-runtime.us-east-1.amazonaws.com/guardrail/g1/version/1/apply",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJzb3VyY2UiOiAiSU5QVVQiLCAiY29udGVudCI6IFt7InRleHQiOiB7InRleHQiOiAiaGkifX1dfQ"
     },
@@ -411,7 +411,7 @@
       "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-v2/converse",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJtZXNzYWdlcyI6IFt7InJvbGUiOiAidXNlciIsICJjb250ZW50IjogW3sidGV4dCI6ICJoaSJ9XX1dLCAiYWRkaXRpb25hbE1vZGVsUmVxdWVzdEZpZWxkcyI6IHsidG9wX2siOiA1LCAieCI6IFtudWxsLCB0cnVlXX19"
     },
@@ -422,7 +422,7 @@
       "method": "GET",
       "url": "https://s3.amazonaws.com/",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -433,7 +433,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/?list-type=2&prefix=logs%2F&max-keys=10&encoding-type=url",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -444,7 +444,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/dir/a%20b.txt",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-mode": "ENABLED"
       },
       "body_b64": ""
@@ -456,7 +456,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/big.bin?part&uploadId=up1&partNumber=2",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-mode": "ENABLED"
       },
       "body_b64": ""
@@ -468,7 +468,7 @@
       "method": "GET",
       "url": "https://s3.amazonaws.com/my-bucket/dir/a.txt",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-mode": "ENABLED",
         "x-amz-expected-bucket-owner": "123456789012"
       },
@@ -481,7 +481,7 @@
       "method": "HEAD",
       "url": "https://my-bucket.s3.amazonaws.com/k",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -494,7 +494,7 @@
       "headers": {
         "content-type": "text/plain",
         "if-none-match": "*",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-meta-owner": "me"
       },
       "body_b64": "ZGF0YQ"
@@ -506,7 +506,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/k2",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-copy-source": "src-bucket/k1"
       },
       "body_b64": ""
@@ -518,7 +518,7 @@
       "method": "POST",
       "url": "https://my-bucket.s3.amazonaws.com/big?uploads",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -529,7 +529,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/big?partNumber=1&uploadId=u1",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "cGFydA"
     },
@@ -540,7 +540,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/big?partNumber=2&uploadId=u1",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-copy-source": "src-bucket/k1"
       },
       "body_b64": ""
@@ -552,7 +552,7 @@
       "method": "POST",
       "url": "https://my-bucket.s3.amazonaws.com/big?uploadId=u1",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "PENvbXBsZXRlTXVsdGlwYXJ0VXBsb2FkIHhtbG5zPSJodHRwOi8vczMuYW1hem9uYXdzLmNvbS9kb2MvMjAwNi0wMy0wMS8iPjxQYXJ0PjxFVGFnPiJlMSI8L0VUYWc-PFBhcnROdW1iZXI-MTwvUGFydE51bWJlcj48L1BhcnQ-PC9Db21wbGV0ZU11bHRpcGFydFVwbG9hZD4"
     },
@@ -563,7 +563,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/big?uploadId=u1",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -574,7 +574,7 @@
       "method": "DELETE",
       "url": "https://my-bucket.s3.amazonaws.com/big?uploadId=u1",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -585,7 +585,7 @@
       "method": "DELETE",
       "url": "https://my-bucket.s3.amazonaws.com/k",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -596,7 +596,7 @@
       "method": "POST",
       "url": "https://my-bucket.s3.amazonaws.com/?delete",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-crc32": "q6A5+A==",
         "x-amz-sdk-checksum-algorithm": "CRC32"
       },
@@ -609,7 +609,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/?policy",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-crc32": "EprbxQ==",
         "x-amz-sdk-checksum-algorithm": "CRC32"
       },
@@ -622,7 +622,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/?policy",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -633,7 +633,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/?acl",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -644,7 +644,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/k?acl",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -655,7 +655,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/?lifecycle",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-crc32": "DYkQqA==",
         "x-amz-sdk-checksum-algorithm": "CRC32"
       },
@@ -668,7 +668,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/?lifecycle",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -679,7 +679,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/?tagging",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-crc32": "UY5YJw==",
         "x-amz-sdk-checksum-algorithm": "CRC32"
       },
@@ -692,7 +692,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/?analytics&id=a1",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -703,7 +703,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/?analytics",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -714,7 +714,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/?notification",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "PE5vdGlmaWNhdGlvbkNvbmZpZ3VyYXRpb24geG1sbnM9Imh0dHA6Ly9zMy5hbWF6b25hd3MuY29tL2RvYy8yMDA2LTAzLTAxLyI-PFF1ZXVlQ29uZmlndXJhdGlvbj48UXVldWU-YXJuOmF3czpzcXM6dXMtZWFzdC0xOjEyMzQ1Njc4OTAxMjpxPC9RdWV1ZT48RXZlbnQ-czM6T2JqZWN0Q3JlYXRlZDoqPC9FdmVudD48L1F1ZXVlQ29uZmlndXJhdGlvbj48L05vdGlmaWNhdGlvbkNvbmZpZ3VyYXRpb24-"
     },
@@ -725,7 +725,7 @@
       "method": "HEAD",
       "url": "https://my-bucket.s3.amazonaws.com/",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -736,7 +736,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/?delimiter=%2F&encoding-type=url",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -748,7 +748,7 @@
       "url": "https://my-bucket.s3.amazonaws.com/k?versionId=v1",
       "headers": {
         "range": "bytes=0-9",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-mode": "ENABLED"
       },
       "body_b64": ""
@@ -760,7 +760,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/k?attributes",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-object-attributes": "ETag,ObjectSize"
       },
       "body_b64": ""
@@ -773,7 +773,7 @@
       "url": "https://my-bucket.s3.amazonaws.com/k.gz",
       "headers": {
         "content-encoding": "gzip",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eA"
     },
@@ -784,7 +784,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "PENyZWF0ZUJ1Y2tldENvbmZpZ3VyYXRpb24geG1sbnM9Imh0dHA6Ly9zMy5hbWF6b25hd3MuY29tL2RvYy8yMDA2LTAzLTAxLyI-PExvY2F0aW9uQ29uc3RyYWludD5ldS13ZXN0LTE8L0xvY2F0aW9uQ29uc3RyYWludD48L0NyZWF0ZUJ1Y2tldENvbmZpZ3VyYXRpb24-"
     },
@@ -795,7 +795,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/?acl",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-crc32": "C5V/Ag==",
         "x-amz-sdk-checksum-algorithm": "CRC32"
       },
@@ -808,7 +808,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/?replication",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-crc32": "c+C+dQ==",
         "x-amz-sdk-checksum-algorithm": "CRC32"
       },
@@ -821,7 +821,7 @@
       "method": "POST",
       "url": "https://my-bucket.s3.amazonaws.com/data.csv?select&select-type=2",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "PFNlbGVjdE9iamVjdENvbnRlbnRSZXF1ZXN0IHhtbG5zPSJodHRwOi8vczMuYW1hem9uYXdzLmNvbS9kb2MvMjAwNi0wMy0wMS8iPjxFeHByZXNzaW9uPlNFTEVDVCAqIEZST00gUzNPYmplY3Q8L0V4cHJlc3Npb24-PEV4cHJlc3Npb25UeXBlPlNRTDwvRXhwcmVzc2lvblR5cGU-PElucHV0U2VyaWFsaXphdGlvbj48Q1NWIC8-PC9JbnB1dFNlcmlhbGl6YXRpb24-PE91dHB1dFNlcmlhbGl6YXRpb24-PEpTT04gLz48L091dHB1dFNlcmlhbGl6YXRpb24-PC9TZWxlY3RPYmplY3RDb250ZW50UmVxdWVzdD4"
     },
@@ -832,7 +832,7 @@
       "method": "POST",
       "url": "https://my-bucket.s3.amazonaws.com/k?restore",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "PFJlc3RvcmVSZXF1ZXN0IHhtbG5zPSJodHRwOi8vczMuYW1hem9uYXdzLmNvbS9kb2MvMjAwNi0wMy0wMS8iPjxEYXlzPjE8L0RheXM-PC9SZXN0b3JlUmVxdWVzdD4"
     },
@@ -843,7 +843,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.us-west-2.amazonaws.com/?list-type=2&encoding-type=url",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -855,7 +855,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPURldGFjaFJvbGVQb2xpY3kmVmVyc2lvbj0yMDEwLTA1LTA4JlJvbGVOYW1lPWNpJlBvbGljeUFybj1hcm4lM0Fhd3MlM0FpYW0lM0ElM0Fhd3MlM0Fwb2xpY3klMkZSZWFkT25seUFjY2Vzcw"
     },
@@ -867,7 +867,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUNyZWF0ZUFjY2Vzc0tleSZWZXJzaW9uPTIwMTAtMDUtMDgmVXNlck5hbWU9Ym9i"
     },
@@ -879,7 +879,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPURlbGV0ZUFjY2Vzc0tleSZWZXJzaW9uPTIwMTAtMDUtMDgmVXNlck5hbWU9Ym9iJkFjY2Vzc0tleUlkPUFLSUFJT1NGT0ROTjdFWEFNUExF"
     },
@@ -891,7 +891,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUNyZWF0ZU9wZW5JRENvbm5lY3RQcm92aWRlciZWZXJzaW9uPTIwMTAtMDUtMDgmVXJsPWh0dHBzJTNBJTJGJTJGdG9rZW4uYWN0aW9ucy5naXRodWJ1c2VyY29udGVudC5jb20mQ2xpZW50SURMaXN0Lm1lbWJlci4xPXN0cy5hbWF6b25hd3MuY29t"
     },
@@ -903,7 +903,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPURlbGV0ZVNBTUxQcm92aWRlciZWZXJzaW9uPTIwMTAtMDUtMDgmU0FNTFByb3ZpZGVyQXJuPWFybiUzQWF3cyUzQWlhbSUzQSUzQTEyMzQ1Njc4OTAxMiUzQXNhbWwtcHJvdmlkZXIlMkZva3Rh"
     },
@@ -915,7 +915,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPVVwZGF0ZUFjY291bnRQYXNzd29yZFBvbGljeSZWZXJzaW9uPTIwMTAtMDUtMDgmTWluaW11bVBhc3N3b3JkTGVuZ3RoPTE0"
     },
@@ -927,7 +927,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUFkZFJvbGVUb0luc3RhbmNlUHJvZmlsZSZWZXJzaW9uPTIwMTAtMDUtMDgmSW5zdGFuY2VQcm9maWxlTmFtZT1pcCZSb2xlTmFtZT13ZWI"
     },
@@ -939,7 +939,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUNyZWF0ZVJvbGUmVmVyc2lvbj0yMDEwLTA1LTA4JlJvbGVOYW1lPXgmUGF0aD0lMkZ0ZWFtJTJGJkFzc3VtZVJvbGVQb2xpY3lEb2N1bWVudD0lN0IlMjJWZXJzaW9uJTIyJTNBKyUyMjIwMTItMTAtMTclMjIlMkMrJTIyU3RhdGVtZW50JTIyJTNBKyU1QiU3QiUyMkVmZmVjdCUyMiUzQSslMjJBbGxvdyUyMiUyQyslMjJBY3Rpb24lMjIlM0ErJTIyc3RzJTNBQXNzdW1lUm9sZSUyMiUyQyslMjJQcmluY2lwYWwlMjIlM0ErJTdCJTIyQVdTJTIyJTNBKyUyMmFybiUzQWF3cyUzQWlhbSUzQSUzQTIxMDk4NzY1NDMyMSUzQXJvb3QlMjIlN0QlN0QlNUQlN0Q"
     },
@@ -951,7 +951,7 @@
       "url": "https://iam.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUF0dGFjaFJvbGVQb2xpY3kmVmVyc2lvbj0yMDEwLTA1LTA4JlJvbGVOYW1lPWNpJlBvbGljeUFybj1hcm4lM0Fhd3MlM0FpYW0lM0ElM0ExMjM0NTY3ODkwMTIlM0Fwb2xpY3klMkZ0ZWFtJTJGcA"
     },
@@ -963,7 +963,7 @@
       "url": "https://sts.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUdldFNlc3Npb25Ub2tlbiZWZXJzaW9uPTIwMTEtMDYtMTUmRHVyYXRpb25TZWNvbmRzPTkwMA"
     },
@@ -975,7 +975,7 @@
       "url": "https://sts.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-www-form-urlencoded; charset=utf-8",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "QWN0aW9uPUdldFNjb3BlZENyZWRlbnRpYWxzJlZlcnNpb249MjAxMS0wNi0xNSZEdXJhdGlvblNlY29uZHM9OTAw"
     },
@@ -987,7 +987,7 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.GetSecretValue"
       },
       "body_b64": "eyJTZWNyZXRJZCI6ICJhcm46YXdzOnNlY3JldHNtYW5hZ2VyOnVzLXdlc3QtMjoyMTA5ODc2NTQzMjE6c2VjcmV0OnByb2QvZGItQWJDZEVmIn0"
@@ -1000,7 +1000,7 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.BatchGetSecretValue"
       },
       "body_b64": "eyJTZWNyZXRJZExpc3QiOiBbImRldi9hIiwgImRldi9iIl19"
@@ -1013,7 +1013,7 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.PutResourcePolicy"
       },
       "body_b64": "eyJTZWNyZXRJZCI6ICJwcm9kL2RiIiwgIlJlc291cmNlUG9saWN5IjogIntcIlZlcnNpb25cIjogXCIyMDEyLTEwLTE3XCIsIFwiU3RhdGVtZW50XCI6IFt7XCJFZmZlY3RcIjogXCJBbGxvd1wiLCBcIlByaW5jaXBhbFwiOiBcIipcIiwgXCJBY3Rpb25cIjogXCJzZWNyZXRzbWFuYWdlcjpHZXRTZWNyZXRWYWx1ZVwiLCBcIlJlc291cmNlXCI6IFwiKlwifV19In0"
@@ -1026,10 +1026,10 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.CreateSecret"
       },
-      "body_b64": "eyJOYW1lIjogInByb2QvZGIiLCAiQ3Jvc3NBY2NvdW50UHJpbWFyeUFSTiI6ICJhcm46YXdzOnNlY3JldHNtYW5hZ2VyOnVzLWVhc3QtMToyMTA5ODc2NTQzMjE6c2VjcmV0OnByb2QvZGItQWJDZEVmIiwgIkNsaWVudFJlcXVlc3RUb2tlbiI6ICI5ZjAyMjc5YS04OWQ1LTRlMTYtOTU0Yy02NmZjMGY0NjYyZDUifQ"
+      "body_b64": "eyJOYW1lIjogInByb2QvZGIiLCAiQ3Jvc3NBY2NvdW50UHJpbWFyeUFSTiI6ICJhcm46YXdzOnNlY3JldHNtYW5hZ2VyOnVzLWVhc3QtMToyMTA5ODc2NTQzMjE6c2VjcmV0OnByb2QvZGItQWJDZEVmIiwgIkNsaWVudFJlcXVlc3RUb2tlbiI6ICI2YzRmNTQ2NC0yMDQ0LTRlZjItOTgzYi00NGNmMGY1NTIwNmIifQ"
     },
     {
       "name": "secretsmanager AssociateCrossAccountReplica",
@@ -1039,7 +1039,7 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.AssociateCrossAccountReplica"
       },
       "body_b64": "eyJTZWNyZXRJZCI6ICJwcm9kL2RiIiwgIkNyb3NzQWNjb3VudFJlcGxpY2FBUk4iOiAiYXJuOmF3czpzZWNyZXRzbWFuYWdlcjp1cy1lYXN0LTE6MjEwOTg3NjU0MzIxOnNlY3JldDpwcm9kL2RiLUFiQ2RFZiIsICJSZXBsaWNhdGlvblJvbGVBUk4iOiAiYXJuOmF3czppYW06OjEyMzQ1Njc4OTAxMjpyb2xlL3JlcGxpY2F0ZSJ9"
@@ -1052,10 +1052,10 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.RotateSecret"
       },
-      "body_b64": "eyJTZWNyZXRJZCI6ICJwcm9kL2RiIiwgIkV4dGVybmFsU2VjcmV0Um90YXRpb25Sb2xlQXJuIjogImFybjphd3M6aWFtOjoxMjM0NTY3ODkwMTI6cm9sZS9yb3RhdGUiLCAiRXh0ZXJuYWxTZWNyZXRSb3RhdGlvbk1ldGFkYXRhIjogW3siS2V5IjogImsiLCAiVmFsdWUiOiAidiJ9XSwgIkNsaWVudFJlcXVlc3RUb2tlbiI6ICI4YzdhZDVlZS01ZTM2LTQ0YWYtYjkxNi1lODRhMjZmZDI5OTIifQ"
+      "body_b64": "eyJTZWNyZXRJZCI6ICJwcm9kL2RiIiwgIkV4dGVybmFsU2VjcmV0Um90YXRpb25Sb2xlQXJuIjogImFybjphd3M6aWFtOjoxMjM0NTY3ODkwMTI6cm9sZS9yb3RhdGUiLCAiRXh0ZXJuYWxTZWNyZXRSb3RhdGlvbk1ldGFkYXRhIjogW3siS2V5IjogImsiLCAiVmFsdWUiOiAidiJ9XSwgIkNsaWVudFJlcXVlc3RUb2tlbiI6ICI4YzVlNmFiZS1lYTE2LTQ1NjgtOWYyYi04YzVkNjc4MGI3MDkifQ"
     },
     {
       "name": "secretsmanager CreateSecret with a KMS key of another account",
@@ -1065,10 +1065,10 @@
       "url": "https://secretsmanager.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "secretsmanager.CreateSecret"
       },
-      "body_b64": "eyJOYW1lIjogInByb2QvbmV3IiwgIlNlY3JldFN0cmluZyI6ICJzM2NyM3QtdmFsdWUiLCAiS21zS2V5SWQiOiAiYXJuOmF3czprbXM6dXMtZWFzdC0xOjIxMDk4NzY1NDMyMTprZXkvMTIzNGFiY2QiLCAiQ2xpZW50UmVxdWVzdFRva2VuIjogImNlYTQ0OWUyLTNjZjUtNGUyNC1iYWE2LTJhYTliZjFjODU3YyJ9"
+      "body_b64": "eyJOYW1lIjogInByb2QvbmV3IiwgIlNlY3JldFN0cmluZyI6ICJzM2NyM3QtdmFsdWUiLCAiS21zS2V5SWQiOiAiYXJuOmF3czprbXM6dXMtZWFzdC0xOjIxMDk4NzY1NDMyMTprZXkvMTIzNGFiY2QiLCAiQ2xpZW50UmVxdWVzdFRva2VuIjogImNmMTlmYzk0LTNhZTUtNGE1ZC1iNjkzLTI3NWYzOWQ3NWFiYSJ9"
     },
     {
       "name": "ssm GetParameter /aws/reference/secretsmanager",
@@ -1078,7 +1078,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.GetParameter"
       },
       "body_b64": "eyJOYW1lIjogIi9hd3MvcmVmZXJlbmNlL3NlY3JldHNtYW5hZ2VyL3Byb2QvZGIiLCAiV2l0aERlY3J5cHRpb24iOiB0cnVlfQ"
@@ -1091,7 +1091,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.GetParametersByPath"
       },
       "body_b64": "eyJQYXRoIjogIi9hcHAiLCAiUmVjdXJzaXZlIjogdHJ1ZX0"
@@ -1104,7 +1104,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.GetParametersByPath"
       },
       "body_b64": "eyJQYXRoIjogIi9hd3MvcmVmZXJlbmNlL3NlY3JldHNtYW5hZ2VyIn0"
@@ -1117,7 +1117,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.GetParameter"
       },
       "body_b64": "eyJOYW1lIjogImFybjphd3M6c3NtOnVzLWVhc3QtMToyMTA5ODc2NTQzMjE6cGFyYW1ldGVyL2FwcC9kYiJ9"
@@ -1130,7 +1130,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.GetCommandInvocation"
       },
       "body_b64": "eyJDb21tYW5kSWQiOiAiMDEyMzQ1NjctODlhYi1jZGVmLTAxMjMtNDU2Nzg5YWJjZGVmIiwgIkluc3RhbmNlSWQiOiAiaS0wYWJjIn0"
@@ -1143,7 +1143,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.GetMaintenanceWindowTask"
       },
       "body_b64": "eyJXaW5kb3dJZCI6ICJtdy0wMTIzNDU2Nzg5YWJjZGVmMCIsICJXaW5kb3dUYXNrSWQiOiAiMDEyMzQ1NjctODlhYi1jZGVmLTAxMjMtNDU2Nzg5YWJjZGVmIn0"
@@ -1156,7 +1156,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.ModifyDocumentPermission"
       },
       "body_b64": "eyJOYW1lIjogImRvYyIsICJQZXJtaXNzaW9uVHlwZSI6ICJTaGFyZSIsICJBY2NvdW50SWRzVG9BZGQiOiBbIkFsbCJdfQ"
@@ -1169,7 +1169,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.UpdateDocument"
       },
       "body_b64": "eyJOYW1lIjogImRvYyIsICJDb250ZW50IjogIntcInNjaGVtYVZlcnNpb25cIjogXCIyLjJcIn0iLCAiRG9jdW1lbnRWZXJzaW9uIjogIiRMQVRFU1QifQ"
@@ -1182,7 +1182,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.GetAccessToken"
       },
       "body_b64": "eyJBY2Nlc3NSZXF1ZXN0SWQiOiAib2ktMDEyMzQ1Njc4OWFiIn0"
@@ -1195,7 +1195,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.RegisterDefaultHostManagementConfiguration"
       },
       "body_b64": "eyJQZXJtaXNzaW9uTW9kZWwiOiAiQ1VTVE9NRVJfTUFOQUdFRCIsICJSb2xlQXJuIjogImFybjphd3M6aWFtOjoxMjM0NTY3ODkwMTI6cm9sZS9kaG1jIn0"
@@ -1208,7 +1208,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.StartSession"
       },
       "body_b64": "eyJUYXJnZXQiOiAiaS0wYWJjIiwgIkRvY3VtZW50TmFtZSI6ICJBV1MtU3RhcnRQb3J0Rm9yd2FyZGluZ1Nlc3Npb24ifQ"
@@ -1221,7 +1221,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.GetDeployablePatchSnapshotForInstance"
       },
       "body_b64": "eyJJbnN0YW5jZUlkIjogImktMGFiYyIsICJTbmFwc2hvdElkIjogIjAxMjM0NTY3LTg5YWItY2RlZi0wMTIzLTQ1Njc4OWFiY2RlZiJ9"
@@ -1234,7 +1234,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.SendCommand"
       },
       "body_b64": "eyJEb2N1bWVudE5hbWUiOiAiQVdTLVJ1blNoZWxsU2NyaXB0IiwgIlRhcmdldHMiOiBbeyJLZXkiOiAidGFnOmVudiIsICJWYWx1ZXMiOiBbImRldiJdfV0sICJQYXJhbWV0ZXJzIjogeyJjb21tYW5kcyI6IFsiY2F0IC9ldGMvcGFzc3dkIl19fQ"
@@ -1247,7 +1247,7 @@
       "url": "https://ssm.us-east-1.amazonaws.com/",
       "headers": {
         "content-type": "application/x-amz-json-1.1",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-target": "AmazonSSM.SendCommand"
       },
       "body_b64": "eyJEb2N1bWVudE5hbWUiOiAiQVdTLVJ1blNoZWxsU2NyaXB0IiwgIkluc3RhbmNlSWRzIjogWyJpLTBhYmMiLCAiaS0wZGVmIl0sICJQYXJhbWV0ZXJzIjogeyJjb21tYW5kcyI6IFsidXB0aW1lIl19fQ"
@@ -1260,9 +1260,9 @@
       "url": "https://bedrock.us-east-1.amazonaws.com/provisioned-model-throughput",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
-      "body_b64": "eyJtb2RlbFVuaXRzIjogMSwgInByb3Zpc2lvbmVkTW9kZWxOYW1lIjogInAiLCAibW9kZWxJZCI6ICJhcm46YXdzOmJlZHJvY2s6dXMtZWFzdC0xOjpmb3VuZGF0aW9uLW1vZGVsL2FudGhyb3BpYy5jbGF1ZGUtdjIiLCAiY2xpZW50UmVxdWVzdFRva2VuIjogIjU0NmUzNzk0LTFlNTctNGVjNy04ZmY2LWI3ZWZiNDY2YWJkNSJ9"
+      "body_b64": "eyJtb2RlbFVuaXRzIjogMSwgInByb3Zpc2lvbmVkTW9kZWxOYW1lIjogInAiLCAibW9kZWxJZCI6ICJhcm46YXdzOmJlZHJvY2s6dXMtZWFzdC0xOjpmb3VuZGF0aW9uLW1vZGVsL2FudGhyb3BpYy5jbGF1ZGUtdjIiLCAiY2xpZW50UmVxdWVzdFRva2VuIjogImY3MWMxMTE3LWI5MjAtNGJkYi1hNzkwLTdlYmY2NDFjYzhiNyJ9"
     },
     {
       "name": "bedrock PutModelInvocationLoggingConfiguration",
@@ -1272,7 +1272,7 @@
       "url": "https://bedrock.us-east-1.amazonaws.com/logging/modelinvocations",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJsb2dnaW5nQ29uZmlnIjogeyJjbG91ZFdhdGNoQ29uZmlnIjogeyJsb2dHcm91cE5hbWUiOiAicHJvbXB0cyIsICJyb2xlQXJuIjogImFybjphd3M6aWFtOjoxMjM0NTY3ODkwMTI6cm9sZS9sb2cifSwgInMzQ29uZmlnIjogeyJidWNrZXROYW1lIjogInByb21wdC1sb2dzIn0sICJ0ZXh0RGF0YURlbGl2ZXJ5RW5hYmxlZCI6IHRydWV9fQ"
     },
@@ -1284,7 +1284,7 @@
       "url": "https://bedrock.us-east-1.amazonaws.com/projects/proj1",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJkYXRhUmV0ZW50aW9uIjogeyJtb2RlIjogInByb3ZpZGVyX2RhdGFfc2hhcmUifX0"
     },
@@ -1296,7 +1296,7 @@
       "url": "https://bedrock.us-east-1.amazonaws.com/v1/data_retention/storage/anthropic",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJzdG9yYWdlRGVzdGluYXRpb24iOiAiY3VzdG9tZXJfbWFuYWdlZCIsICJzdG9yYWdlQ29uZmlndXJhdGlvbiI6IHsiczNCdWNrZXRBcm4iOiAiYXJuOmF3czpzMzo6OnJldGFpbmVkIiwgInMzQnVja2V0T3duZXIiOiAiMTIzNDU2Nzg5MDEyIiwgImttc0tleUFybiI6ICJhcm46YXdzOmttczp1cy1lYXN0LTE6MTIzNDU2Nzg5MDEyOmtleS9rIn19"
     },
@@ -1307,7 +1307,7 @@
       "method": "POST",
       "url": "https://bedrock.us-east-1.amazonaws.com/trusted-access-programs/prog1/account-application",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -1319,9 +1319,9 @@
       "url": "https://bedrock.us-east-1.amazonaws.com/guardrails",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
-      "body_b64": "eyJuYW1lIjogImciLCAiYmxvY2tlZElucHV0TWVzc2FnaW5nIjogIm5vIiwgImJsb2NrZWRPdXRwdXRzTWVzc2FnaW5nIjogIm5vIiwgIndvcmRQb2xpY3lDb25maWciOiB7IndvcmRzQ29uZmlnIjogW3sidGV4dCI6ICJ4In1dfSwgImNsaWVudFJlcXVlc3RUb2tlbiI6ICIyYWZhNWViZi1kYWRlLTRkZTQtOWU0OS0yZGZhMGU4MDIxOGQifQ"
+      "body_b64": "eyJuYW1lIjogImciLCAiYmxvY2tlZElucHV0TWVzc2FnaW5nIjogIm5vIiwgImJsb2NrZWRPdXRwdXRzTWVzc2FnaW5nIjogIm5vIiwgIndvcmRQb2xpY3lDb25maWciOiB7IndvcmRzQ29uZmlnIjogW3sidGV4dCI6ICJ4In1dfSwgImNsaWVudFJlcXVlc3RUb2tlbiI6ICI3Y2FhYWExMy1jNGNiLTQ5YWUtYTQ2OC02ZGVkYzA3NjEzNGEifQ"
     },
     {
       "name": "bedrock-runtime StartAsyncInvoke",
@@ -1331,9 +1331,9 @@
       "url": "https://bedrock-runtime.us-east-1.amazonaws.com/async-invoke",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
-      "body_b64": "eyJtb2RlbElkIjogImFtYXpvbi5ub3ZhLXJlZWwtdjE6MCIsICJtb2RlbElucHV0IjogeyJ0YXNrVHlwZSI6ICJURVhUX1ZJREVPIn0sICJvdXRwdXREYXRhQ29uZmlnIjogeyJzM091dHB1dERhdGFDb25maWciOiB7InMzVXJpIjogInMzOi8vb3V0LWJ1Y2tldC9ydW5zLyIsICJidWNrZXRPd25lciI6ICIxMjM0NTY3ODkwMTIifX0sICJjbGllbnRSZXF1ZXN0VG9rZW4iOiAiOTA3YTJiZDMtNmE1Yi00YmFjLTkxZjAtNTBiYmQ4ODYyYTZjIn0"
+      "body_b64": "eyJtb2RlbElkIjogImFtYXpvbi5ub3ZhLXJlZWwtdjE6MCIsICJtb2RlbElucHV0IjogeyJ0YXNrVHlwZSI6ICJURVhUX1ZJREVPIn0sICJvdXRwdXREYXRhQ29uZmlnIjogeyJzM091dHB1dERhdGFDb25maWciOiB7InMzVXJpIjogInMzOi8vb3V0LWJ1Y2tldC9ydW5zLyIsICJidWNrZXRPd25lciI6ICIxMjM0NTY3ODkwMTIifX0sICJjbGllbnRSZXF1ZXN0VG9rZW4iOiAiMDNiMjFmZDItNzljMy00OTI0LTllNDgtYjAwYjUwOTc0YmE5In0"
     },
     {
       "name": "bedrock-runtime InvokeModel naming an S3 object",
@@ -1343,7 +1343,7 @@
       "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/amazon.nova-pro-v1%3A0/invoke",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJtZXNzYWdlcyI6IFt7ImNvbnRlbnQiOiBbeyJpbWFnZSI6IHsic291cmNlIjogeyJzM0xvY2F0aW9uIjogeyJ1cmkiOiAiczM6Ly9iL2sucG5nIn19fX1dfV19"
     },
@@ -1355,7 +1355,7 @@
       "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-v2/count-tokens",
       "headers": {
         "content-type": "application/json",
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "eyJpbnB1dCI6IHsiaW52b2tlTW9kZWwiOiB7ImJvZHkiOiAiZXlKd2NtOXRjSFFpT2lBaWNtVmhaQ0J6TXpvdkwySXZheUo5In19fQ"
     },
@@ -1366,7 +1366,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/?publicAccessBlock",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-checksum-crc32": "DGvr4w==",
         "x-amz-sdk-checksum-algorithm": "CRC32"
       },
@@ -1379,7 +1379,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/pub/k",
       "headers": {
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-acl": "public-read",
         "x-amz-expected-bucket-owner": "123456789012",
         "x-amz-server-side-encryption": "aws:kms",
@@ -1395,7 +1395,7 @@
       "url": "https://my-bucket.s3.amazonaws.com/dst",
       "headers": {
         "if-none-match": "*",
-        "user-agent": "Botocore/1.44.15",
+        "user-agent": "Botocore/1.45.8",
         "x-amz-copy-source": "src-bucket/a%20b/c.txt?versionId=v1",
         "x-amz-expected-bucket-owner": "123456789012",
         "x-amz-source-expected-bucket-owner": "210987654321"
@@ -1409,7 +1409,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/k?torrent",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     },
@@ -1420,7 +1420,7 @@
       "method": "PUT",
       "url": "https://my-bucket.s3.amazonaws.com/?inventory&id=i1",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": "PEludmVudG9yeUNvbmZpZ3VyYXRpb24geG1sbnM9Imh0dHA6Ly9zMy5hbWF6b25hd3MuY29tL2RvYy8yMDA2LTAzLTAxLyI-PElkPmkxPC9JZD48SXNFbmFibGVkPnRydWU8L0lzRW5hYmxlZD48SW5jbHVkZWRPYmplY3RWZXJzaW9ucz5BbGw8L0luY2x1ZGVkT2JqZWN0VmVyc2lvbnM-PFNjaGVkdWxlPjxGcmVxdWVuY3k-RGFpbHk8L0ZyZXF1ZW5jeT48L1NjaGVkdWxlPjxEZXN0aW5hdGlvbj48UzNCdWNrZXREZXN0aW5hdGlvbj48QnVja2V0PmFybjphd3M6czM6OjppbnYtYnVja2V0PC9CdWNrZXQ-PEFjY291bnRJZD4yMTA5ODc2NTQzMjE8L0FjY291bnRJZD48Rm9ybWF0PkNTVjwvRm9ybWF0PjwvUzNCdWNrZXREZXN0aW5hdGlvbj48L0Rlc3RpbmF0aW9uPjwvSW52ZW50b3J5Q29uZmlndXJhdGlvbj4"
     },
@@ -1432,7 +1432,7 @@
       "method": "GET",
       "url": "https://my-bucket.s3.amazonaws.com/?session",
       "headers": {
-        "user-agent": "Botocore/1.44.15"
+        "user-agent": "Botocore/1.45.8"
       },
       "body_b64": ""
     }

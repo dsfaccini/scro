@@ -5,7 +5,7 @@ Drives boto3 at the pinned botocore (gate/docs/design/aws-gate.md section 3,
 leaves the machine. Writes src/aws/aws-requests.fixture.json. Runs by hand,
 never in CI:
 
-    uv run --no-project --with botocore==1.44.15 --with boto3==1.44.15 \
+    uv run --no-project --with botocore==1.45.8 --with boto3==1.45.8 \
         python -I gate/packages/core/scripts/capture-aws-requests.py
 
 Each entry keeps the method, the URL as sent and every header but the ones
@@ -24,7 +24,7 @@ import botocore
 from botocore.awsrequest import AWSResponse
 from botocore.config import Config
 
-PIN = "1.44.15"
+PIN = "1.45.8"
 OUT = pathlib.Path(__file__).resolve().parent.parent / "src" / "aws" / "aws-requests.fixture.json"
 DROPPED = {"authorization", "x-amz-date", "x-amz-security-token", "x-amz-content-sha256", "content-length",
            "amz-sdk-invocation-id", "amz-sdk-request", "x-amz-user-agent", "expect"}
