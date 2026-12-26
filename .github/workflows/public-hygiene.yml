@@ -1,0 +1,31 @@
+name: public hygiene
+
+# Enforces public-repo boundary rules, decision-log invariants, and gate
+# TypeScript static code-quality checks on every push and pull request.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-hygiene-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: gate/.node-version
+      - name: Public hygiene self-tests
+        run: node --test scripts/check-public-hygiene.test.mjs
+      - name: Public hygiene check
+        run: node scripts/check-public-hygiene.mjs
