@@ -229,9 +229,11 @@ export const secretFields: ReadonlySet<string> = new Set([
   "AddOn.password",
   // A Redis URL with its password.
   "AddOn.publicUrl",
+  "AddWireGuardPeerPayload.presharedKey",
   "App.key",
   "AttachPostgresClusterPayload.connectionString",
   "CreateOrganizationPayload.token",
+  "DummyWireGuardPeerPayload.privkey",
   "EnablePostgresConsulPayload.consulUrl",
   "EnsureDepotRemoteBuilderPayload.buildToken",
   "EstablishSSHKeyPayload.certificate",
