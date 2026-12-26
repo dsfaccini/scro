@@ -99,6 +99,8 @@ describe("setup-trust group database parsing and UPG verification", () => {
       "local-enumerable",
     )
     assert.strictEqual(parseNsswitch("passwd: files\ngroup: files\ninitgroups: files systemd\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: files systemd\ngroup: files [SUCCESS=continue] systemd\n"), "unsafe")
+    assert.strictEqual(parseNsswitch("passwd: systemd [SUCCESS=continue] files\ngroup: files systemd\n"), "unsafe")
     assert.strictEqual(parseNsswitch("passwd: files systemd\ngroup: files [NOTFOUND=return] systemd\n"), "unsafe")
     assert.strictEqual(parseNsswitch("passwd: files systemd\ngroup: files [!UNAVAIL=return] systemd\n"), "unsafe")
     assert.strictEqual(parseNsswitch("passwd: files systemd\ngroup: files [UNAVAIL=return] systemd\n"), "unsafe")

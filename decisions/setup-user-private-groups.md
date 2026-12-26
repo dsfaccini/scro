@@ -8,8 +8,8 @@ owned directory, scro checks two things and fails closed on either:
 1. `/etc/nsswitch.conf` (`parseNsswitch`): parses physical lines (matching glibc,
    without `\` line continuations), requires `passwd:` and `group:` to list only
    `files`/`systemd` with enumeration-preserving `[...]` actions (`SUCCESS=return`,
-   `SUCCESS=merge`, `SUCCESS=continue`, `NOTFOUND=continue`, `UNAVAIL=continue`,
-   `TRYAGAIN=continue`), rejects `passwd_compat:`/`group_compat:` and duplicate
+   `SUCCESS=merge`, `NOTFOUND=continue`, `UNAVAIL=continue`, `TRYAGAIN=continue`),
+   rejects `passwd_compat:`/`group_compat:` and duplicate
    directives, and requires every `initgroups:` source to also appear in `group:`.
    Any remote, non-enumerating, or compat backend (such as `sss`, `winbind`,
    `ldap`, `oslogin`, `nis`, `db`, or `compat`) fails closed.

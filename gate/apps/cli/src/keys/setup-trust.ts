@@ -37,7 +37,6 @@ export type NssMode = "files-only" | "local-enumerable" | "unsafe"
 const allowedNssActions = new Set([
   "success=return",
   "success=merge",
-  "success=continue",
   "notfound=continue",
   "unavail=continue",
   "tryagain=continue",

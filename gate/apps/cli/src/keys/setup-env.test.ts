@@ -12,7 +12,7 @@ import { Effect, Schema } from "effect"
 import { runCli } from "../run-cli"
 import { caBundleLine, envFileText, gitCredentialLines, isSetupLine } from "./env-file"
 import { serveFakeKeyHost } from "./fake-key-host"
-import { aclOnlyDenies, isUserPrivateGroup, prepareSetupDirectory } from "./setup-trust"
+import { aclOnlyDenies, isDirectoryWritableByOthers, prepareSetupDirectory } from "./setup-trust"
 import { githubLines, keyMachine, legacyCABundleLine, proxyLine } from "./test-machine"
 
 const vectors = Schema.decodeUnknownSync(Schema.Struct({ cases: Schema.Array(Schema.Struct({ name: Schema.String, lines: Schema.Array(Schema.String) })) }))(
@@ -125,14 +125,20 @@ describe("scro setup env", () => {
       assert.strictEqual(statSync(dir).mode & 0o777, 0o700)
 
       const config = dirname(dir)
-      const configInfo = statSync(config)
-      if (yield* Effect.promise(() => isUserPrivateGroup(configInfo.uid, configInfo.gid))) {
-        chmodSync(config, 0o775)
-        chmodSync(dir, 0o775)
+      chmodSync(config, 0o775)
+      chmodSync(dir, 0o775)
+      const uid = process.geteuid?.()
+      const upgAllowed =
+        !(yield* Effect.promise(() => isDirectoryWritableByOthers(statSync(config), uid, config))) &&
+        !(yield* Effect.promise(() => isDirectoryWritableByOthers(statSync(dir), uid, dir)))
+      if (upgAllowed) {
         const upg = yield* runCli({ url: host.url, machine: m.layer }, "setup", "env")
         assert.deepStrictEqual([upg.code, upg.out, upg.err], [0, ["~/.config/scro/env is up to date."], []])
         assert.strictEqual(statSync(config).mode & 0o777, 0o775)
         assert.strictEqual(statSync(dir).mode & 0o777, 0o700)
+      } else {
+        chmodSync(config, 0o700)
+        chmodSync(dir, 0o700)
       }
     }).pipe(Effect.scoped),
   )
