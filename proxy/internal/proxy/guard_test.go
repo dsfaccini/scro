@@ -5,24 +5,26 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 )
 
 // TestNoProxy holds the setup lines' NO_PROXY entries to the network guard:
-// localhost and ::1, then IPv4 prefixes only, and an IPv4 address is in one
-// exactly when PublicAddr refuses it. It checks the edges of every listed
-// prefix and of the guard's own ranges, the address on either side of each,
-// and three addresses of every /16.
+// localhost and ::1, IPv4 prefixes that match !PublicAddr, and
+// presets.ReleaseAssetsHost as the sole public hostname entry. It checks the
+// edges of every listed prefix and of the guard's own ranges, the address on
+// either side of each, and three addresses of every /16.
 func TestNoProxy(t *testing.T) {
 	t.Parallel()
 	entries := NoProxy()
-	if len(entries) < 3 || entries[0] != "localhost" || entries[1] != "::1" {
-		t.Fatalf("NoProxy() = %v, want localhost, ::1, then prefixes", entries)
+	if len(entries) < 4 || entries[0] != "localhost" || entries[1] != "::1" || entries[len(entries)-1] != presets.ReleaseAssetsHost {
+		t.Fatalf("NoProxy() = %v, want localhost, ::1, prefixes, then %s", entries, presets.ReleaseAssetsHost)
 	}
 	if PublicAddr(netip.MustParseAddr(entries[1])) {
 		t.Errorf("PublicAddr(%s) = true", entries[1])
 	}
 	var prefixes []netip.Prefix
-	for _, e := range entries[2:] {
+	for _, e := range entries[2 : len(entries)-1] {
 		p, err := netip.ParsePrefix(e)
 		if err != nil || !p.Addr().Is4() || p.Masked() != p {
 			t.Fatalf("NoProxy entry %q is not a canonical IPv4 prefix", e)

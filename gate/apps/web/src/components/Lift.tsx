@@ -29,7 +29,7 @@ export function useLift(stillThere: (target: LiftTarget) => Promise<boolean>) {
     open(
       async () => {
         await (target._tag === "Block"
-          ? openMachine(target.agentId)
+          ? openMachine(target.agentId, target.instanceId)
           : target._tag === "Freeze"
             ? liftFreeze(target.prRepo, target.pr, target.frozenAt)
             : unlockOnVault(window.location.pathname.replace(/(.)\/+$/, "$1")))

@@ -1424,6 +1424,23 @@ func (h *Handler) credentialSetEnv(a parsedAction, body *credentialSetEnvAction,
 	})
 }
 
+// checkCredentialsNoProxy refuses assigning any stored credential whose hosts
+// overlap presets.ReleaseAssetsHost (for example a credential stored before
+// the bypass check existed), so a previously written NO_PROXY cannot silently
+// bypass a credentialed route.
+func checkCredentialsNoProxy(creds []store.Credential, ids []string) error {
+	for _, id := range ids {
+		i := slices.IndexFunc(creds, func(c store.Credential) bool { return c.ID == id })
+		if i < 0 {
+			continue
+		}
+		if host, ok := presets.CredentialOverlapsReleaseAssets(creds[i]); ok {
+			return badRequest(fmt.Sprintf("credential %s names %s, which overlaps %s in NO_PROXY; remove that host before assigning it to a machine token", creds[i].ID, host, presets.ReleaseAssetsHost))
+		}
+	}
+	return nil
+}
+
 // setTokens returns the tokens of st that body changes, each with its new
 // credential list, or refuses the whole change: the credential is stored;
 // each token is stored with the stamp the person read, so it did not change,
@@ -1433,6 +1450,11 @@ func (h *Handler) credentialSetEnv(a parsedAction, body *credentialSetEnvAction,
 func setTokens(st store.State, body *credentialSetTokensAction, now time.Time) ([]store.Token, error) {
 	if !slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == body.ID }) {
 		return nil, &apiError{http.StatusNotFound, "not_found", "no credential with this id"}
+	}
+	if len(body.Add) > 0 {
+		if err := checkCredentialsNoProxy(st.Credentials, []string{body.ID}); err != nil {
+			return nil, err
+		}
 	}
 	stored := func(r readToken) (store.Token, error) {
 		i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.ID })
@@ -1548,6 +1570,9 @@ func (h *Handler) tokenMint(a parsedAction, body *tokenMintAction, revokes strin
 		if !slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == id }) {
 			return nil, badRequest("credentials names a credential that does not exist")
 		}
+	}
+	if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+		return nil, err
 	}
 	if err := checkNamesOnce([]store.Token{{AgentID: body.AgentID, Credentials: body.Credentials}}, st.Credentials, addedCredentials(st, revokes, body.Credentials)...); err != nil {
 		return nil, err
@@ -1711,9 +1736,13 @@ func (h *Handler) tokenSetCredentials(a parsedAction, body *tokenSetCredentialsA
 			return nil, badRequest("credentials names a credential that does not exist")
 		}
 	}
+	added := addedCredentials(st, body.ID, body.Credentials)
+	if err := checkCredentialsNoProxy(st.Credentials, added); err != nil {
+		return nil, err
+	}
 	tok := st.Tokens[i]
 	tok.Credentials = slices.Clone(body.Credentials)
-	if err := checkNamesOnce([]store.Token{tok}, st.Credentials, addedCredentials(st, tok.ID, body.Credentials)...); err != nil {
+	if err := checkNamesOnce([]store.Token{tok}, st.Credentials, added...); err != nil {
 		return nil, err
 	}
 	if err := h.seal(&tok.MAC, tok.MACMessage); err != nil {

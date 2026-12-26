@@ -597,4 +597,60 @@ describe("sqlite", () => {
       }).pipe(Effect.provide(Layer.fresh(sqliteLayer(file))))
     }).pipe(Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true }))))
   })
+
+  it.effect("0055 rebuilds proposals preserving rows, adding instance_id, and accepting withdrawn status", () => {
+    const dir = mkdtempSync(join(tmpdir(), "scro-0055-"))
+    const file = join(dir, "scro.db")
+    return Effect.gen(function* () {
+      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id < 55)) }).pipe(
+        Effect.provide(SqliteClient.layer({ filename: file })),
+      )
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`PRAGMA foreign_keys = ON`
+        yield* sql`INSERT INTO policy_versions (gate, version, policy, change, signed_by, signature, created_at)
+                   VALUES ('github', 1, '{}', '{}', 'pk_1', '{}', 50)`
+        yield* sql`INSERT INTO policy_versions (gate, version, policy, change, signed_by, signature, created_at)
+                   VALUES ('github', 2, '{}', '{}', 'pk_1', '{}', 90)`
+        yield* sql`INSERT INTO proposals (id, gate, agent_id, reason, edits, policy, base, status, created_at, notified_at)
+                   VALUES ('prop_old', 'github', 'laptop', 'old reason', '[]', '{}', 1, 'open', 100, 100)`
+        yield* sql`INSERT INTO proposals (id, gate, agent_id, reason, edits, policy, base, status, version, created_at, closed_at, applied_edits, notified_at)
+                   VALUES ('prop_applied', 'github', 'laptop', 'applied reason', '[]', '{}', 1, 'applied', 2, 80, 90, '[0]', 80)`
+      }).pipe(Effect.provide(SqliteClient.layer({ filename: file })))
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const fkViolations = yield* sql`PRAGMA foreign_key_check`
+        assert.lengthOf(fkViolations, 0)
+        const existing = Schema.decodeUnknownSync(
+          Schema.Array(
+            Schema.Struct({
+              id: Schema.String,
+              instance_id: Schema.NullOr(Schema.String),
+              status: Schema.String,
+              base: Schema.NullOr(Schema.Int),
+              version: Schema.NullOr(Schema.Int),
+            }),
+          ),
+        )(yield* sql`SELECT id, instance_id, status, base, version FROM proposals ORDER BY id`)
+        assert.deepStrictEqual(existing, [
+          { id: "prop_applied", instance_id: null, status: "applied", base: 1, version: 2 },
+          { id: "prop_old", instance_id: null, status: "open", base: 1, version: null },
+        ])
+
+        yield* sql`INSERT INTO proposals (id, gate, agent_id, instance_id, reason, edits, policy, base, status, created_at, closed_at)
+                   VALUES ('prop_w', 'aws', 'ci', 'jwt:ci:run-1', 'superseded', '[]', '{}', NULL, 'withdrawn', 200, 250)`
+        const badFk = yield* Effect.flip(
+          sql`INSERT INTO proposals (id, gate, agent_id, instance_id, reason, edits, policy, base, status, created_at)
+              VALUES ('prop_orphan', 'github', 'ci', NULL, 'orphan', '[]', '{}', 99, 'open', 200)`,
+        )
+        assert.strictEqual(badFk._tag, "SqlError")
+        const missingClosed = yield* Effect.flip(
+          sql`INSERT INTO proposals (id, gate, agent_id, instance_id, reason, edits, policy, base, status, created_at, closed_at)
+              VALUES ('prop_bad', 'aws', 'ci', NULL, 'bad', '[]', '{}', NULL, 'withdrawn', 200, NULL)`,
+        )
+        assert.strictEqual(missingClosed._tag, "SqlError")
+      }).pipe(Effect.provide(Layer.fresh(sqliteLayer(file))))
+    }).pipe(Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true }))))
+  })
 })

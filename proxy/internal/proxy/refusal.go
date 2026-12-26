@@ -141,6 +141,8 @@ const (
 	refE2BSandboxCreate
 	refLifetimeCap
 	refGitHubTokenPermission
+	refGitHubReleaseBody
+	refGitHubReleaseRedirect
 )
 
 // refusalSpec is a refusal's status and its fixed reason for the agent:
@@ -277,6 +279,9 @@ var refusals = map[refusal]refusalSpec{
 	// GitHub returned 403 with X-Accepted-GitHub-Permissions for a vaulted
 	// token missing the endpoint's permission (or repository access).
 	refGitHubTokenPermission: {http.StatusForbidden, "GitHub refused the vaulted token {credential} on {route} (needs {permissions}); ask the person to add that permission to the token at " + presets.GitHubTokenEditPage() + " (and check repository access), then send the request again", "allow"},
+	// Anonymous public GitHub release asset download checks.
+	refGitHubReleaseBody:     {http.StatusBadRequest, "anonymous GitHub release asset download must not carry a request body; send GET without a body", "deny"},
+	refGitHubReleaseRedirect: {http.StatusForbidden, "anonymous GitHub release asset download requires an HTTPS 302 or 307 redirect to " + presets.ReleaseAssetsHost + "; check that the repository, release tag and asset are public, or use the GitHub API for private releases", "deny"},
 }
 
 // lifetimeCapReasons is the lifetime cap refusal's reason for each other way

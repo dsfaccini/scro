@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, operationSentence, type OperationWords, type ScopeAxis } from "@scro/core"
+import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis } from "@scro/core"
 import {
   railwayActions,
   applyRailwayEdits,
@@ -213,6 +213,7 @@ export const railwayPolicyPages: PolicyPages<RailwayGateTypes> = {
   editsSchema: RailwayProposalChange,
   editsJson,
   applyEdits: applyRailwayEdits,
+  lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: railwayEditText,
   ruleLoopholes: railwayRuleLoopholes,
   changeNamesGate: true,

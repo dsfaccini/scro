@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
-  mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetForEnv, presetServices,
+  mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow,
   presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, templateService,
   unknownMethod, upgradeRules, wipe,
 } from "./assets/dotenv.js";
@@ -379,6 +379,12 @@ test("presetForEnv maps the phase-3 names", () => {
     VULTR_API_KEY: "vultr",
     E2B_API_KEY: "e2b",
     POLAR_ACCESS_TOKEN: "polar",
+    FAL_KEY: "fal",
+    VERCEL_TOKEN: "vercel",
+    PLANETSCALE_SERVICE_TOKEN: "planetscale",
+    PLANETSCALE_SERVICE_TOKEN_ID: "planetscale",
+    SCRAPECREATORS_API_KEY: "scrapecreators",
+    AGENT37_API_KEY: "agent37",
   };
   for (const [name, preset] of Object.entries(bulk)) assert.deepEqual(presetForEnv(name), { kind: "bulk", preset }, name);
   assert.deepEqual(presetForEnv("GITHUB_PERSONAL_ACCESS_TOKEN"), { kind: "single", preset: "github" });
@@ -411,6 +417,60 @@ test("presetForEnv maps the phase-3 names", () => {
   }
   assert.equal(classifyEnv("ZAI_CODING_PLAN_BASE_URL", new TextEncoder().encode("https://api.z.ai/api/coding/paas/v4")).kind, "setting");
   assert.equal(classifyEnv("ZAI_CODING_PLAN_ADMIN_KEY", new TextEncoder().encode("z")).kind, "refuse");
+  // PlanetScale names never pair with a suffix, like AWS key pairs.
+  assert.deepEqual(presetForEnv("PLANETSCALE_SERVICE_TOKEN_STAGING"), { kind: "unmapped" });
+});
+
+test("planImport pairs PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN, accepts combined <id>:<token>, and refuses bare tokens", () => {
+  const dec = (b) => new TextDecoder().decode(b);
+  // 1. Standard two-variable PlanetScale .env pair joins into <id>:<token> and maps both env names.
+  const paired = planImport(parseDotenv("PLANETSCALE_SERVICE_TOKEN_ID=tokid123\nPLANETSCALE_SERVICE_TOKEN=pscale_tkn_secretvalue\n").entries);
+  assert.equal(paired.credentials.length, 1);
+  assert.equal(paired.credentials[0].preset, "planetscale");
+  assert.equal(paired.credentials[0].id, "planetscale");
+  assert.deepEqual(paired.credentials[0].names, ["PLANETSCALE_SERVICE_TOKEN", "PLANETSCALE_SERVICE_TOKEN_ID"]);
+  assert.equal(dec(paired.credentials[0].value), "tokid123:pscale_tkn_secretvalue");
+  assert.deepEqual(paired.unmapped, []);
+  assert.deepEqual(paired.settings, []);
+  wipe(paired.credentials);
+
+  // 2. Single combined <id>:<token> value in PLANETSCALE_SERVICE_TOKEN imports directly.
+  const combined = planImport(parseDotenv("PLANETSCALE_SERVICE_TOKEN=tokid123:pscale_tkn_secretvalue\n").entries);
+  assert.equal(combined.credentials.length, 1);
+  assert.equal(combined.credentials[0].preset, "planetscale");
+  assert.deepEqual(combined.credentials[0].names, ["PLANETSCALE_SERVICE_TOKEN"]);
+  assert.equal(dec(combined.credentials[0].value), "tokid123:pscale_tkn_secretvalue");
+  assert.deepEqual(combined.unmapped, []);
+  wipe(combined.credentials);
+
+  // 3. Bare PLANETSCALE_SERVICE_TOKEN without ':' and without ID is never sealed; listed as unmapped with reason.
+  const bare = planImport(parseDotenv("PLANETSCALE_SERVICE_TOKEN=pscale_tkn_onlysecret\n").entries);
+  assert.deepEqual(bare.credentials, []);
+  assert.equal(bare.unmapped.length, 1);
+  assert.equal(bare.unmapped[0].name, "PLANETSCALE_SERVICE_TOKEN");
+  assert.match(bare.unmapped[0].reason, /PLANETSCALE_SERVICE_TOKEN_ID/);
+
+  // 4. Lone PLANETSCALE_SERVICE_TOKEN_ID without token is listed as unmapped with reason.
+  const loneId = planImport(parseDotenv("PLANETSCALE_SERVICE_TOKEN_ID=tokid123\n").entries);
+  assert.deepEqual(loneId.credentials, []);
+  assert.equal(loneId.unmapped.length, 1);
+  assert.equal(loneId.unmapped[0].name, "PLANETSCALE_SERVICE_TOKEN_ID");
+  assert.match(loneId.unmapped[0].reason, /PLANETSCALE_SERVICE_TOKEN/);
+
+  // 5. Paired entries where token already contains ':' are refused rather than double-prefixed.
+  const doubleColon = planImport(parseDotenv("PLANETSCALE_SERVICE_TOKEN_ID=tokid123\nPLANETSCALE_SERVICE_TOKEN=tokid123:pscale_tkn_x\n").entries);
+  assert.deepEqual(doubleColon.credentials, []);
+  assert.equal(doubleColon.unmapped.length, 2);
+  assert.match(doubleColon.unmapped[0].reason, /without ':'/);
+
+  // 6. pairPlanetScale groups strictly per source file.
+  const enc = (s) => new TextEncoder().encode(s);
+  const crossSource = pairPlanetScale([
+    { source: "a.env", name: "PLANETSCALE_SERVICE_TOKEN_ID", value: enc("idA") },
+    { source: "b.env", name: "PLANETSCALE_SERVICE_TOKEN", value: enc("pscale_tkn_B") },
+  ]);
+  assert.deepEqual(crossSource.pairs, []);
+  assert.equal(crossSource.listed.length, 2);
 });
 
 test("baseUrlHost", () => {
@@ -887,6 +947,68 @@ test("presetAskUpdate detects pre-upgrade Tailscale and Hetzner credentials and 
 
   // Gated credentials never get ask-rule prompts.
   assert.equal(presetAskUpdate(presets, { ...oldHz, gate: "github" }), null);
+});
+
+test("presetAskUpdateRules removes allow rules shadowed by preset ask rules and keeps broader ones", () => {
+  const vultrPreset = {
+    name: "vultr",
+    title: "Vultr",
+    gate: "",
+    allow: [{ methods: ["*"], host: "api.vultr.com", path: "/v2/**" }],
+    ask: [
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+      { methods: ["POST", "DELETE"], host: "api.vultr.com", path: "/v2/instances/*/halt" },
+    ],
+    deny: [],
+    inject: [{ host: "api.vultr.com", scheme: "bearer" }],
+  };
+  const cred = {
+    id: "vultr-1",
+    allow: [
+      { methods: ["*"], host: "api.vultr.com", path: "/v2/**" },
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+      { methods: ["DELETE", "POST"], host: "API.VULTR.COM:443", path: "/v2/instances/*/halt" },
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" },
+      { methods: ["GET", "DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+    ],
+    ask: [],
+    deny: [
+      { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+      { methods: ["POST"], host: "api.vultr.com", path: "/v2/instances/*/reinstall" },
+    ],
+    inject: [{ host: "api.vultr.com", scheme: "bearer" }],
+  };
+  const { rules, removedAllow } = presetAskUpdateRules(cred, vultrPreset);
+  assert.deepEqual(removedAllow, [
+    { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+    { methods: ["DELETE", "POST"], host: "API.VULTR.COM:443", path: "/v2/instances/*/halt" },
+    { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" },
+  ]);
+  assert.deepEqual(rules.allow, [
+    { methods: ["*"], host: "api.vultr.com", path: "/v2/**" },
+    { methods: ["GET", "DELETE"], host: "api.vultr.com", path: "/v2/instances/*" },
+  ]);
+  assert.deepEqual(rules.ask, vultrPreset.ask);
+  assert.deepEqual(rules.deny, [{ methods: ["POST"], host: "api.vultr.com", path: "/v2/instances/*/reinstall" }]);
+
+  // Never drop the final allow rule if all allow rules would be shadowed.
+  const onlyShadowed = {
+    id: "vultr-2",
+    allow: [{ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }],
+    ask: [],
+    deny: [],
+    inject: [{ host: "api.vultr.com", scheme: "bearer" }],
+  };
+  const guarded = presetAskUpdateRules(onlyShadowed, vultrPreset);
+  assert.deepEqual(guarded.rules.allow, onlyShadowed.allow);
+  assert.deepEqual(guarded.removedAllow, []);
+
+  // Direct askRuleShadowsAllow edge checks.
+  assert.equal(askRuleShadowsAllow({ methods: ["*"], host: "api.tailscale.com", path: "/api/v2/device/*/expire" }, { methods: ["POST"], host: "api.tailscale.com", path: "/api/v2/device/*/expire" }), true);
+  assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: ["*"], host: "api.vultr.com", path: "/v2/**" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" }, { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: [], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: ["WEBSOCKET"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: [], host: "api.vultr.com", path: "/v2/instances/*" }), false);
 });
 
 // ---- the routes rules open (docs/design/websocket.md §3, §8.3) ----

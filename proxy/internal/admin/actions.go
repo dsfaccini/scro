@@ -867,6 +867,9 @@ func checkRules(allow, ask, deny []allowlist.Rule, inject []store.Injection, gat
 		return fmt.Errorf("deny: %w", err)
 	}
 	covered := slices.Concat(allow, ask)
+	if err := checkNoProxyHosts(allow, ask, deny, inject); err != nil {
+		return err
+	}
 	if err := presetGates.check(covered, gate); err != nil {
 		return err
 	}
@@ -1124,6 +1127,34 @@ func checkAzure(inject []store.Injection, gate string) error {
 	return nil
 }
 
+// checkNoProxyHosts refuses any credential host that overlaps
+// presets.ReleaseAssetsHost under curl's NO_PROXY suffix rules (exact host or
+// any subdomain on any port), so NO_PROXY can never silently bypass a
+// credentialed route.
+func checkNoProxyHosts(allow, ask, deny []allowlist.Rule, inject []store.Injection) error {
+	for i, r := range allow {
+		if presets.OverlapsReleaseAssetsHost(r.Host) {
+			return fmt.Errorf("allow %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, r.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	for i, r := range ask {
+		if presets.OverlapsReleaseAssetsHost(r.Host) {
+			return fmt.Errorf("ask %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, r.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	for i, r := range deny {
+		if presets.OverlapsReleaseAssetsHost(r.Host) {
+			return fmt.Errorf("deny %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, r.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	for i, in := range inject {
+		if presets.OverlapsReleaseAssetsHost(in.Host) {
+			return fmt.Errorf("inject %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, in.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	return nil
+}
+
 // checkReservedBuckets refuses an allow rule on a bucket host of the sigv4
 // host table whose bucket ends with a suffix S3 reserves for another kind of
 // resource, such as an access point alias (docs/design/aws-proxy.md §5). The
@@ -1217,7 +1248,7 @@ func checkInjections(allow []allowlist.Rule, inject []store.Injection) error {
 
 func checkInjectionName(inj store.Injection) error {
 	switch inj.Scheme {
-	case store.SchemeBearer, store.SchemeToken, store.SchemeSigV4, store.SchemeGoogleOAuth, store.SchemeAzureOAuth, store.SchemeFlyV1, store.SchemeMCPOAuth:
+	case store.SchemeBearer, store.SchemeToken, store.SchemeKey, store.SchemeSigV4, store.SchemeGoogleOAuth, store.SchemeAzureOAuth, store.SchemeFlyV1, store.SchemeMCPOAuth:
 		if inj.Name != "" {
 			return errors.New("name must be empty for this scheme")
 		}

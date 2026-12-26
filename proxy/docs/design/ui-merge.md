@@ -117,7 +117,7 @@ PM owns "What the vault page renders" and signs off the seam changes.
 | frozen-branch lift | `#unfreeze=<pr repo>/<pr>/<frozen at>&return=<return path>` | the `branch.unfreeze` change |
 | passkey add or remove | `#passkeys` | the proxy process's own change |
 
-`#machine=<machine name>&return=<return path>` is a link, not a hand-off: it
+`#machine=<machine name>[&instance=<instance id>][&return=<return path>]` is a link, not a hand-off: it
 shows the machine, whose lock icon blocks it or lifts its block with the
 proxy process's own change, `block.lift` (C-machine-block).
 

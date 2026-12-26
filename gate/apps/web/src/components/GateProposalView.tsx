@@ -56,6 +56,7 @@ export function GateProposalView({
             {state._tag === "Open" && <> · against {state.base === null ? "the default policy" : `version ${state.base}`}</>}
             {state._tag === "Applied" && <> · applied {formatTime(state.appliedAt)}</>}
             {state._tag === "Rejected" && <> · rejected {formatTime(state.rejectedAt)}</>}
+            {state._tag === "Withdrawn" && <> · withdrawn {formatTime(state.withdrawnAt)}</>}
           </span>
         </div>
         {state._tag === "Rejected" && state.reason !== undefined && (
@@ -63,6 +64,7 @@ export function GateProposalView({
             <span className="muted">You told the agent:</span> {revealInvisible(state.reason)}
           </p>
         )}
+        {state._tag === "Withdrawn" && <p className="small muted">Withdrawn by the agent.</p>}
       </Card>
       {error && <ErrorBanner>{error}</ErrorBanner>}
 

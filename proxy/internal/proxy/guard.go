@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -94,16 +95,34 @@ var noProxyIPv4 = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
-// NoProxy are the NO_PROXY entries of the setup lines: localhost, ::1 and
-// every IPv4 address PublicAddr refuses, as prefixes. The agent machine then
+// NoProxy are the NO_PROXY entries of the setup lines: localhost, ::1, every
+// IPv4 address PublicAddr refuses as prefixes, and GitHub's public
+// release-asset CDN host (presets.ReleaseAssetsHost). The agent machine then
 // reaches a LAN or tailnet address direct, where a blind tunnel would be
-// refused. The IPv6 ranges are left out: httpx, the HTTP client of the OpenAI
-// and Anthropic Python SDKs, refuses an IPv6 prefix in NO_PROXY when it makes
-// a client.
+// refused, and downloads public GitHub release asset bytes directly after the
+// proxy validates the initial anonymous redirect. The IPv6 ranges are left
+// out: httpx, the HTTP client of the OpenAI and Anthropic Python SDKs, refuses
+// an IPv6 prefix in NO_PROXY when it makes a client.
 func NoProxy() []string {
 	out := []string{"localhost", "::1"}
 	for _, p := range noProxyIPv4 {
 		out = append(out, p.String())
+	}
+	return append(out, presets.ReleaseAssetsHost)
+}
+
+// noProxy returns the NO_PROXY entries for this proxy's stored credentials,
+// omitting presets.ReleaseAssetsHost if any stored credential overlaps it.
+func (p *Proxy) noProxy() []string {
+	entries := NoProxy()
+	if p.cfg.Credentials == nil || !presets.AnyCredentialOverlapsReleaseAssets(p.cfg.Credentials.Credentials()) {
+		return entries
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e != presets.ReleaseAssetsHost {
+			out = append(out, e)
+		}
 	}
 	return out
 }

@@ -259,7 +259,7 @@ describe("the secret list (§8.6)", () => {
 describe("the patch rows (§8.4)", () => {
   const members = new Map(railwayModel.patchMembers)
   /** Row kinds that read every member under them themselves. */
-  const whole = new Set(["action", "denied", "domain", "volume", "bucket", "stop", "healthcheck", "created", "deleted"])
+  const whole = new Set(["action", "denied", "domain", "volume", "bucket-deleted", "bucket-expiry", "stop", "healthcheck", "created", "deleted"])
 
   it("place every member of the environment schema", () => {
     const unplaced = [...members.keys()].filter((path) => {

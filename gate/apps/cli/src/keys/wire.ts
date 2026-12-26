@@ -19,6 +19,9 @@ export const keyPaths = {
   releases: "/v1/credential-releases",
 } as const
 
+/** Opts `GET /v1/setup-lines` into public hostname `NO_PROXY` entries (such as `release-assets.githubusercontent.com`). */
+export const setupLinesHeaders = { "x-scro-no-proxy-hosts": "1" } as const
+
 const base64UrlOf = (bytes: number) =>
   Schema.String.check(Schema.isPattern(new RegExp(`^[A-Za-z0-9_-]{${Math.ceil((bytes * 4) / 3)}}$`)))
 
@@ -117,7 +120,7 @@ export const Injection = Schema.Struct({ host: Schema.String, scheme: Schema.Str
 export type Injection = typeof Injection.Type
 
 /** The schemes a key for a service with no preset may use; `sigv4` is AWS's, which the preset aws stores. */
-const injectSchemes = ["bearer", "token", "basic", "header"]
+const injectSchemes = ["bearer", "token", "key", "basic", "header"]
 
 /**
  * An injection line of `scro add-key custom --inject`: `host scheme [name]`

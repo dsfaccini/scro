@@ -160,6 +160,7 @@ export const notRoles: Readonly<Record<ServiceModelName, Readonly<Record<string,
     AssumeRole: ["RoleArn", "RoleSessionName"],
     AssumeRoleWithSAML: ["RoleArn"],
     AssumeRoleWithWebIdentity: ["RoleArn", "RoleSessionName"],
+    IssueWorkloadIdentityContext: ["TargetRoleArn"],
   },
   bedrock: {},
   // A message's author, `user` or `assistant`.

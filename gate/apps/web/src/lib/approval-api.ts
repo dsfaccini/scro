@@ -127,6 +127,8 @@ export const ForAWhileWidth = Schema.Struct({
   serverName: Schema.optionalKey(Schema.String),
   /** Pinned server details (e.g. `cx23, fsn1`) shown beside the warning-tone sentence. */
   pinnedDetails: Schema.optionalKey(Schema.String),
+  /** Optional width-specific cap explanation when a width has its own cap (e.g. Hetzner `namePrefix`). */
+  capReason: Schema.optionalKey(Schema.String),
 })
 export type ForAWhileWidth = typeof ForAWhileWidth.Type
 
@@ -150,7 +152,7 @@ export const StopAskingReach = Schema.Struct({
    * `account` (AWS, Cloudflare), `project` (Google Cloud), or
    * `resourceGroup` or `vault` (Azure); on Railway
    * `service`, `environment`, then `project`; on Fly.io `resource`, `app`,
-   * then `org`; on Google Workspace a send's `exact` to
+   * then `org`; on Hetzner `resource`, then `namePrefix`; on Google Workspace a send's `exact` to
    * `internalDomainAnyAttachments`, or `file`, `folder`, `calendar` or
    * `action`; on Slack `conversation` or `conversationBroadcast`, then
    * `anyPublic`, or `workspace` for an action in no conversation.
@@ -161,6 +163,7 @@ export const StopAskingReach = Schema.Struct({
     "outsideOwners",
     "listOwner",
     "resource",
+    "namePrefix",
     "account",
     "project",
     "resourceGroup",

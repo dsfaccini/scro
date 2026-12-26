@@ -329,6 +329,11 @@ describe("approval page components", () => {
     const block = denyForm({ vaultUrl }, { reach: "block" })
     assert.include(said(block), "Don’t let laptop do anything for 1 h")
     assert.include(block, 'href="https://vault.example.com/#machine=laptop&amp;return=/approvals/apr_1">Go to the block</a>')
+    const runBlock = denyForm({ vaultUrl, agentId: "ci-web", instanceId: "jwt:web-deploy:run:12345" }, { reach: "block" })
+    assert.include(
+      runBlock,
+      'href="https://vault.example.com/#machine=ci-web&amp;instance=jwt:web-deploy:run:12345&amp;return=/approvals/apr_1">Go to the block</a>',
+    )
     const stop = denyForm({ vaultUrl }, { reach: "stop" })
     assert.include(stop, '<a class="btn btn-lg ask-red" href="https://vault.example.com" target="_blank" rel="noopener noreferrer">Go to the lock</a>')
     assert.include(stop, "Every agent waits until you unlock it with a passkey.")
@@ -388,6 +393,38 @@ describe("approval page components", () => {
       const html = decision({ agentId: "ci", instanceId: "jwt:ci:repo:acme/web:push", options: options(60) }, { pick })
       assert.include(said(html), "Let all of ci create bltest-vm")
       assert.include(said(decision({ options: options(60) }, { pick })), "Let laptop create bltest-vm")
+    })
+
+    it("renders width-specific capReason and body-pinning note on Hetzner namePrefix", () => {
+      const opts: ApprovalOptions = {
+        once: "This request only",
+        forAWhile: {
+          label: "Create servers",
+          capReason: "Fallback cap reason",
+          widths: [
+            {
+              key: "namePrefix",
+              chip: "Prefix (bltest-*)",
+              reach: "create bltest-*",
+              stillAsks: ["a create that changes any setting other than the server name"],
+              cap: { minutes: 1440, uses: 100 },
+              prefixDefault: "bltest-",
+              serverName: "bltest-7f3a",
+              pinnedDetails: "cx23, fsn1",
+              capReason: "Name-prefix create grants cap at 24 h and 100 uses.",
+            },
+          ],
+          durations: [240, 60, 1440],
+          uses: 100,
+          usesNoun: "uses",
+          preselected: null,
+        },
+        stopAsking: null,
+      }
+      const html = decision({ options: opts }, { pick: { _tag: "ForAWhile", key: "namePrefix", minutes: 240, prefix: "bltest-" } })
+      assert.include(html, "Name-prefix create grants cap at 24 h and 100 uses.")
+      assert.notInclude(html, "Fallback cap reason")
+      assert.include(html, "Keeps the approved image, SSH keys, and other create settings pinned.")
     })
   })
 
