@@ -5,8 +5,8 @@ export interface LazyGatePanelProps {
   readonly vaultUrl?: string | null
 }
 
-type LazyGateModule = { readonly default: ComponentType<LazyGatePanelProps> }
-type GateLoader = () => Promise<LazyGateModule>
+export type LazyGateModule = { readonly default: ComponentType<LazyGatePanelProps> }
+export type GateLoader = () => Promise<LazyGateModule>
 
 export type LazyGateId =
   | "aws"
@@ -41,7 +41,55 @@ const lazyGateIdSet: ReadonlySet<string> = new Set(lazyGateIds)
 
 export const isLazyGateId = (id: string): id is LazyGateId => lazyGateIdSet.has(id)
 
-const gatePanelLoaders: Record<LazyGateId, GateLoader> = {
+export interface GatePanelRegistry {
+  readonly load: (id: LazyGateId) => Promise<LazyGateModule>
+  readonly preload: (id: string) => void
+  readonly getComponent: (id: LazyGateId) => LazyExoticComponent<ComponentType<LazyGatePanelProps>>
+  readonly reset: (id: LazyGateId) => void
+}
+
+/**
+ * Builds a lazy-panel registry with deterministic failure surfacing and
+ * non-poisoned retry: a failed promise stays cached so React's synchronous
+ * transition retry reproduces the rejection cleanly into `GatePanelErrorBoundary`,
+ * and `reset(id)` (called on Retry or when leaving a failed gate) evicts both
+ * the promise and the `React.lazy` wrapper so the next attempt runs fresh.
+ */
+export const createGatePanelRegistry = (loaders: Record<LazyGateId, GateLoader>): GatePanelRegistry => {
+  const inflightLoads = new Map<LazyGateId, Promise<LazyGateModule>>()
+  const lazyComponents = new Map<LazyGateId, LazyExoticComponent<ComponentType<LazyGatePanelProps>>>()
+
+  const reset = (id: LazyGateId): void => {
+    inflightLoads.delete(id)
+    lazyComponents.delete(id)
+  }
+
+  const load = (id: LazyGateId): Promise<LazyGateModule> => {
+    const existing = inflightLoads.get(id)
+    if (existing !== undefined) return existing
+    const promise = loaders[id]()
+    inflightLoads.set(id, promise)
+    return promise
+  }
+
+  const preload = (id: string): void => {
+    if (isLazyGateId(id)) {
+      void load(id).catch(() => undefined)
+    }
+  }
+
+  const getComponent = (id: LazyGateId): LazyExoticComponent<ComponentType<LazyGatePanelProps>> => {
+    const existing = lazyComponents.get(id)
+    if (existing !== undefined) return existing
+    const component = lazy(() => load(id))
+    lazyComponents.set(id, component)
+    return component
+  }
+
+  return { load, preload, getComponent, reset }
+}
+
+const defaultRegistry = createGatePanelRegistry({
   aws: () => import("../components/AwsPolicyPanel").then((m) => ({ default: m.AwsPolicyPanel })),
   gcp: () => import("../components/GcpPolicyPanel").then((m) => ({ default: m.GcpPolicyPanel })),
   googleworkspace: () => import("../components/GoogleWorkspacePolicyPanel").then((m) => ({ default: m.GoogleWorkspacePolicyPanel })),
@@ -54,49 +102,16 @@ const gatePanelLoaders: Record<LazyGateId, GateLoader> = {
   llm: () => import("../components/LlmPolicyPanel").then((m) => ({ default: m.LlmPolicyPanel })),
   mcp: () => import("../components/McpPolicyPanel").then((m) => ({ default: m.McpPolicyPanel })),
   pg: () => import("../components/PgPolicyPanel").then((m) => ({ default: m.PgPolicyPanel })),
-}
+})
 
-const inflightLoads = new Map<LazyGateId, Promise<LazyGateModule>>()
-
-/** Starts (or returns the cached) dynamic import for a non-default gate policy panel. */
-export const loadGatePanel = (id: LazyGateId): Promise<LazyGateModule> => {
-  const existing = inflightLoads.get(id)
-  if (existing !== undefined) return existing
-  const promise = gatePanelLoaders[id]().catch((error: unknown) => {
-    inflightLoads.delete(id)
-    throw error
-  })
-  inflightLoads.set(id, promise)
-  return promise
-}
+/** Starts (or returns the cached) dynamic import for a single non-default gate policy panel. */
+export const loadGatePanel = defaultRegistry.load
 
 /** Preloads a single gate's policy panel chunk if it is a lazy gate. */
-export const preloadGatePanel = (id: string): void => {
-  if (isLazyGateId(id)) {
-    void loadGatePanel(id).catch(() => undefined)
-  }
-}
+export const preloadGatePanel = defaultRegistry.preload
 
-/** Preloads inactive served gate policy panel chunks when the person interacts with the gate selector. */
-export const preloadServedGatePanels = (gates: ReadonlyArray<string>, activeGate: string): void => {
-  for (const id of gates) {
-    if (id !== activeGate && isLazyGateId(id)) {
-      void loadGatePanel(id).catch(() => undefined)
-    }
-  }
-}
+/** Returns the cached (or freshly created after reset) `React.lazy` panel component for `id`. */
+export const getLazyGatePanel = defaultRegistry.getComponent
 
-export const lazyGatePanels: Record<LazyGateId, LazyExoticComponent<ComponentType<LazyGatePanelProps>>> = {
-  aws: lazy(() => loadGatePanel("aws")),
-  gcp: lazy(() => loadGatePanel("gcp")),
-  googleworkspace: lazy(() => loadGatePanel("googleworkspace")),
-  azure: lazy(() => loadGatePanel("azure")),
-  cloudflare: lazy(() => loadGatePanel("cloudflare")),
-  railway: lazy(() => loadGatePanel("railway")),
-  fly: lazy(() => loadGatePanel("fly")),
-  hetzner: lazy(() => loadGatePanel("hetzner")),
-  slack: lazy(() => loadGatePanel("slack")),
-  llm: lazy(() => loadGatePanel("llm")),
-  mcp: lazy(() => loadGatePanel("mcp")),
-  pg: lazy(() => loadGatePanel("pg")),
-}
+/** Evicts any cached promise and `React.lazy` wrapper for `id` so the next render retries cleanly. */
+export const resetGatePanel = defaultRegistry.reset

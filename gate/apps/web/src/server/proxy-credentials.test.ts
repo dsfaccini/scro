@@ -76,6 +76,8 @@ describe("the credential read (C149)", () => {
         { status: 200, body: `{"credentials":[{"id":"GitHub Main","gate":"github","group":"","label":""}]}` },
         { status: 200, body: `{"credentials":[{"id":"github-a","gate":"github","group":"","label":"","placeholder":"scro-github-a"}]}` },
         { status: 200, body: `{"credentials":[{"id":"aws-a","gate":"aws","group":"","label":"","sts_regions":["not-a-region"]}]}` },
+        { status: 200, body: `{"credentials":[{"id":"aws-a","gate":"aws","group":"","label":"","sts_regions":[]}]}` },
+        { status: 200, body: `{"credentials":[{"id":"github-a","gate":"github","group":"","label":"","sts_regions":["us-east-1"]}]}` },
         { status: 200, body: `{"credentials":[{"id":"github-a","gate":"github","group":""}]}` },
         { status: 200, body: "not json" },
       ]) {

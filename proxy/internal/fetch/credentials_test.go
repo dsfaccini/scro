@@ -40,9 +40,13 @@ func TestCredentialsRead(t *testing.T) {
 				{Host: "sts.us-east-2.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
 				{Host: "sts.eu-west-1.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
 				{Host: "sts.eu-west-1.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
+				{Host: "sts.eu-central-1.amazonaws.com:443", Methods: []string{"POST"}, Path: "/"},
 				{Host: "sts.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
+				{Host: "sts.ca-central-1.amazonaws.com", Methods: []string{"GET"}, Path: "/"},
+				{Host: "sts.sa-east-1.amazonaws.com", Methods: []string{"POST"}, Path: "/foo"},
+				{Host: "sts.us-gov-west-1.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
 				{Host: "sts.ap-south-1.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
-				{Host: "s3.eu-central-1.amazonaws.com", Methods: []string{"GET"}, Path: "/**"},
+				{Host: "s3.ap-northeast-1.amazonaws.com", Methods: []string{"GET"}, Path: "/**"},
 			},
 			Deny: []allowlist.Rule{
 				{Host: "sts.ap-south-1.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
@@ -100,10 +104,10 @@ func TestCredentialsRead(t *testing.T) {
 			regions = append(regions, s)
 		}
 	}
-	if !slices.Equal(regions, []string{"us-east-2", "eu-west-1"}) {
-		t.Fatalf("aws-eu sts_regions = %v, want [us-east-2 eu-west-1]", regions)
+	if !slices.Equal(regions, []string{"us-east-2", "eu-west-1", "eu-central-1"}) {
+		t.Fatalf("aws-eu sts_regions = %v, want [us-east-2 eu-west-1 eu-central-1]", regions)
 	}
-	for _, leak := range []string{"scro-github", "GH_TOKEN", "sealed", "openai", "api.example.com", "eu-central-1", "ap-south-1"} {
+	for _, leak := range []string{"scro-github", "GH_TOKEN", "sealed", "openai", "api.example.com", "ap-northeast-1", "ap-south-1", "ca-central-1", "sa-east-1", "us-gov-west-1"} {
 		if strings.Contains(w.Body.String(), leak) {
 			t.Fatalf("the read serves %q: %s", leak, w.Body.String())
 		}

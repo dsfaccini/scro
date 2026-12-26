@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { decode, setUpPhone, TestWorld, worldLayer } from "../../test/harness"
 import { policyInForceOf } from "../lib/api"
 import { getPolicy } from "../server/policy/handlers"
-import { initialCheckRegions } from "./AwsPolicyPanel"
+import { effectiveCheckRegions, initialCheckRegions } from "./AwsPolicyPanel"
 import { CopyPolicyButton, policySnapshotJson } from "./CopyPolicyButton"
 
 const readLocal = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8")
@@ -100,6 +100,17 @@ describe("AWS STS check region prefill (#188)", () => {
     })
     assert.deepStrictEqual(initialCheckRegions(current, next, undefined), {})
     assert.notInclude(readLocal("./AwsPolicyPanel.tsx"), 'placeholder="us-east-1"')
+
+    // Unlocked-after-review drift: empty regions inherit newly available credentialRegions while explicit choices win.
+    assert.deepStrictEqual(
+      effectiveCheckRegions(
+        current,
+        next,
+        { "aws-ap": "eu-central-1", "aws-eu": "" },
+        { "aws-eu": ["us-east-2", "eu-west-1"], "aws-ap": ["ap-northeast-1"] },
+      ),
+      { "aws-eu": "us-east-2", "aws-ap": "eu-central-1" },
+    )
   })
 
   it.effect("GET /api/policy?gate=aws exposes allowed STS regions from ProxyCredentials and degrades to {} when locked", () =>

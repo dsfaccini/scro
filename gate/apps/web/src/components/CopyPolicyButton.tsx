@@ -28,20 +28,26 @@ type CopyStatus = "idle" | "copied" | "failed"
 export function CopyPolicyButton<P>({ inForce }: { readonly inForce: PolicySnapshotSource<P> }) {
   const [status, setStatus] = useState<CopyStatus>("idle")
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
       if (timerRef.current !== null) clearTimeout(timerRef.current)
-    },
-    [],
-  )
+    }
+  }, [])
 
   const copy = () => {
     const json = policySnapshotJson(inForce)
-    if (timerRef.current !== null) clearTimeout(timerRef.current)
     const finish = (next: CopyStatus) => {
+      if (!mountedRef.current) return
+      if (timerRef.current !== null) clearTimeout(timerRef.current)
       setStatus(next)
-      timerRef.current = setTimeout(() => setStatus("idle"), 2000)
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null
+        if (mountedRef.current) setStatus("idle")
+      }, 2000)
     }
     if (typeof navigator === "undefined" || navigator.clipboard === undefined) {
       finish("failed")
@@ -54,14 +60,16 @@ export function CopyPolicyButton<P>({ inForce }: { readonly inForce: PolicySnaps
   }
 
   const copied = status === "copied"
-  const label = copied ? "Copied" : status === "failed" ? "Copy failed" : "Copy policy"
+  const failed = status === "failed"
+  const label = copied ? "Copied" : failed ? "Copy failed" : "Copy policy"
+  const ariaLabel = copied ? "Copied policy" : failed ? "Copy policy failed" : "Copy policy"
 
   return (
     <>
       <button
         type="button"
         className={`policy-copy${copied ? " copied" : ""}`}
-        aria-label={copied ? "Copied policy" : "Copy policy"}
+        aria-label={ariaLabel}
         title={label}
         onClick={copy}
       >
@@ -69,7 +77,7 @@ export function CopyPolicyButton<P>({ inForce }: { readonly inForce: PolicySnaps
         <span className="policy-copy-label">{label}</span>
       </button>
       <span className="visually-hidden" role="status" aria-live="polite">
-        {copied ? "Copied policy JSON." : status === "failed" ? "Could not copy policy JSON." : ""}
+        {copied ? "Copied policy JSON." : failed ? "Could not copy policy JSON." : ""}
       </span>
     </>
   )

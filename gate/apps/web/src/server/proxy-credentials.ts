@@ -28,8 +28,12 @@ export const ProxyCredential = Schema.Struct({
   gate: GateId,
   group: Schema.Union([Schema.Literal(""), CredentialId]),
   label: Schema.String.check(Schema.isMaxLength(200)),
-  sts_regions: Schema.optionalKey(Schema.Array(AwsRegion)),
-})
+  sts_regions: Schema.optionalKey(Schema.Array(AwsRegion).check(Schema.isMinLength(1))),
+}).check(
+  Schema.makeFilter((c) => c.sts_regions === undefined || c.gate === "aws", {
+    title: "sts_regions only on aws credentials",
+  }),
+)
 export type ProxyCredential = typeof ProxyCredential.Type
 
 const CredentialList = Schema.fromJsonString(Schema.Struct({ credentials: Schema.Array(ProxyCredential) }))

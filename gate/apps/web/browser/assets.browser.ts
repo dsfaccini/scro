@@ -115,7 +115,7 @@ describe("caching of the served files", () => {
       if (current === undefined || staticClosure.has(current)) continue
       staticClosure.add(current)
       const text = readFileSync(join(assetsDir, current), "utf8")
-      for (const match of text.matchAll(/from\s*["']\.\/([^"']+\.js)["']/g)) {
+      for (const match of text.matchAll(/(?:from|import)\s*["']\.\/([^"']+\.js)["']/g)) {
         const dep = match[1]
         if (dep !== undefined && !staticClosure.has(dep) && jsFiles.includes(dep)) {
           queue.push(dep)

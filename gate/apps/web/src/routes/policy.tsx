@@ -10,6 +10,7 @@ import { Result } from "effect"
 import { startTransition, Suspense, useCallback, useDeferredValue, useEffect, useRef, useState } from "react"
 import { ChatopsDiscovery } from "../components/ChatopsDiscovery"
 import { CopyPolicyButton } from "../components/CopyPolicyButton"
+import { GatePanelErrorBoundary } from "../components/GatePanelErrorBoundary"
 import type { CheckState } from "../components/Onboarding"
 import { Page } from "../components/Page"
 import { Icon } from "../components/icons"
@@ -21,7 +22,7 @@ import { CredentialCheck, type KnownCredentials, PolicyReview } from "../lib/api
 import { errorMessage, postJson, signOnVault } from "../lib/client"
 import { botCommandFromSearch, botCommandRule, type DraftResult, editDraft } from "../lib/draft"
 import { gateName } from "../lib/gate-name"
-import { isLazyGateId, lazyGatePanels, preloadGatePanel, preloadServedGatePanels } from "../lib/policy-panels"
+import { getLazyGatePanel, isLazyGateId, preloadGatePanel, resetGatePanel } from "../lib/policy-panels"
 import { ruleLine, ruleNotes } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
@@ -78,6 +79,7 @@ function PolicyPage() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [filter, setFilter] = useState("")
+  const [retryKey, setRetryKey] = useState(0)
   /** "Always allow this bot command on this repo", from an approval page (persona-03 §4). */
   const [wanted, setWanted] = useState<string | null>(null)
   const handledWanted = useRef(false)
@@ -189,18 +191,16 @@ function PolicyPage() {
   /**
    * The served gates, when scro serves more than GitHub's (C241, C506): the
    * pick in small type over the real select, which keeps 16 px so a phone
-   * does not zoom in when it opens (C508). Hovering or focusing the select
-   * preloads inactive gate policy chunks so switching never flashes blank.
+   * does not zoom in when it opens (C508). Picking a gate loads only that
+   * gate's chunk while keeping the current view visible inside the persistent
+   * Suspense boundary until it resolves.
    */
-  const preloadOthers = () => preloadServedGatePanels(inForce.gates, gate)
   const gatePick = inForce.gates.length > 1 && (
-    <span className="small-select gate-pick" onPointerEnter={preloadOthers}>
+    <span className="small-select gate-pick">
       <span aria-hidden="true">{gateName(gate)}</span>
       <select
         aria-label="Gate"
         value={gate}
-        onFocus={preloadOthers}
-        onPointerDown={preloadOthers}
         onChange={(event) => {
           const id = event.currentTarget.value
           preloadGatePanel(id)
@@ -218,32 +218,16 @@ function PolicyPage() {
     </span>
   )
 
-  if (renderedGate !== "github") {
-    const LazyPanel = isLazyGateId(renderedGate) && inForce.gates.includes(renderedGate) ? lazyGatePanels[renderedGate] : null
-    const pendingFallback = (
-      <div className="stack policy-panel-pending">
-        {gatePick && <div className="policy-bar">{gatePick}</div>}
-        <Loading />
-      </div>
-    )
-    return (
-      <Page width="wide">
-        {title}
-        <div className="stack">
-          {LazyPanel !== null ? (
-            <Suspense fallback={pendingFallback}>
-              <LazyPanel gatePick={gatePick} vaultUrl={vaultUrl} />
-            </Suspense>
-          ) : (
-            <>
-              {gatePick && <div className="policy-bar">{gatePick}</div>}
-              <ErrorBanner>scro serves no gate {renderedGate} with a policy page.</ErrorBanner>
-            </>
-          )}
-        </div>
-      </Page>
-    )
-  }
+  const LazyPanel =
+    renderedGate !== "github" && isLazyGateId(renderedGate) && inForce.gates.includes(renderedGate)
+      ? getLazyGatePanel(renderedGate)
+      : null
+  const pendingFallback = (
+    <div className="stack policy-panel-pending">
+      {gatePick && <div className="policy-bar">{gatePick}</div>}
+      <Loading />
+    </div>
+  )
 
   const review = (draft: Policy) => {
     const flushed = flushPendingRef.current?.() ?? draft
@@ -316,7 +300,31 @@ function PolicyPage() {
   return (
     <Page width="wide">
       {title}
-      <div {...root} className="stack policy-view">
+      <GatePanelErrorBoundary
+        resetKey={gate}
+        gatePick={gatePick}
+        onReset={(failedGate) => {
+          if (isLazyGateId(failedGate)) resetGatePanel(failedGate)
+        }}
+        onRetry={() => {
+          if (isLazyGateId(gate)) resetGatePanel(gate)
+          setRetryKey((k) => k + 1)
+        }}
+      >
+        <Suspense fallback={pendingFallback}>
+          {renderedGate !== "github" ? (
+            <div className="stack">
+              {LazyPanel !== null ? (
+                <LazyPanel key={`${renderedGate}:${retryKey}`} gatePick={gatePick} vaultUrl={vaultUrl} />
+              ) : (
+                <>
+                  {gatePick && <div className="policy-bar">{gatePick}</div>}
+                  <ErrorBanner>scro serves no gate {renderedGate} with a policy page.</ErrorBanner>
+                </>
+              )}
+            </div>
+          ) : (
+            <div {...root} className="stack policy-view">
         {/* Search, gate switcher and policy version info share one non-wrapping row (C508); Edit sits in the bottom-right FAB. */}
         <div className="policy-bar">
           {reviewing === null && (
@@ -538,7 +546,10 @@ function PolicyPage() {
             />
           </Card>
         )}
-      </div>
+            </div>
+          )}
+        </Suspense>
+      </GatePanelErrorBoundary>
     </Page>
   )
 }

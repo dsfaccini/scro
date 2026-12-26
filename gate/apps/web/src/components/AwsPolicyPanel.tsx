@@ -62,6 +62,27 @@ export const initialCheckRegions = (
   return initial
 }
 
+/**
+ * Resolves the effective STS check regions sent on Sign so that if `credentialRegions`
+ * arrives after Review opens (e.g. vault unlocked while reviewing), each empty entry
+ * submits the same fallback region the UI displays.
+ */
+export const effectiveCheckRegions = (
+  inForce: AwsPolicy,
+  next: AwsPolicy,
+  regions: Readonly<Record<string, string>>,
+  credentialRegions?: Readonly<Record<string, ReadonlyArray<string>>>,
+): Readonly<Record<string, string>> => {
+  const fallback = initialCheckRegions(inForce, next, credentialRegions)
+  const resolved: Record<string, string> = {}
+  for (const entry of newEntries(inForce, next)) {
+    const chosen = regions[entry.credential]?.trim() ?? ""
+    const value = chosen !== "" ? chosen : (fallback[entry.credential] ?? "")
+    if (value !== "") resolved[entry.credential] = value
+  }
+  return resolved
+}
+
 /** The draft's text as an AWS policy, or what is wrong with it. */
 const readDraft = (text: string): Result.Result<AwsPolicy, string> =>
   Result.flatMap(
@@ -167,7 +188,8 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
 
   const sign = (review: Review) =>
     handOff(async () => {
-      await signOnVault("/api/policy/drafts", { gate: "aws", base: review.base, policy: review.policy, regions: review.regions })
+      const regions = effectiveCheckRegions(inForce.policy, review.policy, review.regions, inForce.credentialRegions)
+      await signOnVault("/api/policy/drafts", { gate: "aws", base: review.base, policy: review.policy, regions })
       return true
     })
 
