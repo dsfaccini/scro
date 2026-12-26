@@ -141,17 +141,32 @@ test("refused placeholder names: the names and prefixes of refused_env_names.jso
   for (const n of refused.allowed) assert.equal(v.refusedEnvName(n), false, n);
 });
 
-test("NO_PROXY: the served entries the setup lines print, less a prefix that holds a credential's IPv4 host", () => {
-  const served = ["localhost", "::1", "10.0.0.0/8", "100.64.0.0/10", "192.168.0.0/16"];
-  assert.deepEqual(v.noProxyEntries(served, ["api.github.com", "github.com:443", "10.example.com"]), served);
-  assert.deepEqual(v.noProxyEntries(served, ["10.1.2.3", "192.168.1.10:8443", "100.63.255.255"]), ["localhost", "::1", "100.64.0.0/10"]);
-  // Only localhost, ::1 and IPv4 prefixes, so the line stays one assignment.
-  assert.deepEqual(v.noProxyEntries(["localhost", "fc00::/7", "::", ".ts.net", "10.0.0.0/8,x", "$(id)", 7, "10.0.0.256/8", "10.0.0.0/33"], []), ["localhost"]);
+test("NO_PROXY: the served entries the setup lines print, less a prefix that holds a credential's IPv4 host or release-assets overlap", () => {
+  const served = ["localhost", "::1", "10.0.0.0/8", "100.64.0.0/10", "192.168.0.0/16", v.RELEASE_ASSETS_HOST];
+  assert.deepEqual(v.noProxyEntries(served, ["api.github.com", "github.com:443", "objects.githubusercontent.com", "evilrelease-assets.githubusercontent.com", "10.example.com"]), served);
+  assert.deepEqual(v.noProxyEntries(served, ["10.1.2.3", "192.168.1.10:8443", "100.63.255.255"]), ["localhost", "::1", "100.64.0.0/10", v.RELEASE_ASSETS_HOST]);
+  for (const overlapping of [
+    v.RELEASE_ASSETS_HOST,
+    `${v.RELEASE_ASSETS_HOST}:8443`,
+    `${v.RELEASE_ASSETS_HOST}.`,
+    v.RELEASE_ASSETS_HOST.toUpperCase(),
+    `sub.${v.RELEASE_ASSETS_HOST}`,
+    `a.b.${v.RELEASE_ASSETS_HOST}:443`,
+  ]) {
+    assert.equal(v.overlapsReleaseAssetsHost(overlapping), true, overlapping);
+    assert.deepEqual(
+      v.noProxyEntries(["localhost", "::1", "10.0.0.0/8", v.RELEASE_ASSETS_HOST], [overlapping]),
+      ["localhost", "::1", "10.0.0.0/8"],
+      overlapping,
+    );
+  }
+  // Only localhost, ::1, IPv4 prefixes and RELEASE_ASSETS_HOST, so the line stays one assignment.
+  assert.deepEqual(v.noProxyEntries(["localhost", "fc00::/7", "::", ".ts.net", "evil.example", "10.0.0.0/8,x", "$(id)", 7, "10.0.0.256/8", "10.0.0.0/33"], []), ["localhost"]);
   assert.deepEqual(v.noProxyEntries(undefined, ["10.1.2.3"]), []);
   // Node matches no prefix, so 127.0.0.1 follows ::1 while 127.0.0.0/8 stays (C203).
-  const loop = ["localhost", "::1", "10.0.0.0/8", "127.0.0.0/8"];
-  assert.deepEqual(v.noProxyEntries(loop, []), ["localhost", "::1", "127.0.0.1", "10.0.0.0/8", "127.0.0.0/8"]);
-  assert.deepEqual(v.noProxyEntries(loop, ["127.0.0.1:8443"]), ["localhost", "::1", "10.0.0.0/8"]);
+  const loop = ["localhost", "::1", "10.0.0.0/8", "127.0.0.0/8", v.RELEASE_ASSETS_HOST];
+  assert.deepEqual(v.noProxyEntries(loop, []), ["localhost", "::1", "127.0.0.1", "10.0.0.0/8", "127.0.0.0/8", v.RELEASE_ASSETS_HOST]);
+  assert.deepEqual(v.noProxyEntries(loop, ["127.0.0.1:8443"]), ["localhost", "::1", "10.0.0.0/8", v.RELEASE_ASSETS_HOST]);
   assert.deepEqual(v.noProxyEntries(["10.0.0.0/8", "127.0.0.0/8"], []), ["127.0.0.1", "10.0.0.0/8", "127.0.0.0/8"]);
 });
 

@@ -1440,7 +1440,10 @@ export const GIT_CREDENTIAL_LINES = Object.freeze([
 // preset a credential is on, once; a comment for each credential with no
 // placeholder names; then one placeholder line per name.
 export function setupLinesFor({ credentials, presets, caHash, noProxy }) {
-  const entries = noProxyEntries(noProxy, credentials.flatMap((c) => (c.allow || []).map((r) => r.host)));
+  const entries = noProxyEntries(
+    noProxy,
+    credentials.flatMap((c) => [...(c.allow || []), ...(c.ask || []), ...(c.deny || []), ...(c.inject || [])].map((r) => r.host)),
+  );
   const lines = [...caLines(caHash), ...(entries.length ? [`export NO_PROXY=${entries.join(",")}`, 'export no_proxy="$NO_PROXY"'] : [])];
   for (const p of [...new Set(credentials.flatMap((c) => presetsNaming(presets, c)))]) {
     for (const line of presetLines(p, credentials.filter((c) => presetsNaming(presets, c).includes(p)))) if (!lines.includes(line)) lines.push(line);

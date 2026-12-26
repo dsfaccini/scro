@@ -229,3 +229,8 @@ export { ChatopsCommands } from "./chatops"
 export { parseStrictJson, parseStrictJsonText, StrictJsonError } from "./json"
 export { canonicalize, type CanonicalRequest, githubHosts } from "./canonical"
 export { githubRetryRequest } from "./git"
+export {
+  matchPublicReleaseAssetRequest,
+  type PublicReleaseAssetRoute,
+  releaseAssetsHost,
+} from "./public-release"

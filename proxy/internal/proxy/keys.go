@@ -67,6 +67,10 @@ const (
 	releasesPath       = "/v1/credential-releases"
 	enrollIntentPath   = "/v1/mcp/enroll-intent"
 	pgTargetOffersPath = "/v1/pg-target-offers"
+	// noProxyHostsHeader opts GET /v1/setup-lines into public hostname NO_PROXY
+	// entries (such as release-assets.githubusercontent.com) so released CLIs
+	// whose setup-line check predates hyphenated hostnames keep refreshing.
+	noProxyHostsHeader = "X-Scro-No-Proxy-Hosts"
 )
 
 type keyRoute struct {
@@ -463,7 +467,11 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		if p.cfg.CAHashFunc != nil {
 			caHash = p.cfg.CAHashFunc()
 		}
-		lines := presets.RefreshSetupLines(tokCreds, caHash, NoProxy())
+		noProxy := p.noProxy()
+		if strings.TrimSpace(req.Header.Get(noProxyHostsHeader)) != "1" {
+			noProxy = slices.DeleteFunc(slices.Clone(noProxy), func(e string) bool { return e == presets.ReleaseAssetsHost })
+		}
+		lines := presets.RefreshSetupLines(tokCreds, caHash, noProxy)
 		credsView := make([]setupCredentialView, 0, len(tokCreds))
 		for _, c := range tokCreds {
 			credsView = append(credsView, setupCredentialView{ID: c.ID, Preset: presets.PresetOf(c), Label: c.Label, Env: nonNil(c.Env)})

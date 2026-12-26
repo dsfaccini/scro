@@ -45,4 +45,16 @@ describe("classifyRequest", () => {
       assert.strictEqual(result.actions.length, 1)
     }).pipe(Effect.provide(resolverLayer)),
   )
+
+  it.effect("still denies anonymous GitHub release asset routes on /v1/authorize so no vaulted token attaches", () =>
+    Effect.gen(function* () {
+      const download = yield* request("GET", "https://github.com/acme/tool/releases/download/v1.0.0/tool.tar.gz")
+      const downloadErr = yield* Effect.flip(classifyRequest(download))
+      assert.strictEqual(downloadErr.code, "unknown-route")
+
+      const cdn = yield* request("GET", "https://release-assets.githubusercontent.com/github-production-release-asset/1?sig=x")
+      const cdnErr = yield* Effect.flip(classifyRequest(cdn))
+      assert.strictEqual(cdnErr.code, "unknown-host")
+    }).pipe(Effect.provide(resolverLayer)),
+  )
 })

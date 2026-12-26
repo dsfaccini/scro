@@ -209,15 +209,19 @@ person picks one under "Where scro applies":
 - The env file holds the machine token at mode 0600, as the profile did.
 - The roots line replaces the "On macOS, use /etc/ssl/cert.pem" note.
 - `NO_PROXY` and `no_proxy` hold `GET /v1/status`'s `no_proxy`: `localhost`,
-  `::1` and every IPv4 address the network guard refuses for blind tunnels,
-  as prefixes (`NoProxy` in `internal/proxy/guard.go`). A request to such an
-  address, such as a LAN or tailnet service by IP, goes direct instead of
-  getting the guard's refusal. A prefix matches no name, so a service reached
-  by name still goes through the proxy process, and so does the agent host.
+  `::1`, every IPv4 address the network guard refuses for blind tunnels as
+  prefixes (`NoProxy` in `internal/proxy/guard.go`), and
+  `release-assets.githubusercontent.com` for direct public GitHub release asset
+  downloads (C-public-github-release-assets). A request to a non-public IP,
+  such as a LAN or tailnet service by IP, goes direct instead of getting the
+  guard's refusal. An IPv4 prefix matches no name, so other services reached by
+  name still go through the proxy process, and so does the agent host.
   The IPv6 ranges are left out: httpx, the HTTP client of the OpenAI and
   Anthropic Python SDKs, refuses an IPv6 prefix in `NO_PROXY` when it makes a
   client. A prefix that holds an IPv4 host of one of the token's credentials
-  is left out too: the proxy process attaches that credential there.
+  is left out too, and `release-assets.githubusercontent.com` is left out when
+  any stored credential overlaps it under curl's `NO_PROXY` suffix rules, so
+  requests to credentialed hosts stay on the proxy.
 - An agent already running must be restarted, or started again from a shell
   that loads the env file.
 - One env file per machine token (C426): `~/.config/scro/env` for the
