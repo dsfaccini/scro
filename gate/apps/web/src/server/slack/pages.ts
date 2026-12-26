@@ -1,5 +1,5 @@
 /** The Slack gate's stores and page hooks for approvals, grants, policy and proposals. */
-import { approvalSchemas, boundText, choice, fact, type EntityChip, entityChipsFromAxes, type GrantError, type Sentence, sentence, titleWords } from "@scro/core"
+import { approvalSchemas, boundText, choice, fact, type EntityChip, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, type Sentence, sentence, titleWords } from "@scro/core"
 import {
   applySlackEdits,
   checkedSlackGrant,
@@ -251,6 +251,7 @@ export const slackPolicyPages: PolicyPages<SlackGateTypes> = {
   editsSchema: SlackProposalChange,
   editsJson,
   applyEdits: applySlackEdits,
+  lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: slackEditText,
   ruleLoopholes: slackRuleLoopholes,
   changeNamesGate: true,

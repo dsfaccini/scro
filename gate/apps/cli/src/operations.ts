@@ -6,6 +6,7 @@ import {
   ActionsReply,
   AgentApproval,
   AgentApprovals,
+  AgentProposal,
   AgentProposals,
   agentPaths,
   type CanAction,
@@ -241,6 +242,144 @@ export const propose = (edits: unknown, reason: string) =>
     return yield* ScroClient.use((c) =>
       c.call("POST", agentPaths.proposals, ProposalCreated, { body: { edits: decoded, reason } }),
     )
+  })
+
+export interface ProposePolicyInput {
+  readonly gate?: string | undefined
+  readonly baseVersion: number | null
+  readonly policy: unknown
+  readonly reason: string
+}
+
+/**
+ * Proposes a change to a gate's policy as a desired policy JSON document
+ * against an exact `baseVersion`. The server validates the policy, lowers the
+ * delta into typed edits, and enforces all existing proposal invariants.
+ */
+export const proposePolicy = (input: ProposePolicyInput) =>
+  ScroClient.use((c) =>
+    c.call("POST", agentPaths.proposals, ProposalCreated, {
+      body: {
+        ...(input.gate === undefined ? {} : { gate: input.gate }),
+        baseVersion: input.baseVersion,
+        policy: input.policy,
+        reason: input.reason,
+      },
+    }),
+  )
+
+/** Parses `--base-version` flag text (`null`/`default` → `null`, positive integer → number). */
+export const parseBaseVersion = (raw: string): Effect.Effect<number | null, UsageError> => {
+  const trimmed = raw.trim().toLowerCase()
+  if (trimmed === "null" || trimmed === "default") return Effect.succeed(null)
+  if (/^[1-9][0-9]*$/.test(trimmed)) {
+    const n = Number(trimmed)
+    if (Number.isSafeInteger(n)) return Effect.succeed(n)
+  }
+  return Effect.fail(new UsageError({ message: `Expected --base-version to be a positive integer or null, got ${raw}` }))
+}
+
+const PolicyShowEnvelope = Schema.Struct({
+  gate: Schema.optionalKey(Schema.String),
+  version: Schema.NullOr(Schema.Int),
+  signedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  policy: Schema.Unknown,
+  loopholes: Schema.optionalKey(Schema.Unknown),
+})
+
+const PolicySubmitEnvelope = Schema.Struct({
+  gate: Schema.optionalKey(Schema.String),
+  baseVersion: Schema.NullOr(Schema.Int),
+  policy: Schema.Unknown,
+})
+
+const PolicyOnlyEnvelope = Schema.Struct({
+  gate: Schema.optionalKey(Schema.String),
+  signedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  policy: Schema.Unknown,
+  loopholes: Schema.optionalKey(Schema.Unknown),
+})
+
+/**
+ * Resolves desired-policy JSON from `--json-file`: accepts either the full
+ * JSON envelope from `scro policy show --json` (`{ gate?, version, policy, ... }`),
+ * an explicit `{ gate?, baseVersion, policy }` object, or a raw policy body
+ * accompanied by `--base-version`.
+ */
+export const parseDesiredPolicyInput = (
+  parsed: unknown,
+  options: { readonly gate?: string | undefined; readonly baseVersion?: number | null | undefined },
+): Effect.Effect<{ readonly gate?: string | undefined; readonly baseVersion: number | null; readonly policy: unknown }, UsageError> =>
+  Effect.gen(function* () {
+    const record = yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Unknown))(parsed).pipe(
+      Effect.mapError(() => new UsageError({ message: "Desired policy JSON must be a JSON object" })),
+    )
+    const reconcile = (
+      envGate: string | undefined,
+      envVersion: number | null | undefined,
+      policy: unknown,
+    ): Effect.Effect<{ readonly gate?: string | undefined; readonly baseVersion: number | null; readonly policy: unknown }, UsageError> => {
+      if (options.gate !== undefined && envGate !== undefined && options.gate.toLowerCase() !== envGate.toLowerCase()) {
+        return Effect.fail(
+          new UsageError({ message: `--gate ${options.gate} does not match gate ${envGate} in the JSON file` }),
+        )
+      }
+      if (options.baseVersion !== undefined && envVersion !== undefined && options.baseVersion !== envVersion) {
+        return Effect.fail(
+          new UsageError({
+            message: `--base-version ${options.baseVersion} does not match version ${envVersion} in the JSON file`,
+          }),
+        )
+      }
+      const baseVersion = options.baseVersion !== undefined ? options.baseVersion : envVersion
+      if (baseVersion === undefined) {
+        return Effect.fail(
+          new UsageError({
+            message: "Specify --base-version <version|null> or include version/baseVersion in the policy JSON envelope",
+          }),
+        )
+      }
+      const gate = options.gate ?? envGate
+      return Effect.succeed({ ...(gate === undefined ? {} : { gate }), baseVersion, policy })
+    }
+
+    if (Object.hasOwn(record, "policy")) {
+      if (Object.hasOwn(record, "version") && Object.hasOwn(record, "baseVersion")) {
+        return yield* new UsageError({ message: "Desired policy envelope must not include both version and baseVersion" })
+      }
+      if (Object.hasOwn(record, "version")) {
+        const env = yield* Schema.decodeUnknownEffect(PolicyShowEnvelope, { onExcessProperty: "error" })(record).pipe(
+          Effect.mapError((error) => new UsageError({ message: `Invalid policy JSON envelope: ${error.message}` })),
+        )
+        return yield* reconcile(env.gate, env.version, env.policy)
+      }
+      if (Object.hasOwn(record, "baseVersion")) {
+        const env = yield* Schema.decodeUnknownEffect(PolicySubmitEnvelope, { onExcessProperty: "error" })(record).pipe(
+          Effect.mapError((error) => new UsageError({ message: `Invalid policy JSON envelope: ${error.message}` })),
+        )
+        return yield* reconcile(env.gate, env.baseVersion, env.policy)
+      }
+      const env = yield* Schema.decodeUnknownEffect(PolicyOnlyEnvelope, { onExcessProperty: "error" })(record).pipe(
+        Effect.mapError((error) => new UsageError({ message: `Invalid policy JSON envelope: ${error.message}` })),
+      )
+      return yield* reconcile(env.gate, undefined, env.policy)
+    }
+
+    if (options.baseVersion === undefined) {
+      return yield* new UsageError({
+        message: "Pass --base-version <version|null> with a raw policy JSON body, or pass the full JSON output from scro policy show --json",
+      })
+    }
+    return { ...(options.gate === undefined ? {} : { gate: options.gate }), baseVersion: options.baseVersion, policy: record }
+  })
+
+const proposalIdPattern = /^[A-Za-z0-9_-]{1,64}$/
+
+/** Withdraws one open policy proposal this agent filed (including stale ones). */
+export const withdrawProposal = (id: string) =>
+  Effect.gen(function* () {
+    if (!proposalIdPattern.test(id)) return yield* new UsageError({ message: `Not a proposal id: ${id}` })
+    return yield* ScroClient.use((c) => c.call("POST", `${agentPaths.proposals}/${id}/withdraw`, AgentProposal))
   })
 
 export interface ListApprovalsOptions {

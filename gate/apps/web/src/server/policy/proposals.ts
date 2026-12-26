@@ -18,6 +18,7 @@ import { SqlClient } from "effect/sql"
 import { ProposalDraftRequest, ProposalIdRequest, ProposalRejectRequest, ProposalReviewRequest } from "../../lib/api"
 import type { AgentProposalIssueOf, PolicyComparer, ServedGate } from "../authorize/served-gate"
 import { randomBase64Url } from "../crypto"
+import { Audit } from "../audit"
 import { everyGate, Gates, type GateServices } from "../gate-registry"
 import { ApiError, respond } from "../http"
 import { protectedRead, readAuthenticatedJson } from "../sessions"
@@ -38,6 +39,10 @@ export class ProposalRateLimited extends Schema.TaggedError<ProposalRateLimited>
 }) {}
 
 export class InvalidProposal extends Schema.TaggedError<InvalidProposal>()("InvalidProposal", {
+  message: Schema.String,
+}) {}
+
+export class StaleBaseProposal extends Schema.TaggedError<StaleBaseProposal>()("StaleBaseProposal", {
   message: Schema.String,
 }) {}
 
@@ -74,6 +79,7 @@ export const createProposal = <T extends GateTypes, R>(
   agentId: string,
   change: ReadonlyArray<T["edit"]>,
   reason: string,
+  instanceId: string | null = null,
 ) =>
   Effect.gen(function* () {
     const text = stripInvisible(reason).trim()
@@ -92,7 +98,7 @@ export const createProposal = <T extends GateTypes, R>(
       const now = yield* Clock.currentTimeMillis
       if ((yield* proposals.countOpen(agentId)) >= maxOpenProposalsPerAgent) {
         return yield* new ProposalRateLimited({
-          message: `${maxOpenProposalsPerAgent} proposals from this agent are open. Wait until the person applies or rejects one.`,
+          message: `${maxOpenProposalsPerAgent} proposals from this agent are open. Wait until the person applies or rejects one, or withdraw an open proposal.`,
         })
       }
       if ((yield* proposals.countSince(agentId, now - hourMillis)) >= maxProposalsPerAgentPerHour) {
@@ -116,6 +122,7 @@ export const createProposal = <T extends GateTypes, R>(
       yield* proposals.insert({
         id,
         agentId,
+        instanceId,
         reason: text,
         edits: change,
         policy,
@@ -128,6 +135,170 @@ export const createProposal = <T extends GateTypes, R>(
       base: created.base,
       noEffect: comparer.noEffect(created.inForce, created.policy, change),
     }
+  })
+
+const formatVersion = (version: number | null) => (version === null ? "null (default policy)" : String(version))
+
+const staleBaseMessage = (baseVersion: number | null, currentVersion: number | null) =>
+  `Stale baseVersion: you submitted baseVersion ${formatVersion(baseVersion)}, but version ${formatVersion(currentVersion)} is in force. Read the current policy with scro policy show --json and try again.`
+
+/**
+ * Records a policy change an agent proposes as a desired policy JSON document
+ * against an exact `baseVersion`. Lowers the delta into existing typed edits,
+ * then enforces all proposal invariants (edit limits, `checkProposal`, rate
+ * limits, `applyEdits`, high-impact single-edit rule, and `TooLarge` budget).
+ */
+export const createProposalFromPolicy = <T extends GateTypes, R>(
+  gate: ServedGate<T, R>,
+  agentId: string,
+  baseVersion: number | null,
+  desired: T["policy"],
+  reason: string,
+  instanceId: string | null = null,
+) =>
+  Effect.gen(function* () {
+    const text = stripInvisible(reason).trim()
+    if (text.length === 0 || text.length > maxProposalReasonLength) {
+      return yield* new InvalidProposal({ message: `Give a reason of 1 to ${maxProposalReasonLength} characters` })
+    }
+    const proposals = yield* gate.proposals
+    const policies = yield* gate.policies
+    const sql = yield* SqlClient.SqlClient
+
+    const initial = yield* policies.current
+    if (initial.version !== baseVersion) {
+      return yield* new StaleBaseProposal({ message: staleBaseMessage(baseVersion, initial.version) })
+    }
+    const lowered = yield* Effect.fromResult(gate.policyPages.lowerDesiredPolicy(initial.policy, desired)).pipe(
+      Effect.mapError((message) => new InvalidProposal({ message })),
+    )
+    if (lowered.length > 50) {
+      return yield* new InvalidProposal({
+        message: `Desired policy produces ${lowered.length} edits, which exceeds the 50-edit limit per proposal.`,
+      })
+    }
+    const change = yield* Schema.decodeUnknownEffect(gate.policyPages.editsSchema, { onExcessProperty: "error" })(lowered).pipe(
+      Effect.mapError((error) => new InvalidProposal({ message: `Lowered edits are invalid: ${error.message}` })),
+    )
+    if (gate.policyPages.checkProposal !== undefined) {
+      const problem = yield* gate.policyPages.checkProposal(change)
+      if (problem !== undefined) return yield* new InvalidProposal({ message: problem })
+    }
+    const comparer = gate.policyPages.comparer()
+    const created = yield* Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      if ((yield* proposals.countOpen(agentId)) >= maxOpenProposalsPerAgent) {
+        return yield* new ProposalRateLimited({
+          message: `${maxOpenProposalsPerAgent} proposals from this agent are open. Wait until the person applies or rejects one, or withdraw an open proposal.`,
+        })
+      }
+      if ((yield* proposals.countSince(agentId, now - hourMillis)) >= maxProposalsPerAgentPerHour) {
+        return yield* new ProposalRateLimited({
+          message: `This agent made ${maxProposalsPerAgentPerHour} proposals in the last hour. Try again later.`,
+        })
+      }
+      const inForce = yield* policies.current
+      if (inForce.version !== baseVersion) {
+        return yield* new StaleBaseProposal({ message: staleBaseMessage(baseVersion, inForce.version) })
+      }
+      const policy = yield* Effect.fromResult(gate.policyPages.applyEdits(inForce.policy, change)).pipe(
+        Effect.mapError(
+          (conflict) =>
+            new InvalidProposal({
+              message: conflict.edit === null ? conflict.message : `Edit ${conflict.edit + 1}: ${conflict.message}`,
+            }),
+        ),
+      )
+      const issue = comparer.agentIssue(inForce.policy, policy)
+      const refused = issue === undefined ? undefined : refusalForIssue(issue, change.length)
+      if (refused !== undefined) return yield* new InvalidProposal({ message: refused })
+      const id = yield* randomBase64Url(16)
+      yield* proposals.insert({
+        id,
+        agentId,
+        instanceId,
+        reason: text,
+        edits: change,
+        policy,
+        state: { _tag: "Open", createdAt: now, base: inForce.version },
+      })
+      return { id, base: inForce.version, inForce: inForce.policy, policy }
+    }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+    return {
+      id: created.id,
+      base: created.base,
+      edits: change,
+      noEffect: comparer.noEffect(created.inForce, created.policy, change),
+    }
+  })
+
+const notOwnedProposal = new ApiError({ status: 404, message: "No such proposal for this agent" })
+
+const proposedBy = (
+  caller: { readonly agentId: string; readonly instanceId?: string | undefined },
+  proposal: { readonly agentId: string; readonly instanceId: string | null },
+) => proposal.agentId === caller.agentId.toLowerCase() && proposal.instanceId === (caller.instanceId ?? null)
+
+/**
+ * Atomically withdraws one open proposal owned by the verified calling agent
+ * (matching both `agentId` and `instanceId`). Returns 404 without revealing
+ * proposal details to any non-owner. Retrying withdrawal on an already
+ * withdrawn proposal owned by the caller is idempotent (200); finalized
+ * (`Applied` or `Rejected`) proposals return 409.
+ */
+export const withdrawAgentProposal = (
+  caller: { readonly agentId: string; readonly instanceId?: string | undefined },
+  id: string,
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const audit = yield* Audit
+    for (const served of yield* Gates) {
+      const result = yield* served.use((gate) =>
+        Effect.gen(function* () {
+          const store = yield* gate.proposals
+          const existing = yield* store.find(id)
+          if (Option.isNone(existing)) return Option.none<{ readonly gate: string; readonly proposal: StoredProposalOf<unknown, unknown> }>()
+          if (!proposedBy(caller, existing.value)) return yield* notOwnedProposal
+          const settled = yield* Effect.gen(function* () {
+            const latestOpt = yield* store.find(id)
+            if (Option.isNone(latestOpt) || !proposedBy(caller, latestOpt.value)) return yield* notOwnedProposal
+            const current = latestOpt.value
+            if (current.state._tag === "Withdrawn") return current
+            if (current.state._tag !== "Open") {
+              const label = current.state._tag === "Applied" ? "applied" : "rejected"
+              return yield* new ApiError({ status: 409, message: `Cannot withdraw proposal ${id}: it is already ${label}` })
+            }
+            const now = yield* Clock.currentTimeMillis
+            const next = yield* Effect.fromResult(proposalTransition(current.state, { _tag: "Withdraw", at: now })).pipe(
+              Effect.mapError(() => new ApiError({ status: 409, message: `Cannot withdraw proposal ${id}: it is already closed` })),
+            )
+            const updated = yield* store.update(id, next, current.policy)
+            if (!updated) {
+              const after = yield* store.find(id)
+              if (Option.isSome(after) && proposedBy(caller, after.value) && after.value.state._tag === "Withdrawn") {
+                return after.value
+              }
+              return yield* new ApiError({ status: 409, message: "This proposal changed before it could be withdrawn" })
+            }
+            yield* audit.record({
+              kind: "proposal.withdraw",
+              gate: gate.module.id,
+              agentId: caller.agentId,
+              data: {
+                proposalId: id,
+                base: current.state.base,
+                ...(caller.instanceId === undefined ? {} : { instanceId: caller.instanceId }),
+              },
+            })
+            return { ...current, state: next }
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+          return Option.some({ gate: gate.module.id, proposal: settled })
+        }),
+      )
+      if (Option.isSome(result)) return result.value
+    }
+    return yield* notOwnedProposal
   })
 
 const notFound = new ApiError({ status: 404, message: "No such proposal" })
@@ -173,7 +344,8 @@ export const transitionProposal = <T extends GateTypes, R>(
     const next = yield* Effect.fromResult(proposalTransition(proposal.state, event)).pipe(
       Effect.mapError((error) => (error._tag === "StaleProposal" ? staleProposal : closedProposal)),
     )
-    yield* (yield* gate.proposals).update(proposal.id, next, policy)
+    const updated = yield* (yield* gate.proposals).update(proposal.id, next, policy)
+    if (!updated) return yield* closedProposal
   })
 
 /** GET /api/proposals: every gate's proposals, newest first. */

@@ -6,6 +6,7 @@ import {
   ActionsReply,
   AgentApproval,
   AgentApprovals,
+  AgentProposal,
   AgentProposals,
   actions as actionMeta,
   CanAnswer,
@@ -51,7 +52,7 @@ import { formatActions, formatCan, formatProposals } from "./format"
 import { fixture } from "./intake/fixtures"
 import { TokenReply } from "./keys/wire"
 import { WhoamiOutput } from "./operations"
-import { type Run, runCli } from "./run-cli"
+import { type Run, runCli, scriptedKeys } from "./run-cli"
 import { escapeTerminal, terminalJson } from "./terminal"
 
 /** Runs `scro ...args` against `url` and returns its exit code and what it printed. */
@@ -436,6 +437,94 @@ describe("scro", () => {
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   )
 
+  it.effect("policy propose --json-file (file and stdin) and policy withdraw round-trip", () =>
+    Effect.gen(function* () {
+      const url = yield* serveAgentApi("laptop-claude")
+
+      // Read GitHub policy JSON envelope, add a rule, and submit via --json-file.
+      const shown = yield* run(url, "policy", "show", "--json")
+      assert.strictEqual(shown.code, 0)
+      const env = yield* json(PolicyReply)(shown)
+      const editedEnvelope = {
+        ...env,
+        policy: {
+          ...env.policy,
+          rules: [...env.policy.rules, { action: "label.manage", repo: "acme/web", mode: "allow" }],
+        },
+      }
+      const policyFile = tempFile("desired-policy.json", JSON.stringify(editedEnvelope))
+      const createdRes = yield* run(
+        url,
+        "policy",
+        "propose",
+        "--json-file",
+        policyFile,
+        "--reason",
+        "Allow labels via desired JSON file",
+        "--json",
+      )
+      assert.strictEqual(createdRes.code, 0, createdRes.err.join("\n"))
+      const created = yield* json(ProposalCreated)(createdRes)
+
+      // Withdraw via `scro policy withdraw <id>` and confirm `proposals` prints withdrawn.
+      const withdrewRes = yield* run(url, "policy", "withdraw", created.id)
+      assert.strictEqual(withdrewRes.code, 0, withdrewRes.err.join("\n"))
+      assert.strictEqual(withdrewRes.out[0], `withdrawn proposal ${created.id} (github)`)
+
+      const withdrewJson = yield* run(url, "policy", "withdraw", created.id, "--json")
+      assert.strictEqual(withdrewJson.code, 0)
+      assert.strictEqual((yield* json(AgentProposal)(withdrewJson)).state._tag, "Withdrawn")
+
+      const listed = yield* run(url, "policy", "proposals")
+      assert.include(listed.out.join("\n"), `${created.id}  github  withdrawn`)
+
+      // Stdin (`--json-file -`) with `--gate aws` and `--base-version null` for a raw policy body.
+      const awsShown = yield* run(url, "policy", "show", "--gate", "aws", "--json")
+      assert.strictEqual(awsShown.code, 0)
+      const awsEnv = Schema.decodeUnknownSync(
+        Schema.fromJsonString(
+          Schema.Struct({
+            gate: Schema.String,
+            version: Schema.NullOr(Schema.Int),
+            policy: Schema.Struct({
+              rules: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+              grantCaps: Schema.Array(Schema.Unknown),
+            }),
+          }),
+        ),
+      )(awsShown.out.join("\n"))
+      const rawAwsPolicy = {
+        ...awsEnv.policy,
+        rules: [
+          ...awsEnv.policy.rules,
+          { action: "object.read", resource: "arn:aws:s3:::stdin-bucket/*", mode: "allow" },
+        ],
+      }
+      const stdinRes = yield* runCli(
+        { url, keys: scriptedKeys({ stdin: JSON.stringify(rawAwsPolicy) }).layer },
+        "policy",
+        "propose",
+        "--gate",
+        "aws",
+        "--json-file",
+        "-",
+        "--base-version",
+        "null",
+        "--reason",
+        "Allow S3 read from stdin",
+        "--json",
+      )
+      assert.strictEqual(stdinRes.code, 0, stdinRes.err.join("\n"))
+      const awsCreated = yield* json(ProposalCreated)(stdinRes)
+      assert.strictEqual(awsCreated.base, null)
+
+      // Refuses supplying both edits file and --json-file, or neither.
+      const dummyEdits = tempFile("e.json", JSON.stringify([{ _tag: "AddOwner", owner: "acme" }]))
+      assert.strictEqual((yield* run(url, "policy", "propose", dummyEdits, "--json-file", policyFile, "--reason", "both")).code, 1)
+      assert.strictEqual((yield* run(url, "policy", "propose", "--reason", "neither")).code, 1)
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+
   it.effect("propose names the edit that does not decode and prints a valid edit of its kind", () =>
     Effect.gen(function* () {
       const url = yield* serveAgentApi("laptop-claude")
@@ -514,7 +603,7 @@ describe("scro", () => {
       const vaultHelp = (yield* run("http://127.0.0.1:1", "vault", "--help")).out.join("\n")
       assert.include(vaultHelp, "wait")
       const policyHelp = (yield* run("http://127.0.0.1:1", "policy", "--help")).out.join("\n")
-      for (const sub of ["show", "actions", "check", "propose", "proposals"]) assert.include(policyHelp, sub)
+      for (const sub of ["show", "actions", "check", "propose", "proposals", "withdraw"]) assert.include(policyHelp, sub)
       const branchHelp = (yield* run("http://127.0.0.1:1", "branch", "--help")).out.join("\n")
       assert.include(branchHelp, "unfreeze")
       const tokenHelp = (yield* run("http://127.0.0.1:1", "token", "--help")).out.join("\n")
@@ -954,6 +1043,9 @@ describe("scro --json", () => {
       yield* Fiber.join(held2)
       const id2 = (yield* pendingApprovals(browser)).find((p) => p !== id) ?? ""
       const edits = tempFile("edits.json", JSON.stringify([{ _tag: "AddRule", rule: { action: "label.manage", repo: "octo/hello", mode: "allow" } }]))
+      const toWithdraw = yield* json(ProposalCreated)(
+        yield* run(url, "policy", "propose", edits, "--reason", "To withdraw in json test", "--json"),
+      )
       const machine = fixture()
       chmodSync(machine.home, 0o700)
       machine.gh(undefined)
@@ -972,6 +1064,7 @@ describe("scro --json", () => {
         ["policy check", ["pr.merge", "octo/hello#12"], CanAnswer],
         ["policy propose", [edits, "--reason", "Manage labels on octo/hello"], ProposalCreated],
         ["policy proposals", [], AgentProposals],
+        ["policy withdraw", [toWithdraw.id], AgentProposal],
         ["bundle list", [], Schema.Struct({ templates: Schema.Array(Schema.Unknown), proposals: Schema.Array(Schema.Unknown), activations: Schema.Array(Schema.Unknown) })],
         ["branch unfreeze", ["octo/hello#12"], UnfreezeRequested],
         ["token request", ["--agent", "laptop", "--vault-host", "vault.example.com"], Schema.Struct({ url: Schema.String, agentId: Schema.String })],

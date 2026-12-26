@@ -5,7 +5,7 @@
  * pages and the agent API serve AWS records beside GitHub's. Step 10's
  * `aws/gate.ts` spreads `awsStores` and these hooks into its `ServedGate`.
  */
-import { anyOperation, approvalSchemas, entityChipsFromAxes, type GrantError, modelSentence, operationSentence, type ReachPhrase, resolveScopeAxis, type ScopeAxis, type Sentence, titleWords } from "@scro/core"
+import { anyOperation, approvalSchemas, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, modelSentence, operationSentence, type ReachPhrase, resolveScopeAxis, type ScopeAxis, type Sentence, titleWords } from "@scro/core"
 import {
   awsActions,
   applyAwsEdits,
@@ -390,6 +390,21 @@ export const awsPolicyPages: PolicyPages<AwsGateTypes> = {
   editsSchema: AwsProposalChange,
   editsJson,
   applyEdits: applyAwsEdits,
+  lowerDesiredPolicy: (base, desired) =>
+    lowerRuleAndGrantCapPolicy(base, desired, [
+      {
+        name: "credentials",
+        base: base.credentials ?? [],
+        desired: desired.credentials ?? [],
+        message: "AWS credential map changes (credentials) cannot be proposed via desired policy JSON; edit the AWS credential map separately.",
+      },
+      {
+        name: "payloadVisibility",
+        base: base.payloadVisibility ?? null,
+        desired: desired.payloadVisibility ?? null,
+        message: "payloadVisibility changes cannot be represented by policy proposal edits.",
+      },
+    ]),
   editText: awsEditText,
   ruleLoopholes: awsRuleLoopholes,
   changeNamesGate: true,

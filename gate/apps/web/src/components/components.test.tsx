@@ -11,6 +11,7 @@ import { BackupPasskey, backupPasskeyDue, unlocksAllSync } from "./BackupPasskey
 import { Adoption, CredentialRows, prefilledId } from "./Onboarding"
 import { AddRule, PolicyView } from "./PolicyView"
 import { ProposalEdits } from "./ProposalEdits"
+import { ProposalStatus } from "./ProposalStatus"
 import { RejectProposal } from "./RejectProposal"
 import { ChangesAndSign, ReviewAndSign } from "./ReviewAndSign"
 import { Hint, type HintEvent, type HintState, nextHint } from "./ui"
@@ -111,6 +112,37 @@ describe("components", () => {
     assert.include(open, "The agent reads this with scro policy proposals.")
     assert.match(open, /<textarea[^>]*maxLength="500"/)
     assert.include(open, ">Cancel</button>")
+  })
+
+  it("renders Withdrawn distinctly from Rejected in ProposalStatus", () => {
+    const withdrawn = renderToStaticMarkup(
+      <ProposalStatus
+        proposal={{
+          id: "p1",
+          gate: "github",
+          agentId: "laptop",
+          reason: "superseded",
+          state: { _tag: "Withdrawn", createdAt: 10, withdrawnAt: 20 },
+          stale: false,
+        }}
+      />,
+    )
+    const rejected = renderToStaticMarkup(
+      <ProposalStatus
+        proposal={{
+          id: "p2",
+          gate: "github",
+          agentId: "laptop",
+          reason: "too wide",
+          state: { _tag: "Rejected", createdAt: 10, rejectedAt: 20 },
+          stale: false,
+        }}
+      />,
+    )
+    assert.include(withdrawn, "withdrawn")
+    assert.notInclude(withdrawn, "rejected")
+    assert.include(rejected, "rejected")
+    assert.notInclude(rejected, "withdrawn")
   })
 
   it("render the policy matrix, read-only and editing", () => {

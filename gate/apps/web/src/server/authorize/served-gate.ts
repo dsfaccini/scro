@@ -354,6 +354,8 @@ export interface PolicyPages<T extends GateTypes> {
   readonly editsJson: Schema.Codec<ReadonlyArray<T["edit"]>, string>
   /** The policy `edits` make of `policy`, or the conflict. */
   readonly applyEdits: (policy: T["policy"], edits: ReadonlyArray<T["edit"]>) => Result.Result<T["policy"], EditConflict>
+  /** Lowers a desired policy JSON document against `base` into typed proposal edits, or returns why it cannot. */
+  readonly lowerDesiredPolicy: (base: T["policy"], desired: T["policy"]) => Result.Result<ReadonlyArray<T["edit"]>, string>
   /** One edit in one line, for the agent. */
   readonly editText: (edit: T["edit"]) => string
   /**

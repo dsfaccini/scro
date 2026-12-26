@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside GitHub's and AWS's.
  */
-import { anyOperation, approvalSchemas, entityChipsFromAxes, type GrantError, modelSentence, operationSentence, resolveScopeAxis, type ScopeAxis, type Sentence, titleWords } from "@scro/core"
+import { anyOperation, approvalSchemas, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, modelSentence, operationSentence, resolveScopeAxis, type ScopeAxis, type Sentence, titleWords } from "@scro/core"
 import {
   gcpActions,
   applyGcpEdits,
@@ -300,6 +300,15 @@ export const gcpPolicyPages: PolicyPages<GcpGateTypes> = {
   editsSchema: GcpProposalChange,
   editsJson,
   applyEdits: applyGcpEdits,
+  lowerDesiredPolicy: (base, desired) =>
+    lowerRuleAndGrantCapPolicy(base, desired, [
+      {
+        name: "payloadVisibility",
+        base: base.payloadVisibility ?? null,
+        desired: desired.payloadVisibility ?? null,
+        message: "payloadVisibility changes cannot be represented by policy proposal edits.",
+      },
+    ]),
   editText: gcpEditText,
   ruleLoopholes: gcpRuleLoopholes,
   changeNamesGate: true,
