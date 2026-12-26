@@ -453,3 +453,92 @@ describe("the credential map", () => {
     assert.isTrue(Schema.is(AwsPolicy)({ ...policy, credentials: [{ credential: "a", account }, { credential: "b", account }] }))
   })
 })
+
+describe("workload identity provider and template ARNs", () => {
+  const queryCall = (service: "iam" | "sts", version: string, action: string, params: Record<string, string>): ReadableCall =>
+    testCall(service, "POST", `https://${service}.amazonaws.com/`, {
+      headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
+      body: Object.entries({ Action: action, Version: version, ...params })
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .join("&"),
+    })
+  const iamCall = (action: string, params: Record<string, string>) => queryCall("iam", "2010-05-08", action, params)
+  const stsCall = (action: string, params: Record<string, string>) => queryCall("sts", "2011-06-15", action, params)
+  const firstFacts = (actions: ReadonlyArray<AwsCallAction>) => {
+    const [first] = actions
+    if (first === undefined) throw new Error("expected at least one action")
+    return ruleFacts(first)
+  }
+  const org = "o-abc123def4"
+
+  it("extracts provider and template ARN targets and treats organization-scoped ARNs as unknown accounts", () => {
+    const allowSame = withRules({ action: "iam.federation_remove", account, mode: "allow" })
+    const denySame = withRules({ action: "iam.federation_remove", account, mode: "deny" })
+    const cases: ReadonlyArray<readonly [action: string, member: string, resourceType: string]> = [
+      ["DeleteWorkloadIdentityProvider", "WorkloadIdentityProviderArn", "workload-identity-provider"],
+      ["DeleteWorkloadIdentityTemplate", "WorkloadIdentityTemplateArn", "workload-identity-template"],
+    ]
+    for (const [action, member, resourceType] of cases) {
+      const ownArn = `arn:aws:iam::${account}:${resourceType}/wip-1`
+      const otherArn = `arn:aws:iam::${other}:${resourceType}/wip-1`
+      const orgArn = `arn:aws:iam::${org}:${resourceType}/wip-1`
+
+      const own = classified(iamCall(action, { [member]: ownArn }), account)
+      const ownActions = awsCallActions(own, account)
+      assert.strictEqual(firstFacts(ownActions).account, account)
+      assert.strictEqual(firstFacts(ownActions).resource, ownArn)
+      assert.isFalse(own.findings.some((f) => f.kind === "other-account"))
+      assert.strictEqual(mode(allowSame, ownActions), "allow")
+
+      const cross = classified(iamCall(action, { [member]: otherArn }), account)
+      const crossActions = awsCallActions(cross, account)
+      assert.strictEqual(firstFacts(crossActions).account, other)
+      assert.strictEqual(firstFacts(crossActions).resource, otherArn)
+      assert.isTrue(cross.findings.some((f) => f.kind === "other-account" && f.account === other))
+      assert.strictEqual(mode(allowSame, crossActions), "ask")
+
+      const orgScoped = classified(iamCall(action, { [member]: orgArn }), account)
+      const orgActions = awsCallActions(orgScoped, account)
+      assert.isUndefined(firstFacts(orgActions).account)
+      assert.strictEqual(firstFacts(orgActions).resource, orgArn)
+      assert.isTrue(orgScoped.findings.some((f) => f.kind === "other-account" && f.account === org))
+      assert.strictEqual(mode(allowSame, orgActions), "ask")
+      assert.strictEqual(mode(denySame, orgActions), "deny")
+    }
+  })
+
+  it("extracts ProviderArn on sts GetTrustBundles and fails closed for organization-scoped ARNs", () => {
+    const denyOwn = withRules({ action: "read", account, mode: "deny" })
+    const denyOther = withRules({ action: "read", account: other, mode: "deny" })
+    const ownArn = `arn:aws:iam::${account}:workload-identity-provider/wip-1`
+    const otherArn = `arn:aws:iam::${other}:workload-identity-provider/wip-1`
+    const orgArn = `arn:aws:iam::${org}:workload-identity-provider/wip-1`
+
+    assert.strictEqual(mode(denyOwn, callActions(stsCall("GetTrustBundles", { ProviderArn: ownArn }))), "deny")
+    assert.strictEqual(mode(denyOther, callActions(stsCall("GetTrustBundles", { ProviderArn: ownArn }))), "allow")
+    assert.strictEqual(mode(denyOwn, callActions(stsCall("GetTrustBundles", { ProviderArn: otherArn }))), "allow")
+    assert.strictEqual(mode(denyOther, callActions(stsCall("GetTrustBundles", { ProviderArn: otherArn }))), "deny")
+
+    const orgScoped = classified(stsCall("GetTrustBundles", { ProviderArn: orgArn }), account)
+    const orgActions = awsCallActions(orgScoped, account)
+    assert.isUndefined(firstFacts(orgActions).account)
+    assert.strictEqual(firstFacts(orgActions).resource, orgArn)
+    assert.isTrue(orgScoped.findings.some((f) => f.kind === "other-account" && f.account === org))
+    assert.strictEqual(mode(denyOwn, orgActions), "deny")
+  })
+
+  it("inspects AttestationPolicy as an IAM policy document", () => {
+    const doc = JSON.stringify({
+      Version: "2012-10-17",
+      Statement: [{ Effect: "Allow", Principal: "*", Action: "sts:AssumeRole", Resource: "*" }],
+    })
+    const res = classified(
+      iamCall("PutWorkloadIdentityTemplateAttestationPolicy", {
+        WorkloadIdentityTemplateArn: `arn:aws:iam::${account}:workload-identity-template/wit-1`,
+        AttestationPolicy: doc,
+      }),
+      account,
+    )
+    assert.isTrue(res.findings.some((f) => f.kind === "any-principal"))
+  })
+})

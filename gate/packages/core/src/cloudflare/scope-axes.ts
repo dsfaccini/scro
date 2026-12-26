@@ -36,7 +36,7 @@ export const cloudflareResourceAxis: ScopeAxis = {
   observable: {
     dimension: "resource",
     partitionKey: "account",
-    valuePattern: "^[a-z0-9-]+/[a-zA-Z0-9._-]+$",
+    valuePattern: "^[a-z0-9-]+/[a-zA-Z0-9._/@:%+-]+$",
   },
 }
 

@@ -74,7 +74,7 @@ export const staleProposal = new ApiError({
   message: "A newer policy version is in force. Rebase this proposal or reject it.",
 })
 
-export const closedProposal = new ApiError({ status: 409, message: "This proposal is already applied or rejected" })
+export const closedProposal = new ApiError({ status: 409, message: "This proposal is already applied, rejected, or withdrawn" })
 
 /**
  * What a change is compared with to tell whether it loosens: the gate's
@@ -138,7 +138,7 @@ const staleBase = (proposal: DraftProposal | null) =>
     ? vaultError("stale_policy", "The policy changed since this draft was made. Open the policy page again.")
     : vaultError("stale_proposal", "A newer policy version is in force. Rebase this proposal or reject it.")
 
-export const closedProposalError = vaultError("closed_proposal", "This proposal is already applied or rejected.")
+export const closedProposalError = vaultError("closed_proposal", "This proposal is already applied, rejected, or withdrawn.")
 
 /**
  * Moves a proposal to applied as `version`, naming the accepted edits when not
@@ -170,7 +170,8 @@ const applyProposal = <T extends GateTypes, R>(
         ...(signed.all ? {} : { edits: signed.edits }),
       }),
     ).pipe(Effect.mapError((error) => (error._tag === "StaleProposal" ? staleBase(signed) : closedProposalError)))
-    yield* store.update(signed.id, next, proposal.policy)
+    const updated = yield* store.update(signed.id, next, proposal.policy)
+    if (!updated) return yield* closedProposalError
   })
 
 /** Fails with `stale_policy` or `stale_proposal` unless `base` is the gate's version in force. */
@@ -200,6 +201,9 @@ export const validatePolicyVersion = <T extends GateTypes, R>(
       const found = yield* (yield* gate.proposals).find(input.proposal.id)
       if (Option.isNone(found)) return yield* closedProposalError
       const proposal = found.value
+      if (proposal.state._tag === "Withdrawn") {
+        return yield* vaultError("closed_proposal", "The agent withdrew this proposal. Nothing to sign.")
+      }
       const accepted = applyEditSubsetWith(gate.policyPages.applyEdits, inForce.policy, proposal.edits, input.proposal.edits)
       if (Result.isFailure(accepted) || (yield* canonicalPolicy(accepted.success)) !== (yield* canonicalPolicy(input.policy))) {
         return yield* staleBase(input.proposal)

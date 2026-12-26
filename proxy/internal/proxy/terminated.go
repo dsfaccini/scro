@@ -416,6 +416,12 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if s.unnamedVault && !isUpgrade(req) && !p.carriesPlaceholder(req.Header) {
 		return p.serveOwnLogin(ctx, bw, req, s, l)
 	}
+	// Public GitHub release asset downloads go upstream anonymously without a
+	// vaulted credential, client Authorization, or Cookie, returning only a
+	// validated HTTPS 302/307 redirect to release-assets.githubusercontent.com.
+	if isPublicGitHubReleaseRequest(s, req) {
+		return p.servePublicGitHubRelease(ctx, bw, req, s, l)
+	}
 	// D48: nothing else on a terminated connection runs with a locked vault.
 	s.window = p.window.Load()
 	tok, err := p.verifiedToken(s)

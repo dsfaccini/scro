@@ -293,6 +293,25 @@ describe("the intent and the approval view", () => {
   it("keeps the call's request hash as the fingerprint: the upload keeps body_sha256", () => {
     assert.isUndefined(railwayRetryRequest(deploy))
   })
+
+  it.effect("blocks railqlQuery(environmentId) when a service-scoped deny covers data.read on any service", () =>
+    Effect.gen(function* () {
+      const policy = withRules([
+        { action: "data.read", workspace, project, environment, mode: "allow" },
+        { action: "data.read", workspace, project, environment, service: database, mode: "deny" },
+      ])
+      const call = authorize(
+        op("query($e: String, $q: String!, $s: DateTime!) { railqlQuery(environmentId: $e, query: $q, startDate: $s) { __typename } }", {
+          e: environment,
+          q: "logs",
+          s: "2026-12-26T00:00:00Z",
+        }),
+      )
+      const decision = yield* decide(policy, call)
+      assert.strictEqual(decision.mode, "deny")
+      assert.strictEqual(only(yield* classified(call), "data.read").service, "*")
+    }),
+  )
 })
 
 describe("the re-check and the standing deny", () => {

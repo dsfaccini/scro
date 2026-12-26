@@ -161,7 +161,10 @@ const widthLabel = (scope: CloudflareGrantScope): string => {
   const phrase = cloudflareReachPhrase(action, targets.resource)
   if (width === "exact") return "This operation on these targets only"
   if (width === "anyOperation" && !resource.startsWith("model/")) {
-    return sentenceLabel(anySentence(action, phrase, `${namedTarget(cloudflareTargetNames, resource)}${targets.zone === undefined ? "" : ` (${targets.zone})`}`))
+    const shownZone = targets.zone !== undefined && targets.zone !== "(unknown)" && targets.zone !== "(none)" ? targets.zone : undefined
+    const shownType = targets.recordType !== undefined && targets.recordType !== "(unknown)" && targets.recordType !== "(none)" ? targets.recordType : undefined
+    const target = `${namedTarget(cloudflareTargetNames, resource)}${shownZone === undefined ? "" : ` (${shownZone})`}${shownType === undefined ? "" : ` of type ${shownType}`}`
+    return sentenceLabel(anySentence(action, phrase, target))
   }
   return sentenceLabel(modelSentence({ ...anyOperation(action, phrase), model: width === "anyModel" ? "any model" : resource.replace(/^model\//, "") }))
 }
@@ -207,7 +210,10 @@ const severalSteps: ReadonlySet<string> = new Set(["worker.deploy", "worker.sett
 /** The width a Cloudflare approval preselects for `action`, if any (§8.7, #5). */
 export const cloudflarePreselectedWidth = (action: CloudflareCallAction): CloudflareGrantWidth | undefined => {
   const widths = cloudflareGrantWidthsFor(action)
-  if (severalSteps.has(action.action) && widths.includes("anyOperation")) return "anyOperation"
+  if (severalSteps.has(action.action) && widths.includes("anyOperation")) {
+    if (action.action === "worker.route_write" && action.resource?.startsWith("worker/") !== true) return undefined
+    return "anyOperation"
+  }
   if (d1Steps.has(action.operationId) && widths.includes("exact")) return "exact"
   return undefined
 }

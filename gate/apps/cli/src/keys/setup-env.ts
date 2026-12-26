@@ -16,7 +16,7 @@ import { escapeTerminal } from "../terminal"
 import { type CertDir, certDirLine, ensureCertDir } from "./cert-dir"
 import { readEnvFile, type Rewrite, rewritten, withEnvPublicationLock, writeEnvFile } from "./env-file"
 import { trustEnvFile, trustSetup } from "./setup-trust"
-import { keyPaths, SetupLinesReply } from "./wire"
+import { keyPaths, setupLinesHeaders, SetupLinesReply } from "./wire"
 
 /** How long the read before `scro run` may take: it must not hold up the command when the proxy process is away. */
 export const runRefreshMillis = 3_000
@@ -43,6 +43,7 @@ export const setupEnv = (
     const reply = yield* ScroClient.use((c) =>
       c.call("GET", keyPaths.setupLines, SetupLinesReply, {
         noNonce: true,
+        headers: setupLinesHeaders,
         ...(options.timeoutMillis === undefined ? {} : { timeoutMillis: options.timeoutMillis }),
       }),
     )

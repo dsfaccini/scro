@@ -25,6 +25,7 @@ import {
   hetznerGrantScopeOf,
   hetznerGrantWidthsFor,
   hetznerWidthCapFor,
+  proposeHetznerPrefix,
 } from "./grant"
 import type { HetznerGateTypes } from "./index"
 import { hetznerAskedAction, type HetznerIntent, hetznerIntentActions, hetznerIntentBodyNoNameHmac } from "./intent"
@@ -39,7 +40,7 @@ import {
 
 const factValue = (intent: HetznerIntent, key: string): string | undefined => intent.facts.find((f) => f.key === key)?.value
 const createFields = new Set(["name", "type", "image", "location", "ssh_keys"])
-const lookupFields = new Set(["name", "status", "type", "location", "addresses"])
+const lookupFields = new Set(["name", "status", "type", "location", "created", "addresses"])
 
 const pinSummary = (scope: HetznerGrantScope): string => {
   const parts = [
@@ -124,10 +125,11 @@ export const hetznerPresenter: GatePresenter<HetznerGateTypes> = {
     const hasBodyNoName = hetznerIntentBodyNoNameHmac(intent) !== undefined
     const hasServerType = intent.actions[0]?.targets.serverType !== undefined
     const hasLocation = intent.actions[0]?.targets.location !== undefined
+    const pinnedLocationLabel = intent.actions[0]?.targets.locationKind === "datacenter" ? "Pinned datacenter" : "Pinned location"
     const pinItems: ReadonlyArray<ViewItem> = [
-      ...(hasServerType ? [{ label: "Pinned server type", ref: "/actions/0/targets/serverType", style: "code" as const }] : []),
-      ...(hasLocation ? [{ label: "Pinned location", ref: "/actions/0/targets/location", style: "code" as const }] : []),
-      ...(hasBodyNoName ? [{ label: "Body HMAC (without name)", ref: "/actions/0/targets/bodyNoNameHmac", style: "code" as const }] : []),
+      ...(hasServerType ? [{ label: "Pinned server type", ref: "/actions/0/targets/serverType", style: "code" } satisfies ViewItem] : []),
+      ...(hasLocation ? [{ label: pinnedLocationLabel, ref: "/actions/0/targets/location", style: "code" } satisfies ViewItem] : []),
+      ...(hasBodyNoName ? [{ label: "Body HMAC (without name)", ref: "/actions/0/targets/bodyNoNameHmac", style: "code" } satisfies ViewItem] : []),
     ]
     return [
       { title, items: query ? [...heroItems, url] : heroItems },
@@ -204,9 +206,14 @@ export const hetznerApprovalContext = (
       ? [contextLine(f.label, "This server matches one of the scro VM's own addresses.", "danger")]
       : [],
   )
+  const noSshKeyWarning =
+    intent.actions.some((a) => a.action === "server.create") && factValue(intent, "hetzner:server:ssh_keys") === "none"
+      ? [contextLine("No SSH key", "Hetzner returns a root password when no SSH key is named.", "warning")]
+      : []
   const reason = offer === null ? hetznerNoGrantReason(policy, intent) : undefined
   return [
     ...selfDanger,
+    ...noSshKeyWarning,
     ...unshownContext(intent.facts),
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
   ].slice(0, renderBounds.context)
@@ -214,15 +221,15 @@ export const hetznerApprovalContext = (
 
 // --- Stop asking -------------------------------------------------------------
 
-export type HetznerStopAskingReach = "resource"
+export type HetznerStopAskingReach = "resource" | "namePrefix"
 export type HetznerStopAskingDraft = RuleDraft<HetznerPolicy, HetznerRule, HetznerStopAskingReach>
 
 const isPolicy = Schema.is(HetznerPolicy)
 
 /**
- * Offers "stop asking for <name>" (`{ action: "server.create"|"server.delete", server, mode: "allow" }`)
- * when creating or deleting a resolved server name without `*`. Never offered
- * for renames or failed lookups.
+ * Offers "stop asking for <name>" and, when the server name yields a valid
+ * prefix, "stop asking for <prefix>*" (`{ action: "server.create"|"server.delete", server, mode: "allow" }`).
+ * Never offered for renames or failed lookups.
  */
 export const hetznerStopAskingDrafts = (
   policy: HetznerPolicy,
@@ -233,9 +240,13 @@ export const hetznerStopAskingDrafts = (
   if (action === undefined || (action.action !== "server.create" && action.action !== "server.delete")) return []
   const server = action.server
   if (server === undefined || server === "" || server.includes("*") || action.unresolved.length > 0) return []
-  const candidates: ReadonlyArray<RuleDraftCandidate<HetznerRule, HetznerStopAskingReach>> = [
+  const prefix = proposeHetznerPrefix(server)
+  const candidates: Array<RuleDraftCandidate<HetznerRule, HetznerStopAskingReach>> = [
     { reach: "resource", rule: { action: action.action, server, mode: "allow" }, anyOf: [] },
   ]
+  if (prefix !== undefined) {
+    candidates.push({ reach: "namePrefix", rule: { action: action.action, server: `${prefix}*`, mode: "allow" }, anyOf: [] })
+  }
   return ruleDraftsWith(hetznerPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 

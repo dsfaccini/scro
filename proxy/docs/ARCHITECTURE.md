@@ -538,6 +538,8 @@ log adds the internal detail without header values.
 | 403 | {route} asks for a phone call over SIP, which no rule allows; send transport.type "webrtc", or hand the step to the person (a route of the SIP call table; the request's other faults there, `docs/design/websocket.md` §8.4, each take a reason of `sipCallReasons`, `sipCallQuery` or `sipCallType` in `refusal.go` with this status) |
 | 403 | {route} sets workload identity, egress credential transforms or an egress proxy, which scro refuses; omit iam, network.rules and network.egressProxy, or hand the step to the person (a route of the E2B sandbox-create table, `internal/e2b`; each fault takes a reason of `e2bCreateReasons`, `e2bCreateQuery` or `e2bCreateType` in `refusal.go` with this status) |
 | 403 | GitHub refused the vaulted token {credential} on {route} (needs {permissions}); ask the person to add that permission to the token at https://github.com/settings/personal-access-tokens (and check repository access), then send the request again (when a GitHub-gated request gets HTTP 403 with at least one validated `name=level` pair in `X-Accepted-GitHub-Permissions`, a token-permission error body, `X-RateLimit-Remaining` not `0`, and no `Retry-After`) |
+| 400 | anonymous GitHub release asset download must not carry a request body; send GET without a body (C-public-github-release-assets) |
+| 403 | anonymous GitHub release asset download requires an HTTPS 302 or 307 redirect to release-assets.githubusercontent.com; check that the repository, release tag and asset are public, or use the GitHub API for private releases (C-public-github-release-assets) |
 
 A carried socket that the proxy process ends gets a close frame whose reason
 is `scro: ` and one of the reasons of `docs/design/websocket.md` §7, at most
@@ -641,6 +643,7 @@ Each credential has one injection per credentialed host:
 |---|---|
 | `bearer` | `Authorization: Bearer {secret}` |
 | `token` | `Authorization: token {secret}` |
+| `key` | `Authorization: Key {secret}` |
 | `basic` | `Authorization: Basic base64({name}:{secret})` |
 | `flyv1` | `Authorization: FlyV1 {secret}`: a Fly.io token, whose secret is its macaroons without the scheme word. A credential with a `flyv1` injection stores only such a secret (`fly.CheckToken`): its `basic` injection on `registry.fly.io` sends it as it is, as flyctl does. The placeholder is read after `FlyV1` or `Bearer`, since flyctl sends a token that is no macaroon as a bearer token (`docs/design/fly.md` §5.1). The scrub also takes each macaroon of the comma-separated secret. |
 | `header` | `{name}: {secret}` |
@@ -700,6 +703,11 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `e2b` | `api.e2b.app` | `header` `X-API-Key` | Verified `ApiKeyAuth` routes under `/sandboxes`, `/v2/sandboxes`, `/snapshots`, `/templates`, `/default-templates`, `/v2/templates`, `/v3/templates`, `/volumes`, `/events/sandboxes`, `/teams/*/metrics`, `/unstable/templates/search`, `/unstable/builds` | `/api-keys/**`, `/secrets/**`, `/events/webhooks/**`, `PATCH` `/templates/*`, `PATCH` `/v2/templates/*`, `PUT` `/sandboxes/*/network`, `/admin/**`, `/nodes/**`, `/clusters/**`, `/unstable/admin/**`, `/unstable/management/**` |
 | `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; the writes that add without moving money, such as `POST` `/v1/products`, `/v1/checkouts`, `/v1/customers`, `/v1/events/ingest` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`, `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`, `refunds/**`; `PATCH` `subscriptions/*`; `POST` `PUT` `PATCH` `DELETE` `payouts/**`, `payout-accounts/**` |
 | `polar-sandbox` | `sandbox-api.polar.sh` | `bearer` | `/v1/**` | none |
+| `fal` | `fal.run`, `queue.fal.run`, `rest.alpha.fal.ai`, `api.fal.ai` | `key` | `fal.run/**`, `queue.fal.run/**`, `POST` `GET` `rest.alpha.fal.ai/storage/upload/**`, `GET` `api.fal.ai/v1/models/**`, `GET` `api.fal.ai/v1/openapi.json`, `GET` `api.fal.ai/v1/meta` | `api.fal.ai/v1/` + `keys/**`, `auth/**`, `secrets/**`, `admin/**`, `account/**`, `billing/**` |
+| `vercel` | `api.vercel.com` | `bearer` | `GET` reads across user, teams, projects (masked `v9`/`v10` env lists only), deployments, aliases, domains, DNS records, and webhooks; ask rules cover promotes, alias mutations, env var writes/deletes, DNS record mutations, webhook writes, and deployment creates/cancels/deletes | `POST` `PUT` `PATCH` `DELETE` `/*/user/tokens/**`, `/*/teams/*/members/**`, `/*/teams/*/invites/**`, `/*/access-groups/**`; `/*/oauth/**`; `GET` `/*/projects/*/env/*`, `/*/env/*`, `/*/registrar/domains/*/auth-code`; `POST` `/*/registrar/domains/*/buy`, `/*/registrar/domains/*/transfer`; `DELETE` `/*/teams/*`, `/*/projects/*`, `/*/domains/*` |
+| `planetscale` | `api.planetscale.com` | `header` `Authorization` | `GET` `/v1/organizations/**`, `GET` `/v1/user`; ask rules cover branch and backup deletes | `POST` `/v1/organizations/*/databases/*/branches/*/passwords/**`, `/v1/organizations/*/databases/*/branches/*/roles/**`; `/v1/organizations/*/service-tokens/**`, `/v1/organizations/*/oauth-applications/**`, `/v1/oauth/**`; `POST` `PUT` `PATCH` `DELETE` `/v1/organizations/*/members/**`, `/v1/organizations/*/invitations/**`, `/v1/organizations/*/teams/**`, `/v1/organizations/*/databases/*/webhooks/**`; `DELETE` `/v1/organizations/*/databases/*` |
+| `scrapecreators` | `api.scrapecreators.com` | `header` `x-api-key` | `GET` `POST` `/**` | none |
+| `agent37` | `api.agent37.com`, `sandbox.agent37.app` | `bearer` on `api.agent37.com`; `header` `X-Agent37-Key` on `sandbox.agent37.app` | `api.agent37.com` instance lifecycle and template reads (ask on `DELETE` `/v1/instances/*`); `POST` `sandbox.agent37.app/v1/instances/*/exec` (workspace-wide key scope) | `api.agent37.com/v1/` + `keys/**`, `api-keys/**`, `workspace/**`, `billing/**`; `POST` `api.agent37.com/v1/instances/*/public-ports/**`, `api.agent37.com/v1/instances/*/signed-urls/**` |
 
 Every rule takes any method unless the table says otherwise; a `WEBSOCKET`
 rule names a socket route, whose socket protocol mints nothing
@@ -1440,12 +1448,14 @@ credential offers and credential requests in memory only.
 - The lock icon on a machine's and a cloud job's card blocks it for an hour,
   or lifts its block (see "Blocks"). A block of a whole machine starts after
   one confirm, and a lift goes straight to the passkey; for a cloud job with
-  connected or blocked runs, `openBlockDialog` asks which. While a
+  connected, recently signed-in, blocked, or linked runs, `openBlockDialog`
+  asks which and preselects a linked run. While a
   block is in force the icon is filled, in the warning color, and the card
   shows a badge, such as "Blocked 58 min". On a phone that badge takes the
   place of the text before it, so the card keeps its height. The page reads
   the blocks with its lists and every 15 s.
-- `#machine=<machine name>[&return=<return path>]`, the gate app's link,
+- `#machine=<machine name>[&instance=<instance id>][&return=<return path>]`,
+  the gate app's link,
   opens the machine's or the cloud job's card, marked, with the focus on its
   lock icon. It blocks nothing by itself. The notice after a block or a lift
   links back to the return path.
@@ -1698,20 +1708,26 @@ credential offers and credential requests in memory only.
   plus the proxy CA. Each load uses `mktemp` in the bundle's directory and
   renames the completed file into place with mode 0644 (C-atomic-ca-bundle).
   A failed write leaves the existing bundle in place. `GET /v1/setup-lines`
-  keeps the bundle line released CLIs accept. The updated CLI uses the atomic
-  form when loading an older env file, even offline, and saves it when a refresh
-  succeeds. The lines also set
-  `SSL_CERT_FILE`, which gh and httpx read; `SSL_CERT_DIR`, the link
+  keeps the bundle line released CLIs accept and omits
+  `release-assets.githubusercontent.com` from `NO_PROXY` unless the client sends
+  `X-Scro-No-Proxy-Hosts: 1` (C-public-github-release-assets). The updated CLI
+  uses the atomic form when loading an older env file, even offline, sends
+  `X-Scro-No-Proxy-Hosts: 1`, and saves it when a refresh succeeds. The lines
+  also set `SSL_CERT_FILE`, which gh and httpx read; `SSL_CERT_DIR`, the link
   `~/.config/scro/certs`, which curl checks the proxy listener against, with
   `GET /v1/status`'s `ca_hash` (C202); `REQUESTS_CA_BUNDLE`, which
   Python `requests` and botocore read; `NODE_EXTRA_CA_CERTS`; and
   `NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}"`, so Node's `fetch` and
   `https` module use `HTTPS_PROXY` unless a value is already set (C203),
   always; `NO_PROXY` and `no_proxy` from
-  `GET /v1/status`'s `no_proxy`, less a prefix that holds an IPv4 allow host
-  of one of the credentials, and `127.0.0.1` after `::1` while `127.0.0.0/8`
-  stays, since Node matches no prefix (`noProxyEntries` in
-  `assets/vault.js`); the `setup`
+  `GET /v1/status`'s `no_proxy` (`localhost`, `::1`, IPv4 prefixes, and
+  `release-assets.githubusercontent.com` unless any stored credential overlaps
+  it under curl's `NO_PROXY` suffix rules), less a prefix that holds an IPv4
+  host of one of the token's credentials, less
+  `release-assets.githubusercontent.com` when any host of one of the token's
+  credentials overlaps it, and `127.0.0.1` after `::1` while `127.0.0.0/8`
+  stays, since Node matches no prefix (`noProxyEntries` in `assets/vault.js`);
+  the `setup`
   lines of each preset that names the credential (`presetsNaming`: one of
   its allow hosts, and for a preset without a gate its injection there; GitHub's
   git lines, Hugging Face's `HF_HUB_DISABLE_XET=1`); then `export NAME=VALUE`
@@ -2055,7 +2071,7 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 
 | Route | Body | Response |
 |---|---|---|
-| `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, breach_canaries_enabled, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `build` and `started_at`: binary build id and UTC start time; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `breach_canaries_enabled`: `true` with `SCRO_PROXY_BREACH_CANARIES=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1` and every IPv4 address the network guard refuses, as prefixes, which the setup lines put in `NO_PROXY`, C137) |
+| `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, breach_canaries_enabled, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `build` and `started_at`: binary build id and UTC start time; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `breach_canaries_enabled`: `true` with `SCRO_PROXY_BREACH_CANARIES=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1`, every IPv4 address the network guard refuses as prefixes, and `release-assets.githubusercontent.com` (omitted when any stored credential overlaps it under curl's `NO_PROXY` suffix rules), which the setup lines put in `NO_PROXY`, C137, C-public-github-release-assets) |
 | `GET /v1/wrapped-vault-keys` | — | `{wrapped_vault_keys: [{credential_id, prf_salt, unwrap_key, wrapped_vault_key}]}`, one per passkey that unlocks; `prf_salt` for a PRF passkey, `unwrap_key` for a scro app passkey, whose `wrapped_vault_key` is the sealed vault key |
 | `GET /v1/credentials` | — | read cookie; `{credentials: [{id, allow, deny, inject, gate, group, env, placeholder, folder, label, hint, azure, updated_at}], retired_credential_ids: [...]}` (`gate`, `placeholder`, `folder` and `label` are `""` and `env` and `retired_credential_ids` are `[]` for none; `hint` is the key hint, `{last4, provider_id}`, each absent for none, C472; `azure` is `{tenant_id, client_id}`, which the setup lines print, or `null`) |
 | `GET /v1/tokens` | — | read cookie; `{tokens: [{id, agent_id, label, credentials, source_cidrs, bind_first_use, bound_at, alerts_s, created_at, expires_at, stamp}]}` (`stamp` is the token stamp, which `credential.set_tokens` names the token with; `label` is `""` for none; `bound_at` only once a first use bound the token, C159; `alerts_s` `[]` for none, C179) |
@@ -2065,7 +2081,7 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 | `GET /`, `GET /assets/{name}` | — | the vault page (HTML, CSS, JavaScript modules), gzipped when the request takes gzip |
 | `POST /v1/challenges` | `{action}` | `{nonce, challenge, expires_at}` |
 | `POST /v1/actions` | `{action, nonce, …}` | `{ok: true}`; `ca.replace` returns `{ok: true, ca_hash, ca_curve, ca_sha256}`, `token.mint` returns `{token, id, agent_id, expires_at}`, `token.replace` the same and `revoked`, `token.renew` `{id, agent_id, expires_at}`, `token.set_credentials` `{id, agent_id, credentials}`, `token.set_label` `{id, agent_id, label}`, `token.set_alerts` `{id, agent_id, alerts_s}`, `credential.set_label` `{id, label}`, `token.set_cidrs` `{id, agent_id, source_cidrs}`, `intake.open` `{intake_id, code, expires_at}`, `jwt_trust.put` `{ok: true, jwt_trust}` |
-| `GET /v1/jwt-trusts` | — | `{jwt_trusts: [...], presets: [...]}` (read-cookie protected); each cloud job's `runs` are `[{instance_id, display_hint, connected_at}]`, the runs that hold a live ephemeral token, newest first |
+| `GET /v1/jwt-trusts` | — | `{jwt_trusts: [...], presets: [...]}` (read-cookie protected); each cloud job's `runs` are `[{instance_id, display_hint, connected_at, connected}]`, listing live runs and disconnected runs that signed in within `RecentRunWindow` (1 h, up to 64 per trust in memory), connected first and newest first |
 | `GET /v1/blocks` | — | read cookie; `{blocks: [{agent_id, instance_id, started_at, ends_at}]}`, those in force (`instance_id` is absent for a block of a whole machine or cloud job; see "Blocks") |
 | `POST /v1/blocks` | `{agent_id, instance_id?}` | read cookie; the block, started or started again for an hour; `404` when no machine token or cloud job has the machine name, `415` for a content type but `application/json` |
 | `POST /v1/jwt-trusts/check` | `{id, ...}` | `{ok, jwks_uri, key_count, control_status?, foreign_status?, error?}`: setup-time JWKS and optional control/foreign JWT check in an isolated verifier (read-cookie protected, requires unlocked vault) |

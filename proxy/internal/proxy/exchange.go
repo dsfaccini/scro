@@ -293,7 +293,7 @@ func (p *Proxy) serveExchange(ctx context.Context, bw *bufio.Writer, req *http.R
 	if p.cfg.CAHashFunc != nil {
 		caHash = p.cfg.CAHashFunc()
 	}
-	setupLines := presets.SetupLines(tokCreds, caHash, NoProxy())
+	setupLines := presets.SetupLines(tokCreds, caHash, p.noProxy())
 	p.logRequest(l, "allow", http.StatusOK, "jwt exchange "+ans.TrustID)
 	writeIntakeJSON(bw, req, http.StatusOK, map[string]any{
 		"token":        ans.RawToken,

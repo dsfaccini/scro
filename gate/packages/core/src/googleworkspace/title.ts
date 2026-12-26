@@ -9,6 +9,66 @@ import { workspaceUploads } from "./facts"
 import type { WorkspaceIntent, WorkspaceIntentAction } from "./intent"
 import { workspaceOtherAction } from "./policy"
 
+const otherTitles: Readonly<Record<string, string>> = {
+  "gmail.users.stop": "Stop Gmail push notices",
+  "calendar.channels.stop": "Stop a Calendar push channel",
+  "drive.channels.stop": "Stop a Drive push channel",
+  "drive.accessproposals.resolve": "Reject a request for access to a file",
+  "drive.approvals.approve": "Approve a file approval request",
+  "drive.approvals.cancel": "Cancel a file approval request",
+  "drive.approvals.comment": "Comment on a file approval request",
+  "drive.approvals.decline": "Reject a file approval request",
+  "drive.approvals.reassign": "Assign a file approval request to someone else",
+  "drive.approvals.start": "Start a file approval request",
+  "drive.drives.create": "Create a shared drive",
+  "drive.drives.hide": "Mark a shared drive as hidden",
+  "drive.drives.unhide": "Restore a hidden shared drive to view",
+  "drive.drives.update": "Change a shared drive's settings",
+  "drive.teamdrives.create": "Create a shared drive",
+  "drive.teamdrives.update": "Change a shared drive's settings",
+  "calendar.calendars.insert": "Create a calendar",
+  "calendar.calendars.patch": "Change a calendar's settings",
+  "calendar.calendars.update": "Change a calendar's settings",
+  "calendar.calendarList.insert": "Add a calendar to your list",
+  "calendar.calendarList.delete": "Remove a calendar from your list",
+  "calendar.calendarList.patch": "Change a calendar's list settings",
+  "calendar.calendarList.update": "Change a calendar's list settings",
+}
+
+/** Human-readable title for a `write.other` Google Workspace discovery method. */
+export const workspaceOtherTitle = (methodId: string): string =>
+  otherTitles[methodId] ?? operationWords(methodId.split(".").slice(-2).toReversed().join("."))
+
+const otherRulePhrases: Readonly<Record<string, string>> = {
+  "gmail.users.stop": "stop Gmail push notices",
+  "calendar.channels.stop": "stop any Calendar push channel",
+  "drive.channels.stop": "stop any Drive push channel",
+  "drive.accessproposals.resolve": "reject any request for access to any file",
+  "drive.approvals.approve": "approve any file approval request on any file",
+  "drive.approvals.cancel": "cancel any file approval request on any file",
+  "drive.approvals.comment": "comment on any file approval request on any file",
+  "drive.approvals.decline": "reject any file approval request on any file",
+  "drive.approvals.reassign": "assign any file approval request on any file to someone else",
+  "drive.approvals.start": "start any file approval request on any file",
+  "drive.drives.create": "create any shared drive",
+  "drive.drives.hide": "mark any shared drive as hidden",
+  "drive.drives.unhide": "restore any hidden shared drive to view",
+  "drive.drives.update": "change any shared drive's settings",
+  "drive.teamdrives.create": "create any shared drive",
+  "drive.teamdrives.update": "change any shared drive's settings",
+  "calendar.calendars.insert": "create any calendar",
+  "calendar.calendars.patch": "change any calendar's settings",
+  "calendar.calendars.update": "change any calendar's settings",
+  "calendar.calendarList.insert": "add any calendar to your list",
+  "calendar.calendarList.delete": "remove any calendar from your list",
+  "calendar.calendarList.patch": "change any calendar's list settings",
+  "calendar.calendarList.update": "change any calendar's list settings",
+}
+
+/** Wildcard-scoped phrase for an unscoped `write.other:<methodId>` stop-asking rule. */
+export const workspaceOtherRulePhrase = (methodId: string): string =>
+  otherRulePhrases[methodId] ?? `run any ${methodId} operation`
+
 const isFolder = (intent: WorkspaceIntent): boolean => intent.facts.some((f) => f.key === "file:type" && f.value === "application/vnd.google-apps.folder")
 
 /** The value of a body member the approval shows. */
@@ -125,7 +185,7 @@ const words = (intent: WorkspaceIntent, action: WorkspaceIntentAction): string |
     case "watch":
       return "Send change notices to an outside address"
     case workspaceOtherAction:
-      return operationWords(methodId.split(".").slice(-2).toReversed().join("."))
+      return workspaceOtherTitle(methodId)
     default:
       return undefined
   }

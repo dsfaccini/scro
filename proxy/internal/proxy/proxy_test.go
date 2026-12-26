@@ -1585,6 +1585,7 @@ func TestInject(t *testing.T) {
 	}{
 		{store.Injection{Scheme: store.SchemeBearer}, "Authorization", "Bearer s3cret"},
 		{store.Injection{Scheme: store.SchemeToken}, "Authorization", "token s3cret"},
+		{store.Injection{Scheme: store.SchemeKey}, "Authorization", "Key s3cret"},
 		{store.Injection{Scheme: store.SchemeBasic, Name: "x-access-token"}, "Authorization", "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:s3cret"))},
 		{store.Injection{Scheme: store.SchemeHeader, Name: "x-api-key"}, "X-Api-Key", "s3cret"},
 	}
@@ -1826,6 +1827,7 @@ func TestWireForms(t *testing.T) {
 	for scheme, want := range map[store.Scheme][]string{
 		store.SchemeBearer: {"Bearer s3cret", "s3cret"},
 		store.SchemeToken:  {"token s3cret", "s3cret"},
+		store.SchemeKey:    {"Key s3cret", "s3cret"},
 		store.SchemeBasic:  {base64.StdEncoding.EncodeToString([]byte("x-access-token:s3cret")), "s3cret"},
 		store.SchemeHeader: {"s3cret"},
 		// Not a key pair: the whole secret.
@@ -2142,15 +2144,15 @@ func TestGitRefusalIsPlainText(t *testing.T) {
 // what to do.
 func TestRefusalTable(t *testing.T) {
 	t.Parallel()
-	for kind := refHeaderTooLarge; kind <= refGitHubTokenPermission; kind++ {
+	for kind := refHeaderTooLarge; kind <= refGitHubReleaseRedirect; kind++ {
 		spec, ok := refusals[kind]
 		hasNextStep := strings.Contains(spec.reason, "; ") || strings.Contains(spec.reason, ". ")
 		if !ok || spec.status < 400 || !hasNextStep || spec.logAs == "" {
 			t.Errorf("refusal %d: %+v", kind, spec)
 		}
 	}
-	if len(refusals) != int(refGitHubTokenPermission)+1 {
-		t.Errorf("table has %d kinds, constants %d", len(refusals), refGitHubTokenPermission+1)
+	if len(refusals) != int(refGitHubReleaseRedirect)+1 {
+		t.Errorf("table has %d kinds, constants %d", len(refusals), refGitHubReleaseRedirect+1)
 	}
 }
 
@@ -2310,6 +2312,9 @@ func TestCarried(t *testing.T) {
 		{bearer, http.Header{"Authorization": {"token p"}}, "", false},
 		{bearer, http.Header{}, "", false},
 		{store.Injection{Scheme: store.SchemeToken}, http.Header{"Authorization": {"Token p"}}, "p", true},
+		{store.Injection{Scheme: store.SchemeKey}, http.Header{"Authorization": {"Key p"}}, "p", true},
+		{store.Injection{Scheme: store.SchemeKey}, http.Header{"Authorization": {"key   p"}}, "p", true},
+		{store.Injection{Scheme: store.SchemeKey}, http.Header{"Authorization": {"Bearer p"}}, "", false},
 		{basic, http.Header{"Authorization": {basicAuth("anyone", "p:q")}}, "p:q", true},
 		{basic, http.Header{"Authorization": {"basic " + base64.StdEncoding.EncodeToString([]byte("api:p"))}}, "p", true},
 		{basic, http.Header{"Authorization": {"Basic " + base64.StdEncoding.EncodeToString([]byte("no-colon"))}}, "", false},
