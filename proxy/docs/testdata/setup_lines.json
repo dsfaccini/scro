@@ -4790,6 +4790,745 @@
       ]
     },
     {
+      "name": "fal",
+      "title": "fal.ai",
+      "allow": [
+        {
+          "host": "fal.run",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "queue.fal.run",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "rest.alpha.fal.ai",
+          "methods": [
+            "POST",
+            "GET"
+          ],
+          "path": "/storage/upload/**"
+        },
+        {
+          "host": "api.fal.ai",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/models"
+        },
+        {
+          "host": "api.fal.ai",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/models/**"
+        },
+        {
+          "host": "api.fal.ai",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/openapi.json"
+        },
+        {
+          "host": "api.fal.ai",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/meta"
+        }
+      ],
+      "deny": [
+        {
+          "host": "api.fal.ai",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/keys/**"
+        },
+        {
+          "host": "api.fal.ai",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/auth/**"
+        },
+        {
+          "host": "api.fal.ai",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/secrets/**"
+        },
+        {
+          "host": "api.fal.ai",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/admin/**"
+        },
+        {
+          "host": "api.fal.ai",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/account/**"
+        },
+        {
+          "host": "api.fal.ai",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/billing/**"
+        }
+      ],
+      "inject": [
+        {
+          "host": "fal.run",
+          "scheme": "key"
+        },
+        {
+          "host": "queue.fal.run",
+          "scheme": "key"
+        },
+        {
+          "host": "rest.alpha.fal.ai",
+          "scheme": "key"
+        },
+        {
+          "host": "api.fal.ai",
+          "scheme": "key"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
+      "name": "vercel",
+      "title": "Vercel",
+      "allow": [
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v2/user"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v2/teams"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v2/teams/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v9/projects"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v9/projects/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v9/projects/*/domains"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v9/projects/*/domains/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v9/projects/*/env"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v10/projects"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v10/projects/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v10/projects/*/domains"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v10/projects/*/domains/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v10/projects/*/env"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/projects/*/promote/aliases"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v6/deployments"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v7/deployments"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v13/deployments/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v2/deployments/*/aliases"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v3/deployments/*/events"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v6/deployments/*/files"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v4/aliases"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v4/aliases/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v5/domains"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v5/domains/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v6/domains/*/config"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v4/domains/*/records"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v5/domains/*/records"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/webhooks"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/webhooks/*"
+        }
+      ],
+      "deny": [
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/*/user/tokens/**"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/*/oauth/**"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/*/projects/*/env/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/*/env/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/*/teams/*/members/**"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/*/teams/*/invites/**"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/*/access-groups/**"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/*/teams/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/*/registrar/domains/*/buy"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/*/registrar/domains/*/transfer"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/*/registrar/domains/*/auth-code"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/*/projects/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/*/domains/*"
+        }
+      ],
+      "inject": [
+        {
+          "host": "api.vercel.com",
+          "scheme": "bearer"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
+      "name": "planetscale",
+      "title": "PlanetScale",
+      "allow": [
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/organizations/**"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/user"
+        }
+      ],
+      "deny": [
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/organizations/*/databases/*/branches/*/passwords"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/organizations/*/databases/*/branches/*/roles/**"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/organizations/*/service-tokens/**"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/organizations/*/oauth-applications/**"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/oauth/**"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/v1/organizations/*/members/**"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/v1/organizations/*/invitations/**"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/v1/organizations/*/teams/**"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/v1/organizations/*/databases/*/webhooks/**"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v1/organizations/*/databases/*"
+        }
+      ],
+      "inject": [
+        {
+          "host": "api.planetscale.com",
+          "scheme": "header",
+          "name": "Authorization"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
+      "name": "scrapecreators",
+      "title": "ScrapeCreators",
+      "allow": [
+        {
+          "host": "api.scrapecreators.com",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "path": "/**"
+        }
+      ],
+      "deny": [],
+      "inject": [
+        {
+          "host": "api.scrapecreators.com",
+          "scheme": "header",
+          "name": "x-api-key"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
+      "name": "agent37",
+      "title": "Agent37",
+      "allow": [
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "POST",
+            "GET"
+          ],
+          "path": "/v1/instances"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/instances/*"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/instances/*/start"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/instances/*/stop"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/instances/*/sleep"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/instances/*/wake"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/instances/*/update"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/instances/*/fork"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/instances/*/logs"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/instances/*/status"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/templates"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/templates/*"
+        },
+        {
+          "host": "sandbox.agent37.app",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/instances/*/exec"
+        }
+      ],
+      "deny": [
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/keys/**"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/api-keys/**"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/workspace/**"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/v1/billing/**"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/instances/*/public-ports/**"
+        },
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/instances/*/signed-urls/**"
+        }
+      ],
+      "inject": [
+        {
+          "host": "api.agent37.com",
+          "scheme": "bearer"
+        },
+        {
+          "host": "sandbox.agent37.app",
+          "scheme": "header",
+          "name": "X-Agent37-Key"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
       "name": "mcp",
       "title": "MCP server",
       "allow": [],

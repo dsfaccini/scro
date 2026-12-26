@@ -1217,7 +1217,7 @@ func checkInjections(allow []allowlist.Rule, inject []store.Injection) error {
 
 func checkInjectionName(inj store.Injection) error {
 	switch inj.Scheme {
-	case store.SchemeBearer, store.SchemeToken, store.SchemeSigV4, store.SchemeGoogleOAuth, store.SchemeAzureOAuth, store.SchemeFlyV1, store.SchemeMCPOAuth:
+	case store.SchemeBearer, store.SchemeToken, store.SchemeKey, store.SchemeSigV4, store.SchemeGoogleOAuth, store.SchemeAzureOAuth, store.SchemeFlyV1, store.SchemeMCPOAuth:
 		if inj.Name != "" {
 			return errors.New("name must be empty for this scheme")
 		}

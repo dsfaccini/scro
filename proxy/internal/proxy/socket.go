@@ -438,7 +438,7 @@ func (p *Proxy) socketMatch(tok store.Token, req *http.Request, host string) (st
 // exchanges for.
 func socketScheme(scheme store.Scheme) bool {
 	switch scheme {
-	case store.SchemeBearer, store.SchemeToken, store.SchemeBasic, store.SchemeHeader:
+	case store.SchemeBearer, store.SchemeToken, store.SchemeKey, store.SchemeBasic, store.SchemeHeader:
 		return true
 	}
 	return false

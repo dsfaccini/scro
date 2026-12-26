@@ -157,6 +157,7 @@ func TestExtractAuthCandidatesCoversPresetAndCustomHeaders(t *testing.T) {
 		{"marker token in arbitrary header", http.Header{"X-Arbitrary-Token": {"scro-arb-abcdefgh"}}, nil, "scro-arb-abcdefgh"},
 		{"bearer prefix on non-auth header", http.Header{"X-Custom-Token": {"Bearer scro-br-abcdefgh"}}, []string{"X-Custom-Token"}, "scro-br-abcdefgh"},
 		{"token prefix on non-auth header", http.Header{"X-Custom-Token": {"Token scro-tk-abcdefgh"}}, []string{"X-Custom-Token"}, "scro-tk-abcdefgh"},
+		{"key prefix on non-auth header", http.Header{"X-Custom-Token": {"Key scro-key-abcdefgh"}}, []string{"X-Custom-Token"}, "scro-key-abcdefgh"},
 		{"flyv1 prefix on non-auth header", http.Header{"X-Custom-Token": {"FlyV1 scro-fly-abcdefgh"}}, []string{"X-Custom-Token"}, "scro-fly-abcdefgh"},
 		{"basic username", http.Header{"Authorization": {"Basic " + base64.StdEncoding.EncodeToString([]byte("scro-basic-abcdefgh:ignored"))}}, nil, "scro-basic-abcdefgh"},
 	}

@@ -117,7 +117,7 @@ export const Injection = Schema.Struct({ host: Schema.String, scheme: Schema.Str
 export type Injection = typeof Injection.Type
 
 /** The schemes a key for a service with no preset may use; `sigv4` is AWS's, which the preset aws stores. */
-const injectSchemes = ["bearer", "token", "basic", "header"]
+const injectSchemes = ["bearer", "token", "key", "basic", "header"]
 
 /**
  * An injection line of `scro add-key custom --inject`: `host scheme [name]`

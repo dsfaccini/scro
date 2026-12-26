@@ -4,6 +4,7 @@
  * A preset added to the proxy process is added here in the same commit.
  */
 export const presetNames = [
+  "agent37",
   "anthropic",
   "aws",
   "azure",
@@ -15,6 +16,7 @@ export const presetNames = [
   "deepseek",
   "e2b",
   "elevenlabs",
+  "fal",
   "fireworks",
   "fly",
   "gcp",
@@ -34,12 +36,14 @@ export const presetNames = [
   "openrouter",
   "orcarouter",
   "pinecone",
+  "planetscale",
   "polar",
   "polar-sandbox",
   "pydantic-ai-gateway",
   "railway",
   "railway-project",
   "refuseless",
+  "scrapecreators",
   "slack",
   "slack-user",
   "tailscale",
@@ -47,6 +51,7 @@ export const presetNames = [
   "tinify",
   "together",
   "typesafe",
+  "vercel",
   "vultr",
   "xai",
   "zai",
