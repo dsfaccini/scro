@@ -2260,6 +2260,8 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 	var once sync.Once
 	closeBoth := func() {
 		once.Do(func() {
+			_ = up.SetDeadline(time.Unix(1, 0))
+			_ = s.watch.conn.SetDeadline(time.Unix(1, 0))
 			up.Close()
 			s.watch.conn.Close()
 		})

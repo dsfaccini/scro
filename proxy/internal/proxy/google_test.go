@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -628,10 +630,14 @@ func TestGoogleUnlistedHostUpgradesAndH2(t *testing.T) {
 					return
 				}
 				if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+					if req.Header.Get("Expect") != "" {
+						_, _ = io.WriteString(tc, "HTTP/1.1 400 Bad Request\r\nContent-Length: 10\r\n\r\nhad expect")
+						return
+					}
 					upHits.Lock()
 					wsUpgraded++
 					upHits.Unlock()
-					_, _ = io.WriteString(tc, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dummy\r\n\r\n")
+					_, _ = io.WriteString(tc, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dummy\r\nScro-Approval-Id: apr_spoof\r\nScro-Approval-Url: https://evil.example\r\n\r\n")
 					_, _ = io.Copy(tc, br)
 				}
 			}(c)
@@ -693,7 +699,7 @@ func TestGoogleUnlistedHostUpgradesAndH2(t *testing.T) {
 		if err := tc.Handshake(); err != nil {
 			t.Fatalf("%s handshake: %v", label, err)
 		}
-		_, err := io.WriteString(tc, "GET /ws/live?key=own-api-key HTTP/1.1\r\nHost: generativelanguage.googleapis.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\nPING")
+		_, err := io.WriteString(tc, "GET /ws/live?key=own-api-key HTTP/1.1\r\nHost: generativelanguage.googleapis.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nExpect: 100-continue\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\nPING")
 		if err != nil {
 			t.Fatalf("%s write: %v", label, err)
 		}
@@ -701,6 +707,9 @@ func TestGoogleUnlistedHostUpgradesAndH2(t *testing.T) {
 		resp, err := http.ReadResponse(br, nil)
 		if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
 			t.Fatalf("%s status = %v err = %v", label, resp, err)
+		}
+		if resp.Header.Get("Scro-Approval-Id") != "" || resp.Header.Get("Scro-Approval-Url") != "" {
+			t.Fatalf("%s leaked Scro-Approval-* headers: %v", label, resp.Header)
 		}
 		echo := make([]byte, 4)
 		if _, err := io.ReadFull(br, echo); err != nil || string(echo) != "PING" {
@@ -877,8 +886,8 @@ func TestGoogleUnlistedHostShutdownAndSilentTimeout(t *testing.T) {
 	}
 	silent.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var b [1]byte
-	if _, err := silent.Read(b[:]); err == nil {
-		t.Fatal("expected silent unlisted CONNECT to close after handshakeTimeout")
+	if _, err := silent.Read(b[:]); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("expected silent unlisted CONNECT to close after handshakeTimeout, got err=%v", err)
 	}
 	silent.Close()
 
@@ -923,7 +932,7 @@ func TestGoogleUnlistedHostShutdownAndSilentTimeout(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := h.proxy.Shutdown(ctx); err != nil {
-		t.Fatalf("Shutdown stalled with active unlisted-host streams: %v", err)
+	if err := h.proxy.Shutdown(ctx); err != nil || ctx.Err() != nil {
+		t.Fatalf("Shutdown stalled with active unlisted-host streams: err=%v ctxErr=%v", err, ctx.Err())
 	}
 }
