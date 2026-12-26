@@ -11,5 +11,5 @@ The bundle's nonce is bound to the report. Freshness requires the caller's
 own challenge.
 
 The CLI exits 0 for pass, 2 for warnings and 1 for failure. Offline verification
-has no network dependency and emits no telemetry. See
-[`scro attest`](../gate/apps/cli/attestation.md).
+has no network dependency, and neither offline nor live verification emits
+telemetry. See [`scro attest`](../gate/apps/cli/attestation.md).

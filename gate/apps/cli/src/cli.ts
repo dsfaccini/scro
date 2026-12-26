@@ -5,6 +5,7 @@ import packageJson from "../package.json" with { type: "json" }
 import { VerificationError } from "./attestation/encoding"
 import {
   type SetupAttestationOptions,
+  parseAttestationHttpsOrigin,
   parseAttestationProxyHostPort,
   verifyLiveAttestation,
 } from "./attestation/live"
@@ -1374,6 +1375,27 @@ const setupForwarderCommand = Command.make(
           disallowedMessage: "--attest-* flags can only be used when installing or enrolling a forwarder",
           missingVaultMessage: "--attest-manifest requires --attest-vault <https-url> (or --vault with --enroll)",
         })
+        if (enroll && attest !== undefined && Option.isSome(vault)) {
+          const parsedVault = yield* Effect.try({
+            try: () => parseAttestationHttpsOrigin(vault.value, "--vault"),
+            catch: (error) =>
+              new UsageError({
+                message: error instanceof VerificationError ? error.message : "--vault must be a valid https:// origin URL when used with --attest-manifest",
+              }),
+          })
+          const parsedAttestVault = yield* Effect.try({
+            try: () => parseAttestationHttpsOrigin(attest.vaultUrl, "--attest-vault"),
+            catch: (error) =>
+              new UsageError({
+                message: error instanceof VerificationError ? error.message : "--attest-vault must be a valid https:// origin URL",
+              }),
+          })
+          if (parsedVault.origin !== parsedAttestVault.origin) {
+            return yield* new UsageError({
+              message: `--attest-vault (${parsedAttestVault.origin}) must match --vault (${parsedVault.origin}) during --enroll`,
+            })
+          }
+        }
         const result = yield* setupForwarder({
           user,
           agent: Option.getOrUndefined(agent),

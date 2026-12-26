@@ -41,8 +41,7 @@ const decodeResult = Schema.decodeUnknownSync(
 
 describe("scro attest", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["Date"] })
-    vi.setSystemTime(new Date("2026-12-01T00:00:00Z"))
+    vi.unstubAllEnvs()
   })
 
   afterEach(() => {
@@ -130,12 +129,14 @@ describe("scro attest", () => {
       const proxyListener = yield* serveProxyTLS(proxyLeaf, proxyCa.pem)
       const uiServer = yield* serveHttpsEndpoint(uiLeaf, tlsCa.pem)
       const settingsSha256 = "22".repeat(32)
-      let mode: "aws" | "azure" | "stale" = "aws"
+      let mode: "aws" | "azure" | "azure-unbound" | "stale" = "aws"
       let vaultSpki = ""
       const vaultServer = yield* serveHttpsEndpoint(vaultLeaf, tlsCa.pem, (req, res) => {
         const nonce = new URL(req.url ?? "/", "https://127.0.0.1").searchParams.get("nonce") ?? ""
         res.writeHead(200, { "content-type": "application/json" })
         if (mode === "azure") {
+          res.end(authority.buildAzureBundle({ nonce, vaultTlsSpkiSha256: vaultSpki }))
+        } else if (mode === "azure-unbound") {
           res.end(authority.buildAzureBundle({ nonce }))
         } else {
           res.end(
@@ -187,6 +188,19 @@ describe("scro attest", () => {
       )
       assert.strictEqual(liveAzure.code, 0, liveAzure.out.join("\n"))
       assert.strictEqual(decodeResult(liveAzure.out.join("\n")).tier, "Endorsed")
+
+      mode = "azure-unbound"
+      const unboundAzure = yield* runCli(
+        { url: "http://127.0.0.1:1", attestationTransport },
+        "attest",
+        "--vault",
+        vaultServer.url,
+        "--manifest",
+        manifestPath,
+        "--json",
+      )
+      assert.strictEqual(unboundAzure.code, 1)
+      assert.match(decodeResult(unboundAzure.out.join("\n")).message, /vault_tls_spki_sha256/i)
 
       mode = "stale"
       const stale = yield* runCli(

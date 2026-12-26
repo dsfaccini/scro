@@ -7,7 +7,7 @@ import lowFirmware from "../../test/fixtures/attestation/low-firmware.json"
 import manifest from "../../test/fixtures/attestation/manifest.json"
 import signed from "../../test/fixtures/attestation/signed-negatives.json"
 import { readManifest } from "./schema.js"
-import { type ExpectedAttestationBindings, verifyAttestation } from "./verify.js"
+import { type ExpectedAttestationBindings, verifyAttestation, verifyAttestationWithBindings } from "./verify.js"
 
 const pinName = "SCRO_ATTEST_MANIFEST_KEY_SHA256"
 const pin = readFileSync(new URL("../../test/fixtures/attestation/manifest-key.sha256", import.meta.url), "utf8").trim()
@@ -140,18 +140,29 @@ describe("offline attestation verification", () => {
       status: "fail",
       message: expect.stringMatching(/caller-generated challenge/i),
     })
+    expect(verify(aws, manifest, { ...awsExpected, challenge: aws.nonce, live: true })).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(/observed vault_tls_spki_sha256/i),
+    })
   })
 
-  it("keeps runtime digest bindings optional on Azure bundles unless expected", () => {
+  it("keeps runtime digest bindings optional on offline Azure bundles unless pinned or live-observed", () => {
     expect(verify(azure)).toMatchObject({ status: "pass", tier: "Endorsed", warnings: [] })
     expect(verify(azure, manifest, { settingsSha256: "22".repeat(32) })).toMatchObject({
       status: "fail",
       message: expect.stringMatching(/settings_sha256/i),
     })
     expect(verify(azure, manifest, { observedVaultTlsSpkiSha256: "33".repeat(32) })).toMatchObject({
-      status: "pass",
-      tier: "Endorsed",
-      warnings: [],
+      status: "fail",
+      message: expect.stringMatching(/vault_tls_spki_sha256/i),
+    })
+    expect(
+      verifyAttestationWithBindings(JSON.stringify(azure), JSON.stringify(manifest), {
+        deferProxyCaPin: true,
+      }).result,
+    ).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(/proxy_ca_sha256/i),
     })
   })
 

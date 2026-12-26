@@ -297,8 +297,6 @@ describe("scro setup env --connect --attest-manifest", () => {
 
   beforeEach(() => {
     vi.stubEnv(pinName, authority.manifestKeySha256)
-    vi.useFakeTimers({ toFake: ["Date"] })
-    vi.setSystemTime(new Date("2026-12-01T00:00:00Z"))
   })
 
   afterEach(() => {

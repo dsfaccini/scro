@@ -4,9 +4,10 @@
  * (`docs/design/token-forwarder.md` §4, §5, §7).
  */
 import { execFile } from "node:child_process"
+import { createHash, randomBytes } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer as createHttpServer } from "node:http"
-import { createServer as createHttpsServer } from "node:https"
+import { createServer as createHttpsServer, request as httpsRequest } from "node:https"
 import { connect, createServer as createTcpServer, Socket } from "node:net"
 import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
@@ -41,6 +42,8 @@ import { serveProxyTLS, testProxyCA } from "../keys/test-proxy-listener"
 import { fakeClipboard, runCli, scriptedKeys } from "../run-cli"
 import { serviceLogCapBytes, type StartWait } from "../service-log"
 import { canBindIPv6Loopback, resolveActivatedFds, socketActivatedEnv, systemdActivatedFds } from "../socket-activation"
+import { type EnrollFetch } from "./enroll"
+import { machineOfferCode } from "./keys"
 import { type ForwarderLogEntry, isValidConnectTarget, parseProxyBasicAuth, startForwarderServer } from "./server"
 import {
   fetchSetupLinesViaForwarder,
@@ -967,6 +970,7 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
     readonly start?: StartWait
     /** The service manager shows the forwarder running only once its start was waited for, as launchd may. */
     readonly runsOnlyOnceStarted?: boolean
+    readonly enrollFetch?: EnrollFetch | undefined
   }) => {
     const root = mkdtempSync(join(tmpdir(), "scro-fw-sys-"))
     const paths = {
@@ -1096,6 +1100,7 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
             return start
           }),
         fetchSetupLines: () => Effect.succeed(options.servedLines),
+        ...(options.enrollFetch === undefined ? {} : { enrollFetch: options.enrollFetch }),
       }),
     )
     return { root, paths, calls, starts, users, faults, layer }
@@ -4629,8 +4634,6 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
 
     beforeEach(() => {
       vi.stubEnv(pinName, authority.manifestKeySha256)
-      vi.useFakeTimers({ toFake: ["Date"] })
-      vi.setSystemTime(new Date("2026-12-01T00:00:00Z"))
     })
 
     afterEach(() => {
@@ -4814,6 +4817,279 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
         )
         assert.strictEqual(rCanaries.code, 1)
         assert.match(rCanaries.err.join("\n"), /only be used when installing or enrolling/i)
+      }).pipe(Effect.scoped),
+    )
+
+    it.effect("verifies live attestation BEFORE opening machine offers on --enroll --vault and pins admitted ca_sha256", () =>
+      Effect.gen(function* () {
+        const tlsCa = testProxyCA(["IP:127.0.0.1", "IP:127.0.0.1"])
+        const [vaultLeaf, uiLeaf] = tlsCa.leaves
+        if (vaultLeaf === undefined || uiLeaf === undefined) return assert.fail("missing TLS leaves")
+        const proxyCa = testProxyCA(["IP:127.0.0.1"])
+        const [proxyLeaf] = proxyCa.leaves
+        if (proxyLeaf === undefined) return assert.fail("missing proxy leaf")
+
+        const listener = yield* serveProxyTLS(proxyLeaf, proxyCa.pem)
+        const uiServer = yield* serveHttpsEndpoint(uiLeaf, tlsCa.pem)
+        const settingsSha256 = "22".repeat(32)
+        const offerRequests: Array<string> = []
+        let admittedCaSha256 = proxyCa.sha256
+        let vaultSpki = ""
+
+        const vaultServer = yield* serveHttpsEndpoint(vaultLeaf, tlsCa.pem, (req, res) => {
+          const url = req.url ?? "/"
+          if (req.method === "GET" && url.startsWith("/v1/attestation?")) {
+            const nonce = new URL(url, "https://127.0.0.1").searchParams.get("nonce") ?? ""
+            res.writeHead(200, { "content-type": "application/json" })
+            res.end(
+              authority.buildAwsBundle({
+                nonce,
+                proxyCaSha256: proxyCa.sha256,
+                settingsSha256,
+                vaultTlsSpkiSha256: vaultSpki,
+                uiTlsSpkiSha256: uiServer.spkiSha256,
+              }),
+            )
+            return
+          }
+          offerRequests.push(`${req.method ?? ""} ${url}`)
+          if (req.method === "GET" && url === "/v1/machine-offers/challenge") {
+            res.writeHead(200, { "content-type": "application/json" })
+            res.end(
+              JSON.stringify({
+                challenge: randomBytes(32).toString("base64url"),
+                nonce: "enroll-nonce-1",
+                expires_at: "2030-01-01T00:00:00Z",
+              }),
+            )
+            return
+          }
+          const chunks: Array<Buffer> = []
+          req.on("data", (c: Buffer) => chunks.push(c))
+          req.on("end", () => {
+            const bodyText = Buffer.concat(chunks).toString("utf8")
+            if (req.method === "POST" && url === "/v1/machine-offers") {
+              const parsed = Schema.decodeUnknownSync(
+                Schema.fromJsonString(
+                  Schema.Struct({
+                    public_key: Schema.String,
+                    secret_sha256: Schema.String,
+                    replace_token_id: Schema.optionalKey(Schema.String),
+                  }),
+                ),
+              )(bodyText)
+              const offerIdBytes = Buffer.alloc(16, 0x42)
+              const code = machineOfferCode(
+                offerIdBytes,
+                Buffer.from(parsed.public_key, "base64url"),
+                Buffer.from(parsed.secret_sha256, "base64url"),
+                parsed.replace_token_id ?? "",
+              )
+              res.writeHead(201, { "content-type": "application/json" })
+              res.end(
+                JSON.stringify({
+                  offer_id: offerIdBytes.toString("base64url"),
+                  code,
+                  expires_at: "2030-01-01T00:00:00Z",
+                }),
+              )
+              return
+            }
+            if (req.method === "POST" && url === "/v1/machine-offers/status") {
+              res.writeHead(200, { "content-type": "application/json" })
+              res.end(
+                JSON.stringify({
+                  state: "admitted",
+                  token_id: "AAECAwQFBgc",
+                  agent_id: "box-enrolled",
+                  expires_at: "2030-01-01T00:00:00Z",
+                  ca_sha256: admittedCaSha256,
+                  proxy_host: "127.0.0.1",
+                  proxy_port: listener.port,
+                }),
+              )
+              return
+            }
+            res.writeHead(404)
+            res.end()
+          })
+        })
+        vaultSpki = vaultServer.spkiSha256
+
+        const customEnrollFetch: EnrollFetch = (url, init) =>
+          new Promise((resolve, reject) => {
+            const parsed = new URL(url)
+            const req = httpsRequest(
+              {
+                host: parsed.hostname,
+                port: Number(parsed.port),
+                path: `${parsed.pathname}${parsed.search}`,
+                method: init?.method ?? "GET",
+                headers: { ...init?.headers, connection: "close" },
+                ca: [tlsCa.pem],
+                rejectUnauthorized: true,
+                agent: false,
+              },
+              (res) => {
+                const chunks: Array<Buffer> = []
+                res.on("data", (c: Buffer) => chunks.push(c))
+                res.on("end", () => {
+                  const text = Buffer.concat(chunks).toString("utf8")
+                  resolve({ status: res.statusCode ?? 0, text: async () => text })
+                })
+                res.on("error", reject)
+              },
+            )
+            req.on("error", reject)
+            if (init?.body !== undefined) req.write(init.body, "utf8")
+            req.end()
+          })
+
+        const work = mkdtempSync(join(tmpdir(), "scro-fw-enroll-attest-"))
+        const homeFail = mkdtempSync(join(tmpdir(), "scro-fw-enroll-fail-"))
+        const homeMismatch = mkdtempSync(join(tmpdir(), "scro-fw-enroll-ca-"))
+        const homeOk = mkdtempSync(join(tmpdir(), "scro-fw-enroll-ok-"))
+        const manifestPath = join(work, "manifest.json")
+        writeFileSync(manifestPath, authority.manifestJson, "utf8")
+        const attestationTransport = Layer.succeed(AttestationTransport, makeLiveAttestationTransport({ ca: [tlsCa.pem] }))
+
+        const makeSys = (home: string) =>
+          makeTestForwarderSystem({
+            platform: "linux",
+            users: {
+              agent: { name: "agent", group: "agent", uid: 1000, gid: 1000, groups: ["agent"], home },
+              scro: { name: "scro", group: "scro", uid: 499, gid: 499, shell: "/usr/sbin/nologin", home: "/nonexistent" },
+            },
+            enrollFetch: customEnrollFetch,
+          })
+        const sysFail = makeSys(homeFail)
+        const sysMismatch = makeSys(homeMismatch)
+        const sysOk = makeSys(homeOk)
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            rmSync(work, { recursive: true, force: true })
+            rmSync(homeFail, { recursive: true, force: true })
+            rmSync(homeMismatch, { recursive: true, force: true })
+            rmSync(homeOk, { recursive: true, force: true })
+            rmSync(sysFail.root, { recursive: true, force: true })
+            rmSync(sysMismatch.root, { recursive: true, force: true })
+            rmSync(sysOk.root, { recursive: true, force: true })
+          }),
+        )
+
+        // 1. Rejects http:// --vault and mismatched --attest-vault origins before any network call.
+        const rHttp = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysFail.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--vault",
+          "http://127.0.0.1:8081",
+          "--attest-manifest",
+          manifestPath,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rHttp.code, 1)
+        assert.match(rHttp.err.join("\n"), /must use https:\/\//i)
+
+        const rDiffOrigin = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysFail.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--vault",
+          vaultServer.url,
+          "--attest-vault",
+          uiServer.url,
+          "--attest-manifest",
+          manifestPath,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rDiffOrigin.code, 1)
+        assert.match(rDiffOrigin.err.join("\n"), /must match --vault/i)
+
+        // 2. Fail-before-offer: wrong settings_sha256 aborts BEFORE GET /v1/machine-offers/challenge.
+        const rPreFail = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysFail.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--vault",
+          vaultServer.url,
+          "--attest-manifest",
+          manifestPath,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          "dd".repeat(32),
+        )
+        assert.strictEqual(rPreFail.code, 1)
+        assert.match(rPreFail.err.join("\n"), /settings_sha256.*Nothing was written/i)
+        assert.deepStrictEqual(offerRequests, [], "no machine-offer request may run when pre-enrollment attestation fails")
+        assert.isFalse(existsSync(join(homeFail, ".config", "scro", "env")))
+
+        // 3. Post-admission CA mismatch fails closed before writing store or env.
+        admittedCaSha256 = "ee".repeat(32)
+        const rCaMismatch = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysMismatch.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--vault",
+          vaultServer.url,
+          "--attest-manifest",
+          manifestPath,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rCaMismatch.code, 1)
+        assert.match(rCaMismatch.err.join("\n"), /does not match the attested proxy_ca_sha256.*Nothing was written/i)
+        assert.isFalse(existsSync(agentRecordPath(sysMismatch.paths.storeDir, "box-enrolled")))
+        assert.isFalse(existsSync(join(homeMismatch, ".config", "scro", "env")))
+
+        // 4. Happy path: pre-enrollment attestation passes, offer completes, admitted ca_sha256 matches, store + env written.
+        offerRequests.length = 0
+        admittedCaSha256 = proxyCa.sha256
+        const rOk = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysOk.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--vault",
+          vaultServer.url,
+          "--attest-manifest",
+          manifestPath,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rOk.code, 0, rOk.err.join("\n"))
+        assert.deepStrictEqual(offerRequests, [
+          "GET /v1/machine-offers/challenge",
+          "POST /v1/machine-offers",
+          "POST /v1/machine-offers/status",
+        ])
+        assert.isTrue(existsSync(agentRecordPath(sysOk.paths.storeDir, "box-enrolled")))
+        assert.isTrue(existsSync(join(homeOk, ".config", "scro", "env")))
+        assert.strictEqual(
+          createHash("sha256").update(readFileSync(join(homeOk, ".config", "scro", "ca.pem"))).digest("hex"),
+          createHash("sha256").update(proxyCa.pem).digest("hex"),
+        )
       }).pipe(Effect.scoped),
     )
   })

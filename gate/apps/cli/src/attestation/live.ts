@@ -6,9 +6,10 @@ import { Context, Effect, Layer, Option, Schema } from "effect"
 import { VerificationError, sha256 } from "./encoding"
 import {
   type AttestationResult,
+  type AttestationVerification,
   isLowerHex64,
   isValidAttestationNonce,
-  verifyAttestation,
+  verifyAttestationWithBindings,
 } from "./verify"
 
 const requestTimeoutMillis = 15_000
@@ -144,10 +145,11 @@ const issuerOf = (leaf: DetailedPeerCertificate): DetailedPeerCertificate | unde
 
 const formatHttpError = (status: number, bodyText: string, retryAfter: string | undefined): string => {
   const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(ApiErrorBody))(bodyText)
-  const detail =
-    decoded._tag === "Some" && decoded.value.message !== undefined && decoded.value.message !== ""
+  const rawDetail =
+    decoded._tag === "Some" && decoded.value.message !== undefined && decoded.value.message.trim() !== ""
       ? decoded.value.message
-      : bodyText.trim().slice(0, 200)
+      : bodyText
+  const detail = rawDetail.trim().slice(0, 200)
   if (status === 429) {
     const wait = retryAfter !== undefined && /^\d+$/.test(retryAfter.trim()) ? ` Retry after ${retryAfter.trim()}s.` : ""
     return `Attestation endpoint rate-limited the request (HTTP 429)${detail !== "" ? `: ${detail}` : ""}.${wait}`
@@ -168,14 +170,16 @@ const fetchLiveBundle = (
     try {
       parsed = parseAttestationHttpsOrigin(vaultUrl, "Vault origin")
     } catch (error) {
-      return resume(
+      resume(
         Effect.fail(
           error instanceof VerificationError ? error : new VerificationError("Vault origin must be a valid https:// URL."),
         ),
       )
+      return
     }
     if (!isValidAttestationNonce(challenge)) {
-      return resume(Effect.fail(new VerificationError("Attestation challenge must be 1 to 128 URL-safe characters.")))
+      resume(Effect.fail(new VerificationError("Attestation challenge must be 1 to 128 URL-safe characters.")))
+      return
     }
 
     const host = bareHost(parsed.hostname)
@@ -185,6 +189,7 @@ const fetchLiveBundle = (
     const finish = (outcome: Effect.Effect<LiveBundleResponse, VerificationError>) => {
       if (settled) return
       settled = true
+      clearTimeout(deadline)
       resume(outcome)
     }
 
@@ -223,6 +228,7 @@ const fetchLiveBundle = (
         }
         const chunks: Array<Buffer> = []
         let total = 0
+        let ended = false
         res.on("data", (chunk: Buffer) => {
           total += chunk.length
           if (total > maxBundleResponseBytes) {
@@ -233,6 +239,7 @@ const fetchLiveBundle = (
           chunks.push(chunk)
         })
         res.on("end", () => {
+          ended = true
           const status = res.statusCode ?? 0
           const text = Buffer.concat(chunks).toString("utf8")
           if (status !== 200) {
@@ -247,11 +254,21 @@ const fetchLiveBundle = (
           }
           finish(Effect.succeed({ bundleJson: text, vaultTlsSpkiSha256: observedSpki }))
         })
+        res.on("close", () => {
+          if (!ended) {
+            finish(Effect.fail(new VerificationError(`Attestation response from ${parsed.origin} closed prematurely.`)))
+          }
+        })
         res.on("error", (error: Error) => {
           finish(Effect.fail(new VerificationError(`Could not read attestation response from ${parsed.origin}: ${error.message}`)))
         })
       },
     )
+
+    const deadline = setTimeout(() => {
+      req.destroy()
+      finish(Effect.fail(new VerificationError(`Attestation request to ${parsed.origin} timed out.`)))
+    }, requestTimeoutMillis)
 
     req.on("socket", (socket) => {
       if (socket instanceof TLSSocket) {
@@ -279,6 +296,11 @@ const fetchLiveBundle = (
       finish(Effect.fail(new VerificationError(`Could not reach ${parsed.origin} for attestation: ${error.message}`)))
     })
     req.end()
+    return Effect.sync(() => {
+      settled = true
+      clearTimeout(deadline)
+      req.destroy()
+    })
   })
 
 const probeTlsLeafSpki = (
@@ -291,11 +313,12 @@ const probeTlsLeafSpki = (
     try {
       parsed = parseAttestationHttpsOrigin(url, label)
     } catch (error) {
-      return resume(
+      resume(
         Effect.fail(
           error instanceof VerificationError ? error : new VerificationError(`${label} must be a valid https:// URL.`),
         ),
       )
+      return
     }
     const host = bareHost(parsed.hostname)
     const port = parsed.port === "" ? 443 : Number(parsed.port)
@@ -303,6 +326,7 @@ const probeTlsLeafSpki = (
     const finish = (outcome: Effect.Effect<string, VerificationError>) => {
       if (settled) return
       settled = true
+      clearTimeout(deadline)
       socket.destroy()
       resume(outcome)
     }
@@ -314,6 +338,15 @@ const probeTlsLeafSpki = (
       rejectUnauthorized: true,
       ALPNProtocols: ["http/1.1"],
     })
+    const deadline = setTimeout(
+      () =>
+        finish(
+          Effect.fail(
+            new VerificationError(`${label} at ${parsed.origin} did not finish TLS within ${probeTimeoutMillis / 1000}s.`),
+          ),
+        ),
+      probeTimeoutMillis,
+    )
     socket.setTimeout(probeTimeoutMillis, () =>
       finish(Effect.fail(new VerificationError(`${label} at ${parsed.origin} did not finish TLS within ${probeTimeoutMillis / 1000}s.`))),
     )
@@ -333,7 +366,18 @@ const probeTlsLeafSpki = (
         )
       }
     })
+    return Effect.sync(() => {
+      settled = true
+      clearTimeout(deadline)
+      socket.destroy()
+    })
   })
+
+const isWithinCertValidity = (cert: X509Certificate, now: number): boolean => {
+  const from = Date.parse(cert.validFrom)
+  const to = Date.parse(cert.validTo)
+  return Number.isFinite(from) && Number.isFinite(to) && from <= now && now <= to
+}
 
 const probeProxyCaSha256 = (host: string, port: number): Effect.Effect<string, VerificationError> =>
   Effect.callback<string, VerificationError>((resume) => {
@@ -342,6 +386,7 @@ const probeProxyCaSha256 = (host: string, port: number): Effect.Effect<string, V
     const finish = (outcome: Effect.Effect<string, VerificationError>) => {
       if (settled) return
       settled = true
+      clearTimeout(deadline)
       socket.destroy()
       resume(outcome)
     }
@@ -349,11 +394,18 @@ const probeProxyCaSha256 = (host: string, port: number): Effect.Effect<string, V
       host,
       port,
       ...(isIP(host) === 0 ? { servername: host } : {}),
-      // The proxy listener uses its self-signed proxy CA; we verify leaf->CA linkage here
-      // and bind the CA DER SHA-256 against REPORT_DATA and any caller pin.
+      // The proxy listener uses its self-signed proxy CA; we verify leaf->CA linkage,
+      // issuer, roles, validity, and host/IP here, then bind CA DER SHA-256 to REPORT_DATA.
       rejectUnauthorized: false,
       ALPNProtocols: ["http/1.1"],
     })
+    const deadline = setTimeout(
+      () =>
+        finish(
+          Effect.fail(new VerificationError(`Proxy listener at ${where} did not finish TLS within ${probeTimeoutMillis / 1000}s.`)),
+        ),
+      probeTimeoutMillis,
+    )
     socket.setTimeout(probeTimeoutMillis, () =>
       finish(Effect.fail(new VerificationError(`Proxy listener at ${where} did not finish TLS within ${probeTimeoutMillis / 1000}s.`))),
     )
@@ -372,11 +424,19 @@ const probeProxyCaSha256 = (host: string, port: number): Effect.Effect<string, V
       try {
         const ca = new X509Certificate(issuer.raw)
         const cert = new X509Certificate(leaf.raw)
+        const now = Date.now()
         const named = isIP(host) === 0 ? cert.checkHost(host) !== undefined : cert.checkIP(host) !== undefined
-        if (!ca.ca || !cert.verify(ca.publicKey) || !named) {
+        if (!ca.ca || cert.ca || !cert.checkIssued(ca) || !cert.verify(ca.publicKey) || !named) {
           return finish(
             Effect.fail(
               new VerificationError(`Proxy listener at ${where} sent a certificate that its CA did not issue for ${host}.`),
+            ),
+          )
+        }
+        if (!isWithinCertValidity(ca, now) || !isWithinCertValidity(cert, now)) {
+          return finish(
+            Effect.fail(
+              new VerificationError(`Proxy listener at ${where} sent an expired or not-yet-valid certificate chain.`),
             ),
           )
         }
@@ -384,6 +444,11 @@ const probeProxyCaSha256 = (host: string, port: number): Effect.Effect<string, V
       } catch {
         finish(Effect.fail(new VerificationError(`Proxy listener at ${where} sent an unreadable certificate chain.`)))
       }
+    })
+    return Effect.sync(() => {
+      settled = true
+      clearTimeout(deadline)
+      socket.destroy()
     })
   })
 
@@ -419,9 +484,10 @@ const tryParseOrigin = (raw: string, label: string): Effect.Effect<URL, Verifica
       error instanceof VerificationError ? error : new VerificationError(`${label} must be a valid https:// origin URL.`),
   })
 
-export const verifyLiveAttestation = (
+const runLiveAttestation = (
   input: LiveAttestationInput,
-): Effect.Effect<AttestationResult> =>
+  deferProxyCaPin: boolean,
+): Effect.Effect<AttestationVerification> =>
   Effect.gen(function* () {
     const transport = Option.getOrElse(
       yield* Effect.serviceOption(AttestationTransport),
@@ -477,7 +543,7 @@ export const verifyLiveAttestation = (
       resolvedProxyCa = observedProxyCa
     }
 
-    return verifyAttestation(fetched.bundleJson, input.manifestJson, {
+    return verifyAttestationWithBindings(fetched.bundleJson, input.manifestJson, {
       challenge,
       live: true,
       observedVaultTlsSpkiSha256: fetched.vaultTlsSpkiSha256,
@@ -485,13 +551,29 @@ export const verifyLiveAttestation = (
       uiTlsSpkiSha256: resolvedUiSpki,
       proxyCaSha256: resolvedProxyCa,
       settingsSha256: input.settingsSha256,
+      ...(deferProxyCaPin ? { deferProxyCaPin: true } : {}),
     })
   }).pipe(
     Effect.catch((error: unknown) =>
-      Effect.succeed<AttestationResult>({
-        status: "fail",
-        message: error instanceof VerificationError ? error.message : "Live attestation evidence could not be verified.",
-        warnings: [],
+      Effect.succeed<AttestationVerification>({
+        result: {
+          status: "fail",
+          message: error instanceof VerificationError ? error.message : "Live attestation evidence could not be verified.",
+          warnings: [],
+        },
       }),
     ),
   )
+
+export const verifyLiveAttestation = (
+  input: LiveAttestationInput,
+): Effect.Effect<AttestationResult> => Effect.map(runLiveAttestation(input, false), (verified) => verified.result)
+
+/**
+ * Pre-enrollment live attestation for `--enroll --vault <origin>` before a machine offer is opened.
+ * Verifies the manifest, SNP report, cert chain, live challenge, Vault/UI TLS leaf SPKIs, and
+ * `settings_sha256`, and returns the SNP-bound `proxy_ca_sha256` to pin against enrollment admission.
+ */
+export const verifyPreEnrollAttestation = (
+  input: SetupAttestationOptions,
+): Effect.Effect<AttestationVerification> => runLiveAttestation(input, true)

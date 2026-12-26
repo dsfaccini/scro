@@ -49,10 +49,12 @@ certificate pins, and provider identity to verify.
   mismatches `REPORT_DATA`.
 - **Azure (`Endorsed`)** verifies the AMD VCEK chain, the chip's SNP report,
   the CCE policy digest, and the signed Microsoft Azure Attestation claims
-  against the same SNP report. The four hosted digest bindings remain optional
-  on Azure unless pinned with `--*-sha256` flags or probed with `--ui` or
-  `--proxy`; in live mode, if `vault_tls_spki_sha256` is present in
-  `runtimeData`, it must match the live vault TLS leaf SPKI.
+  against the same SNP report. In live mode (`--vault`), `vault_tls_spki_sha256`
+  is required in `runtimeData` and must match the live vault TLS leaf SPKI
+  (preventing MITM relay or AWS-to-Azure downgrade). The other hosted digest
+  bindings remain optional on Azure unless pinned with `--*-sha256` flags or
+  probed with `--ui` or `--proxy`; all four remain optional on offline
+  `--bundle` Azure verification unless pinned.
 
 In both live and offline modes, the local clock determines certificate and
 manifest validity, and online certificate revocation is not checked.
@@ -78,10 +80,13 @@ sudo scro setup forwarder --user <name> \
 Setup derives `proxy_ca_sha256` from the setup line's pinned CA hash (or from
 enrollment admission / `--ca-sha256` on `--enroll`) after verifying the proxy
 listener presents that CA. With `scro setup forwarder --enroll --vault <https-origin>`,
-`--attest-vault` defaults to `--vault`, and verification runs once admission
-supplies the proxy CA hash. Any attestation failure aborts setup before writing
-any proxy CA, forwarder token record, or env file. `--attest-*` flags are
-refused on maintenance or standalone canary modes.
+`--vault` must use `https://` and match `--attest-vault` when both are given;
+live attestation runs before staging helper files or opening any machine offer
+(so no `--replace` token is revoked on failure), and the admitted `ca_sha256`
+must match the attested `proxy_ca_sha256` before any local files are written.
+Any attestation failure aborts setup before writing any proxy CA, forwarder
+token record, or env file. `--attest-*` flags are refused on maintenance or
+standalone canary modes.
 
 ## Read the result
 
@@ -121,10 +126,10 @@ lowercase hex. Keep signed and hashed bytes intact, including whitespace.
   `tenant_incarnation`, emitting `""` for unset optional string fields, with
   keys sorted alphabetically at every level and HTML escaping disabled),
   `vault_tls_spki_sha256` (vault TLS leaf DER SPKI), and `ui_tls_spki_sha256`
-  (UI TLS leaf DER SPKI). These four digest fields remain optional on `azure`
-  bundles unless pinned with `--*-sha256` flags or probed with `--ui` or
-  `--proxy` (and in live mode, if `vault_tls_spki_sha256` is present, it must
-  match the live vault TLS leaf SPKI). Azure also requires
+  (UI TLS leaf DER SPKI). On `azure` bundles, `vault_tls_spki_sha256` is
+  required for live `--vault` verification and all four digest fields remain
+  optional for offline `--bundle` verification unless pinned with `--*-sha256`
+  flags or probed with `--ui` or `--proxy`. Azure also requires
   `maaToken` (the compact JWS) and `ccePolicy` (the exact policy bytes).
 - The manifest contains `version: 1`, `publicKey` (P-384 SPKI DER),
   `payload` (exact UTF-8 JSON bytes) and `signature` (DER-encoded

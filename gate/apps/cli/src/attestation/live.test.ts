@@ -2,7 +2,13 @@ import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { vi } from "vitest"
 import { serveProxyTLS, testProxyCA } from "../keys/test-proxy-listener"
-import { AttestationTransport, makeLiveAttestationTransport, verifyLiveAttestation } from "./live"
+import {
+  AttestationTransport,
+  makeLiveAttestationTransport,
+  parseAttestationHttpsOrigin,
+  parseAttestationProxyHostPort,
+  verifyLiveAttestation,
+} from "./live"
 import { createSyntheticAuthority, serveHttpsEndpoint } from "./test-fixtures"
 
 const pinName = "SCRO_ATTEST_MANIFEST_KEY_SHA256"
@@ -17,8 +23,6 @@ const nonceFromUrl = (rawUrl: string | undefined): string => {
 describe("live attestation verification via GET /v1/attestation", () => {
   beforeEach(() => {
     vi.stubEnv(pinName, authority.manifestKeySha256)
-    vi.useFakeTimers({ toFake: ["Date"] })
-    vi.setSystemTime(new Date("2026-12-01T00:00:00Z"))
   })
 
   afterEach(() => {
@@ -62,6 +66,11 @@ describe("live attestation verification via GET /v1/attestation", () => {
       vaultSpki = vaultServer.spkiSha256
 
       const transport = Layer.succeed(AttestationTransport, makeLiveAttestationTransport({ ca: [tlsCa.pem] }))
+
+      // Bypasses unreachable HTTP_PROXY / HTTPS_PROXY environment variables.
+      vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:1")
+      vi.stubEnv("HTTP_PROXY", "http://127.0.0.1:1")
+
       const pass = yield* verifyLiveAttestation({
         vaultUrl: vaultServer.url,
         uiUrl: uiServer.url,
@@ -151,6 +160,19 @@ describe("live attestation verification via GET /v1/attestation", () => {
       }).pipe(Effect.provide(transport))
       assert.strictEqual(wrongSettings.status, "fail")
       assert.match(wrongSettings.message, /settings_sha256/i)
+
+      // Expired proxy CA chain fails closed.
+      vi.useFakeTimers({ toFake: ["Date"] })
+      vi.setSystemTime(new Date("2030-01-01T00:00:00Z"))
+      const expiredProxy = yield* verifyLiveAttestation({
+        vaultUrl: vaultServer.url,
+        uiUrl: uiServer.url,
+        proxyEndpoint: { host: "127.0.0.1", port: proxyListener.port },
+        settingsSha256,
+        manifestJson: authority.manifestJson,
+      }).pipe(Effect.provide(transport))
+      assert.strictEqual(expiredProxy.status, "fail")
+      assert.match(expiredProxy.message, /expired or not-yet-valid/i)
     }).pipe(Effect.scoped),
   )
 
@@ -227,26 +249,30 @@ describe("live attestation verification via GET /v1/attestation", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.effect("rejects stale/replayed challenges and verifies live Azure Endorsed bundles (and rejects mismatched MAA reports)", () =>
+  it.effect("enforces live vault_tls_spki_sha256 and challenge binding on Azure Endorsed bundles (and rejects unbound or mismatched MAA)", () =>
     Effect.gen(function* () {
       const tlsCa = testProxyCA(["IP:127.0.0.1"])
       const [vaultLeaf] = tlsCa.leaves
       if (vaultLeaf === undefined) return assert.fail("missing TLS leaf")
 
-      let mode: "azure-ok" | "azure-stale" | "azure-wrong-maa" | "azure-wrong-spki" = "azure-ok"
+      let mode: "azure-ok" | "azure-unbound" | "azure-stale" | "azure-wrong-maa" | "azure-wrong-spki" = "azure-ok"
+      let vaultSpki = ""
       const vaultServer = yield* serveHttpsEndpoint(vaultLeaf, tlsCa.pem, (req, res) => {
         const nonce = nonceFromUrl(req.url)
         res.writeHead(200, { "content-type": "application/json" })
-        if (mode === "azure-stale") {
-          res.end(authority.buildAzureBundle({ nonce: "stale-replayed-challenge" }))
+        if (mode === "azure-unbound") {
+          res.end(authority.buildAzureBundle({ nonce }))
+        } else if (mode === "azure-stale") {
+          res.end(authority.buildAzureBundle({ nonce: "stale-replayed-challenge", vaultTlsSpkiSha256: vaultSpki }))
         } else if (mode === "azure-wrong-maa") {
-          res.end(authority.buildAzureBundle({ nonce, maaForDifferentReport: true }))
+          res.end(authority.buildAzureBundle({ nonce, vaultTlsSpkiSha256: vaultSpki, maaForDifferentReport: true }))
         } else if (mode === "azure-wrong-spki") {
           res.end(authority.buildAzureBundle({ nonce, vaultTlsSpkiSha256: "cc".repeat(32) }))
         } else {
-          res.end(authority.buildAzureBundle({ nonce }))
+          res.end(authority.buildAzureBundle({ nonce, vaultTlsSpkiSha256: vaultSpki }))
         }
       })
+      vaultSpki = vaultServer.spkiSha256
 
       const transport = Layer.succeed(AttestationTransport, makeLiveAttestationTransport({ ca: [tlsCa.pem] }))
 
@@ -257,6 +283,15 @@ describe("live attestation verification via GET /v1/attestation", () => {
       }).pipe(Effect.provide(transport))
       assert.strictEqual(ok.status, "pass", ok.message)
       assert.strictEqual(ok.tier, "Endorsed")
+
+      // Live Azure bundle omitting vault_tls_spki_sha256 fails closed (prevents MITM / downgrade).
+      mode = "azure-unbound"
+      const unbound = yield* verifyLiveAttestation({
+        vaultUrl: vaultServer.url,
+        manifestJson: authority.manifestJson,
+      }).pipe(Effect.provide(transport))
+      assert.strictEqual(unbound.status, "fail")
+      assert.match(unbound.message, /vault_tls_spki_sha256/i)
 
       mode = "azure-stale"
       const stale = yield* verifyLiveAttestation({
@@ -284,25 +319,45 @@ describe("live attestation verification via GET /v1/attestation", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.effect("fails closed on HTTP 429 rate-limit, 503 busy, 302 redirect, and non-https vault origins", () =>
+  it.effect("fails closed on HTTP 429, 503, 302, oversized bodies, untrusted TLS certs, and non-https vault origins", () =>
     Effect.gen(function* () {
-      const tlsCa = testProxyCA(["IP:127.0.0.1"])
-      const [vaultLeaf] = tlsCa.leaves
-      if (vaultLeaf === undefined) return assert.fail("missing TLS leaf")
+      const tlsCa = testProxyCA(["IP:127.0.0.1", "IP:127.0.0.1"])
+      const untrustedCa = testProxyCA(["IP:127.0.0.1"])
+      const [vaultLeaf, uiLeaf] = tlsCa.leaves
+      const [untrustedLeaf] = untrustedCa.leaves
+      if (vaultLeaf === undefined || uiLeaf === undefined || untrustedLeaf === undefined) return assert.fail("missing TLS leaves")
 
-      let mode: "429" | "503" | "302" = "429"
-      const vaultServer = yield* serveHttpsEndpoint(vaultLeaf, tlsCa.pem, (_req, res) => {
+      let mode: "429" | "503" | "302" | "oversized" | "ok-aws" = "429"
+      let vaultSpki = ""
+      const untrustedServer = yield* serveHttpsEndpoint(untrustedLeaf, untrustedCa.pem)
+      const vaultServer = yield* serveHttpsEndpoint(vaultLeaf, tlsCa.pem, (req, res) => {
         if (mode === "429") {
           res.writeHead(429, { "content-type": "application/json", "retry-after": "3" })
           res.end(JSON.stringify({ error: "rate_limited", message: "too many attestation requests; try again later" }))
         } else if (mode === "503") {
           res.writeHead(503, { "content-type": "application/json" })
           res.end(JSON.stringify({ error: "attestation_busy", message: "another attestation request is in progress" }))
-        } else {
+        } else if (mode === "302") {
           res.writeHead(302, { location: "https://other.example/v1/attestation" })
           res.end()
+        } else if (mode === "oversized") {
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end("x".repeat(256 * 1024 + 64))
+        } else {
+          const nonce = nonceFromUrl(req.url)
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end(
+            authority.buildAwsBundle({
+              nonce,
+              proxyCaSha256: "11".repeat(32),
+              settingsSha256,
+              vaultTlsSpkiSha256: vaultSpki,
+              uiTlsSpkiSha256: "44".repeat(32),
+            }),
+          )
         }
       })
+      vaultSpki = vaultServer.spkiSha256
 
       const transport = Layer.succeed(AttestationTransport, makeLiveAttestationTransport({ ca: [tlsCa.pem] }))
 
@@ -330,6 +385,34 @@ describe("live attestation verification via GET /v1/attestation", () => {
       assert.strictEqual(r302.status, "fail")
       assert.match(r302.message, /redirect/i)
 
+      mode = "oversized"
+      const rBig = yield* verifyLiveAttestation({
+        vaultUrl: vaultServer.url,
+        manifestJson: authority.manifestJson,
+      }).pipe(Effect.provide(transport))
+      assert.strictEqual(rBig.status, "fail")
+      assert.match(rBig.message, /maximum allowed size/i)
+
+      // Untrusted TLS certificate on vault origin fails closed.
+      const rUntrustedVault = yield* verifyLiveAttestation({
+        vaultUrl: untrustedServer.url,
+        manifestJson: authority.manifestJson,
+      }).pipe(Effect.provide(transport))
+      assert.strictEqual(rUntrustedVault.status, "fail")
+      assert.match(rUntrustedVault.message, /Could not reach/i)
+
+      // Untrusted TLS certificate on UI origin fails closed.
+      mode = "ok-aws"
+      const rUntrustedUi = yield* verifyLiveAttestation({
+        vaultUrl: vaultServer.url,
+        uiUrl: untrustedServer.url,
+        proxyCaSha256: "11".repeat(32),
+        settingsSha256,
+        manifestJson: authority.manifestJson,
+      }).pipe(Effect.provide(transport))
+      assert.strictEqual(rUntrustedUi.status, "fail")
+      assert.match(rUntrustedUi.message, /Could not verify TLS peer for UI origin/i)
+
       const rHttp = yield* verifyLiveAttestation({
         vaultUrl: "http://127.0.0.1:8081",
         manifestJson: authority.manifestJson,
@@ -338,4 +421,34 @@ describe("live attestation verification via GET /v1/attestation", () => {
       assert.match(rHttp.message, /must use https:\/\//i)
     }).pipe(Effect.scoped),
   )
+
+  it("validates strict https origins and proxy HOST:PORT edge cases", () => {
+    assert.strictEqual(parseAttestationHttpsOrigin("https://vault.example", "Vault").origin, "https://vault.example")
+    assert.strictEqual(parseAttestationHttpsOrigin("https://[::1]:8443/", "Vault").origin, "https://[::1]:8443")
+    for (const badOrigin of [
+      "http://127.0.0.1:8081",
+      "https://user:pass@vault.example",
+      "https://vault.example/v1",
+      "https://vault.example?a=1",
+      "https://vault.example#frag",
+      "not-a-url",
+    ]) {
+      assert.throws(() => parseAttestationHttpsOrigin(badOrigin, "Vault"))
+    }
+
+    assert.deepStrictEqual(parseAttestationProxyHostPort("proxy.example:8080"), { host: "proxy.example", port: 8080 })
+    assert.deepStrictEqual(parseAttestationProxyHostPort("[::1]:8080"), { host: "::1", port: 8080 })
+    for (const badProxy of [
+      "",
+      "https://proxy.example:8080",
+      "user:tok@proxy.example:8080",
+      "proxy.example:8080/path",
+      "proxy.example:0",
+      "proxy.example:65536",
+      "proxy.example",
+      "[not-ipv6]:8080",
+    ]) {
+      assert.throws(() => parseAttestationProxyHostPort(badProxy))
+    }
+  })
 })
