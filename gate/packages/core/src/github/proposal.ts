@@ -47,6 +47,7 @@ import {
   GrantCapOverride,
   gateLabelToken,
   botAuthorToken,
+  selfAuthorToken,
   Policy,
   Rule,
 } from "./policy"
@@ -185,6 +186,7 @@ export const conditionTokens: ReadonlyArray<ConditionToken> = [
   { token: defaultBranchToken, conditions: ["base", "branch", "ref"], meaning: "the repo's default branch" },
   { token: gateLabelToken, conditions: ["label"], meaning: "any of the policy's gate labels" },
   { token: botAuthorToken, conditions: ["author"], meaning: "any GitHub App's account, name[bot]" },
+  { token: selfAuthorToken, conditions: ["author"], meaning: "the vaulted GitHub account" },
 ]
 
 /** What an agent proposes: 1 to 50 edits, applied in order. */

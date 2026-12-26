@@ -64,6 +64,17 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
               : targets.ref
       return sentence`rerun ${choice("workflow", workflow)}${{ kind: "word", text: event }} on ${choice("ref", on)} of ${repo}`
     }
+    case "comment.delete": {
+      if (scope.wholeRepo) {
+        return sentence`delete or minimize ${choice("target", "any comment")} in ${repo}`
+      }
+      const verb =
+        targets.kind === "minimize" ? "minimize" : targets.kind === "delete" ? "permanently delete" : "delete or minimize"
+      const what = request ? "a comment" : "comments"
+      const by = targets.author === undefined ? [] : sentence` by ${fact(shownName(targets.author))}`
+      const on = targets.pr === undefined ? [] : sentence` on ${item(targets.pr)}`
+      return sentence`${choice("operation", verb)} ${{ kind: "word", text: what }}${by}${on} in ${repo}`
+    }
   }
   const words = pullWords[action]
   const { pr, headSha, base, ...others } = targets

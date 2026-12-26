@@ -77,6 +77,16 @@ cases.push(
     request: "dismiss a review on pull request 12 in octo/hello",
     grants: ["dismiss or delete any review of pull request 12 in octo/hello"],
   },
+  {
+    action: "comment.delete",
+    targets: { repo: "octo/hello", pr: 12, kind: "minimize", author: "octocat", viewer: "octocat" },
+    request: "minimize a comment by octocat on #12 in octo/hello",
+    grants: [
+      "minimize comments by octocat on #12 in octo/hello",
+      "minimize comments by octocat in octo/hello",
+      "delete or minimize any comment in octo/hello",
+    ],
+  },
 )
 
 describe("the sentence of a GitHub approval", () => {

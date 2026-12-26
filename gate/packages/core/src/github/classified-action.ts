@@ -31,6 +31,10 @@ export type CommitSha = typeof CommitSha.Type
 
 const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
+/** Whether `comment.delete` permanently deletes a comment or reversibly minimizes it. */
+export const CommentDeleteKind = Schema.Literals(["delete", "minimize"])
+export type CommentDeleteKind = typeof CommentDeleteKind.Type
+
 export const Targets = Schema.Struct({
   /** Owner of an owner-level action (`repo.create`, `org.admin`). Repo actions set `repo` instead. */
   owner: Schema.optionalKey(Owner),
@@ -151,10 +155,21 @@ export const Targets = Schema.Struct({
    */
   tagRun: Schema.optionalKey(Schema.Boolean),
   /**
-   * For a `review.dismiss`: the login of the review's author, lower-cased, a
-   * GitHub App's account as `name[bot]`. Absent when the lookup failed.
+   * For a `review.dismiss` or `comment.delete`: the login of the review's or
+   * comment's author, lower-cased, a GitHub App's account as `name[bot]`.
+   * Absent when the lookup failed.
    */
   author: Schema.optionalKey(Schema.String),
+  /**
+   * The login of the GitHub account the vaulted token belongs to, lower-cased.
+   * A resolved fact the evaluator needs for `~SELF`.
+   */
+  viewer: Schema.optionalKey(Owner),
+  /**
+   * For a `comment.delete`: `"delete"` for permanent deletion or `"minimize"`
+   * for reversible hiding (`minimizeComment`).
+   */
+  kind: Schema.optionalKey(CommentDeleteKind),
 })
 export type Targets = typeof Targets.Type
 
@@ -193,6 +208,8 @@ export const targetKeys = [
   "renamedFrom",
   "tagRun",
   "author",
+  "viewer",
+  "kind",
 ] as const satisfies ReadonlyArray<keyof Targets>
 
 export const TargetKey = Schema.Literals(targetKeys)

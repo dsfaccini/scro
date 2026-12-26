@@ -26,6 +26,7 @@ export {
 export {
   BotText,
   ClassifiedAction,
+  CommentDeleteKind,
   CommitSha,
   Owner,
   ownerOf,
@@ -80,6 +81,7 @@ export {
   maxOwnerRepos,
   type ReleaseAsset,
   type ReleaseInfo,
+  type RestCommentKind,
   type VariableRef,
   variableKey,
   type WorkflowFile,
@@ -191,6 +193,7 @@ export {
   fitsCap,
   gateLabelToken,
   botAuthorToken,
+  selfAuthorToken,
   GrantCapOverride,
   grantCapFor,
   builtInMergeLabels,

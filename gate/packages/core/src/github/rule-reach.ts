@@ -16,12 +16,14 @@ import { strictestMode } from "../mode"
 import { globMatches } from "../pattern"
 import {
   actionPatternMatches,
+  botAuthorToken,
   type Conditions,
   defaultBranchToken,
   gateLabelToken,
   moreSpecific,
   type Policy,
   Rule,
+  selfAuthorToken,
   specificity,
   targetConditionKeys,
 } from "./policy"
@@ -56,11 +58,14 @@ const actionsOverlap = (a: string, b: string): boolean => {
 /** Two globs match a common value: one matches the other's text, since globs are nested or disjoint. */
 const globsOverlap = (a: string, b: string): boolean => globMatches(a, b) || globMatches(b, a)
 
+const isSpecialToken = (value: string): boolean =>
+  value === defaultBranchToken || value === gateLabelToken || value === botAuthorToken || value === selfAuthorToken
+
 const conditionsOverlap = (a: string | boolean | undefined, b: string | boolean | undefined): boolean => {
   if (a === undefined || b === undefined) return true
   if (typeof a === "boolean" || typeof b === "boolean") return a === b
-  // The default branch and the gate labels are some values; they may be any value a glob names.
-  if ([a, b].some((v) => v === defaultBranchToken || v === gateLabelToken)) return true
+  // Dynamic tokens may resolve to any value a glob names.
+  if (isSpecialToken(a) || isSpecialToken(b)) return true
   return globsOverlap(a, b)
 }
 
@@ -83,7 +88,7 @@ const covers = (a: string | boolean | undefined, b: string | boolean | undefined
   if (a === undefined) return true
   if (b === undefined || typeof a === "boolean" || typeof b === "boolean") return a === b
   if (a === b) return true
-  if (a === defaultBranchToken || a === gateLabelToken || b === defaultBranchToken || b === gateLabelToken) return false
+  if (isSpecialToken(a) || isSpecialToken(b)) return false
   return globMatches(a, b)
 }
 

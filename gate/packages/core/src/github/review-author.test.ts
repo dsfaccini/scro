@@ -38,7 +38,7 @@ describe("C231: a review dismissal names its review's author", () => {
   it.effect("REST reads the author by the review's id, GraphQL from the review's node", () =>
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* dismissal(501), [
-        { action: "review.dismiss", targets: { repo, pr: 12, author: "coderabbitai[bot]" }, unresolved: [] },
+        { action: "review.dismiss", targets: { repo, pr: 12, author: "coderabbitai[bot]", viewer: "octocat" }, unresolved: [] },
       ])
       const graphql = yield* classified("POST", "https://api.github.com/graphql", {
         query: 'mutation { dismissPullRequestReview(input: {pullRequestReviewId: "PRR_bot", message: "stale"}) { clientMutationId } }',

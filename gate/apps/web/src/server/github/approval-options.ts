@@ -30,6 +30,7 @@ import {
   type Policy,
   type Rule,
   revealInvisible,
+  selfAuthorToken,
   type StopAskingDraft,
   stopAskingDrafts,
   type StopAskingMachineReach,
@@ -138,9 +139,11 @@ const ruleReach = (rule: Rule): string => {
       ? "the default branch"
       : value === botAuthorToken
         ? "any bot"
-        : value === gateLabelToken
-          ? "an ask label"
-          : revealInvisible(value)
+        : value === selfAuthorToken
+          ? "the vaulted account"
+          : value === gateLabelToken
+            ? "an ask label"
+            : revealInvisible(value)
   const ref = (value: string | undefined) => (value === undefined ? "any branch" : token(value))
   switch (rule.action) {
     case "git.push":
@@ -155,6 +158,12 @@ const ruleReach = (rule: Rule): string => {
       return `approve PRs into ${ref(rule.when?.base)} of ${where}`
     case "review.dismiss":
       return `dismiss reviews${rule.when?.author === undefined ? "" : ` by ${token(rule.when.author)}`} in ${where}`
+    case "comment.delete": {
+      const verb =
+        rule.when?.kind === "minimize" ? "minimize" : rule.when?.kind === "delete" ? "permanently delete" : "delete or minimize"
+      const by = rule.when?.author === undefined ? "" : ` by ${token(rule.when.author)}`
+      return `${verb} comments${by} in ${where}`
+    }
     case "tag.push":
       return `push ${rule.when?.tag === undefined ? "any tag" : `tag ${revealInvisible(rule.when.tag)}`} to ${where}`
     case "tag.delete":

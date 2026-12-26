@@ -183,6 +183,7 @@ describe("the edit guide", () => {
         ["~DEFAULT_BRANCH", ["base", "branch", "ref"]],
         ["~GATE_LABEL", ["label"]],
         ["~BOT", ["author"]],
+        ["~SELF", ["author"]],
       ],
     )
   })

@@ -18,6 +18,7 @@ import type { ActionName } from "../actions"
 import {
   type BotText,
   type ClassifiedAction,
+  type CommentDeleteKind,
   CommitSha,
   ownerOf,
   RepoName,
@@ -187,6 +188,15 @@ const withDefaultBranch = (scope: Scope): Effect.Effect<Scope, never, Resolver> 
     const resolver = yield* Resolver
     const branch = yield* Effect.option(resolver.defaultBranch(repo))
     return Option.isSome(branch) ? extend(scope, { defaultBranch: branch.value }) : scope
+  })
+
+/** Adds the vaulted token's login for the repo's owner when the lookup answers; `~SELF` fails closed without it. */
+const withViewer = (scope: Scope): Effect.Effect<Scope, never, Resolver> =>
+  Effect.gen(function* () {
+    const repo = scope.targets.repo
+    if (repo === undefined) return scope
+    const viewer = yield* Effect.option((yield* Resolver).viewer(repo))
+    return Option.isSome(viewer) ? extend(scope, { viewer: viewer.value }) : scope
   })
 
 /**
@@ -1110,16 +1120,30 @@ const onNode = (action: NamedAction, key: string, types: ReadonlyArray<string>):
 
 const onRepo = (action: NamedAction, key = "repositoryId"): MutationRule => onNode(action, key, ["Repository"])
 
-/** An action on a review that names the review's author when the node lookup gives one. */
+/** An action on a review that names the review's author and the vaulted account when lookups answer. */
 const onReview = (action: NamedAction): MutationRule => ({
   actions: [action],
   classify: (input) =>
-    subject(get(input, "pullRequestReviewId"), ["PullRequestReview"]).pipe(
-      Effect.map((s) => {
-        const author = s.node?.author
-        return [act(action, author === undefined ? repoScope(s) : extend(repoScope(s), { author }))]
-      }),
-    ),
+    Effect.gen(function* () {
+      const s = yield* subject(get(input, "pullRequestReviewId"), ["PullRequestReview"])
+      const author = s.node?.author
+      const base = author === undefined ? repoScope(s) : extend(repoScope(s), { author })
+      return [act(action, yield* withViewer(base))]
+    }),
+})
+
+/** A comment deletion or minimization: names `kind`, the comment's `author` and the vaulted account when lookups answer. */
+const onCommentDelete = (key: string, types: ReadonlyArray<string>, kind: CommentDeleteKind): MutationRule => ({
+  actions: ["comment.delete"],
+  classify: (input) =>
+    Effect.gen(function* () {
+      const s = yield* subject(get(input, key), types)
+      const base = extend(repoScope(s), {
+        kind,
+        ...(s.node?.author === undefined ? {} : { author: s.node.author }),
+      })
+      return [act("comment.delete", yield* withViewer(base))]
+    }),
 })
 
 /** One action chosen by the type of the node at `key`; `fallback` when it does not resolve. */
@@ -1249,23 +1273,23 @@ export const mutationRules: Readonly<Record<string, MutationRule>> = {
     onNode("comment.edit", "pullRequestReviewCommentId", ["PullRequestReviewComment"]),
     "review comment",
   ),
-  deletePullRequestReviewComment: onNode("comment.delete", "id", ["PullRequestReviewComment"]),
+  deletePullRequestReviewComment: onCommentDelete("id", ["PullRequestReviewComment"], "delete"),
   resolveReviewThread: onNode("review.resolve_thread", "threadId", ["PullRequestReviewThread"]),
   unresolveReviewThread: onNode("review.resolve_thread", "threadId", ["PullRequestReviewThread"]),
 
   // Comments
   addComment: withChatops(onNode("comment.create", "subjectId", ["Issue", "PullRequest"]), "comment"),
   updateIssueComment: withChatops(onNode("comment.edit", "id", ["IssueComment"]), "comment"),
-  deleteIssueComment: onNode("comment.delete", "id", ["IssueComment"]),
+  deleteIssueComment: onCommentDelete("id", ["IssueComment"], "delete"),
   pinIssueComment: onNode("comment.edit", "issueCommentId", ["IssueComment"]),
   unpinIssueComment: onNode("comment.edit", "issueCommentId", ["IssueComment"]),
   addDiscussionComment: withChatops(onNode("comment.create", "discussionId", ["Discussion"]), "comment", true),
   updateDiscussionComment: withChatops(onNode("comment.edit", "commentId", ["DiscussionComment"]), "comment", true),
-  deleteDiscussionComment: onNode("comment.delete", "id", ["DiscussionComment"]),
+  deleteDiscussionComment: onCommentDelete("id", ["DiscussionComment"], "delete"),
   markDiscussionCommentAsAnswer: onNode("comment.edit", "id", ["DiscussionComment"]),
   unmarkDiscussionCommentAsAnswer: onNode("comment.edit", "id", ["DiscussionComment"]),
-  // Hiding a comment removes it from view like a delete.
-  minimizeComment: onNode("comment.delete", "subjectId", minimizableTypes),
+  // Hiding a comment removes it from view like a delete, though it can be undone (`kind: "minimize"`).
+  minimizeComment: onCommentDelete("subjectId", minimizableTypes, "minimize"),
   unminimizeComment: onNode("comment.edit", "subjectId", minimizableTypes),
 
   // Reactions and votes

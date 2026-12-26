@@ -25,6 +25,8 @@ const grantTargetPhrases = (targets: GrantTargets): ReadonlyArray<string> => {
   if (targets.context !== undefined) phrases.push(`status check ${shown(targets.context)}`)
   if (targets.state !== undefined) phrases.push(`state ${shown(targets.state)}`)
   if (targets.secret !== undefined) phrases.push(`secret ${shown(targets.secret)}`)
+  if (targets.kind !== undefined) phrases.push(targets.kind === "minimize" ? "minimize" : "permanent delete")
+  if (targets.author !== undefined) phrases.push(`by ${shown(targets.author)}`)
   if (targets.base !== undefined) phrases.push(`into ${shown(targets.base)}`)
   if (targets.pr !== undefined) {
     phrases.push(targets.headSha === undefined ? `on #${targets.pr}` : `on #${targets.pr} at head ${short(targets.headSha)}`)
@@ -78,6 +80,13 @@ export const grantReach = (
       if (targets.workflow !== undefined && targets.pr !== undefined) return `rerun ${shown(targets.workflow)}${event} on #${targets.pr} of ${repo}`
       return `do ${grantScopeText(scope)}`
     }
+    case "comment.delete": {
+      if (scope.wholeRepo) return `delete or minimize any comment in ${repo}`
+      const verb = targets.kind === "minimize" ? "minimize" : targets.kind === "delete" ? "permanently delete" : "delete or minimize"
+      const by = targets.author === undefined ? "" : ` by ${shown(targets.author)}`
+      const on = targets.pr === undefined ? "" : ` on #${targets.pr}`
+      return `${verb} comments${by}${on} in ${repo}`
+    }
     default:
       return `do ${grantScopeText(scope)}`
   }
@@ -106,6 +115,10 @@ export const stillAsksWords = (action: string, key: StillAsksKey): string => {
       return "ask labels"
     case "humanReviewer":
       return "reviews by people"
+    case "permanentDelete":
+      return "permanent comment deletions"
+    case "otherAuthors":
+      return "comments by other people"
   }
 }
 

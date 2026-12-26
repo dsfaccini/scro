@@ -23,6 +23,7 @@ import type { ActionName } from "./actions"
 import type { ClassifiedAction, CommitSha, RepoName } from "./classified-action"
 import { isJsonObject, type JsonValue, parseStrictJsonText } from "./classify/json"
 import type { RequestFactsContext } from "./classify/index"
+import { fold } from "../fold"
 import { canonicalJson } from "../intent"
 import { utf8 } from "../digest"
 import { lookupFailure, retryNextStep } from "./agent-words"
@@ -1385,10 +1386,30 @@ const advisoryFacts: Gatherer = ({ action }, requestJson, _policy, context) => {
   return Effect.succeed({ facts, agentText, unreviewable: [] })
 }
 
-/** Deleting or minimizing a comment: comment id or minimize classifier. */
+/** Deleting or minimizing a comment: operation reversibility, looked-up author, comment id and minimize reason. */
 const commentDelete: Gatherer = ({ action }, _json, _policy, context) => {
   if (action.action !== "comment.delete") return Effect.succeed(none)
   const facts: Array<IntentFact> = []
+  if (action.targets.kind !== undefined) {
+    facts.push({
+      key: "comment-delete:kind",
+      label: "Comment action",
+      value: action.targets.kind === "minimize" ? "minimize (reversible)" : "delete permanently",
+      code: false,
+    })
+  }
+  const { author, viewer } = action.targets
+  if (author !== undefined) {
+    const isSelf = viewer !== undefined && fold(author) === fold(viewer)
+    facts.push({
+      key: "comment-delete:author",
+      label: "Comment author",
+      value: isSelf ? `${author} (vaulted account)` : author,
+      code: !isSelf,
+    })
+  } else {
+    facts.push({ key: "comment-delete:author", label: "Comment author", value: unknown, code: false })
+  }
   const commentId = context.rest?.params.get("comment_id")
   if (commentId !== undefined) facts.push({ key: "comment-delete:id", label: "Comment id", value: commentId, code: true })
   const minimize = mutationInput(context, ["minimizeComment"])
@@ -1587,6 +1608,14 @@ const unshownRequest = (
           return ["pullRequestId", ...(pullRequest.action.targets.headSha === input["expectedHeadOid"] ? ["expectedHeadOid"] : [])]
         }
         if (mutations.length === 1 && actions.some(({ action }) => action.action === actionName && action.targets.headSha === input["expectedHeadOid"])) return ["expectedHeadOid"]
+      }
+      if (field === "minimizeComment") {
+        const matched = actions.some(({ action }) => action.action === "comment.delete" && action.targets.nodeId !== undefined && action.targets.nodeId === input["subjectId"])
+        return [...(mutations.length === 1 ? shownMutationFields(field, input) : []), ...(matched ? ["subjectId"] : [])]
+      }
+      if (field === "deleteIssueComment" || field === "deletePullRequestReviewComment" || field === "deleteDiscussionComment") {
+        const matched = actions.some(({ action }) => action.action === "comment.delete" && action.targets.nodeId !== undefined && action.targets.nodeId === input["id"])
+        return matched ? ["id"] : []
       }
       if (mutations.length === 1) {
         const template = facts.get("repo-create:template")
