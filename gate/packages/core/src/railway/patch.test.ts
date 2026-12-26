@@ -33,9 +33,10 @@ describe("the member table", () => {
           [service]: {
             source: { image: "nginx" },
             build: { buildCommand: "make", watchPatterns: ["src/**"] },
-            deploy: { startCommand: "node a.js", healthcheckCommand: "true", healthcheckType: "EXEC", multiRegionConfig: {} },
+            deploy: { startCommand: "node a.js", healthcheckCommand: "true", healthcheckType: "EXEC", healthcheckPort: 8080, restartOnLivenessFailure: true, multiRegionConfig: {} },
             configFile: "railway.json",
             cdn: { enabled: true },
+            databaseSpec: { protocol: "postgres", credentials: { user: "PGUSER", password: "PGPASSWORD", database: "PGDATABASE" } },
           },
         },
       }),
@@ -46,9 +47,12 @@ describe("the member table", () => {
         ["service.source_write", `${s}.deploy.startCommand`, service],
         ["service.source_write", `${s}.deploy.healthcheckCommand`, service],
         ["service.source_write", `${s}.deploy.healthcheckType`, service],
+        ["service.settings_write", `${s}.deploy.healthcheckPort`, service],
+        ["service.settings_write", `${s}.deploy.restartOnLivenessFailure`, service],
         ["service.settings_write", `${s}.deploy.multiRegionConfig`, service],
         ["service.source_write", `${s}.configFile`, service],
         ["service.settings_write", `${s}.cdn`, service],
+        ["database.write", `${s}.databaseSpec`, service],
       ],
     )
   })

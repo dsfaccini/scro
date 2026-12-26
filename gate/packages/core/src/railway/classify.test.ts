@@ -269,7 +269,73 @@ describe("splits (§8.5)", () => {
     const doc = "mutation($s: String!, $e: String, $input: ServiceInstanceUpdateInput!) { serviceInstanceUpdate(serviceId: $s, environmentId: $e, input: $input) }"
     assert.deepStrictEqual(actionsOf(op(doc, { s: service, e: environment, input: { startCommand: "x", numReplicas: 2 } })), ["service.source_write", "service.settings_write"])
     assert.deepStrictEqual(actionsOf(op(doc, { s: service, e: environment, input: { healthcheckType: "EXEC" } })), ["service.source_write"])
-    assert.deepStrictEqual(actionsOf(op(doc, { s: service, e: environment, input: { healthcheckType: "HTTP" } })), ["service.settings_write"])
+    assert.deepStrictEqual(actionsOf(op(doc, { s: service, e: environment, input: { healthcheckType: "HTTP", healthcheckPort: 8080 } })), ["service.settings_write"])
+  })
+
+  it("classifies RailQL queries as data.read and validation/schema/changelog/signalRollout as read", () => {
+    const byEnv = the(
+      op("query($e: String, $q: String!, $s: DateTime!) { railqlQuery(environmentId: $e, query: $q, startDate: $s) { __typename } }", {
+        e: environment,
+        q: "logs",
+        s: "2026-12-26T00:00:00Z",
+      }),
+      "data.read",
+    )
+    assert.deepStrictEqual([byEnv.environment, byEnv.service], [environment, ""])
+    const byWs = the(
+      op("query($w: String, $q: String!, $s: DateTime!) { railqlQuery(workspaceId: $w, query: $q, startDate: $s) { __typename } }", {
+        w: workspace,
+        q: "usage",
+        s: "2026-12-26T00:00:00Z",
+      }),
+      "data.read",
+    )
+    assert.deepStrictEqual([byWs.workspace, byWs.project, byWs.environment, byWs.service], [workspace, "", "", ""])
+    assert.deepStrictEqual(actionsOf(op("query($w: String) { railqlSchema(workspaceId: $w) { __typename } }", { w: workspace })), ["read"])
+    assert.deepStrictEqual(actionsOf(op("query($w: String, $q: String!) { railqlValidate(workspaceId: $w, query: $q) { valid keys } }", { w: workspace, q: "logs" })), ["read"])
+    assert.deepStrictEqual(actionsOf(op("query($p: String!, $r: String!) { signalRollout(projectId: $p, rolloutId: $r) }", { p: project, r: "roll-1" })), ["read"])
+    assert.deepStrictEqual(actionsOf(op("query { changelogEntries(limit: 1) { url previewImageUrl } }")), ["read"])
+  })
+
+  it("classifies newly added mutations with their expected actions and targets", () => {
+    assert.deepStrictEqual(
+      actionsOf(op("mutation($input: DatabaseReadOnlyPublicUrlAddInput!) { databaseReadOnlyPublicUrlAdd(input: $input) }", { input: { environmentId: environment, serviceId: database } })),
+      ["network.expose"],
+    )
+    assert.deepStrictEqual(actionsOf(op("mutation($id: String!) { deploymentSleep(id: $id) }", { id: ids.deployment })), ["deployment.control"])
+    const forked = the(
+      op("mutation($input: SandboxForkInput!) { sandboxFork(input: $input) { id } }", { input: { environmentId: environment, sandboxId: "sbx-1" } }),
+      "sandbox.write",
+    )
+    assert.deepStrictEqual([forked.environment, forked.resource], [environment, "sandbox/sbx-1"])
+    const promotedSbx = the(
+      op("mutation($e: String!, $s: String!) { sandboxTempVolumePromote(environmentId: $e, sandboxId: $s, mountPath: \"/tmp\") { id } }", { e: environment, s: "sbx-1" }),
+      "volume.write",
+    )
+    assert.deepStrictEqual([promotedSbx.environment, promotedSbx.resource], [environment, "sandbox/sbx-1"])
+    const promotedAgent = the(
+      op("mutation($e: ID!, $a: ID!) { cloudAgentTempVolumePromote(environmentId: $e, cloudAgentId: $a, mountPath: \"/tmp\") { id } }", { e: environment, a: "agent-1" }),
+      "volume.write",
+    )
+    assert.deepStrictEqual([promotedAgent.environment, promotedAgent.resource], [environment, "agent/agent-1"])
+    const scratchpad = the(
+      op("mutation($input: CloudAgentScratchpadCreateInput!) { cloudAgentScratchpadCreate(input: $input) { id } }", { input: { workspaceId: workspace } }),
+      "cloud_agent.write",
+    )
+    assert.deepStrictEqual([scratchpad.workspace, scratchpad.project, scratchpad.environment], [workspace, "", ""])
+    assert.deepStrictEqual(actionsOf(op("mutation($id: String!) { cloudAgentScratchpadPromote(id: $id) { id } }", { id: "agent-1" })), ["project.write"])
+    assert.deepStrictEqual(
+      actionsOf(op("mutation($a: ID!) { cloudAgentOutputName(ask: \"x\", cloudAgentId: $a, sessionId: \"s1\", turnKey: \"t1\") }", { a: "agent-1" })),
+      ["cloud_agent.write"],
+    )
+    assert.deepStrictEqual(
+      actionsOf(
+        op("mutation($input: CloudAgentExperienceReportInput!) { cloudAgentExperienceReport(input: $input) }", {
+          input: { attempts: 1, client: "web", cloudAgentId: "agent-1", flow: "chat", flowId: "f1", outcome: "ok", phases: {}, woke: false },
+        }),
+      ),
+      ["write.other"],
+    )
   })
 
   it("a TCP proxy and Railway Authentication turned off are findings", () => {

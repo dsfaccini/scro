@@ -1995,6 +1995,8 @@ railway cloud_agent.write
   mutation cloudAgentCreate
   mutation cloudAgentDelete
   mutation cloudAgentMarkSeen
+  mutation cloudAgentOutputName
+  mutation cloudAgentScratchpadCreate
   mutation cloudAgentSessionRename
   mutation cloudAgentSleep
   mutation cloudAgentStateReport
@@ -2030,11 +2032,12 @@ railway database.write
   mutation templateRevert
 
 railway deployment.control
-  says: restart, stop, cancel or remove any deployment, or run any cron, of
+  says: restart, stop, sleep, cancel or remove any deployment, or run any cron, of
   mutation deploymentCancel
   mutation deploymentInstanceExecutionCreate
   mutation deploymentRemove
   mutation deploymentRestart
+  mutation deploymentSleep
   mutation deploymentStop
 
 railway dns.record_delete
@@ -2103,10 +2106,11 @@ railway environment.write
   mutation environmentStageChanges
 
 railway network.expose
-  says: open any port to the internet on
-  says: open any port of any service or sandbox to the internet
+  says: open any port or public URL to the internet on
+  says: open any port or public URL of any service or sandbox to the internet
   mutation customDomainCreate
   mutation customDomainUpdate
+  mutation databaseReadOnlyPublicUrlAdd
   mutation serviceDomainCreate
   mutation serviceDomainUpdate
   mutation tcpProxyCreate
@@ -2138,6 +2142,7 @@ railway observability.write
 railway project.write
   says: create or change any setting of
   says: create or claim any project, or change any project setting,
+  mutation cloudAgentScratchpadPromote
   mutation projectClaim
   mutation projectCreate
   mutation projectFeatureFlagAdd
@@ -2153,12 +2158,13 @@ railway sandbox.exec
 
 railway sandbox.write
   says: copy, change, checkpoint or destroy
-  says: create, change, checkpoint or destroy any sandbox, checkpoint or sandbox template
+  says: create, copy, change, checkpoint or destroy any sandbox, checkpoint or sandbox template
   mutation sandboxCheckpointCreate
   mutation sandboxCheckpointDelete
   mutation sandboxCheckpointRename
   mutation sandboxCreate
   mutation sandboxDestroy
+  mutation sandboxFork
   mutation sandboxHeartbeat
   mutation sandboxTemplateBuild
 
@@ -2265,6 +2271,8 @@ railway volume.restore
 
 railway volume.write
   says: create, attach, detach, resize, change or back up any volume, or change any backup schedule, of
+  mutation cloudAgentTempVolumePromote
+  mutation sandboxTempVolumePromote
   mutation volumeCreate
   mutation volumeInstanceBackupCreate
   mutation volumeInstanceBackupLock

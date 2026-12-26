@@ -357,6 +357,16 @@
                                             "type": "null"
                                           }
                                         ]
+                                      },
+                                      "rollbackRetryOf": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
                                       }
                                     },
                                     "required": [
@@ -1228,6 +1238,29 @@
                           }
                         ]
                       },
+                      "healthcheckPort": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535,
+                            "description": "Port for TCP healthchecks; unset probes the service port"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "restartOnLivenessFailure": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
                       "hideUnhealthyReplicas": {
                         "anyOf": [
                           {
@@ -1398,12 +1431,20 @@
                         ]
                       },
                       "fallback": {
-                        "description": "The file in the output directory served for paths that match no file, such as index.html for a single-page app.",
+                        "description": "The file in the output directory served for paths that match no file, such as index.html for a single-page app, or false for none, so those paths get the 404 page. Detected by the build when unset.",
                         "anyOf": [
                           {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 255
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 255
+                              },
+                              {
+                                "type": "boolean",
+                                "const": false
+                              }
+                            ]
                           },
                           {
                             "type": "null"
@@ -1790,6 +1831,44 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "upgradableImageMajorVersions": {
+                        "anyOf": [
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "integer",
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "minimumImageMinorVersion": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^\\d+\\.\\d+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "edgeHttpPort": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "additionalProperties": {}
@@ -2016,6 +2095,16 @@
                           }
                         ]
                       },
+                      "dataNodesAllWritable": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
                       "memberStatusApi": {
                         "anyOf": [
                           {
@@ -2067,6 +2156,149 @@
                         ]
                       }
                     },
+                    "additionalProperties": {}
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "databaseSpec": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "protocol": {
+                        "type": "string",
+                        "enum": [
+                          "postgres",
+                          "mysql",
+                          "mongo",
+                          "redis",
+                          "clickhouse"
+                        ]
+                      },
+                      "credentials": {
+                        "type": "object",
+                        "properties": {
+                          "user": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "maxLength": 256,
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "password": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                          },
+                          "database": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "maxLength": 256,
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "passwordReset": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "maxLength": 64
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "password"
+                        ],
+                        "additionalProperties": {}
+                      },
+                      "backup": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "templateCode": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "archiveVarPrefix": {
+                                "type": "string",
+                                "maxLength": 128,
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_]*_$"
+                              },
+                              "recoverVarPrefix": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "maxLength": 128,
+                                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*_$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "recoveryTargetTimeVariable": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "restoreStripVarPrefixes": {
+                                "anyOf": [
+                                  {
+                                    "maxItems": 32,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "maxLength": 128,
+                                      "pattern": "^[A-Za-z_][A-Za-z0-9_]*_$"
+                                    }
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "templateCode",
+                              "archiveVarPrefix"
+                            ],
+                            "additionalProperties": {}
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "protocol",
+                      "credentials"
+                    ],
                     "additionalProperties": {}
                   },
                   {
@@ -2236,6 +2468,16 @@
                   }
                 ]
               },
+              "stackerIP": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "alerts": {
                 "anyOf": [
                   {
@@ -2357,6 +2599,143 @@
                 "anyOf": [
                   {
                     "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "corsRules": {
+                "description": "The rules that let pages on other websites call the bucket from a browser. A patch replaces all of them when it is applied; an empty list removes them, and leaving the field out leaves them as they are. A config read lists the rules last set this way: rules written straight through the S3 API are not listed.",
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "description": "The rule's name in the storage API. Optional.",
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "origins": {
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": "Websites allowed to call the bucket, each as an exact origin such as \"https://app.example.com\", or \"*\" for any website."
+                        },
+                        "methods": {
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "GET",
+                              "HEAD",
+                              "PUT",
+                              "POST",
+                              "DELETE"
+                            ]
+                          }
+                        },
+                        "allowedHeaders": {
+                          "description": "Request headers a page may send. \"*\" allows any.",
+                          "anyOf": [
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "exposedHeaders": {
+                          "description": "Response headers a page may read.",
+                          "anyOf": [
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "maxAgeSeconds": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991,
+                          "description": "How long a browser may cache the answer to a preflight. Bucket storage refuses a rule without it."
+                        }
+                      },
+                      "required": [
+                        "origins",
+                        "methods",
+                        "maxAgeSeconds"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "expiryRules": {
+                "description": "The rules that delete files a number of days after they were last changed. A patch replaces all of them when it is applied; an empty list removes them, and leaving the field out leaves them as they are. Other lifecycle rules set through the S3 API are kept. Files a rule deletes cannot be recovered. A config read lists the rules last set this way: rules written straight through the S3 API are not listed.",
+                "anyOf": [
+                  {
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "description": "The rule's name in the storage API. Optional.",
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "prefix": {
+                          "type": "string",
+                          "description": "What the path of a file starts with, such as \"uploads/tmp/\". An empty string covers every file in the bucket."
+                        },
+                        "days": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991,
+                          "description": "Days after a file was last changed until it is deleted."
+                        }
+                      },
+                      "required": [
+                        "prefix",
+                        "days"
+                      ],
+                      "additionalProperties": false
+                    }
                   },
                   {
                     "type": "null"

@@ -114,6 +114,7 @@ const queryRootSpecs: Readonly<Record<string, TargetSpec>> = {
   networkFlowLogs: { level: "service", noService: "every", ids: { deploymentInstanceId: "ignore" } },
   trace: { level: "service", noService: "every", ids: { traceId: "ignore" } },
   traces: { level: "service", noService: "every" },
+  railqlQuery: { level: "workspace" },
   cloudAgentTask: { level: "environment", ids: { cloudAgentId: "resource:agent", sessionId: "ignore", taskId: "ignore" } },
   cloudAgentTasks: { level: "environment", ids: { cloudAgentId: "resource:agent", sessionId: "ignore" } },
   projectInviteCode: { level: "project" },
