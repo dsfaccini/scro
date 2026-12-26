@@ -34,6 +34,16 @@ describe("provider grant text formatters", () => {
       cloudflareGrantText({ ...base, width: "exact", operationId: "workers.domains.update", targets: { account: "acc", zone: "example.com", resource: "(none)" } }),
       "worker.route_write (workers.domains.update) on zone example.com",
     )
+    assert.strictEqual(
+      cloudflareGrantText({
+        agentId: "laptop",
+        action: "dns.record_write",
+        width: "anyOperation",
+        targets: { account: "acc", zoneId: "z1", zone: "example.com", resource: "record/preview.example.com", recordType: "A" },
+        limit: { minutes: 60, uses: 20 },
+      }),
+      "dns.record_write (any operation) on record/preview.example.com (example.com) of type A",
+    )
   })
 
   it("flyGrantText omits (unknown) and (none) sentinels", () => {
