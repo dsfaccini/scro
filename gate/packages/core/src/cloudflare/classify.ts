@@ -468,9 +468,10 @@ const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdict
  */
 const fallbackPathResource = (template: string, params: Params): string | undefined => {
   const segments = template.slice(1).split("/")
-  const values: Array<string> = []
+  const parts: Array<string> = []
   let kind: string | undefined
   const literals: Array<string> = []
+  let between: Array<string> = []
   const kindFromLiterals = (): string =>
     literals
       .slice(-2)
@@ -479,28 +480,37 @@ const fallbackPathResource = (template: string, params: Params): string | undefi
       .replaceAll(/[^a-z0-9-]+/g, "-")
       .replaceAll(/-+/g, "-")
       .replace(/^-|-$/g, "")
+  const pushParam = (name: string): void => {
+    if (kind === undefined) {
+      kind = kindFromLiterals()
+    } else if (between.length > 0) {
+      parts.push(...between)
+    }
+    between = []
+    parts.push(param(params, name))
+  }
   for (const seg of segments) {
     const whole = /^\{([A-Za-z0-9_-]+)\+?\}$/.exec(seg)
     if (whole !== null) {
       const name = whole[1] ?? ""
       if (name === "account_id" || name === "zone_id") continue
-      kind ??= kindFromLiterals()
-      values.push(param(params, name))
+      pushParam(name)
       continue
     }
     if (seg.includes("{")) {
       const mixed = [...seg.matchAll(/\{([A-Za-z0-9_-]+)\}/g)].map((m) => m[1] ?? "")
-      if (mixed.length > 0) {
-        kind ??= kindFromLiterals()
-        for (const name of mixed) values.push(param(params, name))
-      }
+      for (const name of mixed) pushParam(name)
       continue
     }
-    if (seg !== "accounts" && seg !== "zones") literals.push(seg)
+    if (kind === undefined) {
+      if (seg !== "accounts" && seg !== "zones") literals.push(seg)
+    } else {
+      between.push(seg)
+    }
   }
-  if (values.length === 0) return undefined
+  if (parts.length === 0) return undefined
   const safeKind = kind === undefined || kind === "" || kind === "model" ? "path" : kind
-  return `${safeKind}/${values.join("/")}`
+  return `${safeKind}/${parts.join("/")}`
 }
 
 const workersV2 = /^\/accounts\/\{account_id\}\/workers\/workers\/\{worker_id\}(\/|$)/
@@ -996,7 +1006,7 @@ const zoneCreate = (b: Builder): void => {
 const bodyResource = (b: Builder, base: CloudflareActionName, name: string, resource: (value: string) => string): void => {
   if (cutBody(b, false)) return add(b, base, { resource: undefined, unknown: ["resource"] })
   const value = stringMember(json(b), name)
-  add(b, base, value === undefined ? { resource: undefined, unknown: ["resource"] } : { resource: resource(value) })
+  add(b, base, value === undefined || value === "" ? { resource: undefined, unknown: ["resource"] } : { resource: resource(value) })
 }
 
 const zoneRoutes = /^\/zones\/\{zone_id\}\/workers\/routes(\/\{route_id\})?$/
@@ -1299,7 +1309,7 @@ const primary = (b: Builder, base: CloudflareActionName, split: CloudflareSplit 
   if ((op.method === "POST" || op.method === "PUT") && zoneRoutes.test(op.template)) {
     if (cutBody(b, false)) return add(b, base, { resource: undefined, unknown: ["resource"] })
     const script = stringMember(json(b), "script")
-    return add(b, base, { resource: script === undefined ? b.path.resource : `worker/${script}` })
+    return add(b, base, { resource: script === undefined || script === "" ? b.path.resource : `worker/${script}` })
   }
   if (base === "worker.route_write") return accountRoute(b, base)
   if (aiBodyModelOperations.has(op.id)) return aiBodyModel(b, base)

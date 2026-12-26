@@ -329,6 +329,12 @@ describe("grants", () => {
           { method: "DELETE", url: `${Z}/workers/routes/rt_prod` },
           "route/rt_dev",
         ],
+        [
+          "worker-routes-update-route (empty script unbind)",
+          { method: "PUT", url: `${Z}/workers/routes/rt_dev`, body: { pattern: "dev.example.com/*", script: "" } },
+          { method: "PUT", url: `${Z}/workers/routes/rt_prod`, body: { pattern: "prod.example.com/*", script: "" } },
+          "route/rt_dev",
+        ],
       ]
       for (const [label, target, sibling, wantResource] of pairs) {
         const [a] = yield* actionsOf(authorize(target))
@@ -342,11 +348,16 @@ describe("grants", () => {
         const any = grantOf(a, "anyOperation")
         assert.strictEqual(yield* covered(any, authorize(sibling)), undefined, label)
       }
-      // Standalone DELETE /zones/{zone_id}/workers/routes/{route_id} does not preselect deploy anyOperation,
-      // and DELETE /accounts/{account_id}/workers/domains/{domain_id} with unknown zone gets no grant.
-      const [routeDelete] = yield* actionsOf(authorize({ method: "DELETE", url: `${Z}/workers/routes/rt_dev` }))
-      assert.isDefined(routeDelete)
-      if (routeDelete !== undefined) assert.isUndefined(cloudflarePreselectedWidth(routeDelete))
+      // Standalone DELETE and empty-script unbind on /zones/{zone_id}/workers/routes/{route_id} do not preselect
+      // deploy anyOperation, and DELETE /accounts/{account_id}/workers/domains/{domain_id} with unknown zone gets no grant.
+      for (const routeSent of [
+        { method: "DELETE", url: `${Z}/workers/routes/rt_dev` },
+        { method: "PUT", url: `${Z}/workers/routes/rt_dev`, body: { pattern: "dev.example.com/*", script: "" } },
+      ]) {
+        const [routeAction] = yield* actionsOf(authorize(routeSent))
+        assert.isDefined(routeAction)
+        if (routeAction !== undefined) assert.isUndefined(cloudflarePreselectedWidth(routeAction))
+      }
       const [domainDelete] = yield* actionsOf(authorize({ method: "DELETE", url: `${A}/workers/domains/dom_1` }))
       assert.isDefined(domainDelete)
       if (domainDelete !== undefined) {

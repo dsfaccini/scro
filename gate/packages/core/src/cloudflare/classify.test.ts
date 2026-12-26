@@ -149,6 +149,8 @@ describe("targets", () => {
       [{ method: "PUT", url: `${Z}/snippets/header_fix`, body: form([{ name: "metadata", content: JSON.stringify({ main_module: "fix.js" }) }]), headers: formHeaders }, "snippet/header_fix"],
       [{ method: "DELETE", url: `${Z}/workers/routes/rt_dev` }, "route/rt_dev"],
       [{ method: "PUT", url: `${Z}/workers/routes/rt_dev`, body: { pattern: "dev.example.com/*" } }, "route/rt_dev"],
+      [{ method: "PUT", url: `${Z}/workers/routes/rt_dev`, body: { pattern: "dev.example.com/*", script: "" } }, "route/rt_dev"],
+      [{ method: "POST", url: `${Z}/workers/routes`, body: { pattern: "dev.example.com/*", script: "" } }, ""],
       [{ method: "DELETE", url: `${A}/workers/domains/dom_1` }, "domain/dom_1"],
       [{ method: "PUT", url: `${Z}/logpush/jobs/42`, body: { enabled: true } }, "logpush/42"],
       [{ method: "PATCH", url: `${Z}/custom_hostnames/ch_1`, body: {} }, "custom-hostname/ch_1"],
@@ -160,8 +162,17 @@ describe("targets", () => {
       [{ method: "DELETE", url: `${A}/tokens/tok_1` }, "token/tok_1"],
       [{ method: "PUT", url: `${A}/cws/policies/cws_1`, body: {} }, "cws-policies/cws_1"],
       [{ method: "POST", url: `${A}/browser-rendering/script/sess_1`, body: {} }, "browser-rendering-script/sess_1"],
+      [{ method: "DELETE", url: `${A}/access/users/u1/mfa_authenticators/a1` }, "access-users/u1/mfa_authenticators/a1"],
+      [{ method: "DELETE", url: `${A}/access/users/u1/passkeys/a1` }, "access-users/u1/passkeys/a1"],
     ]
     for (const [sent, resource] of cases) assert.strictEqual(only(sent).resource, resource, sent.url)
+    for (const emptyBody of [
+      { method: "POST", url: `${A}/r2/buckets`, body: { name: "" } },
+      { method: "PUT", url: `${A}/workflows/nightly`, body: { class_name: "Nightly", script_name: "" } },
+    ]) {
+      const a = only(emptyBody)
+      assert.deepStrictEqual([a.resource, a.unknown], [undefined, ["resource"]], emptyBody.url)
+    }
   })
 
   it("#223: pins every extra path parameter across all askable and ai.invoke operations without leaking model/", () => {
@@ -192,7 +203,10 @@ describe("targets", () => {
       const extra = paramsOf(op.template).filter((p) => p !== "account_id" && p !== "zone_id")
       if (extra.length === 0) continue
       const out = classify({ method: op.method, url: buildUrl(op.template, -1) })
-      if (Result.isFailure(out)) continue
+      if (Result.isFailure(out)) {
+        failures.push(`classify failed: ${action} ${op.method} ${op.template} (${op.id}): ${out.failure.code}`)
+        continue
+      }
       const [first] = out.success.actions
       if (first === undefined) continue
       if (first.resource === "") failures.push(`empty resource: ${action} ${op.method} ${op.template} (${op.id})`)
@@ -202,7 +216,10 @@ describe("targets", () => {
       if (first.resource === undefined || first.resource === "" || legacyPrefixes.test(first.resource)) continue
       for (let i = 0; i < extra.length; i++) {
         const mutated = classify({ method: op.method, url: buildUrl(op.template, i) })
-        if (Result.isFailure(mutated)) continue
+        if (Result.isFailure(mutated)) {
+          failures.push(`mutated classify failed: ${action} ${op.method} ${op.template} (${op.id}): ${mutated.failure.code}`)
+          continue
+        }
         const [other] = mutated.success.actions
         if (other?.resource === first.resource) {
           failures.push(`unpinned param ${extra[i] ?? ""}: ${action} ${op.method} ${op.template} -> ${first.resource}`)
