@@ -51,6 +51,13 @@ describe("Fly classifier", () => {
     assert.deepStrictEqual(actionsOf({ method: "GET", url: `${M}/apps/${app}/secrets/S?show_secrets=1` }), ["secret.read"])
   })
 
+  it("classifies certificate update and create-only secret routes with their resources", () => {
+    const cert = classified({ method: "PATCH", url: `${M}/apps/${app}/certificates/example.com`, body: {} }).actions[0]
+    assert.deepStrictEqual([cert?.action, cert?.operationId, cert?.app, cert?.resource], ["network.write", "App_Certificates_update", app, "certificate/example.com"])
+    const secret = classified({ method: "POST", url: `${M}/apps/${app}/secrets/API_KEY/create`, body: { value: "x" } }).actions[0]
+    assert.deepStrictEqual([secret?.action, secret?.operationId, secret?.app, secret?.resource], ["secret.write", "Secret_create_only", app, "secret/API_KEY"])
+  })
+
   it("waits for the volume lookup before a volume destroy", () => {
     const a = classified(realRequests["volume.delete"]).actions[0]
     assert.deepStrictEqual(a?.unresolved, ["org", "snapshots"])
