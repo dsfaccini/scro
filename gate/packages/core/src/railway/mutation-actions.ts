@@ -134,6 +134,7 @@ export const mutationRows: Readonly<Record<string, MutationRow>> = {
   // ---- deployment.control
   deploymentRestart: row("deployment.control", "service", byId("deployment")),
   deploymentStop: row("deployment.control", "service", byId("deployment")),
+  deploymentSleep: row("deployment.control", "service", byId("deployment")),
   deploymentCancel: row("deployment.control", "service", byId("deployment")),
   deploymentRemove: row("deployment.control", "service", byId("deployment")),
   // No query names a service instance by id: unreviewable.
@@ -183,6 +184,7 @@ export const mutationRows: Readonly<Record<string, MutationRow>> = {
   serviceDomainCreate: row("network.expose", "service"),
   customDomainCreate: row("network.expose", "service"),
   tcpProxyCreate: row("network.expose", "service", { reader: "tcp-proxy" }),
+  databaseReadOnlyPublicUrlAdd: row("network.expose", "service"),
   serviceDomainUpdate: row("network.expose", "service", { ids: { "input.serviceDomainId": "resource:domain" } }),
   // Names its domain by id, as the domain deletes do; no lookup names its service.
   customDomainUpdate: row("network.expose", "service", { ...byId("resource:domain"), idOnly: true }),
@@ -218,6 +220,8 @@ export const mutationRows: Readonly<Record<string, MutationRow>> = {
   volumeInstanceBackupCreate: row("volume.write", "service"),
   volumeInstanceBackupLock: row("volume.write", "service", { ids: { volumeInstanceBackupId: "ignore" } }),
   volumeInstanceBackupScheduleUpdate: row("volume.write", "service"),
+  cloudAgentTempVolumePromote: row("volume.write", "environment", { ids: { cloudAgentId: "resource:agent" } }),
+  sandboxTempVolumePromote: row("volume.write", "environment", { ids: { sandboxId: "resource:sandbox" } }),
   bucketCreate: row("bucket.write", "environment", { everyEnvironment: true }),
   bucketUpdate: row("bucket.write", "environment", { ...byId("resource:bucket"), idOnly: true }),
   volumeInstanceBackupRestore: row("volume.restore", "service", { ids: { volumeInstanceBackupId: "ignore" }, reader: "backup-restore" }),
@@ -237,6 +241,7 @@ export const mutationRows: Readonly<Record<string, MutationRow>> = {
   projectCreate: row("project.write", "workspace"),
   projectUpdate: row("project.write", "project", { ...byId("project"), reader: "project-update" }),
   projectClaim: row("project.write", "project", byId("project")),
+  cloudAgentScratchpadPromote: row("project.write", "workspace", byId("resource:agent")),
   xAgentProjectClaim: row("project.write", "workspace", { ids: { buildId: "ignore" } }),
   projectFeatureFlagAdd: row("project.write", "project"),
   projectFeatureFlagRemove: row("project.write", "project"),
@@ -253,6 +258,7 @@ export const mutationRows: Readonly<Record<string, MutationRow>> = {
 
   // ---- sandboxes
   sandboxCreate: row("sandbox.write", "environment", { ids: { "input.sourceSandboxId": "resource:sandbox" }, reader: "sandbox-variables" }),
+  sandboxFork: row("sandbox.write", "environment", { ids: { "input.sandboxId": "resource:sandbox" } }),
   sandboxDestroy: row("sandbox.write", "environment", byId("resource:sandbox")),
   sandboxHeartbeat: row("sandbox.write", "environment", byId("resource:sandbox")),
   sandboxCheckpointCreate: row("sandbox.write", "environment", { ids: { sandboxId: "resource:sandbox" } }),
@@ -264,6 +270,7 @@ export const mutationRows: Readonly<Record<string, MutationRow>> = {
 
   // ---- cloud agents: no query names one by id alone, so a request that names no environment is unreviewable
   cloudAgentCreate: row("cloud_agent.write", "environment", { ids: { "input.cloudAgentCheckpointId": "ignore" }, reader: "agent-variables" }),
+  cloudAgentScratchpadCreate: row("cloud_agent.write", "workspace"),
   cloudAgentDelete: row("cloud_agent.write", "environment", byId("resource:agent")),
   cloudAgentArchive: row("cloud_agent.write", "environment", byId("resource:agent")),
   cloudAgentUnarchive: row("cloud_agent.write", "environment", byId("resource:agent")),
@@ -272,6 +279,7 @@ export const mutationRows: Readonly<Record<string, MutationRow>> = {
   cloudAgentCheckpointCreate: row("cloud_agent.write", "environment", byId("resource:agent")),
   cloudAgentCheckpointDelete: row("cloud_agent.write", "environment", byId("resource:checkpoint")),
   cloudAgentMarkSeen: row("cloud_agent.write", "environment", { ids: { cloudAgentId: "resource:agent", sessionId: "ignore" } }),
+  cloudAgentOutputName: row("cloud_agent.write", "environment", { ids: { cloudAgentId: "resource:agent", sessionId: "ignore" } }),
   cloudAgentSessionRename: row("cloud_agent.write", "environment", { ids: { cloudAgentId: "resource:agent", sessionId: "ignore" } }),
   cloudAgentStateReport: row("cloud_agent.write", "environment", agent("input.cloudAgentId")),
   cloudAgentTaskCancel: row("cloud_agent.write", "environment", { ids: { taskId: "resource:task" } }),
@@ -422,6 +430,7 @@ export const mutationRows: Readonly<Record<string, MutationRow>> = {
   upsertSlackChannel: row("write.other", "workspace"),
   workspaceUpsertSlackChannel: row("write.other", "workspace", byId("workspace")),
   agentDashboardFeedbackCreate: row("write.other", "account", { ids: { "input.cloudAgentId": "ignore", "input.runId": "ignore" } }),
+  cloudAgentExperienceReport: row("write.other", "account", { ids: { "input.cloudAgentId": "ignore" } }),
   cloudAgentFeedbackCreate: row("write.other", "account", { ids: { "input.cloudAgentId": "ignore", "input.reportId": "ignore", "input.runId": "ignore", "input.sessionId": "ignore" } }),
   environmentConfigPlanCommentUpsert: row("write.other", "environment"),
 }

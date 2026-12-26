@@ -129,6 +129,18 @@ export const railwayFindingText = (finding: RailwayFinding): { readonly label: s
         label: "Public domains",
         text: `publishes the sandbox on the internet: ${finding.domains.map((d) => (d.prefix === undefined ? `port ${d.port}` : `${quoteSuppliedText(d.prefix)} (port ${d.port})`)).join(", ")}`,
       }
+    case "sandbox-volume-fork":
+      return {
+        label: "Durable volume forked into sandbox",
+        text: `forks volume instance ${quoteSuppliedText(finding.volumeInstance)} into the sandbox at ${quoteSuppliedText(finding.mountPath)}, where sandbox commands can read its data`,
+      }
+    case "bucket-expiry":
+      return {
+        label: "Bucket expiry rules",
+        text: `permanently deletes files in ${finding.bucket === "" ? "the bucket" : quoteSuppliedText(finding.bucket)}: ${finding.rules
+          .map((r) => `${r.prefix === "" ? "every file" : `prefix ${quoteSuppliedText(r.prefix)}`} after ${r.days}d`)
+          .join(", ")}`,
+      }
   }
 }
 

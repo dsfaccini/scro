@@ -121,6 +121,10 @@ export type RailwayFinding =
   | { readonly kind: "shared-variable-enabled"; readonly services: ReadonlyArray<string> }
   /** Public HTTP domains published on a new sandbox. */
   | { readonly kind: "sandbox-public-domains"; readonly domains: ReadonlyArray<{ readonly port: number; readonly prefix?: string }> }
+  /** Durable volume instances forked into a new sandbox, whose exec can read their data. */
+  | { readonly kind: "sandbox-volume-fork"; readonly volumeInstance: string; readonly mountPath: string }
+  /** Bucket object expiry rules that permanently delete matching files after `days`. */
+  | { readonly kind: "bucket-expiry"; readonly bucket: string; readonly rules: ReadonlyArray<{ readonly prefix: string; readonly days: number }> }
 
 // ---------------------------------------------------------------- refusals
 
