@@ -17,6 +17,7 @@ import { connect as connectTls } from "node:tls"
 import { isDeepStrictEqual } from "node:util"
 import { Console, Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
 import packageJson from "../../package.json" with { type: "json" }
+import { type SetupAttestationOptions, verifyLiveAttestation } from "../attestation/live"
 import { type ConfinementMode } from "../confinement/config"
 import type { Finding } from "../doctor"
 import { pickFreeLoopbackPort } from "../gateway/config"
@@ -1624,6 +1625,7 @@ export const setupForwarder = (input: {
   readonly canaryPolicy?: string | undefined
   readonly rotateCanaries?: boolean | undefined
   readonly disableCanaries?: boolean | undefined
+  readonly attest?: SetupAttestationOptions | undefined
 }) =>
   Effect.gen(function* () {
     const refreshCa = input.refreshCa
@@ -1663,6 +1665,26 @@ export const setupForwarder = (input: {
     if (modes > 1) {
       return yield* new UsageError({
         message: "--enroll, --new-secret, --refresh-ca, --upgrade, --remove, --rotate-canaries and --disable-canaries are mutually exclusive",
+      })
+    }
+    const isStandaloneCanary =
+      modes === 0 &&
+      !input.stdin &&
+      input.vault === undefined &&
+      input.replace === undefined &&
+      (input.canaries === true || input.canaryPolicy !== undefined)
+    if (
+      input.attest !== undefined &&
+      (input.newSecret ||
+        refreshCa !== undefined ||
+        input.upgrade ||
+        input.remove ||
+        input.rotateCanaries === true ||
+        input.disableCanaries === true ||
+        isStandaloneCanary)
+    ) {
+      return yield* new UsageError({
+        message: "--attest-* flags can only be used when installing or enrolling a forwarder",
       })
     }
     if (enroll && input.stdin) {
@@ -2417,6 +2439,7 @@ export const setupForwarder = (input: {
     let host: string
     let proxyPort: number
     let caSha256: string
+    let attestedCaSha256: string | undefined
     let rawSetupLine: string | undefined
     let enrolledKey: { readonly file: StoredKeyFile; readonly tier: KeyTier; readonly publicKey: string; readonly tokenId: string } | undefined
 
@@ -2472,6 +2495,21 @@ export const setupForwarder = (input: {
               }),
           ),
         )
+        if (input.attest !== undefined) {
+          const preEnrollAttest = yield* verifyLiveAttestation({
+            ...input.attest,
+            proxyCaSha256: input.caSha256,
+          })
+          if (preEnrollAttest.status === "fail") {
+            return yield* new UsageError({
+              message: `Attestation verification failed: ${preEnrollAttest.message} Nothing was written`,
+            })
+          }
+          for (const warning of preEnrollAttest.warnings) {
+            warnings.push(warning)
+          }
+          attestedCaSha256 = input.caSha256
+        }
         enrollFetch = makeProxyEnrollFetch({
           proxyHost: enrollProxyEndpoint.host,
           proxyPort: enrollProxyEndpoint.port,
@@ -2587,6 +2625,20 @@ export const setupForwarder = (input: {
           }),
       ),
     )
+    if (input.attest !== undefined && attestedCaSha256 !== caSha256) {
+      const attResult = yield* verifyLiveAttestation({
+        ...input.attest,
+        proxyCaSha256: caSha256,
+      })
+      if (attResult.status === "fail") {
+        return yield* new UsageError({
+          message: `Attestation verification failed: ${attResult.message} Nothing was written`,
+        })
+      }
+      for (const warning of attResult.warnings) {
+        warnings.push(warning)
+      }
+    }
 
     yield* lockForwarderSetup
     const existingRecord = yield* readOwnedRecord

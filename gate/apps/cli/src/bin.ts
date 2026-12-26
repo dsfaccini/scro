@@ -1,5 +1,6 @@
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Effect } from "effect"
+import { AttestationTransport } from "./attestation/live"
 import { startScro } from "./cli"
 import { ScroClient } from "./client"
 import { readableColors } from "./colors"
@@ -27,6 +28,7 @@ startScro(process.argv.slice(2)).pipe(
   Effect.provide(SelfCommand.layer),
   Effect.provide(ServiceSystem.layer),
   Effect.provide(ForwarderSystem.layer),
+  Effect.provide(AttestationTransport.layer),
   Effect.provide(readableColors),
   Effect.provide(BunServices.layer),
   BunRuntime.runMain,

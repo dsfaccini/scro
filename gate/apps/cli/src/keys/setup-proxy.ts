@@ -15,6 +15,7 @@
 import { appendFile, readFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { Console, Effect, Redacted, Result } from "effect"
+import { type SetupAttestationOptions, verifyLiveAttestation } from "../attestation/live"
 import { defaultForwarderPaths, readForwarderStatus } from "../forwarder/store"
 import { AgentMachine, displayPath } from "../intake/source"
 import { writeAtomically } from "../intake/rewrite"
@@ -115,6 +116,7 @@ export const connectFromPrompt = (input: {
   readonly promptMessage?: string
   readonly expectedAgent?: string
   readonly forwarderStatusPath?: string
+  readonly attest?: SetupAttestationOptions | undefined
 }) =>
   Effect.gen(function* () {
     const keys = yield* KeyInput
@@ -139,6 +141,7 @@ export const connectFromPrompt = (input: {
       caSha256: parsed.caSha256,
       everyShell: input.everyShell,
       ...(input.forwarderStatusPath !== undefined ? { forwarderStatusPath: input.forwarderStatusPath } : {}),
+      ...(input.attest !== undefined ? { attest: input.attest } : {}),
     })
     const clipboard = yield* Clipboard
     const held = yield* clipboard.read
@@ -154,6 +157,7 @@ export const setupFromLine = (input: {
   readonly caSha256: string
   readonly everyShell: boolean
   readonly forwarderStatusPath?: string
+  readonly attest?: SetupAttestationOptions | undefined
 }) =>
   Effect.gen(function* () {
     const parts = proxyUrl.exec(input.proxy)
@@ -206,6 +210,18 @@ export const setupFromLine = (input: {
     const pem = yield* pinnedProxyCA({ host, port: Number(port), sha256: input.caSha256 }).pipe(
       Effect.mapError((refused) => usage(`${refused.reason}. Nothing was written. Copy the setup line again from the vault page, or ask the person to check the proxy process`)),
     )
+    if (input.attest !== undefined) {
+      const attResult = yield* verifyLiveAttestation({
+        ...input.attest,
+        proxyCaSha256: input.caSha256,
+      })
+      if (attResult.status === "fail") {
+        return yield* usage(`Attestation verification failed: ${attResult.message} Nothing was written`)
+      }
+      for (const warning of attResult.warnings) {
+        yield* Console.error(`Warning: ${warning}`)
+      }
+    }
     const dir = yield* trustSetup(machine.home, true).pipe(Effect.mapError(usage))
     if (dir === undefined) return yield* usage("Could not create ~/.config/scro. Run scro setup env --connect again with the vault setup line")
     const publishedPath = yield* withEnvPublicationLock(

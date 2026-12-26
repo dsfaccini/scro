@@ -2,6 +2,12 @@ import { Clock, Console, Effect, FileSystem, Option, Ref, Result, Runtime, Schem
 import { Argument, CliConfig, Command, Flag, GlobalFlag, Param, Prompt, TerminalCapabilities } from "effect/cli"
 import { type AgentApproval, conditionTokens, editGuide } from "@scro/core/github"
 import packageJson from "../package.json" with { type: "json" }
+import { VerificationError } from "./attestation/encoding"
+import {
+  type SetupAttestationOptions,
+  parseAttestationProxyHostPort,
+  verifyLiveAttestation,
+} from "./attestation/live"
 import { verifyAttestation } from "./attestation/verify"
 import { makeBundleCommand } from "./bundles"
 import { type ClientError, isUpdateNotice, outage } from "./client"
@@ -217,29 +223,132 @@ const readAttestationJson = (name: "bundle" | "manifest", path: string) =>
 
 const attestExitCodes = { pass: 0, warn: 2, fail: 1 }
 
+const resolveSetupAttestation = (input: {
+  readonly manifest: Option.Option<string>
+  readonly vault: Option.Option<string>
+  readonly fallbackVault?: string | undefined
+  readonly ui: Option.Option<string>
+  readonly settingsSha256: Option.Option<string>
+  readonly vaultTlsSpkiSha256: Option.Option<string>
+  readonly uiTlsSpkiSha256: Option.Option<string>
+  readonly allowed: boolean
+  readonly disallowedMessage: string
+  readonly missingVaultMessage: string
+}) =>
+  Effect.gen(function* () {
+    const hasAny = [
+      input.manifest,
+      input.vault,
+      input.ui,
+      input.settingsSha256,
+      input.vaultTlsSpkiSha256,
+      input.uiTlsSpkiSha256,
+    ].some(Option.isSome)
+    if (!hasAny) return undefined
+    if (!input.allowed) return yield* new UsageError({ message: input.disallowedMessage })
+    if (Option.isNone(input.manifest)) {
+      return yield* new UsageError({ message: "--attest-* flags require --attest-manifest <file>" })
+    }
+    const vaultUrl = Option.getOrUndefined(input.vault) ?? input.fallbackVault
+    if (vaultUrl === undefined || vaultUrl.trim() === "") {
+      return yield* new UsageError({ message: input.missingVaultMessage })
+    }
+    const manifestJson = yield* readAttestationJson("manifest", input.manifest.value)
+    return {
+      vaultUrl,
+      manifestJson,
+      uiUrl: Option.getOrUndefined(input.ui),
+      settingsSha256: Option.getOrUndefined(input.settingsSha256),
+      vaultTlsSpkiSha256: Option.getOrUndefined(input.vaultTlsSpkiSha256),
+      uiTlsSpkiSha256: Option.getOrUndefined(input.uiTlsSpkiSha256),
+    } satisfies SetupAttestationOptions
+  })
+
 const attestCommand = Command.make(
   "attest",
   {
-    bundle: Flag.String("bundle").pipe(Flag.withDescription("Path to the attestation bundle JSON")),
+    bundle: Flag.String("bundle").pipe(
+      Flag.withDescription("Path to the attestation bundle JSON (offline mode; mutually exclusive with --vault)"),
+      Flag.optional,
+    ),
+    vault: Flag.String("vault").pipe(
+      Flag.withDescription("Vault https:// origin serving GET /v1/attestation (live mode; mutually exclusive with --bundle)"),
+      Flag.optional,
+    ),
     manifest: Flag.String("manifest").pipe(Flag.withDescription("Path to the signed release-measurement manifest JSON")),
+    challenge: Flag.String("challenge").pipe(
+      Flag.withDescription("Expected challenge nonce for offline --bundle verification (live --vault generates a fresh challenge)"),
+      Flag.optional,
+    ),
+    ui: Flag.String("ui").pipe(
+      Flag.withDescription("With --vault: UI https:// origin whose live TLS leaf SPKI must match ui_tls_spki_sha256"),
+      Flag.optional,
+    ),
+    proxy: Flag.String("proxy").pipe(
+      Flag.withDescription("With --vault: proxy listener HOST:PORT whose live proxy CA SHA-256 must match proxy_ca_sha256"),
+      Flag.optional,
+    ),
     proxyCaSha256: Flag.String("proxy-ca-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex proxy CA DER SHA-256"), Flag.optional),
     settingsSha256: Flag.String("settings-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex canonical hosted settings SHA-256"), Flag.optional),
     vaultTlsSpkiSha256: Flag.String("vault-tls-spki-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex vault TLS leaf SPKI SHA-256"), Flag.optional),
     uiTlsSpkiSha256: Flag.String("ui-tls-spki-sha256").pipe(Flag.withDescription("Expected lowercase 64-hex UI TLS leaf SPKI SHA-256"), Flag.optional),
   },
-  ({ bundle, manifest, proxyCaSha256, settingsSha256, vaultTlsSpkiSha256, uiTlsSpkiSha256 }) =>
+  ({ bundle, vault, manifest, challenge, ui, proxy, proxyCaSha256, settingsSha256, vaultTlsSpkiSha256, uiTlsSpkiSha256 }) =>
     reported(
       exited(
         Effect.gen(function* () {
           yield* validateOutputFlags()
-          const bundleJson = yield* readAttestationJson("bundle", bundle)
+          const hasBundle = Option.isSome(bundle)
+          const hasVault = Option.isSome(vault)
+          if (hasBundle === hasVault) {
+            return yield* new UsageError({
+              message: "Specify exactly one of --bundle <file> (offline) or --vault <https-url> (live)",
+            })
+          }
+          if (hasVault && Option.isSome(challenge)) {
+            return yield* new UsageError({
+              message: "--challenge cannot be combined with --vault; live verification generates a fresh random challenge",
+            })
+          }
+          if (hasBundle && (Option.isSome(ui) || Option.isSome(proxy))) {
+            return yield* new UsageError({
+              message: "--ui and --proxy require --vault for live attestation verification",
+            })
+          }
           const manifestJson = yield* readAttestationJson("manifest", manifest)
-          const result = verifyAttestation(bundleJson, manifestJson, {
-            proxyCaSha256: Option.getOrUndefined(proxyCaSha256),
-            settingsSha256: Option.getOrUndefined(settingsSha256),
-            vaultTlsSpkiSha256: Option.getOrUndefined(vaultTlsSpkiSha256),
-            uiTlsSpkiSha256: Option.getOrUndefined(uiTlsSpkiSha256),
-          })
+          const result = Option.isSome(bundle)
+            ? verifyAttestation(yield* readAttestationJson("bundle", bundle.value), manifestJson, {
+                challenge: Option.getOrUndefined(challenge),
+                proxyCaSha256: Option.getOrUndefined(proxyCaSha256),
+                settingsSha256: Option.getOrUndefined(settingsSha256),
+                vaultTlsSpkiSha256: Option.getOrUndefined(vaultTlsSpkiSha256),
+                uiTlsSpkiSha256: Option.getOrUndefined(uiTlsSpkiSha256),
+              })
+            : Option.isSome(vault)
+              ? yield* Effect.gen(function* () {
+                  const proxyEndpoint = Option.isSome(proxy)
+                    ? yield* Effect.try({
+                        try: () => parseAttestationProxyHostPort(proxy.value, "--proxy"),
+                        catch: (error) =>
+                          new UsageError({
+                            message: error instanceof VerificationError ? error.message : "--proxy must be HOST:PORT",
+                          }),
+                      })
+                    : undefined
+                  return yield* verifyLiveAttestation({
+                    vaultUrl: vault.value,
+                    manifestJson,
+                    uiUrl: Option.getOrUndefined(ui),
+                    proxyEndpoint,
+                    proxyCaSha256: Option.getOrUndefined(proxyCaSha256),
+                    settingsSha256: Option.getOrUndefined(settingsSha256),
+                    vaultTlsSpkiSha256: Option.getOrUndefined(vaultTlsSpkiSha256),
+                    uiTlsSpkiSha256: Option.getOrUndefined(uiTlsSpkiSha256),
+                  })
+                })
+              : yield* new UsageError({
+                  message: "Specify exactly one of --bundle <file> (offline) or --vault <https-url> (live)",
+                })
           yield* output(result, ({ status, tier, message, warnings }) => [
             `${status.toUpperCase()}${tier === undefined ? "" : ` (${tier})`}`,
             escapeTerminal(message),
@@ -252,10 +361,11 @@ const attestCommand = Command.make(
 ).pipe(
   Command.withDescription(
     [
-      "Verify Azure Endorsed or AWS Attested evidence offline against a signed release-measurement manifest.",
+      "Verify Azure Endorsed or AWS Attested evidence live via GET /v1/attestation (--vault) or offline (--bundle) against a signed release-measurement manifest.",
+      "Live mode sends a fresh caller-generated challenge and binds observed TLS leaf SPKIs, proxy CA SHA-256, and pinned settings_sha256 against REPORT_DATA.",
       "Set SCRO_ATTEST_MANIFEST_KEY_SHA256 to the trusted signing key's lowercase SHA-256 fingerprint of its DER-encoded SubjectPublicKeyInfo.",
-      "Exit codes are 0 for pass, 2 for warnings, and 1 for failure. Live evidence retrieval via /v1/attestation is planned.",
-      "See gate/apps/cli/attestation.md in the scro repository for the file format and an example.",
+      "Exit codes are 0 for pass, 2 for warnings, and 1 for failure.",
+      "See gate/apps/cli/attestation.md in the scro repository for the file format and examples.",
     ].join(" "),
   ),
 )
@@ -913,11 +1023,54 @@ const setupEnvCommand = Command.make(
       Flag.withDescription("With --connect: read the setup line from one line of stdin instead of a hidden prompt"),
       Flag.withDefault(false),
     ),
+    attestManifest: Flag.String("attest-manifest").pipe(
+      Flag.withDescription("With --connect: verify live GET /v1/attestation against this release manifest before writing the CA or env file"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestVault: Flag.String("attest-vault").pipe(
+      Flag.withDescription("With --attest-manifest: vault https:// origin serving GET /v1/attestation"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestUi: Flag.String("attest-ui").pipe(
+      Flag.withDescription("With --attest-manifest: UI https:// origin whose live TLS leaf SPKI must match ui_tls_spki_sha256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestSettingsSha256: Flag.String("attest-settings-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex canonical hosted settings SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestVaultTlsSpkiSha256: Flag.String("attest-vault-tls-spki-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex vault TLS leaf SPKI SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestUiTlsSpkiSha256: Flag.String("attest-ui-tls-spki-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex UI TLS leaf SPKI SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
     // Hidden refusals so an old `--proxy ... --ca-sha256 ...` command fails clearly without printing the token.
     proxy: Flag.String("proxy").pipe(Flag.optional, Flag.withHidden),
     caSha256: Flag.String("ca-sha256").pipe(Flag.optional, Flag.withHidden),
   },
-  ({ fromRun, connect, everyShell, stdin, proxy, caSha256 }) =>
+  ({
+    fromRun,
+    connect,
+    everyShell,
+    stdin,
+    attestManifest,
+    attestVault,
+    attestUi,
+    attestSettingsSha256,
+    attestVaultTlsSpkiSha256,
+    attestUiTlsSpkiSha256,
+    proxy,
+    caSha256,
+  }) =>
     reported(
       Effect.gen(function* () {
         if (Option.isSome(proxy) || Option.isSome(caSha256)) {
@@ -926,6 +1079,17 @@ const setupEnvCommand = Command.make(
           })
         }
         const connecting = connect || everyShell || stdin
+        const attest = yield* resolveSetupAttestation({
+          manifest: attestManifest,
+          vault: attestVault,
+          ui: attestUi,
+          settingsSha256: attestSettingsSha256,
+          vaultTlsSpkiSha256: attestVaultTlsSpkiSha256,
+          uiTlsSpkiSha256: attestUiTlsSpkiSha256,
+          allowed: connect,
+          disallowedMessage: "--attest-* flags require --connect",
+          missingVaultMessage: "--attest-manifest requires --attest-vault <https-url>",
+        })
         if (!connecting) {
           return yield* exited(withEnvFileLoaded(["setup", "env", ...(fromRun ? ["--from-run"] : [])], setupEnvInProcess(fromRun)))
         }
@@ -933,7 +1097,12 @@ const setupEnvCommand = Command.make(
           return yield* new UsageError({ message: "--from-run cannot be combined with --connect" })
         }
         const forwarderSys = yield* ForwarderSystem
-        const setup = yield* connectFromPrompt({ everyShell, stdin, forwarderStatusPath: forwarderSys.paths.statusPath })
+        const setup = yield* connectFromPrompt({
+          everyShell,
+          stdin,
+          forwarderStatusPath: forwarderSys.paths.statusPath,
+          ...(attest !== undefined ? { attest } : {}),
+        })
         yield* exited(withEnvFileLoaded(["setup", "env"], setupEnvInProcess(false, setup.path), undefined, setup.path))
         yield* printLines(setupDoneLines(setup))
       }),
@@ -1115,8 +1284,63 @@ const setupForwarderCommand = Command.make(
       Flag.withDefault(false),
       Param.annotate(Question, { need: () => "skip" }),
     ),
+    attestManifest: Flag.String("attest-manifest").pipe(
+      Flag.withDescription("Verify live GET /v1/attestation against this release manifest before writing the forwarder store or env file"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestVault: Flag.String("attest-vault").pipe(
+      Flag.withDescription("With --attest-manifest: vault https:// origin serving GET /v1/attestation (defaults to --vault with --enroll)"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestUi: Flag.String("attest-ui").pipe(
+      Flag.withDescription("With --attest-manifest: UI https:// origin whose live TLS leaf SPKI must match ui_tls_spki_sha256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestSettingsSha256: Flag.String("attest-settings-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex canonical hosted settings SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestVaultTlsSpkiSha256: Flag.String("attest-vault-tls-spki-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex vault TLS leaf SPKI SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
+    attestUiTlsSpkiSha256: Flag.String("attest-ui-tls-spki-sha256").pipe(
+      Flag.withDescription("With --attest-manifest: expected lowercase 64-hex UI TLS leaf SPKI SHA-256"),
+      Flag.optional,
+      Param.annotate(Question, { need: () => "skip" }),
+    ),
   },
-  ({ user, agent, enroll, vault, proxy, caSha256, replace, newSecret, refreshCa, upgrade, remove, stdin, confinement, leasePool, canaries, canaryPolicy, rotateCanaries, disableCanaries }) =>
+  ({
+    user,
+    agent,
+    enroll,
+    vault,
+    proxy,
+    caSha256,
+    replace,
+    newSecret,
+    refreshCa,
+    upgrade,
+    remove,
+    stdin,
+    confinement,
+    leasePool,
+    canaries,
+    canaryPolicy,
+    rotateCanaries,
+    disableCanaries,
+    attestManifest,
+    attestVault,
+    attestUi,
+    attestSettingsSha256,
+    attestVaultTlsSpkiSha256,
+    attestUiTlsSpkiSha256,
+  }) =>
     reported(
       Effect.gen(function* () {
         if (!enroll && (Option.isSome(proxy) || Option.isSome(caSha256))) {
@@ -1124,6 +1348,32 @@ const setupForwarderCommand = Command.make(
             message: "--proxy puts the machine token in the process list and shell history; run sudo scro setup forwarder --user NAME and paste the setup line at the hidden prompt instead",
           })
         }
+        const isStandaloneCanary =
+          !enroll &&
+          !newSecret &&
+          Option.isNone(refreshCa) &&
+          !upgrade &&
+          !remove &&
+          !rotateCanaries &&
+          !disableCanaries &&
+          !stdin &&
+          Option.isNone(vault) &&
+          Option.isNone(replace) &&
+          (canaries || Option.isSome(canaryPolicy))
+        const attestAllowed =
+          !(newSecret || Option.isSome(refreshCa) || upgrade || remove || rotateCanaries || disableCanaries || isStandaloneCanary)
+        const attest = yield* resolveSetupAttestation({
+          manifest: attestManifest,
+          vault: attestVault,
+          fallbackVault: enroll ? Option.getOrUndefined(vault) : undefined,
+          ui: attestUi,
+          settingsSha256: attestSettingsSha256,
+          vaultTlsSpkiSha256: attestVaultTlsSpkiSha256,
+          uiTlsSpkiSha256: attestUiTlsSpkiSha256,
+          allowed: attestAllowed,
+          disallowedMessage: "--attest-* flags can only be used when installing or enrolling a forwarder",
+          missingVaultMessage: "--attest-manifest requires --attest-vault <https-url> (or --vault with --enroll)",
+        })
         const result = yield* setupForwarder({
           user,
           agent: Option.getOrUndefined(agent),
@@ -1143,6 +1393,7 @@ const setupForwarderCommand = Command.make(
           canaryPolicy: Option.getOrUndefined(canaryPolicy),
           rotateCanaries,
           disableCanaries,
+          ...(attest !== undefined ? { attest } : {}),
         })
         if (!(yield* Json)) yield* warn(result.warnings)
         yield* output(result, (r) => r.lines.map(escapeTerminal))

@@ -7,8 +7,11 @@ import { X509Certificate } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { assert, describe, it } from "@effect/vitest"
+import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
+import { vi } from "vitest"
+import { AttestationTransport, makeLiveAttestationTransport } from "../attestation/live"
+import { createSyntheticAuthority, serveHttpsEndpoint } from "../attestation/test-fixtures"
 import { AgentMachine } from "../intake/source"
 import { fakeClipboard, runCli, scriptedKeys } from "../run-cli"
 import { envFileLoaded } from "../run"
@@ -285,5 +288,156 @@ describe("scro setup env --connect", () => {
       assert.deepStrictEqual([badUrl.code, badSha.code, empty.code, stopped.code], [1, 1, 1, 1])
       assert.isFalse(existsSync(m.dir))
     }),
+  )
+})
+
+describe("scro setup env --connect --attest-manifest", () => {
+  const pinName = "SCRO_ATTEST_MANIFEST_KEY_SHA256"
+  const authority = createSyntheticAuthority()
+
+  beforeEach(() => {
+    vi.stubEnv(pinName, authority.manifestKeySha256)
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-12-01T00:00:00Z"))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  })
+
+  it.effect("derives proxy_ca_sha256 from the setup line, verifies live attestation before writing, and fails closed on mismatch", () =>
+    Effect.gen(function* () {
+      const tlsCa = testProxyCA(["IP:127.0.0.1", "IP:127.0.0.1"])
+      const [vaultLeaf, uiLeaf] = tlsCa.leaves
+      if (vaultLeaf === undefined || uiLeaf === undefined) return assert.fail("missing TLS leaves")
+      const proxyCa = testProxyCA(["IP:127.0.0.1"])
+      const [proxyLeaf] = proxyCa.leaves
+      if (proxyLeaf === undefined) return assert.fail("missing proxy leaf")
+
+      const listener = yield* serveProxyTLS(proxyLeaf, proxyCa.pem)
+      const host = yield* serveFakeKeyHost({ setupLines: served })
+      const uiServer = yield* serveHttpsEndpoint(uiLeaf, tlsCa.pem)
+      const settingsSha256 = "22".repeat(32)
+
+      let mode: "match" | "wrong-ca" | "stale-nonce" = "match"
+      let vaultSpki = ""
+      const vaultServer = yield* serveHttpsEndpoint(vaultLeaf, tlsCa.pem, (req, res) => {
+        const nonce = new URL(req.url ?? "/", "https://127.0.0.1").searchParams.get("nonce") ?? ""
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(
+          authority.buildAwsBundle({
+            nonce: mode === "stale-nonce" ? "stale-nonce" : nonce,
+            proxyCaSha256: mode === "wrong-ca" ? "ee".repeat(32) : proxyCa.sha256,
+            settingsSha256,
+            vaultTlsSpkiSha256: vaultSpki,
+            uiTlsSpkiSha256: uiServer.spkiSha256,
+          }),
+        )
+      })
+      vaultSpki = vaultServer.spkiSha256
+
+      const attestationTransport = Layer.succeed(AttestationTransport, makeLiveAttestationTransport({ ca: [tlsCa.pem] }))
+      const work = mkdtempSync(join(tmpdir(), "scro-setup-attest-"))
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(work, { recursive: true, force: true })))
+      const manifestPath = join(work, "manifest.json")
+      writeFileSync(manifestPath, authority.manifestJson, "utf8")
+
+      const line = `https://laptop:${token}@127.0.0.1:${listener.port} ca-sha256=${proxyCa.sha256}`
+
+      // Mismatched setup-derived proxy_ca_sha256 fails closed and writes nothing.
+      mode = "wrong-ca"
+      const mBadCa = freshMachine()
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(mBadCa.home, { recursive: true, force: true })))
+      const rBadCa = yield* runCli(
+        { url: host.url, machine: mBadCa.layer, keys: scriptedKeys({ stdin: line }).layer, attestationTransport },
+        "setup",
+        "env",
+        "--connect",
+        "--stdin",
+        "--attest-manifest",
+        manifestPath,
+        "--attest-vault",
+        vaultServer.url,
+        "--attest-ui",
+        uiServer.url,
+        "--attest-settings-sha256",
+        settingsSha256,
+      )
+      assert.strictEqual(rBadCa.code, 1)
+      assert.match(rBadCa.err.join("\n"), /proxy_ca_sha256.*Nothing was written/i)
+      assert.isFalse(existsSync(mBadCa.dir))
+      assert.deepStrictEqual(host.world.calls, [])
+
+      // Stale challenge fails closed and writes nothing.
+      mode = "stale-nonce"
+      const mStale = freshMachine()
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(mStale.home, { recursive: true, force: true })))
+      const rStale = yield* runCli(
+        { url: host.url, machine: mStale.layer, keys: scriptedKeys({ stdin: line }).layer, attestationTransport },
+        "setup",
+        "env",
+        "--connect",
+        "--stdin",
+        "--attest-manifest",
+        manifestPath,
+        "--attest-vault",
+        vaultServer.url,
+        "--attest-ui",
+        uiServer.url,
+        "--attest-settings-sha256",
+        settingsSha256,
+      )
+      assert.strictEqual(rStale.code, 1)
+      assert.match(rStale.err.join("\n"), /expected challenge.*Nothing was written/i)
+      assert.isFalse(existsSync(mStale.dir))
+
+      // Matching live attestation succeeds and writes ca.pem + env.
+      mode = "match"
+      const mOk = freshMachine()
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(mOk.home, { recursive: true, force: true })))
+      const rOk = yield* runCli(
+        { url: host.url, machine: mOk.layer, keys: scriptedKeys({ stdin: line }).layer, attestationTransport },
+        "setup",
+        "env",
+        "--connect",
+        "--stdin",
+        "--attest-manifest",
+        manifestPath,
+        "--attest-vault",
+        vaultServer.url,
+        "--attest-ui",
+        uiServer.url,
+        "--attest-settings-sha256",
+        settingsSha256,
+      )
+      assert.strictEqual(rOk.code, 0, rOk.err.join("\n"))
+      assert.isTrue(existsSync(join(mOk.dir, "ca.pem")))
+      assert.isTrue(existsSync(join(mOk.dir, "env")))
+
+      // Partial --attest-* flags fail closed.
+      const noConnect = yield* runCli(
+        { url: host.url, machine: mOk.layer, attestationTransport },
+        "setup",
+        "env",
+        "--attest-manifest",
+        manifestPath,
+        "--attest-vault",
+        vaultServer.url,
+      )
+      assert.strictEqual(noConnect.code, 1)
+      assert.match(noConnect.err.join("\n"), /require --connect/i)
+
+      const noManifest = yield* runCli(
+        { url: host.url, machine: mOk.layer, attestationTransport },
+        "setup",
+        "env",
+        "--connect",
+        "--attest-settings-sha256",
+        settingsSha256,
+      )
+      assert.strictEqual(noManifest.code, 1)
+      assert.match(noManifest.err.join("\n"), /require --attest-manifest/i)
+    }).pipe(Effect.scoped),
   )
 })

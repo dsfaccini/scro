@@ -12,16 +12,21 @@ export interface AttestationResult {
 }
 
 export interface ExpectedAttestationBindings {
+  challenge?: string | undefined
   proxyCaSha256?: string | undefined
   settingsSha256?: string | undefined
   vaultTlsSpkiSha256?: string | undefined
   uiTlsSpkiSha256?: string | undefined
+  observedVaultTlsSpkiSha256?: string | undefined
+  live?: boolean | undefined
 }
 
-const isLowerHex64 = (value: string) => /^[0-9a-f]{64}$/.test(value)
+export const isLowerHex64 = (value: string) => /^[0-9a-f]{64}$/.test(value)
+export const isValidAttestationNonce = (value: string) => /^[A-Za-z0-9._~-]{1,128}$/.test(value)
 
 function verifyRuntimeBindings(
   provider: "aws" | "azure",
+  bundleNonce: string,
   runtime: {
     nonce: string
     proxy_ca_sha256?: string
@@ -31,6 +36,34 @@ function verifyRuntimeBindings(
   },
   expected?: ExpectedAttestationBindings,
 ): void {
+  if (expected?.live === true) {
+    requireEvidence(expected.challenge !== undefined, "Live attestation requires a caller-generated challenge.")
+  }
+  if (expected?.challenge !== undefined) {
+    requireEvidence(isValidAttestationNonce(expected.challenge), "Expected challenge must be 1 to 128 URL-safe characters.")
+    requireEvidence(
+      bundleNonce === expected.challenge && runtime.nonce === expected.challenge,
+      "Attestation bundle nonce does not match the expected challenge.",
+    )
+  }
+  if (expected?.observedVaultTlsSpkiSha256 !== undefined) {
+    requireEvidence(
+      isLowerHex64(expected.observedVaultTlsSpkiSha256),
+      "Observed vault_tls_spki_sha256 must be a 64-character lowercase hex SHA-256 digest.",
+    )
+    if (expected.vaultTlsSpkiSha256 !== undefined) {
+      requireEvidence(
+        isLowerHex64(expected.vaultTlsSpkiSha256),
+        "Expected vault_tls_spki_sha256 must be a 64-character lowercase hex SHA-256 digest.",
+      )
+      requireEvidence(
+        expected.observedVaultTlsSpkiSha256 === expected.vaultTlsSpkiSha256,
+        "Live vault TLS leaf SPKI does not match the expected vault_tls_spki_sha256 digest.",
+      )
+    }
+  }
+  const expectedVaultSpki =
+    expected?.vaultTlsSpkiSha256 ?? (provider === "aws" ? expected?.observedVaultTlsSpkiSha256 : undefined)
   const fields: ReadonlyArray<{
     name: string
     actual: string | undefined
@@ -38,17 +71,32 @@ function verifyRuntimeBindings(
   }> = [
     { name: "proxy_ca_sha256", actual: runtime.proxy_ca_sha256, want: expected?.proxyCaSha256 },
     { name: "settings_sha256", actual: runtime.settings_sha256, want: expected?.settingsSha256 },
-    { name: "vault_tls_spki_sha256", actual: runtime.vault_tls_spki_sha256, want: expected?.vaultTlsSpkiSha256 },
+    { name: "vault_tls_spki_sha256", actual: runtime.vault_tls_spki_sha256, want: expectedVaultSpki },
     { name: "ui_tls_spki_sha256", actual: runtime.ui_tls_spki_sha256, want: expected?.uiTlsSpkiSha256 },
   ]
+  if (provider === "aws") {
+    for (const field of fields) {
+      requireEvidence(field.actual !== undefined, `SNP runtime data is missing required ${field.name} binding.`)
+    }
+  }
   for (const field of fields) {
     if (provider === "aws") {
-      requireEvidence(field.actual !== undefined, `SNP runtime data is missing required ${field.name} binding.`)
+      requireEvidence(field.want !== undefined, `AWS attestation verification requires an expected ${field.name} digest.`)
     }
     if (field.want !== undefined) {
       requireEvidence(isLowerHex64(field.want), `Expected ${field.name} must be a 64-character lowercase hex SHA-256 digest.`)
       requireEvidence(field.actual === field.want, `SNP runtime data ${field.name} does not match the expected digest.`)
     }
+  }
+  if (
+    provider === "azure" &&
+    expected?.observedVaultTlsSpkiSha256 !== undefined &&
+    runtime.vault_tls_spki_sha256 !== undefined
+  ) {
+    requireEvidence(
+      runtime.vault_tls_spki_sha256 === expected.observedVaultTlsSpkiSha256,
+      "SNP runtime data vault_tls_spki_sha256 does not match the live vault TLS leaf SPKI.",
+    )
   }
 }
 
@@ -140,7 +188,7 @@ export function verifyAttestation(
     requireEvidence(report.reportData.equals(expectedReportData), "SNP REPORT_DATA does not bind the bundle's runtime data.")
     const runtime = readRuntimeData(decodeUtf8(runtimeData, "SNP runtime data"))
     requireEvidence(runtime.nonce === bundle.nonce, "Bundle nonce does not match the SNP runtime nonce.")
-    verifyRuntimeBindings(bundle.provider, runtime, expected)
+    verifyRuntimeBindings(bundle.provider, bundle.nonce, runtime, expected)
 
     if (bundle.provider === "azure") {
       requireEvidence(release.provider === "azure", "Release is missing Azure MAA trust.")
@@ -150,7 +198,12 @@ export function verifyAttestation(
     }
 
     const warnings = firmwareWarnings(report, release.product)
-    const caveat = "Offline verification leaves freshness and certificate revocation unverified."
+    const caveat =
+      expected?.live === true
+        ? "Freshness was verified against a live challenge; certificate revocation is unverified."
+        : expected?.challenge !== undefined
+          ? "Challenge matched; offline verification leaves certificate revocation unverified."
+          : "Offline verification leaves freshness and certificate revocation unverified."
     const status = warnings.length > 0 ? "warn" : "pass"
     if (bundle.provider === "azure") {
       return {

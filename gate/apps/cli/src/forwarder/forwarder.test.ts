@@ -11,9 +11,12 @@ import { connect, createServer as createTcpServer, Socket } from "node:net"
 import { tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 import { createServer as createTlsServer } from "node:tls"
-import { assert, describe, it } from "@effect/vitest"
+import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest"
 import { Effect, Fiber, Layer, Schema } from "effect"
+import { vi } from "vitest"
 import packageJson from "../../package.json" with { type: "json" }
+import { AttestationTransport, makeLiveAttestationTransport } from "../attestation/live"
+import { createSyntheticAuthority, serveHttpsEndpoint } from "../attestation/test-fixtures"
 import { doctorFoundExitCode } from "../cli"
 import type { CommandResult } from "../gateway/setup"
 import { writeAtomically } from "../intake/rewrite"
@@ -4616,6 +4619,201 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
           rmSync(work, { recursive: true, force: true })
           rmSync(sys.root, { recursive: true, force: true })
         }
+      }).pipe(Effect.scoped),
+    )
+  })
+
+  describe("setup forwarder --attest-manifest", () => {
+    const pinName = "SCRO_ATTEST_MANIFEST_KEY_SHA256"
+    const authority = createSyntheticAuthority()
+
+    beforeEach(() => {
+      vi.stubEnv(pinName, authority.manifestKeySha256)
+      vi.useFakeTimers({ toFake: ["Date"] })
+      vi.setSystemTime(new Date("2026-12-01T00:00:00Z"))
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.unstubAllEnvs()
+    })
+
+    it.effect("enforces setup-derived proxy_ca_sha256, live TLS leaf SPKIs, and settings_sha256 before writing store or env", () =>
+      Effect.gen(function* () {
+        const tlsCa = testProxyCA(["IP:127.0.0.1", "IP:127.0.0.1"])
+        const [vaultLeaf, uiLeaf] = tlsCa.leaves
+        if (vaultLeaf === undefined || uiLeaf === undefined) return assert.fail("missing TLS leaves")
+        const proxyCa = testProxyCA(["IP:127.0.0.1"])
+        const [proxyLeaf] = proxyCa.leaves
+        if (proxyLeaf === undefined) return assert.fail("missing proxy leaf")
+
+        const listener = yield* serveProxyTLS(proxyLeaf, proxyCa.pem)
+        const uiServer = yield* serveHttpsEndpoint(uiLeaf, tlsCa.pem)
+        const settingsSha256 = "22".repeat(32)
+        let mode: "match" | "wrong-ca" = "match"
+        let vaultSpki = ""
+        const vaultServer = yield* serveHttpsEndpoint(vaultLeaf, tlsCa.pem, (req, res) => {
+          const nonce = new URL(req.url ?? "/", "https://127.0.0.1").searchParams.get("nonce") ?? ""
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end(
+            authority.buildAwsBundle({
+              nonce,
+              proxyCaSha256: mode === "wrong-ca" ? "ee".repeat(32) : proxyCa.sha256,
+              settingsSha256,
+              vaultTlsSpkiSha256: vaultSpki,
+              uiTlsSpkiSha256: uiServer.spkiSha256,
+            }),
+          )
+        })
+        vaultSpki = vaultServer.spkiSha256
+
+        const work = mkdtempSync(join(tmpdir(), "scro-fw-attest-"))
+        const homeBad = mkdtempSync(join(tmpdir(), "scro-fw-attest-bad-"))
+        const homeOk = mkdtempSync(join(tmpdir(), "scro-fw-attest-ok-"))
+        const manifestPath = join(work, "manifest.json")
+        writeFileSync(manifestPath, authority.manifestJson, "utf8")
+        const attestationTransport = Layer.succeed(AttestationTransport, makeLiveAttestationTransport({ ca: [tlsCa.pem] }))
+
+        const sysBad = makeTestForwarderSystem({
+          platform: "linux",
+          users: {
+            agent: { name: "agent", group: "agent", uid: 1000, gid: 1000, groups: ["agent"], home: homeBad },
+            scro: { name: "scro", group: "scro", uid: 499, gid: 499, shell: "/usr/sbin/nologin", home: "/nonexistent" },
+          },
+        })
+        const sysOk = makeTestForwarderSystem({
+          platform: "linux",
+          users: {
+            agent: { name: "agent", group: "agent", uid: 1000, gid: 1000, groups: ["agent"], home: homeOk },
+            scro: { name: "scro", group: "scro", uid: 499, gid: 499, shell: "/usr/sbin/nologin", home: "/nonexistent" },
+          },
+        })
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            rmSync(work, { recursive: true, force: true })
+            rmSync(homeBad, { recursive: true, force: true })
+            rmSync(homeOk, { recursive: true, force: true })
+            rmSync(sysBad.root, { recursive: true, force: true })
+            rmSync(sysOk.root, { recursive: true, force: true })
+          }),
+        )
+
+        const line = `https://box-attested:${tokenA}@127.0.0.1:${listener.port} ca-sha256=${proxyCa.sha256}`
+
+        // Mismatch fails closed: no token store record, no env file written.
+        mode = "wrong-ca"
+        const rFail = yield* runCli(
+          {
+            url: "http://127.0.0.1:9",
+            forwarderSystem: sysBad.layer,
+            keys: scriptedKeys({ stdin: line }).layer,
+            attestationTransport,
+          },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--stdin",
+          "--attest-manifest",
+          manifestPath,
+          "--attest-vault",
+          vaultServer.url,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rFail.code, 1)
+        assert.match(rFail.err.join("\n"), /proxy_ca_sha256.*Nothing was written/i)
+        assert.isFalse(existsSync(agentRecordPath(sysBad.paths.storeDir, "box-attested")))
+        assert.isFalse(existsSync(join(homeBad, ".config", "scro", "env")))
+
+        // --enroll --proxy --ca-sha256 fails closed before opening any enrollment offer on mismatch.
+        const rEnrollFail = yield* runCli(
+          {
+            url: "http://127.0.0.1:9",
+            forwarderSystem: sysBad.layer,
+            attestationTransport,
+          },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--enroll",
+          "--proxy",
+          `127.0.0.1:${listener.port}`,
+          "--ca-sha256",
+          proxyCa.sha256,
+          "--attest-manifest",
+          manifestPath,
+          "--attest-vault",
+          vaultServer.url,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rEnrollFail.code, 1)
+        assert.match(rEnrollFail.err.join("\n"), /proxy_ca_sha256.*Nothing was written/i)
+        assert.isFalse(existsSync(agentRecordPath(sysBad.paths.storeDir, "box-attested")))
+
+        // Matching attestation succeeds and installs the forwarder record + env.
+        mode = "match"
+        const rOk = yield* runCli(
+          {
+            url: "http://127.0.0.1:9",
+            forwarderSystem: sysOk.layer,
+            keys: scriptedKeys({ stdin: line }).layer,
+            attestationTransport,
+          },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--stdin",
+          "--attest-manifest",
+          manifestPath,
+          "--attest-vault",
+          vaultServer.url,
+          "--attest-ui",
+          uiServer.url,
+          "--attest-settings-sha256",
+          settingsSha256,
+        )
+        assert.strictEqual(rOk.code, 0, rOk.err.join("\n"))
+        assert.isTrue(existsSync(agentRecordPath(sysOk.paths.storeDir, "box-attested")))
+        assert.isTrue(existsSync(join(homeOk, ".config", "scro", "env")))
+
+        // Refuses --attest-* on maintenance and standalone canary modes.
+        const rUpgrade = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysOk.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--upgrade",
+          "--attest-manifest",
+          manifestPath,
+          "--attest-vault",
+          vaultServer.url,
+        )
+        assert.strictEqual(rUpgrade.code, 1)
+        assert.match(rUpgrade.err.join("\n"), /only be used when installing or enrolling/i)
+
+        const rCanaries = yield* runCli(
+          { url: "http://127.0.0.1:9", forwarderSystem: sysOk.layer, attestationTransport },
+          "setup",
+          "forwarder",
+          "--user",
+          "agent",
+          "--canaries",
+          "--attest-manifest",
+          manifestPath,
+          "--attest-vault",
+          vaultServer.url,
+        )
+        assert.strictEqual(rCanaries.code, 1)
+        assert.match(rCanaries.err.join("\n"), /only be used when installing or enrolling/i)
       }).pipe(Effect.scoped),
     )
   })
