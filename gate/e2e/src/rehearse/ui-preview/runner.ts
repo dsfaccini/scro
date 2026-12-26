@@ -178,7 +178,6 @@ const readAxeSource = (): string => {
   const candidates = [
     join(repoRoot, "node_modules", "axe-core", "axe.min.js"),
     join(repoRoot, "apps", "web", "node_modules", "axe-core", "axe.min.js"),
-    join(repoRoot, "..", "proxy", "e2e", "browser", "node_modules", "axe-core", "axe.min.js"),
   ]
   for (const p of candidates) {
     if (existsSync(p)) return readFileSync(p, "utf8")
@@ -203,6 +202,7 @@ const startGateServer = async (input: {
   readonly database: string
   readonly seamSecret: string
   readonly fetchUrl: string
+  readonly onSpawn?: (child: ChildProcess) => void
   readonly onLog?: (chunk: string) => void
 }): Promise<ChildProcess> => {
   const webDir = join(repoRoot, "apps", "web")
@@ -222,65 +222,84 @@ const startGateServer = async (input: {
       SCRO_GATE_PUSH_RELAY_URL: "off",
     },
     stdio: ["ignore", "pipe", "pipe"],
+    detached: process.platform !== "win32",
   })
+  input.onSpawn?.(server)
 
-  await new Promise<void>((resolveReady, rejectReady) => {
-    let log = ""
-    const timer = setTimeout(() => {
-      server.kill("SIGKILL")
-      rejectReady(new Error(`Gate server did not listen within 30s:\n${log}`))
-    }, 30_000)
-    const onData = (chunk: Buffer) => {
-      const text = chunk.toString()
-      input.onLog?.(text)
-      log += text
-      if (log.includes("Listening on")) {
-        clearTimeout(timer)
-        resolveReady()
-      }
-    }
-    server.stdout?.on("data", onData)
-    server.stderr?.on("data", onData)
-    server.once("exit", (code) => {
-      clearTimeout(timer)
-      rejectReady(new Error(`Gate server exited early (${code ?? "signal"}):\n${log}`))
-    })
-  })
-
-  // Trigger DB migrations and bind Gate's staged vault metadata to our preview Vault ID.
-  await fetch(`http://127.0.0.1:${input.port}/api/session`)
-  const db = new DatabaseSync(input.database)
   try {
-    db.exec("PRAGMA busy_timeout = 5000")
-    db.prepare(
-      `UPDATE gate_meta
-       SET vault_id = ?, enforcement_mode = 'staged', enforcement_generation = 0,
-           global_signout_epoch = 1, last_fence_seq = 1, last_rev_seq = 0,
-           pending_reconcile_vault_id = NULL, pending_reconcile_generation = 0,
-           pending_initial_setup_genesis = 0, initial_genesis_fence_witness = NULL
-       WHERE id = 1`,
-    ).run(PREVIEW_VAULT_ID)
-    db.prepare(
-      `INSERT INTO vault_witness (id, state_seq, audit_records, vault_id)
-       VALUES (1, 1, 1, ?)
-       ON CONFLICT (id) DO UPDATE SET state_seq = 1, audit_records = 1, vault_id = excluded.vault_id`,
-    ).run(PREVIEW_VAULT_ID)
-    db.prepare(
-      `UPDATE poll_watermark
-       SET vault_id = ?, enforcement_generation = 0, legacy_authority_observed = 1,
-           fence_seq = 1, global_signout_epoch = 1, state_seq = 1, audit_records = 1,
-           blocks_applied_fence_seq = 1, blocks_applied_global_signout_epoch = 1,
-           blocks_applied_state_seq = 1, blocks_applied_audit_records = 1,
-           blocks_applied_rev = '0', blocks_observed_rev = '0'
-       WHERE id = 1`,
-    ).run(PREVIEW_VAULT_ID)
-  } finally {
-    db.close()
-  }
-  // Match `browser/app.ts`'s `nextSecond()` so staged vault-witness timestamps never race.
-  await new Promise((resolveDelay) => setTimeout(resolveDelay, 1100))
+    await new Promise<void>((resolveReady, rejectReady) => {
+      let log = ""
+      const timer = setTimeout(() => {
+        killChildGroup(server, "SIGKILL")
+        rejectReady(new Error(`Gate server did not listen within 30s:\n${log}`))
+      }, 30_000)
+      const onData = (chunk: Buffer) => {
+        const text = chunk.toString()
+        input.onLog?.(text)
+        log += text
+        if (log.includes("Listening on")) {
+          clearTimeout(timer)
+          resolveReady()
+        }
+      }
+      server.stdout?.on("data", onData)
+      server.stderr?.on("data", onData)
+      server.once("exit", (code) => {
+        clearTimeout(timer)
+        rejectReady(new Error(`Gate server exited early (${code ?? "signal"}):\n${log}`))
+      })
+    })
 
-  return server
+    // Trigger DB migrations and bind Gate's staged vault metadata to our preview Vault ID.
+    await fetch(`http://127.0.0.1:${input.port}/api/session`)
+    const db = new DatabaseSync(input.database)
+    try {
+      db.exec("PRAGMA busy_timeout = 5000")
+      db.prepare(
+        `UPDATE gate_meta
+         SET vault_id = ?, enforcement_mode = 'staged', enforcement_generation = 0,
+             global_signout_epoch = 1, last_fence_seq = 1, last_rev_seq = 0,
+             pending_reconcile_vault_id = NULL, pending_reconcile_generation = 0,
+             pending_initial_setup_genesis = 0, initial_genesis_fence_witness = NULL
+         WHERE id = 1`,
+      ).run(PREVIEW_VAULT_ID)
+      db.prepare(
+        `INSERT INTO vault_witness (id, state_seq, audit_records, vault_id)
+         VALUES (1, 1, 1, ?)
+         ON CONFLICT (id) DO UPDATE SET state_seq = 1, audit_records = 1, vault_id = excluded.vault_id`,
+      ).run(PREVIEW_VAULT_ID)
+      db.prepare(
+        `UPDATE poll_watermark
+         SET vault_id = ?, enforcement_generation = 0, legacy_authority_observed = 1,
+             fence_seq = 1, global_signout_epoch = 1, state_seq = 1, audit_records = 1,
+             blocks_applied_fence_seq = 1, blocks_applied_global_signout_epoch = 1,
+             blocks_applied_state_seq = 1, blocks_applied_audit_records = 1,
+             blocks_applied_rev = '0', blocks_observed_rev = '0'
+         WHERE id = 1`,
+      ).run(PREVIEW_VAULT_ID)
+    } finally {
+      db.close()
+    }
+    // Match `browser/app.ts`'s `nextSecond()` so staged vault-witness timestamps never race.
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 1100))
+
+    return server
+  } catch (error) {
+    await stopChild(server)
+    throw error
+  }
+}
+
+const killChildGroup = (child: ChildProcess, signal: NodeJS.Signals): void => {
+  if (process.platform !== "win32" && child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, signal)
+      return
+    } catch {
+      // Fall back to direct child kill when the process group is already gone.
+    }
+  }
+  child.kill(signal)
 }
 
 const stopChild = (child: ChildProcess | undefined): Promise<void> =>
@@ -290,14 +309,14 @@ const stopChild = (child: ChildProcess | undefined): Promise<void> =>
       return
     }
     const timer = setTimeout(() => {
-      child.kill("SIGKILL")
+      killChildGroup(child, "SIGKILL")
       resolveStop()
     }, 8_000)
     child.once("exit", () => {
       clearTimeout(timer)
       resolveStop()
     })
-    child.kill("SIGTERM")
+    killChildGroup(child, "SIGTERM")
   })
 
 const randomId = (prefix: string, bytes = 12): string => `${prefix}_${randomBytes(bytes).toString("base64url").slice(0, 16)}`
@@ -422,6 +441,16 @@ const seedApprovalInDb = (
   return { approvalId, requestId, intentObj }
 }
 
+const clearApprovalState = (database: string): void => {
+  const db = new DatabaseSync(database)
+  try {
+    db.exec("PRAGMA busy_timeout = 5000")
+    db.exec("DELETE FROM approvals; DELETE FROM policy_versions;")
+  } finally {
+    db.close()
+  }
+}
+
 const seedPolicyOverride = (database: string, gate: string, policyOverride: Readonly<Record<string, unknown>>): void => {
   const canonical = Result.getOrThrow(canonicalJson(policyOverride))
   const now = Date.now()
@@ -455,6 +484,7 @@ const triggerAuthorizeFixture = async (input: {
   const payload = { ...rawBody, request_id: requestId }
 
   const controller = new AbortController()
+  let earlyResponse: { readonly status: number; readonly body: string } | undefined
   const resPromise = fetch(`http://127.0.0.1:${input.gatePort}${endpoint}`, {
     method: "POST",
     headers: {
@@ -463,9 +493,15 @@ const triggerAuthorizeFixture = async (input: {
     },
     body: JSON.stringify(payload),
     signal: controller.signal,
-  }).catch(() => undefined)
+  })
+    .then(async (res) => {
+      const body = await res.text().catch(() => "")
+      earlyResponse = { status: res.status, body }
+    })
+    .catch(() => undefined)
 
-  // Poll disposable SQLite until the pending approval row appears (up to 10s).
+  // Poll disposable SQLite until the pending approval row appears (up to 10s),
+  // failing fast if the authorize call returns early without opening an approval.
   const deadline = Date.now() + 10_000
   let row: { readonly id: string; readonly intent: string } | undefined
   const db = new DatabaseSync(input.database)
@@ -487,6 +523,9 @@ const triggerAuthorizeFixture = async (input: {
         row = { id: found.id, intent: found.intent }
         break
       }
+      if (earlyResponse !== undefined) {
+        break
+      }
       await new Promise((r) => setTimeout(r, 50))
     }
   } finally {
@@ -497,7 +536,11 @@ const triggerAuthorizeFixture = async (input: {
   await resPromise
 
   if (row === undefined) {
-    throw new Error(`authorize fixture ${input.fixture.id} did not open a pending approval on ${endpoint}`)
+    const detail =
+      earlyResponse !== undefined
+        ? ` (HTTP ${earlyResponse.status}: ${earlyResponse.body.slice(0, 400)})`
+        : ""
+    throw new Error(`authorize fixture ${input.fixture.id} did not open a pending approval on ${endpoint}${detail}`)
   }
 
   const parsedIntent: unknown = JSON.parse(row.intent)
@@ -550,8 +593,21 @@ const runAxeOnPage = async (
   return decodeAxeResults(raw)
 }
 
+export interface BrowserErrorCursor {
+  errStart: number
+  cspStart: number
+  origStart: number
+}
+
+const snapshotErrorCursor = (rb: RehearsalBrowser): BrowserErrorCursor => ({
+  errStart: rb.pageErrors.length,
+  cspStart: rb.cspViolations.length,
+  origStart: rb.unexpectedOrigins.length,
+})
+
 export interface AuditScreenOptions {
   readonly rb: RehearsalBrowser
+  readonly errorCursor: BrowserErrorCursor
   readonly axeSource: string
   readonly outDir: string
   readonly fixture: PreviewFixture
@@ -564,8 +620,10 @@ export interface AuditScreenOptions {
   readonly checkPageHints: boolean
 }
 
+const FOCUS_STICKY_SELECTORS = [".top-edge", ".topbar", ".draft-bar", ".fab", ".g-fab", ".ask-foot", ".key-foot", ".tap-foot"]
+
 const auditCurrentScreen = async (opts: AuditScreenOptions): Promise<ReadonlyArray<ScreenCheckRecord>> => {
-  const { rb, fixture, surface, state, outDir } = opts
+  const { rb, errorCursor, fixture, surface, state, outDir } = opts
   const page = rb.page
   const records: Array<ScreenCheckRecord> = []
   const shotDir = join(outDir, "shots", fixture.id)
@@ -574,10 +632,6 @@ const auditCurrentScreen = async (opts: AuditScreenOptions): Promise<ReadonlyArr
   for (const vp of VIEWPORTS) {
     await page.setViewportSize({ width: vp.width, height: vp.height })
     for (const theme of THEMES) {
-      const errStart = rb.pageErrors.length
-      const cspStart = rb.cspViolations.length
-      const origStart = rb.unexpectedOrigins.length
-
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })
       await page.mouse.move(0, 0)
       await nextPaint(page)
@@ -667,8 +721,20 @@ const auditCurrentScreen = async (opts: AuditScreenOptions): Promise<ReadonlyArr
         }
       }
 
-      // 7. Focus not obscured by sticky chrome
-      const focusRes = Schema.decodeUnknownSync(FocusObscuredResultSchema)(await checkActiveFocusNotObscured(page))
+      // 7. Focus not obscured by sticky chrome: focus the first visible interactive control in main content.
+      await page.evaluate(`(() => {
+        const root = document.querySelector("#ceremony-main, #key-main, main") || document.body;
+        const focusable = root.querySelector('button:not([disabled]), a[href], input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), summary');
+        if (focusable instanceof HTMLElement && typeof focusable.checkVisibility === "function" && focusable.checkVisibility({ visibilityProperty: true })) {
+          focusable.scrollIntoView({ block: "center", inline: "nearest" });
+          focusable.focus({ preventScroll: true });
+        }
+      })()`)
+      await nextPaint(page)
+      const focusRes = Schema.decodeUnknownSync(FocusObscuredResultSchema)(
+        await checkActiveFocusNotObscured(page, [...FOCUS_STICKY_SELECTORS]),
+      )
+      await page.evaluate(`if (document.activeElement instanceof HTMLElement) document.activeElement.blur()`)
       if (!focusRes.ok) {
         defects.push({
           category: "focus-obscured",
@@ -703,16 +769,19 @@ const auditCurrentScreen = async (opts: AuditScreenOptions): Promise<ReadonlyArr
         defects.push({ category: "axe", message: `${v.id}: ${v.help} (${targets})` })
       }
 
-      // 10. Runtime errors / CSP / unexpected origins recorded during this screen
-      for (const err of rb.pageErrors.slice(errStart)) {
+      // 10. Runtime errors / CSP / unexpected origins recorded since navigation or prior viewport/theme
+      for (const err of rb.pageErrors.slice(errorCursor.errStart)) {
         defects.push({ category: "page-error", message: err })
       }
-      for (const csp of rb.cspViolations.slice(cspStart)) {
+      errorCursor.errStart = rb.pageErrors.length
+      for (const csp of rb.cspViolations.slice(errorCursor.cspStart)) {
         defects.push({ category: "csp", message: csp })
       }
-      for (const orig of rb.unexpectedOrigins.slice(origStart)) {
+      errorCursor.cspStart = rb.cspViolations.length
+      for (const orig of rb.unexpectedOrigins.slice(errorCursor.origStart)) {
         defects.push({ category: "unexpected-origin", message: orig })
       }
+      errorCursor.origStart = rb.unexpectedOrigins.length
 
       await page.evaluate("window.scrollTo(0, 0)")
       await nextPaint(page)
@@ -817,6 +886,7 @@ const runApprovalFixture = async (input: {
 }): Promise<ReadonlyArray<ScreenCheckRecord>> => {
   const { fixture, surfaces, rb, axeSource, outDir, gatePort, seamSecret, database, vaultServer } = input
   vaultServer.resetFixtureState()
+  clearApprovalState(database)
   if (fixture.fetchMocks !== undefined) {
     vaultServer.state.fetchMocks = [...fixture.fetchMocks]
   }
@@ -855,11 +925,13 @@ const runApprovalFixture = async (input: {
   const wantVault = surfaces.has("vault") && (fixture.surfaces === undefined || fixture.surfaces.includes("vault"))
 
   if (wantGate) {
+    const gateCursor = snapshotErrorCursor(rb)
     await rb.page.goto(`${gateOrigin}/approvals/${encodeURIComponent(seeded.approvalId)}`, { waitUntil: "load" })
     await waitForVisibleOrExplain(rb.page, ".ask .ask-foot", `${fixture.id} (gate)`)
     records.push(
       ...(await auditCurrentScreen({
         rb,
+        errorCursor: gateCursor,
         axeSource,
         outDir,
         fixture,
@@ -874,11 +946,13 @@ const runApprovalFixture = async (input: {
     )
 
     if (fixture.checkDenyScreen === true) {
+      const denyCursor = snapshotErrorCursor(rb)
       await rb.page.getByRole("button", { name: "Deny", exact: true }).click()
       await rb.page.locator(".ask.ask-no .ask-foot").waitFor({ state: "visible", timeout: 10_000 })
       records.push(
         ...(await auditCurrentScreen({
           rb,
+          errorCursor: denyCursor,
           axeSource,
           outDir,
           fixture,
@@ -896,11 +970,13 @@ const runApprovalFixture = async (input: {
 
   if (wantVault) {
     await rb.page.goto("about:blank")
+    const vaultCursor = snapshotErrorCursor(rb)
     await rb.page.goto(`${vaultOrigin}/#approval=${encodeURIComponent(seeded.approvalId)}`, { waitUntil: "load" })
     await waitForVisibleOrExplain(rb.page, "#ceremony-approve", `${fixture.id} (vault)`)
     records.push(
       ...(await auditCurrentScreen({
         rb,
+        errorCursor: vaultCursor,
         axeSource,
         outDir,
         fixture,
@@ -984,6 +1060,7 @@ const runCredentialOfferFixture = async (input: {
 
   if (wantVault) {
     await rb.page.goto("about:blank")
+    const readyCursor = snapshotErrorCursor(rb)
     await rb.page.goto(`${vaultOrigin}/#offer=${encodeURIComponent(offerId)}`, { waitUntil: "load" })
     await waitForVisibleOrExplain(rb.page, "#key-store", `${fixture.id} (vault offer)`)
     // Wait for async key-check and challenge preparation to settle.
@@ -998,6 +1075,7 @@ const runCredentialOfferFixture = async (input: {
     records.push(
       ...(await auditCurrentScreen({
         rb,
+        errorCursor: readyCursor,
         axeSource,
         outDir,
         fixture,
@@ -1012,6 +1090,7 @@ const runCredentialOfferFixture = async (input: {
     )
 
     if (fixture.actionFailure !== undefined) {
+      const failCursor = snapshotErrorCursor(rb)
       const widenBox = rb.page.locator("#key-widen")
       if ((await widenBox.count()) > 0 && (await widenBox.isVisible())) {
         await widenBox.check()
@@ -1029,6 +1108,7 @@ const runCredentialOfferFixture = async (input: {
       records.push(
         ...(await auditCurrentScreen({
           rb,
+          errorCursor: failCursor,
           axeSource,
           outDir,
           fixture,
@@ -1057,11 +1137,13 @@ const runCredentialOfferFixture = async (input: {
         expires_at: isoUtc(now + 10 * 60_000),
       },
     ]
+    const gateNoticeCursor = snapshotErrorCursor(rb)
     await rb.page.goto(`${gateOrigin}/`, { waitUntil: "load" })
     await rb.page.locator("main").waitFor({ state: "visible", timeout: 15_000 })
     records.push(
       ...(await auditCurrentScreen({
         rb,
+        errorCursor: gateNoticeCursor,
         axeSource,
         outDir,
         fixture,
@@ -1128,11 +1210,13 @@ const runCredentialRequestFixture = async (input: {
 
   if (wantVault) {
     await rb.page.goto("about:blank")
+    const reqCursor = snapshotErrorCursor(rb)
     await rb.page.goto(`${vaultOrigin}/#request=${encodeURIComponent(requestId)}`, { waitUntil: "load" })
     await waitForVisibleOrExplain(rb.page, "#key-request-label", `${fixture.id} (vault request)`)
     records.push(
       ...(await auditCurrentScreen({
         rb,
+        errorCursor: reqCursor,
         axeSource,
         outDir,
         fixture,
@@ -1188,6 +1272,9 @@ export const runUiPreview = async (options: RunUiPreviewOptions): Promise<Previe
       database,
       seamSecret,
       fetchUrl: `http://127.0.0.1:${vaultServer.port}`,
+      onSpawn: (child) => {
+        gateServer = child
+      },
       onLog: (chunk) => gateLogs.push(chunk),
     })
 
@@ -1198,6 +1285,7 @@ export const runUiPreview = async (options: RunUiPreviewOptions): Promise<Previe
     })
 
     await enrollVirtualPasskeyAndSignIn(rb, vaultServer)
+    rb.assertNoBrowserErrors()
 
     const allowedSurfaces: ReadonlySet<PreviewSurface> =
       options.surfaces === "gate"
@@ -1260,6 +1348,9 @@ export const runUiPreview = async (options: RunUiPreviewOptions): Promise<Previe
       screens,
     }
     writePreviewReport(report)
+    if (report.passed) {
+      rb.assertNoBrowserErrors()
+    }
     return report
   } catch (error) {
     const tail = gateLogs.join("").slice(-2000)

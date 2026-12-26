@@ -6,7 +6,7 @@
  *                      [--out <dir>] [--surface both|gate|vault]
  *                      [--filter <substr>] [--skip-build] [--list]
  */
-import { mkdtempSync, readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { runUiPreview } from "./runner"
@@ -165,13 +165,25 @@ const main = async (): Promise<void> => {
     return
   }
 
-  const outDir = args.outDir ?? mkdtempSync(join(tmpdir(), "scro-ui-preview-out-"))
-  const report = await runUiPreview({
-    fixtures,
-    outDir,
-    surfaces: args.surface,
-    skipBuild: args.skipBuild,
-  })
+  const autoOutDir = args.outDir === undefined ? mkdtempSync(join(tmpdir(), "scro-ui-preview-out-")) : undefined
+  const outDir = args.outDir ?? autoOutDir
+  if (outDir === undefined) {
+    throw new Error("failed to allocate output directory")
+  }
+  let report: Awaited<ReturnType<typeof runUiPreview>>
+  try {
+    report = await runUiPreview({
+      fixtures,
+      outDir,
+      surfaces: args.surface,
+      skipBuild: args.skipBuild,
+    })
+  } catch (error) {
+    if (autoOutDir !== undefined) {
+      rmSync(autoOutDir, { recursive: true, force: true })
+    }
+    throw error
+  }
 
   console.log(
     `ui-fixture-preview: ${report.passed ? "PASS" : "FAIL"} (${report.fixtureCount} fixtures, ${report.screenCount} screens, ${report.defectCount} defects, ${report.durationMs} ms)`,
@@ -190,5 +202,8 @@ const main = async (): Promise<void> => {
 }
 
 if (import.meta.main) {
-  void main()
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+  })
 }

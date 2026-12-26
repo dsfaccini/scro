@@ -1,8 +1,8 @@
 /**
  * Built-in fixture packs for `bun run preview:ui`:
  *
- * - `smoke`: fast, high-signal pack covering previously under-tested screens
- *   and content-dependent edge cases:
+ * - `smoke`: fast, high-signal pack covering key provider approval flows,
+ *   Vault key flows, and content-dependent edge cases:
  *     1. Cloudflare `security.write` (loophole warning + long unchecked JSON)
  *     2. AWS `ec2` (`RunInstances` + EC2 findings + long unchecked JSON)
  *     3. GCP multi-action (`vertex.invoke` + `object.read` + high-risk tool finding)

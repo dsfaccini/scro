@@ -832,6 +832,10 @@ export class VaultPreviewServer {
         return
       }
       const relayName = pathname.slice("/v1/relay/".length)
+      if (!/^[a-z0-9._-]+$/.test(relayName)) {
+        writeJson(res, 400, { error: "bad_request", message: "invalid relay name" })
+        return
+      }
       const raw = await readBody(req)
       const upstream = await fetch(`http://127.0.0.1:${this.#gatePort}/v1/vault/${relayName}`, {
         method: "POST",

@@ -17,9 +17,9 @@ const rawArgs = process.argv.slice(2)
 const forwarded = []
 for (let i = 0; i < rawArgs.length; i++) {
   const arg = rawArgs[i]
-  if (PATH_FLAGS.has(arg) && i + 1 < rawArgs.length) {
+  if (PATH_FLAGS.has(arg) && i + 1 < rawArgs.length && !rawArgs[i + 1].startsWith("-")) {
     forwarded.push(arg, path.resolve(callerCwd, rawArgs[++i]))
-  } else if (VALUE_FLAGS.has(arg) && i + 1 < rawArgs.length) {
+  } else if (VALUE_FLAGS.has(arg) && i + 1 < rawArgs.length && !rawArgs[i + 1].startsWith("-")) {
     forwarded.push(arg, rawArgs[++i])
   } else if (arg.startsWith("--fixture=")) {
     forwarded.push(`--fixture=${path.resolve(callerCwd, arg.slice("--fixture=".length))}`)

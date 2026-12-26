@@ -159,7 +159,10 @@ export async function checkThemeColorMatchesTopEdge(page, scheme) {
 }
 
 /** Check WCAG 2.4.11: active focused element is not completely covered by sticky/fixed chrome. */
-export async function checkActiveFocusNotObscured(page, stickySelectors = [".top-edge", ".draft-bar", ".fab", ".g-fab"]) {
+export async function checkActiveFocusNotObscured(
+  page,
+  stickySelectors = [".top-edge", ".topbar", ".draft-bar", ".fab", ".g-fab", ".ask-foot", ".key-foot", ".tap-foot"],
+) {
   return page.evaluate((selectors) => {
     const el = document.activeElement
     if (!el || el === document.body || el === document.documentElement) return { ok: true, skipped: "no activeElement" }
@@ -498,10 +501,10 @@ export async function checkPrimaryActionsReachable(
 
 /**
  * Detects visible text overlapping unrelated visible text on screen using
- * Range line-box geometry, ignoring visually hidden helpers, transparent
- * `<select>` overlays (`.ask-word select`, `.time-word select`), closed
- * `<details>` bodies, clipped scroll regions, and opaque sticky/fixed chrome
- * floating in a separate stacking layer over scrolled content.
+ * Range line-box geometry, ignoring visually hidden helpers, `<select>` /
+ * `<option>` elements (such as `.ask-word select` / `.time-word select`),
+ * closed `<details>` bodies, clipped scroll regions, and opaque sticky/fixed
+ * chrome floating over normal-flow scrolled content.
  */
 export async function checkNoTextOverlap(page) {
   return page.evaluate(() => {
@@ -550,11 +553,20 @@ export async function checkNoTextOverlap(page) {
       return null
     }
 
-    const hasOpaqueBackground = (el) => {
+    const parseAlpha = (bg) => {
+      if (!bg || bg === "transparent") return 0
+      const m = bg.match(/^rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*(?:,\s*([\d.]+)\s*)?\)$/)
+      if (m) return m[1] === undefined ? 1 : parseFloat(m[1])
+      const slash = bg.match(/\/\s*([\d.]+)(%?)\s*\)$/)
+      if (slash) return slash[2] === "%" ? parseFloat(slash[1]) / 100 : parseFloat(slash[1])
+      return 1
+    }
+
+    const hasOpaqueBackgroundWithinLayer = (el, layer) => {
       let cur = el
-      while (cur && cur !== document.documentElement) {
-        const bg = getComputedStyle(cur).backgroundColor
-        if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") return true
+      while (cur) {
+        if (parseAlpha(getComputedStyle(cur).backgroundColor) >= 0.9) return true
+        if (cur === layer) break
         cur = cur.parentElement
       }
       return false
@@ -626,10 +638,12 @@ export async function checkNoTextOverlap(page) {
         const oy = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
         if (oy <= 4) continue
 
-        // Sticky/fixed chrome with an opaque background naturally sits over scrolled body text.
-        if (a.layer !== b.layer) {
-          const topLayer = a.layer ?? b.layer
-          if (topLayer && hasOpaqueBackground(topLayer)) continue
+        // Opaque sticky/fixed chrome naturally sits over normal-flow scrolled body text,
+        // but transparent sticky chrome and sticky-on-sticky collisions are real overlap defects.
+        const exactlyOneSticky = (a.layer === null) !== (b.layer === null)
+        if (exactlyOneSticky) {
+          const stickyItem = a.layer !== null ? a : b
+          if (hasOpaqueBackgroundWithinLayer(stickyItem.el, stickyItem.layer)) continue
         }
 
         const minH = Math.min(a.rect.height, b.rect.height)
