@@ -87,6 +87,12 @@ export const grantReach = (
       const on = targets.pr === undefined ? "" : ` on #${targets.pr}`
       return `${verb} comments${by}${on} in ${repo}`
     }
+    case "review.dismiss": {
+      if (scope.wholeRepo) return `dismiss or delete any review in ${repo}`
+      const by = targets.author === undefined ? "" : ` by ${shown(targets.author)}`
+      const on = targets.pr === undefined ? " of any pull request" : ` of pull request ${targets.pr}`
+      return `dismiss or delete any review${by}${on} in ${repo}`
+    }
     default:
       return `do ${grantScopeText(scope)}`
   }

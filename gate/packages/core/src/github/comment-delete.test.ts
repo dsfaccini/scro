@@ -293,6 +293,21 @@ describe("C-comment-delete-conditions: comment.delete author and delete-vs-minim
         loosens: true,
       },
     ])
+    // A kind-only rule produces no synthetic `(none)` tightening row since every classified comment.delete sets kind.
+    const minimizeOnlyDiff = diffPolicies(
+      base,
+      withRules({ action: "comment.delete", repo, when: { kind: "minimize" }, mode: "allow" }),
+    )
+    assert.deepStrictEqual(minimizeOnlyDiff, [
+      {
+        action: "comment.delete",
+        repo,
+        when: { kind: "minimize" },
+        before: "ask",
+        after: "allow",
+        loosens: true,
+      },
+    ])
     const samples: ReadonlyArray<ClassifiedAction> = [
       { action: "comment.delete", targets: { repo, kind: "minimize", author: "octocat", viewer: "octocat" }, unresolved: [] },
       { action: "comment.delete", targets: { repo, kind: "minimize", author: "alice", viewer: "octocat" }, unresolved: [] },
@@ -430,6 +445,23 @@ describe("C-comment-delete-conditions: comment.delete author and delete-vs-minim
         { key: "comment-delete:kind", label: "Comment action", value: "delete permanently", code: false },
         { key: "comment-delete:author", label: "Comment author", value: "could not be looked up", code: false },
         { key: "comment-delete:id", label: "Comment id", value: "999", code: true },
+      ])
+
+      // Multi-mutation GraphQL request: preserve every comment.delete action's kind, author, and classifier without overwriting.
+      const multiBody = {
+        query:
+          'mutation { first: deleteIssueComment(input: {id: "IC_other"}) { clientMutationId } second: minimizeComment(input: {subjectId: "IC_own", classifier: OUTDATED}) { minimizedComment { isMinimized } } }',
+      }
+      const multiReq = yield* request("POST", "https://api.github.com/graphql", { body: multiBody })
+      const multiActions = yield* classify(multiReq)
+      const multiDecision = evaluate(base, { agentId: "laptop", actions: multiActions })
+      const multiFacts = yield* gatherIntentFacts(multiDecision.actions, base, multiBody, yield* requestFactsContext(multiReq))
+      assert.deepStrictEqual(multiFacts.facts, [
+        { key: "comment-delete:1:kind", label: "Comment 1: Comment action", value: "delete permanently", code: false },
+        { key: "comment-delete:1:author", label: "Comment 1: Comment author", value: "alice", code: true },
+        { key: "comment-delete:2:kind", label: "Comment 2: Comment action", value: "minimize (reversible)", code: false },
+        { key: "comment-delete:2:author", label: "Comment 2: Comment author", value: "octocat (vaulted account)", code: false },
+        { key: "comment-delete:2:classifier", label: "Comment 2: Minimize reason", value: "outdated", code: true },
       ])
     }).pipe(Effect.provide(github)),
   )

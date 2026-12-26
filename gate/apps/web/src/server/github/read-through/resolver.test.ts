@@ -1330,6 +1330,28 @@ describe("brokerResolver: the credential each lookup reads with (D185)", () => {
     }).pipe(Effect.provide(TestConsole.layer)),
   )
 
+  it.live("routes viewer(repo) to the credential mapped to the repo's owner and unrouted viewer() to the read credential", () =>
+    Effect.gen(function* () {
+      const logins: Record<string, string> = {
+        "github-acme": "acme-bot",
+        "github-alice": "alice-user",
+        "github-main": "main-reader",
+      }
+      const { broker, url } = yield* fakeBroker(
+        (call, credential) =>
+          call.operation === "ScroViewer"
+            ? { json: { data: { viewer: { login: logins[credential] ?? "unknown" } } } }
+            : { json: { data: null, errors: [{ type: "NOT_FOUND", message: "Could not resolve" }] } },
+        credentials,
+      )
+      const resolver = yield* resolverFor(url, lookupCredentials({ ...map, readCredential: "github-main" }, credentialId))
+      assert.strictEqual(yield* resolver.viewer("acme/web"), "acme-bot")
+      assert.strictEqual(yield* resolver.viewer("alice/x"), "alice-user")
+      assert.strictEqual(yield* resolver.viewer(), "main-reader")
+      assert.deepStrictEqual(broker.readWith, ["github-acme", "github-alice", "github-main"])
+    }).pipe(Effect.provide(TestConsole.layer)),
+  )
+
   it.live("looks a node up with each mapped credential until one sees it", () =>
     Effect.gen(function* () {
       const { broker, url } = yield* fakeBroker(perOwner, credentials)

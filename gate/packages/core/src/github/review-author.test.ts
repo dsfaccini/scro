@@ -13,6 +13,7 @@ const github = Resolver.layerInMemory({
   reviews: [
     { repo, number: 12, id: 501, author: "coderabbitai[bot]" },
     { repo, number: 12, id: 502, author: "ada" },
+    { repo, number: 12, id: 503, author: "octocat" },
   ],
   nodes: [
     ...(resolverData.nodes ?? []),
@@ -64,6 +65,33 @@ describe("C231: a review dismissal names its review's author", () => {
       const unknown = yield* dismissal(599)
       assert.strictEqual(modeOf(withRules({ action: "review.dismiss", repo: "*", when: { author: "~BOT" }, mode: "allow" }), unknown), "deny")
       assert.strictEqual(modeOf(defaultPolicy(["acme"]), unknown), "ask")
+    }),
+  )
+
+  it.effect("~SELF matches the vaulted account on review.dismiss and fails closed when viewer lookup fails", () =>
+    Effect.gen(function* () {
+      const selfRule = withRules({ action: "review.dismiss", repo, when: { author: "~SELF" }, mode: "allow" })
+      assert.strictEqual(modeOf(selfRule, yield* dismissal(503)), "allow")
+      assert.strictEqual(modeOf(selfRule, yield* dismissal(502)), "ask")
+      const { viewer: _omitted, ...noViewerData } = resolverData
+      const noViewer = Resolver.layerInMemory({
+        ...noViewerData,
+        reviews: [{ repo, number: 12, id: 503, author: "octocat" }],
+      })
+      const withoutViewer = yield* Effect.gen(function* () {
+        return yield* classify(
+          yield* request("PUT", `https://api.github.com/repos/${repo}/pulls/12/reviews/503/dismissals`, {
+            body: { message: "stale", event: "DISMISS" },
+          }),
+        )
+      }).pipe(Effect.provide(noViewer))
+      const decision = evaluate(selfRule, { agentId: "laptop", actions: withoutViewer })
+      assert.strictEqual(decision.mode, "deny")
+      assert.deepStrictEqual(decision.actions[0]?.because, {
+        _tag: "Indeterminate",
+        rule: selfRule.rules.length - 1,
+        key: "viewer",
+      })
     }),
   )
 })

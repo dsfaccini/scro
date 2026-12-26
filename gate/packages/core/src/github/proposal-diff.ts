@@ -396,25 +396,18 @@ const viewerDimension = (usesSelf: boolean): Dimension => ({
   },
 })
 
-/** Closed 2-value dimension for `comment.delete` (`delete` vs `minimize`). */
-const kindDimension = (absentLabel: string | undefined): Dimension => {
+/** Closed 2-value dimension for `comment.delete` (`delete` vs `minimize`); every classified `comment.delete` sets `kind`. */
+const kindDimension = (): Dimension => {
   const values: ReadonlyArray<Sample> = [
     { label: "delete", absent: false, apply: (p) => (p.targets.kind = "delete") },
     { label: "minimize", absent: false, apply: (p) => (p.targets.kind = "minimize") },
   ]
-  const samples = absentLabel === undefined ? values : [...values, { label: absentLabel, absent: true, apply: noop }]
   return {
     key: "kind",
-    samplesAt: () => samples,
+    samplesAt: () => values,
     valueLabels: ["delete", "minimize"],
-    absentLabel,
-    classOf: (point) => {
-      const value = point.targets.kind
-      if (value === undefined) {
-        return absentLabel === undefined ? { label: "delete", absent: false } : { label: absentLabel, absent: true }
-      }
-      return { label: value, absent: false }
-    },
+    absentLabel: undefined,
+    classOf: (point) => ({ label: point.targets.kind ?? "delete", absent: false }),
   }
 }
 
@@ -463,7 +456,7 @@ const dimensionsFor = (
     const patterns = rules.flatMap((r) => r.when?.[key] ?? [])
     const absentLabel = patterns.length > 0 ? none : undefined
     if (key === "kind") {
-      dims.push(kindDimension(absentLabel))
+      dims.push(kindDimension())
       continue
     }
     const access = {

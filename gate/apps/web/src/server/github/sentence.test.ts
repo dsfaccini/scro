@@ -78,6 +78,17 @@ cases.push(
     grants: ["dismiss or delete any review of pull request 12 in octo/hello"],
   },
   {
+    // With a resolved review author, exact and anyPr grants keep the author and still name both dismiss and delete.
+    action: "review.dismiss",
+    targets: { repo: "octo/hello", pr: 12, author: "coderabbitai[bot]", viewer: "octocat" },
+    request: "dismiss a review by “coderabbitai[bot]” on pull request 12 in octo/hello",
+    grants: [
+      "dismiss or delete any review by “coderabbitai[bot]” of pull request 12 in octo/hello",
+      "dismiss or delete any review by “coderabbitai[bot]” of any pull request in octo/hello",
+      "dismiss or delete any review of any pull request in octo/hello",
+    ],
+  },
+  {
     action: "comment.delete",
     targets: { repo: "octo/hello", pr: 12, kind: "minimize", author: "octocat", viewer: "octocat" },
     request: "minimize a comment by octocat on #12 in octo/hello",

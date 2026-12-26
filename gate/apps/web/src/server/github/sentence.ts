@@ -28,7 +28,6 @@ const pullWords: Partial<Readonly<Record<GrantScope["action"], { readonly any: s
   "review.comment": { any: "comment on or review, without approving, or edit or delete a pending review of," },
   "review.request_changes": { any: "request changes on", once: "request changes on" },
   "review.approve": { any: "approve", once: "approve" },
-  "review.dismiss": { any: "dismiss or delete any review of" },
   "review.resolve_thread": { any: "resolve or reopen review threads of" },
 }
 
@@ -74,6 +73,21 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
       const by = targets.author === undefined ? [] : sentence` by ${fact(shownName(targets.author))}`
       const on = targets.pr === undefined ? [] : sentence` on ${item(targets.pr)}`
       return sentence`${choice("operation", verb)} ${{ kind: "word", text: what }}${by}${on} in ${repo}`
+    }
+    case "review.dismiss": {
+      if (scope.wholeRepo) {
+        return sentence`dismiss or delete any review of ${choice("target", "any pull request")} in ${repo}`
+      }
+      const by = targets.author === undefined ? [] : sentence` by ${fact(shownName(targets.author))}`
+      if (request) {
+        const on = targets.pr === undefined ? [] : sentence` on ${choice("target", `pull request ${targets.pr}`)}`
+        return sentence`${choice("operation", operation)}${by}${on} in ${repo}`
+      }
+      const of =
+        targets.pr === undefined
+          ? sentence` of ${choice("target", "any pull request")}`
+          : sentence` of ${choice("target", `pull request ${targets.pr}`)}`
+      return sentence`${choice("operation", "dismiss or delete any review")}${by}${of} in ${repo}`
     }
   }
   const words = pullWords[action]
