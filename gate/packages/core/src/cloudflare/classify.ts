@@ -377,7 +377,7 @@ const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdict
   [/\/d1\/database\/\{database_id\}/, (p) => `d1/${param(p, "database_id")}`],
   [/\/pages\/projects\/\{project_name\}/, (p) => `project/${param(p, "project_name")}`],
   [/\/queues\/\{queue_id\}/, (p) => `queue/${param(p, "queue_id")}`],
-  [/\/(cfd_tunnel|warp_connector|tunnels)\/\{tunnel_id\}/, (p) => `tunnel/${param(p, "tunnel_id")}`],
+  [/\/(cfd_tunnel|warp_connector|warp|tunnels)\/\{tunnel_id\}/, (p) => `tunnel/${param(p, "tunnel_id")}`],
   [/\/access\/apps\/\{app_id\}/, (p) => `app/${param(p, "app_id")}`],
   [/\/secrets_store\/stores\/\{store_id\}/, (p) => `store/${param(p, "store_id")}`],
   [
@@ -1122,13 +1122,16 @@ const dnsRoute = /^\/zones\/\{zone_id\}\/dns_records(\/|$)/
 
 const aiBodyModelOperations: ReadonlySet<string> = new Set([
   "workers-ai-post-run-generic",
-  "scro:ai-chat-completions",
-  "scro:ai-embeddings",
+  "workers-ai-post-openai-chat",
+  "workers-ai-post-openai-embeddings",
+  "workers-ai-post-anthropic-messages",
+  "workers-ai-post-openai-response",
 ])
 
 /**
  * Extracts and validates `body.model` for Workers AI routes whose model lives
- * in the JSON body (`/ai/run`, `/ai/v1/chat/completions`, `/ai/v1/embeddings`).
+ * in the JSON body (`/ai/run`, `/ai/v1/chat/completions`, `/ai/v1/embeddings`,
+ * `/ai/v1/messages`, `/ai/v1/responses`).
  * Fails closed with `resource = undefined` and `unknown: ["resource"]` on cut
  * bodies, empty/non-object bodies, missing/non-string `model`, or invalid syntax.
  */

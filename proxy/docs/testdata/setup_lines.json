@@ -3088,6 +3088,13 @@
         {
           "host": "api.cloudflare.com",
           "methods": [
+            "POST"
+          ],
+          "path": "/client/v4/accounts/*/media/keys"
+        },
+        {
+          "host": "api.cloudflare.com",
+          "methods": [
             "*"
           ],
           "path": "/client/v4/accounts/*/images/v1/keys/**"

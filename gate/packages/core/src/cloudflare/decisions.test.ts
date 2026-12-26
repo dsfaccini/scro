@@ -63,8 +63,6 @@ describe("the hand rows", () => {
       "scro:tail-producers": "read",
       "scro:service-delete": "worker.delete",
       "scro:containers-account": "read",
-      "scro:ai-chat-completions": "ai.invoke",
-      "scro:ai-embeddings": "ai.invoke",
     }
     for (const h of handRows.filter((h) => h.pass !== true)) assert.strictEqual(operationAction(h).action, want[h.id], h.id)
   })

@@ -879,3 +879,28 @@ describe("smart_shield spend split", () => {
     assert.deepStrictEqual(actionsOf({ method: "POST", url: `${Z}/smart_shield/cache_reserve_clear` }), ["security.write"])
   })
 })
+
+describe("api-schemas 194ec6f3 routes", () => {
+  it("classifies DELETE purge_cache with the purge split", () => {
+    assert.deepStrictEqual(actionsOf({ method: "DELETE", url: `${Z}/purge_cache`, body: { files: ["https://example.com/a.js"] } }), ["cache.purge"])
+    assert.deepStrictEqual(actionsOf({ method: "DELETE", url: `${Z}/purge_cache`, body: { purge_everything: true } }), ["cache.purge_broad"])
+  })
+
+  it("extracts body.model on /ai/v1/messages and /ai/v1/responses and classifies browser-run", () => {
+    const msg = only({ method: "POST", url: `${A}/ai/v1/messages`, body: { model: "@cf/meta/llama-3.1-8b-instruct", messages: [] } })
+    assert.deepStrictEqual([msg.action, msg.operationId, msg.resource], ["ai.invoke", "workers-ai-post-anthropic-messages", "model/@cf/meta/llama-3.1-8b-instruct"])
+    const resp = only({ method: "POST", url: `${A}/ai/v1/responses`, body: { model: "@cf/meta/llama-3.1-8b-instruct", input: "hi" } })
+    assert.deepStrictEqual([resp.action, resp.operationId, resp.resource], ["ai.invoke", "workers-ai-post-openai-response", "model/@cf/meta/llama-3.1-8b-instruct"])
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${A}/browser-run/content`, body: { url: "https://example.com" } }), ["ai.invoke"])
+  })
+
+  it("classifies media aliases, realtime secret rotation, warp hostnames, and session_identifier", () => {
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${A}/media/keys` }), ["credential.mint"])
+    assert.deepStrictEqual(actionsOf({ method: "DELETE", url: `${A}/media/keys/k1` }), ["credential.revoke"])
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${A}/calls/apps/a1/secrets/rotate` }), ["app.secret_mint"])
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${A}/realtime/sfu_apps`, body: { name: "sfu" } }), ["app.secret_mint"])
+    const warp = only({ method: "POST", url: `${A}/warp/t1/hostnames`, body: { hostname: "app.internal" } })
+    assert.deepStrictEqual([warp.action, warp.resource], ["tunnel.write", "tunnel/t1"])
+    assert.deepStrictEqual(actionsOf({ method: "PUT", url: `${Z}/session_identifier`, body: {} }), ["security.write"])
+  })
+})
