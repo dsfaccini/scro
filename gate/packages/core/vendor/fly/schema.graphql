@@ -226,6 +226,8 @@ input AddWireGuardPeerInput {
   network: String
   """The node ID of the organization"""
   organizationId: ID!
+  """Generate a WireGuard preshared key for the peer"""
+  psk: Boolean
   """The 25519 public key for the peer"""
   pubkey: String!
   """The region in which to deploy the peer"""
@@ -239,6 +241,7 @@ type AddWireGuardPeerPayload {
   endpointip: String!
   network: String
   peerip: String!
+  presharedKey: String
   pubkey: String!
 }
 
@@ -794,6 +797,10 @@ input AttachPostgresClusterInput {
   databaseName: String
   """The database user to create. Defaults to using the database name."""
   databaseUser: String
+  """
+  Check whether attachment is allowed without creating an attachment or provisioning resources.
+  """
+  dryRun: Boolean
   """Flag used to indicate that flyctl will exec calls"""
   manualEntry: Boolean
   """The postgres cluster application id"""
@@ -810,6 +817,10 @@ type AttachPostgresClusterPayload {
   """A unique identifier for the client performing the mutation."""
   clientMutationId: String
   connectionString: String!
+  """
+  True if only the checks ran. The connection string and environment variable name are empty in this case.
+  """
+  dryRun: Boolean!
   environmentVariableName: String!
   postgresClusterApp: App!
 }
@@ -856,6 +867,7 @@ enum BillingStatus {
   PAST_DUE
   PREPAID_CREDITS_EXHAUSTED
   SOURCE_REQUIRED
+  SPEND_LIMIT_REACHED
   SUSPENDED
   TRIAL_ACTIVE
   TRIAL_ENDED
@@ -3116,6 +3128,8 @@ enum PlatformVersionEnum {
   detached
   """App with only machines"""
   machines
+  """Legacy Nodeproxy application"""
+  nodeproxy
   """Nomad managed application"""
   nomad
 }

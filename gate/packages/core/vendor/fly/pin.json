@@ -1,12 +1,12 @@
 {
   "schema": {
     "url": "https://api.fly.io/graphql",
-    "date": "2026-12-02",
-    "sha256": "0e0383c7d6cc38cba75433ec9d92bd40962a8bca0bc6fc4630a6d043787dbce9"
+    "date": "2026-12-26",
+    "sha256": "2d71e8a17569849f086eec85f9097bde73a462bb1a0fd4092118f17438453ed2"
   },
   "machines": {
     "url": "https://docs.fly.io/api/machines/openapi.json",
-    "date": "2026-12-02",
-    "sha256": "7548aca921df1573c0d67f0a1bb7de737d52b4973405bfc981ba8763bb713851"
+    "date": "2026-12-26",
+    "sha256": "633a4777db6c5af1507951aa44c6cb653e2115c56dff985a05b4b1682e3557ea"
   }
 }
