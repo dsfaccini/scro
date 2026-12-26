@@ -272,6 +272,12 @@ const LINK_FRAGMENT_MAX = 512;
 // KEY_ID is a credential offer's or request's id: 16 bytes, base64url.
 const KEY_ID = /^[A-Za-z0-9_-]{21}[AQgw]$/;
 const MINT_REQUEST_KEYS = ["mint", "cidr", "host"];
+const MACHINE_LINK_KEYS = ["machine", "instance", "return"];
+// JWT_INSTANCE_ID matches store.FormatInstanceID ("jwt:<trust_id>:<key>").
+export const JWT_INSTANCE_ID = /^jwt:[a-z0-9][a-z0-9._-]{0,63}:(?:[A-Za-z0-9._:/@-]{1,128}|h\$[0-9a-f]{32})$/;
+// FW_INSTANCE_ID matches verified forwarder session/group ids and explicit group block selectors.
+export const FW_INSTANCE_ID = /^fw:[A-Za-z0-9_-]{11}:g_[A-Za-z0-9_-]{4,32}(?:\/(?:m_[A-Za-z0-9_-]{1,32}|\*))?$/;
+export const isInstanceId = (s) => typeof s === "string" && (JWT_INSTANCE_ID.test(s) || FW_INSTANCE_ID.test(s));
 // RETURN_PATH is a return path: the UI origin page a link goes back to, "/"
 // or segments of letters, digits, "_" and "-". No dot, query, fragment, "//"
 // or escape, so it can name nothing but a page on SCRO_PROXY_UI_ORIGIN.
@@ -312,8 +318,9 @@ export function keyTierLabel(tier) {
 //   #offer=<offer id> and #request=<request id>, from a key notice
 //   (docs/design/key-onboarding.md §4.5): { kind: "offer", offerId } and
 //   { kind: "request", requestId }, each id the 16-byte id as base64url;
-//   #machine=<machine name>[&return=<return path>], the gate app's link to a
-//   machine or a cloud job: { kind: "machine", agentId, returnPath }, with
+//   #machine=<machine name>[&instance=<instance id>][&return=<return path>],
+//   the gate app's link to a machine or a cloud job:
+//   { kind: "machine", agentId, instanceId, returnPath }, with instanceId and
 //   returnPath null when left out;
 //   #credential=<credential id>[&return=<return path>], the gate app's link to
 //   a credential on the vault page: { kind: "credential", credentialId,
@@ -347,12 +354,16 @@ export function parseLinkFragment(hash) {
     return TOKEN_ID.test(tokenId) ? { kind, tokenId } : refused("a token id is 11 of A-Z, a-z, 0-9, '_' and '-'");
   }
   if (kind === "machine") {
-    if (keys.length > 2 || (keys.length === 2 && keys[1] !== "return")) return refused("a machine link carries a machine name and a page to go back to, and nothing else");
+    if (new Set(keys).size !== keys.length || keys.some((k) => !MACHINE_LINK_KEYS.includes(k))) {
+      return refused("a machine link carries a machine name, an optional instance id and a page to go back to, and nothing else");
+    }
     const agentId = params.get("machine");
     if (!AGENT_ID.test(agentId)) return refused("its machine name is not 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a lowercase letter or digit");
+    const instanceId = params.get("instance");
+    if (instanceId !== null && !isInstanceId(instanceId)) return refused("its instance id is not a cloud-job run or machine session id");
     const returnPath = params.get("return");
     if (returnPath !== null && !RETURN_PATH.test(returnPath)) return refused("the page it goes back to is not one of scro's");
-    return { kind, agentId, returnPath };
+    return { kind, agentId, instanceId, returnPath };
   }
   if (kind === "credential") {
     if (keys.length > 2 || (keys.length === 2 && keys[1] !== "return")) return refused("a credential link carries a credential id and a page to go back to, and nothing else");
@@ -441,17 +452,37 @@ export function widenedCidrs(before, after) {
   });
 }
 
+// RELEASE_ASSETS_HOST is GitHub's public release-asset CDN host, placed in
+// NO_PROXY for direct downloads unless a credential overlaps it.
+export const RELEASE_ASSETS_HOST = "release-assets.githubusercontent.com";
+
+// overlapsReleaseAssetsHost reports whether host (with or without a port or
+// trailing dot) matches RELEASE_ASSETS_HOST under curl's NO_PROXY suffix
+// rules: exact host or any subdomain on any port.
+export function overlapsReleaseAssetsHost(host) {
+  let name = String(host).trim().toLowerCase();
+  const colon = name.lastIndexOf(":");
+  if (colon >= 0 && name.indexOf(":") === colon) name = name.slice(0, colon);
+  if (name.endsWith(".")) name = name.slice(0, -1);
+  return name === RELEASE_ASSETS_HOST || name.endsWith(`.${RELEASE_ASSETS_HOST}`);
+}
+
 // noProxyEntries returns the entries of served, GET /v1/status's no_proxy,
-// that the setup lines put in NO_PROXY: localhost, ::1 and IPv4 prefixes, so
-// the line stays one assignment. It leaves out a prefix that holds one of
-// hosts, a credential's allow hosts with an optional port, when that is an
-// IPv4 address: the proxy process attaches the credential there, so a request
-// to it must not go direct. With 127.0.0.0/8 kept, 127.0.0.1 follows ::1:
+// that the setup lines put in NO_PROXY: localhost, ::1, IPv4 prefixes and
+// RELEASE_ASSETS_HOST, so the line stays one assignment. It leaves out a
+// prefix that holds one of hosts, a credential's allow/ask/deny/inject hosts with
+// an optional port, when that is an IPv4 address, and leaves out
+// RELEASE_ASSETS_HOST when any host overlaps it under curl's NO_PROXY suffix
+// rules: the proxy process attaches the credential there, so a request to it
+// must not go direct. With 127.0.0.0/8 kept, 127.0.0.1 follows ::1:
 // Node matches NO_PROXY by name and exact address, never by prefix (C203).
 export function noProxyEntries(served, hosts) {
-  const held = hosts.map((x) => parseV4(String(x).replace(/:[0-9]{1,5}$/, ""))).filter((n) => n !== null);
+  const hostList = Array.isArray(hosts) ? hosts : [];
+  const held = hostList.map((x) => parseV4(String(x).replace(/:[0-9]{1,5}$/, ""))).filter((n) => n !== null);
+  const overlapsReleaseAssets = hostList.some(overlapsReleaseAssetsHost);
   const out = (Array.isArray(served) ? served : []).filter((e) => {
     if (e === "localhost" || e === "::1") return true;
+    if (e === RELEASE_ASSETS_HOST) return !overlapsReleaseAssets;
     const p = typeof e === "string" && /^[0-9.]+\/[0-9]{1,2}$/.test(e) ? parsePrefix(e) : null;
     return p !== null && !held.some((net) => covered({ width: 32, bits: 32, net }, [p]));
   });

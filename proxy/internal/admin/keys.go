@@ -223,6 +223,9 @@ func CheckCustomOffer(o keybox.Offer) error {
 		if gate, where := presetGates.gateOf(h); gate != "" {
 			return fmt.Errorf("host %s is %s: store its key from that preset", host, where)
 		}
+		if presets.OverlapsReleaseAssetsHost(host) {
+			return fmt.Errorf("host %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", host, presets.ReleaseAssetsHost)
+		}
 		hosts[h] = true
 	}
 	named := map[string]bool{}

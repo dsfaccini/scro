@@ -53,6 +53,7 @@ import {
   lookupFailure,
   type LookupAttempt,
   type LookupCredentials,
+  matchPublicReleaseAssetRequest,
   type Policy,
   personSaid,
   Resolver,
@@ -578,6 +579,27 @@ export const dryRun = (agent: DryRunAgent, query: CanQuery) =>
         message: `deny: the person blocked every request from this instance until ${agentTime(instanceBlocked.value, now, "up")}`,
         actions: [],
       } satisfies CanAnswer
+    }
+    if (query._tag === "Request") {
+      const publicRelease = matchPublicReleaseAssetRequest(query)
+      if (publicRelease === "github-redirect") {
+        return {
+          mode: "allow",
+          decidedBy: "policy",
+          message:
+            "allow: scro sends this GET to github.com anonymously without a vaulted credential, Authorization, or Cookie and returns only a validated HTTPS 302 or 307 redirect to release-assets.githubusercontent.com",
+          actions: [],
+        } satisfies CanAnswer
+      }
+      if (publicRelease === "cdn-direct") {
+        return {
+          mode: "allow",
+          decidedBy: "policy",
+          message:
+            "allow: release-assets.githubusercontent.com is reached directly via NO_PROXY without a vaulted credential; scro does not gate it",
+          actions: [],
+        } satisfies CanAnswer
+      }
     }
     const policies = yield* PolicySource
     const candidates = tokenGithubCandidates(agent.credentials)

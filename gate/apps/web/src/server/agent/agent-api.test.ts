@@ -802,6 +802,71 @@ describe("agent endpoints", () => {
     }).pipe(Effect.provide(testLayer)),
   )
 
+  it.effect("can allows anonymous public GitHub release asset redirect and direct CDN host while keeping other routes denied or gated", () =>
+    Effect.gen(function* () {
+      yield* listAcme
+      const download = yield* raw(laptop, {
+        method: "GET",
+        url: "https://github.com/acme/tool/releases/download/v1.2.3/tool_linux_amd64.tar.gz",
+      })
+      assert.deepStrictEqual([download.mode, download.actions], ["allow", []])
+      assert.include(download.message, "anonymously")
+      assert.include(download.message, "release-assets.githubusercontent.com")
+
+      // Works even for an agent whose token holds no GitHub credential.
+      const noGh = new TestAgent("no-gh", "aws:aws-prod")
+      const downloadNoGh = yield* raw(noGh, {
+        method: "GET",
+        url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz",
+      })
+      assert.strictEqual(downloadNoGh.mode, "allow")
+
+      const cdnRoot = yield* raw(laptop, {
+        method: "GET",
+        url: "https://release-assets.githubusercontent.com/",
+      })
+      assert.deepStrictEqual([cdnRoot.mode, cdnRoot.actions], ["allow", []])
+      assert.include(cdnRoot.message, "NO_PROXY")
+
+      const cdnSigned = yield* raw(noGh, {
+        method: "GET",
+        url: "https://release-assets.githubusercontent.com/github-production-release-asset-1/2?sp=r&sig=abc",
+      })
+      assert.strictEqual(cdnSigned.mode, "allow")
+
+      // Non-matching methods, queries, bodies, routes, and hosts stay denied by classifier.
+      for (const req of [
+        { method: "POST", url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz" },
+        { method: "HEAD", url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz" },
+        { method: "GET", url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz?foo=1" },
+        { method: "GET", url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz", body: "x" },
+        { method: "GET", url: "https://github.com/acme/tool/releases/latest/download/tool.tar.gz" },
+        { method: "GET", url: "https://github.com/acme/tool/archive/refs/tags/v1.2.3.tar.gz" },
+        { method: "POST", url: "https://release-assets.githubusercontent.com/" },
+        { method: "GET", url: "https://sub.release-assets.githubusercontent.com/a/b" },
+        { method: "GET", url: "https://objects.githubusercontent.com/a/b" },
+      ]) {
+        const res = yield* raw(laptop, req)
+        assert.deepStrictEqual([res.mode, res.decidedBy], ["deny", "classifier"], `${req.method} ${req.url}`)
+      }
+
+      // Authenticated release API calls keep their normal REST classifier & policy path.
+      const apiAsset = yield* raw(laptop, {
+        method: "GET",
+        url: "https://api.github.com/repos/acme/web/releases/assets/123",
+      })
+      assert.deepStrictEqual([apiAsset.mode, apiAsset.actions[0]?.action], ["allow", "read"])
+
+      // A blocked agent is denied even on public release downloads.
+      yield* (yield* AgentBlocks).replace([{ agentId: "laptop", instanceId: null, until: 3_600_000 }], 0)
+      const blocked = yield* raw(laptop, {
+        method: "GET",
+        url: "https://github.com/acme/tool/releases/download/v1.2.3/tool.tar.gz",
+      })
+      assert.deepStrictEqual([blocked.mode, blocked.decidedBy], ["deny", "block"])
+    }).pipe(Effect.provide(testLayer)),
+  )
+
   it.effect("can rejects a malformed query with 400", () =>
     Effect.gen(function* () {
       const other = yield* laptop.post(agentPaths.can, { _tag: "Action", action: "write.other", targets: {} })

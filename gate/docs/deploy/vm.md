@@ -381,9 +381,11 @@ load to the shell's rc file: then every HTTPS request from every new shell,
 an agent's own model calls included, needs the token, and gets `407` once it
 expires or is revoked.
 
-`NO_PROXY` holds `localhost` and every IPv4 range the proxy process never
-tunnels to, such as LAN and tailnet addresses, so those requests go direct,
-and `127.0.0.1`, since Node matches no range.
+`NO_PROXY` holds `localhost`, `::1`, every IPv4 range the proxy process never
+tunnels to (such as LAN and tailnet addresses), `127.0.0.1` (since Node matches
+no range), and `release-assets.githubusercontent.com` (for direct public GitHub
+release asset downloads, omitted if any stored credential overlaps it), so
+those requests go direct.
 git checks the TLS proxy with its own setting: without
 `GIT_PROXY_SSL_CAINFO`, `git clone` fails with `certificate signer not
 trusted`. Node does not read `SSL_CERT_FILE`, so a Node or Bun program, such

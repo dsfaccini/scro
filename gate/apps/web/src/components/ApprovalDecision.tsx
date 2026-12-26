@@ -334,7 +334,7 @@ export function DenyForm({
               {busy ? "Denying…" : reach === "hour" ? `Deny ${until}` : "Deny"}
             </Button>
           ) : reach === "block" ? (
-            <a className="btn btn-lg ask-red" href={vaultHref(vaultUrl, machineFragment(detail.agentId, `/approvals/${detail.id}`))}>
+            <a className="btn btn-lg ask-red" href={vaultHref(vaultUrl, machineFragment(detail.agentId, `/approvals/${detail.id}`, detail.instanceId))}>
               Go to the block
             </a>
           ) : (
@@ -465,7 +465,7 @@ export function ApprovalDecision({
   const instance = detail.instanceId == null ? null : formatInstanceScope(detail.instanceId)
   const locked = notOffered(detail)
   const noTime = options?.forAWhile == null ? detail.noGrant : null
-  const capReason = options?.forAWhile?.capReason ?? null
+  const capReason = width?.capReason ?? options?.forAWhile?.capReason ?? null
 
   return (
     <div className="approval ask">
@@ -567,7 +567,9 @@ export function ApprovalDecision({
             </AskNote>
           )}
           {pick._tag === "ForAWhile" && isPairedDeleteWidth(width) && (
-            <AskNote>Also deletes the servers this grant created{width?.pinnedDetails === undefined ? "" : ` (${width.pinnedDetails})`}, and no others.</AskNote>
+            <AskNote>
+              Also deletes the servers this grant created{width?.pinnedDetails === undefined ? "" : ` (${width.pinnedDetails})`}, and no others. Keeps the approved image, SSH keys, and other create settings pinned.
+            </AskNote>
           )}
           {warnings}
           {reach !== undefined && (reach.parts === undefined || reach.note !== undefined) && <p className="muted">{reach.note ?? machine?.sentence ?? reach.sentence}</p>}

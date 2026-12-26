@@ -78,6 +78,7 @@ const statusHints: Record<number, string> = {
 
 export interface CallOptions {
   readonly query?: Readonly<Record<string, string>>
+  readonly headers?: Readonly<Record<string, string>>
   readonly body?: unknown
   readonly timeoutMillis?: number
   /** Leave out the `nonce` query parameter, for routes the proxy process serves itself and signs nothing for. */
@@ -150,6 +151,7 @@ export class ScroClient extends Context.Service<
                   accept: "application/json",
                   "user-agent": `scro-cli/${packageJson.version}`,
                   ...(options.body === undefined ? {} : { "content-type": "application/json" }),
+                  ...options.headers,
                 },
                 ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
                 signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMillis ?? callTimeoutMillis)]),

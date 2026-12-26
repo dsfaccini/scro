@@ -43,7 +43,7 @@ export const hetznerActions: Readonly<Record<HetznerActionName, HetznerActionMet
       "Creating a server spends money and can boot from an existing snapshot or backup or return a root password when no SSH key is named.",
       "Scope the rule to one server by name, or to a test prefix such as bltest-*.",
     ),
-    "Creating servers incurs ongoing spend and may return a root password, so timed grants stay capped at 1 h and 20 uses.",
+    "Creating servers incurs ongoing spend and may return a root password, so exact-create grants cap at 1 h and 20 uses, and name-prefix grants cap at 24 h and 100 uses.",
   ),
   "server.delete": capReason(
     loophole(
