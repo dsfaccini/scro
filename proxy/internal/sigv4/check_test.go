@@ -181,7 +181,7 @@ func TestDeclaredHeadersFile(t *testing.T) {
 	if err := json.Unmarshal(raw, &file); err != nil {
 		t.Fatal(err)
 	}
-	if file.Botocore != "1.44.15" || !slices.Equal(DeclaredNames, file.Names) || !slices.Equal(DeclaredPrefixes, file.Prefixes) {
+	if file.Botocore != "1.45.8" || !slices.Equal(DeclaredNames, file.Names) || !slices.Equal(DeclaredPrefixes, file.Prefixes) {
 		t.Fatalf("aws_headers.json at botocore %s names %d headers and prefixes %q; DeclaredNames %d, DeclaredPrefixes %q",
 			file.Botocore, len(file.Names), file.Prefixes, len(DeclaredNames), DeclaredPrefixes)
 	}

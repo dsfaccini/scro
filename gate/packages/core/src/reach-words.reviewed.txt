@@ -141,6 +141,7 @@ aws ec2.network_write
   ec2 DisassociateSecurityGroupVpc
   ec2 ModifyAddressAttribute
   ec2 ModifyNetworkInterfaceAttribute
+  ec2 ModifySecurityGroupAttribute
   ec2 ModifySecurityGroupRules
   ec2 ModifySubnetAttribute
   ec2 ModifyVerifiedAccessTrustProvider
@@ -154,6 +155,7 @@ aws ec2.network_write
   ec2 ReplaceNetworkAclEntry
   ec2 ReplaceRoute
   ec2 ReplaceRouteTableAssociation
+  ec2 ResetSecurityGroupAttribute
   ec2 RevokeSecurityGroupEgress
   ec2 RevokeSecurityGroupIngress
   ec2 UnassignIpv6Addresses
@@ -196,6 +198,7 @@ aws ec2.storage_write
   ec2 DisableImageDeprecation
   ec2 EnableImageDeprecation
   ec2 ExportImage
+  ec2 FailoverVolumes
   ec2 ImportImage
   ec2 ImportInstance
   ec2 ImportSnapshot

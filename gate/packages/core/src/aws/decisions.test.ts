@@ -50,14 +50,14 @@ const withPlanted = withService("ssm", (m) => ({
 
 describe("AWS model data", () => {
   it("covers the nine service models at the pin", () => {
-    assert.strictEqual(botocoreVersion, "1.44.15")
+    assert.strictEqual(botocoreVersion, "1.45.8")
     assert.deepStrictEqual(
       awsModels.map((m) => m.serviceModel),
       serviceModelNames,
     )
     assert.strictEqual(
       awsModels.reduce((n, m) => n + m.operations.length, 0),
-      1523,
+      1563,
     )
   })
 
@@ -168,6 +168,7 @@ describe("AWS model data", () => {
       assert.deepStrictEqual(floorFile.mint_guard.markers, [
         "ActivationCode",
         "Base32StringSeed",
+        "ContextAssertion",
         "QRCodePNG",
         "SecretAccessKey",
         "ServiceCredentialSecret",
@@ -194,6 +195,8 @@ describe("AWS model data", () => {
         "sts:GetFederationToken",
         "sts:GetDelegatedAccessToken",
         "sts:GetWebIdentityToken",
+        "sts:GetCertificate",
+        "sts:IssueWorkloadIdentityContext",
       ]) {
         assert.isTrue(floorFile.never_fetch.includes(op), op)
       }

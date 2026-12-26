@@ -74,6 +74,7 @@ export const secretMembers: Readonly<Record<ServiceModelName, Readonly<Record<st
     GetScopedCredentials: stsCredentials,
     GetSessionToken: { input: ["TokenCode"], ...stsCredentials },
     GetWebIdentityToken: { output: ["WebIdentityToken"] },
+    IssueWorkloadIdentityContext: { output: ["ProvidedContext.ContextAssertion"] },
   },
   bedrock: {
     // A token the provider takes to bind an application to the account; Bedrock says not to log it.

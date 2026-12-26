@@ -141,7 +141,9 @@ export const operationTargets: Readonly<Record<ServiceModelName, Readonly<Record
     CreateOpenIDConnectProvider: [m("Url", "provider")],
     CreateSAMLProvider: [m("Name", "provider")],
   },
-  sts: {},
+  sts: {
+    IssueWorkloadIdentityContext: [m("TargetRoleArn", "role")],
+  },
   // The S3 URIs a job reads and writes name its buckets (spar-12 §3.4).
   bedrock: {
     CreateAdvancedPromptOptimizationJob: [m("inputConfig.s3Uri", "bucket"), m("outputConfig.s3Uri", "bucket")],

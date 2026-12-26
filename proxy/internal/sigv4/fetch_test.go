@@ -22,7 +22,7 @@ func TestNeverFetchFile(t *testing.T) {
 	if err := json.Unmarshal(raw, &file); err != nil {
 		t.Fatal(err)
 	}
-	if file.Botocore != "1.44.15" || !slices.Equal(NeverFetch, file.NeverFetch) {
+	if file.Botocore != "1.45.8" || !slices.Equal(NeverFetch, file.NeverFetch) {
 		t.Fatalf("aws_floor.json at botocore %s: never_fetch %q; Go: %q", file.Botocore, file.NeverFetch, NeverFetch)
 	}
 	for _, entry := range NeverFetch {
@@ -53,6 +53,7 @@ func TestCheckFetchOperation(t *testing.T) {
 		"ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ssm:GetDocument", "ssm:GetAccessToken",
 		"ssm:GetDeployablePatchSnapshotForInstance",
 		"sts:GetSessionToken", "sts:GetFederationToken", "sts:GetDelegatedAccessToken", "sts:GetWebIdentityToken", "sts:GetScopedCredentials",
+		"sts:GetCertificate", "sts:IssueWorkloadIdentityContext",
 		// A never-fetch operation in another case.
 		"ssm:GetPARAMETER", "sts:GetSessionTOKEN", "secretsmanager:GetSecretVALUE", "ssm:GetAccessTOKEN",
 		// A service model off the table, or not a query or json one.
