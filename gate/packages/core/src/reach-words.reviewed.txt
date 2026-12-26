@@ -428,7 +428,7 @@ cloudflare app.secret_mint
   PUT /accounts/{account_id}/stream/webhook
 
 cloudflare assets.upload
-  says: start any asset upload, and get its token, for
+  says: start any asset upload and get its token for
   GET /accounts/{account_id}/pages/projects/{project_name}/upload-token
   POST /accounts/{account_id}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/assets-upload-session
   POST /accounts/{account_id}/workers/scripts/{script_name}/assets-upload-session
@@ -469,7 +469,7 @@ cloudflare billing.write
   PUT /zones/{zone_id}/subscriptions
 
 cloudflare build.trigger
-  says: trigger any build, which may deploy, of
+  says: trigger any build (which may deploy) of
   POST /accounts/{account_id}/builds/triggers/{trigger_uuid}/builds
   POST /pages/webhooks/deploy_hooks/{deploy_hook_id}
   POST /workers/builds/deploy_hooks/{deploy_hook_uuid}
@@ -501,8 +501,8 @@ cloudflare d1.delete
   DELETE /accounts/{account_id}/d1/database/{database_id}
 
 cloudflare d1.query
-  says: run any SQL, reads and writes, on
-  says: run any SQL, reads and writes, on any D1 database
+  says: run any SQL (reads and writes) on
+  says: run any SQL (reads and writes) on any D1 database
   POST /accounts/{account_id}/d1/database/{database_id}/query
   POST /accounts/{account_id}/d1/database/{database_id}/raw
 
@@ -572,7 +572,7 @@ cloudflare dns.record_write
   PUT /zones/{zone_id}/dns_records/{dns_record_id}
 
 cloudflare dns.settings_write
-  says: change or delete any DNS setting, nameservers included, of
+  says: change or delete any DNS setting (nameservers included) of
   DELETE /accounts/{account_id}/custom_ns/{custom_ns_id}
   DELETE /accounts/{account_id}/dns_settings/nameserver_sets/{nameserver_set_id}
   DELETE /accounts/{account_id}/dns_settings/views/{view_id}
@@ -881,8 +881,8 @@ cloudflare r2.bucket_write
   PUT /accounts/{account_id}/r2/buckets/{bucket_name}/sippy
 
 cloudflare r2.lifecycle_write
-  says: change any lifecycle rule, which can delete objects, of
-  says: change any R2 lifecycle rule, which can delete objects,
+  says: change any lifecycle rule (which can delete objects) of
+  says: change any R2 lifecycle rule (which can delete objects)
   PUT /accounts/{account_id}/r2/buckets/{bucket_name}/lifecycle
 
 cloudflare r2.object_delete
@@ -1284,8 +1284,8 @@ cloudflare worker.deploy
   PUT /accounts/{account_id}/workflows/{workflow_name}
 
 cloudflare worker.preview
-  says: upload any preview, which runs with its bindings, of
-  says: upload any preview, which runs with its bindings, of any Worker
+  says: upload any preview (which runs with its bindings) of
+  says: upload any preview (which runs with its bindings) of any Worker
   GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain/edge-preview
   GET /zones/{zone_id}/workers/edge-preview
   POST /accounts/{account_id}/workers/scripts/{script_name}/edge-preview
@@ -1765,8 +1765,8 @@ fly network.write
   mutation releaseIpAddress
 
 fly postgres.query
-  says: run any SQL, reads and writes, on
-  says: run any SQL, reads and writes, on any Postgres database
+  says: run any SQL (reads and writes) on
+  says: run any SQL (reads and writes) on any Postgres database
   Postgres_databases_query
 
 fly postgres.restore
@@ -1777,7 +1777,7 @@ fly postgres.restore
   Postgres_restore
 
 fly postgres.write
-  says: fork, or make any change to anything, users and backups included, in
+  says: fork, or make any change to anything (users and backups included) in
   says: create or fork any Postgres cluster, or make any change to any cluster's settings, databases, users, backups, extensions and attachments,
   DELETE api.fly.io/api/v1/postgres/{cluster}/attachments/{app}
   DELETE api.fly.io/api/v1/postgres/{cluster}/databases/{database}/extensions/{extension}

@@ -11859,14 +11859,17 @@ function requestReview(c, rows) {
 // same list as the gate app's (gate/packages/core/src/sentence.ts); a gate
 // test compares the two.
 const SENTENCE_VERBS = new Set((
-  "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear close comment commit complete " +
-  "configure confirm convert copy create deactivate delete deploy deregister destroy detach disable disassociate dismiss download " +
-  "edit enable encrypt execute export extend fetch finish fork generate get give import insert install invalidate invite invoke " +
-  "issue join kick leave list lock make mark merge mint modify move open pass patch pause pin post publish purge push put query re-run " +
-  "read rebuild register reject release remove rename renew reopen replace request rerun reset resize resolve restart restore resume " +
-  "retry revoke roll rotate run scale schedule search send set share sign start stop submit subscribe suspend swap sync tag take " +
-  "terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlink unlock unmerge unpin unpublish unshare " +
-  "unsubscribe update upgrade upload use validate verify watch withdraw write"
+  "abort accept activate add advertise allocate apply approve archive assign associate attach authorize backup batch begin bulk " +
+  "bundle buy cancel change charge clear close comment commit complete configure confirm converse convert copy count create " +
+  "deactivate deallocate decode decrypt delete deploy deprovision deregister describe destroy detach disable disassociate " +
+  "dismiss download edit embed enable encrypt execute expire export extend fetch finish fork generate get give import insert " +
+  "install invalidate invite invoke issue join kick label leave list lock make mark merge mint modify monitor move open pass " +
+  "patch pause pin post predict provision publish purchase purge push put query re-run read reboot rebuild register reject " +
+  "release remove rename renew reopen replace replicate report request rerun reset resize resolve restart restore resume retry " +
+  "revoke roll rotate run scale schedule search select send set share sign start stop stream submit subscribe suspend swap sync " +
+  "tag take terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlabel unlink unlock unmerge " +
+  "unmonitor unpin unpublish unshare unsubscribe untag unwrap update upgrade upload use validate verify watch withdraw wrap " +
+  "write"
 ).split(" "));
 
 const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
