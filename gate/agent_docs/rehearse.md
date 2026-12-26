@@ -22,7 +22,26 @@ cache-header or real-CLI boundaries.
 | Policy rule specificity ties (Cloudflare) | `bun run check` (`gate/`) | Verifying review diff, evaluator and proxy process enforcement agree | `losing-allow` |
 | Hold, `scro approval wait`, deny, exact grant reuse/expiry/timeout | `bun run check` (`gate/`) | Touching approval hold, wait CLI, grants or real-time hold duration | `approvals` (`--real-time` for 50s hold) |
 | Wrangler 4.169.0 dashboard drift, account discovery or Cloudflare contracts | `bun run check` (`gate/`) | Touching `hand-rows.ts`, Cloudflare classifier, Wrangler reads or contracts | `cloudflare-dashboard` |
+| Content-dependent approval or Vault key-flow layout across phone/desktop light/dark | `bun run preview:ui --pack smoke --skip-build` (`gate/`) | Changing approval rendering, untrusted payload folds, Vault key offers/replace, or adding a gate | `preview:ui` (`smoke` or `all-gates`) |
 | Seam changes requiring full multi-provider Vitest coverage | `bun run rehearse` on affected scenario | Pre-merge cross-process seam regression | `bun run e2e` (`agent_docs/e2e.md`) |
+
+## Fixture-driven UI preview (`bun run preview:ui`)
+
+Render arbitrary approval, credential-offer, or credential-request JSON
+fixtures on both the built gate app and the real vault page over `OriginBridge`
+and `RehearsalBrowser` across phone (`390×844`) and desktop (`1280×800`)
+viewports in light and dark modes, writing PNG screenshots plus `report.json`
+and `index.html`, and failing non-zero on horizontal overflow, unreachable or
+clipped primary actions, text overlap, or WCAG/contrast defects:
+
+```sh
+bun run preview:ui --list
+bun run preview:ui --pack smoke --skip-build --out /tmp/scro-ui-preview
+bun run preview:ui --pack all-gates --skip-build --out /tmp/scro-ui-preview-all
+bun run preview:ui --fixture path/to/fixture.json --out /tmp/scro-ui-custom
+# Or from repo root:
+node scripts/ui-fixture-preview.mjs --pack smoke --out /tmp/scro-ui-preview
+```
 
 ## Fast edit–verify loop
 
