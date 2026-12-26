@@ -2070,7 +2070,7 @@ export const setupForwarder = (input: {
               `Other machines for ${input.user} at ${target.proxy_host}:${target.proxy_port} still need their own refresh: ${stalePeers.map((r) => r.agent_id).join(", ")} (pass --agent ID).`,
             ]
           : []),
-        "New connections use the new proxy CA once the forwarder reloads the store (no service restart needed). Restart long-running clients that retain proxy trust (such as MCP servers and running agents); reload the env file in open shells so ca-bundle.pem rebuilds.",
+        "New connections use the new proxy CA once the forwarder reloads the store (no service restart needed). Restart long-running clients that retain proxy trust (such as MCP servers and running agents); new commands via scro run rebuild ca-bundle.pem automatically (reload the env file in open shells that sourced it directly).",
       ]
       return { action: "refreshed-ca", user: input.user, warnings, lines } satisfies ForwarderSetupResult
     }
