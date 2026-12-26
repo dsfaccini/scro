@@ -28,8 +28,8 @@ const (
 )
 
 // exchangeReadTimeout bounds reading an exchange request's head and body,
-// which arrive before the JWT is verified. A variable so tests can shorten it.
-var exchangeReadTimeout = 10 * time.Second
+// which arrive before the JWT is verified.
+const exchangeReadTimeout = 10 * time.Second
 
 // ExchangeAnswer is the outcome of a verified POST /v1/oidc/exchange call.
 type ExchangeAnswer struct {

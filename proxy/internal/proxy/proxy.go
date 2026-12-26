@@ -159,6 +159,17 @@ type Config struct {
 	// SelfAddrs are this VM's own public addresses. A blind tunnel never
 	// reaches them, on any port (D100).
 	SelfAddrs []netip.Prefix
+	// TunnelRatePerMin bounds sustained blind-tunnel CONNECT attempts per
+	// machine token; 0 means DefaultTunnelRatePerMin.
+	TunnelRatePerMin int
+	// TunnelBurst bounds a burst of blind-tunnel CONNECT attempts per machine
+	// token; 0 means DefaultTunnelBurst.
+	TunnelBurst int
+	// CheckTunnelHost, when set, checks a blind-tunnel or unnamed Azure Key
+	// Vault target host before TLS termination or Resolver.LookupNetIP, so
+	// refused hostnames emit zero DNS queries. Returning a non-nil error
+	// refuses the CONNECT with 403.
+	CheckTunnelHost func(name, hostport string) error
 	// MaxBodyBytes bounds a buffered request body; 0 means DefaultMaxBodyBytes.
 	MaxBodyBytes int64
 	// BodyBudgetBytes bounds the request body bytes held at once, at least
@@ -271,6 +282,9 @@ type Proxy struct {
 	bodies *bodyBudget
 	// exchangeLimits bounds unauthenticated POST /v1/oidc/exchange calls per IP.
 	exchangeLimits *exchangeRateLimiter
+	// tunnelLimits bounds blind-tunnel CONNECT attempts per machine token,
+	// including while the vault is locked (C-blind-tunnel-connect-limit).
+	tunnelLimits *tunnelRateLimiter
 	// sessions tracks recently active forwarder sessions per agent for the vault
 	// page's Block modal.
 	sessions *sessionTracker
@@ -314,9 +328,9 @@ type Proxy struct {
 	// are cleared, for tests.
 	socketClosed func(forms [][]byte)
 
-	// bodyIdle and streamRecheck are the constants of those names, shorter
-	// in tests.
-	bodyIdle, streamRecheck time.Duration
+	// bodyIdle, streamRecheck and exchangeReadTimeout are the constants of
+	// those names, shorter in tests.
+	bodyIdle, streamRecheck, exchangeReadTimeout time.Duration
 }
 
 type upstreamRecord struct {
@@ -406,21 +420,23 @@ func New(cfg Config) (*Proxy, error) {
 	}
 	closeCtx, closeCancel := context.WithCancel(context.Background())
 	p := &Proxy{
-		cfg:            cfg,
-		log:            cfg.Logger,
-		conns:          map[net.Conn]struct{}{},
-		idle:           map[net.Conn]struct{}{},
-		stopping:       make(chan struct{}),
-		closeCtx:       closeCtx,
-		closeCancel:    closeCancel,
-		upstreamByCred: map[string]upstreamRecord{},
-		retries:        &retryListener{conns: make(chan net.Conn), done: make(chan struct{})},
-		bodies:         newBodyBudget(cfg.BodyBudgetBytes),
-		exchangeLimits: newExchangeRateLimiter(cfg.Now),
-		sessions:       newSessionTracker(),
-		socketTick:     socketRecheck,
-		bodyIdle:       bodyIdle,
-		streamRecheck:  streamRecheck,
+		cfg:                 cfg,
+		log:                 cfg.Logger,
+		conns:               map[net.Conn]struct{}{},
+		idle:                map[net.Conn]struct{}{},
+		stopping:            make(chan struct{}),
+		closeCtx:            closeCtx,
+		closeCancel:         closeCancel,
+		upstreamByCred:      map[string]upstreamRecord{},
+		retries:             &retryListener{conns: make(chan net.Conn), done: make(chan struct{})},
+		bodies:              newBodyBudget(cfg.BodyBudgetBytes),
+		exchangeLimits:      newExchangeRateLimiter(cfg.Now),
+		tunnelLimits:        newTunnelRateLimiter(cfg.Now, cfg.TunnelRatePerMin, cfg.TunnelBurst),
+		sessions:            newSessionTracker(),
+		socketTick:          socketRecheck,
+		bodyIdle:            bodyIdle,
+		streamRecheck:       streamRecheck,
+		exchangeReadTimeout: exchangeReadTimeout,
 	}
 	p.window.Store(newWindow())
 	p.socketTimer, p.socketCloseWrite = p.clockTimer, socketCloseWrite
@@ -689,6 +705,7 @@ type caller struct {
 	addr              netip.Addr
 	agentID           string
 	instanceID        string
+	trustID           string
 	ancestorInstances []string
 	displayHint       string
 	ephemeral         bool
@@ -697,6 +714,23 @@ type caller struct {
 	keyProofPubKey    []byte
 	allowedCredIDs    *[]string
 	sessionExpiresAt  time.Time
+}
+
+// tunnelLimitKey returns the durable per-caller key for blind-tunnel CONNECT
+// rate limiting. Ephemeral sessions minted across repeated JWT exchanges for
+// the same workload run share one bucket keyed on verified InstanceID (or
+// TrustID fallback), while persistent tokens and their forwarder subsessions
+// share one bucket keyed on tokenID (C-blind-tunnel-connect-limit).
+func (s *session) tunnelLimitKey() string {
+	if s.ephemeral {
+		if s.instanceID != "" {
+			return "eph:" + s.instanceID
+		}
+		if s.trustID != "" {
+			return "eph-trust:" + s.trustID
+		}
+	}
+	return "tok:" + s.tokenID
 }
 
 // session is one accepted CONNECT.
@@ -924,12 +958,13 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	effTok := effectiveToken(tok, keyClaims.AllowedCredentialIDs)
 	isSubsession := keyVerified && (keyClaims.InstanceSuffix != "" || keyClaims.AllowedCredentialIDs != nil)
 	isEphemeral := false
-	var ephInstanceID, ephDisplayHint string
+	var ephInstanceID, ephDisplayHint, ephTrustID string
 	if p.cfg.JWTExchanger != nil {
 		if et, ok := p.cfg.JWTExchanger.LookupEphemeral(tokenID); ok {
 			isEphemeral = true
 			ephInstanceID = et.InstanceID
 			ephDisplayHint = et.DisplayHint
+			ephTrustID = et.TrustID
 		}
 	}
 	s, err := p.newSessionWithScope(r.URL.Host, effTok, isEphemeral, isSubsession)
@@ -969,8 +1004,32 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if isEphemeral {
 		s.ephemeral = true
 		s.instanceID = ephInstanceID
+		s.trustID = ephTrustID
 		if ephDisplayHint != "" {
 			s.displayHint = ephDisplayHint
+		}
+	}
+
+	// Ordering invariant (C-blind-tunnel-connect-limit): per-caller
+	// blind-tunnel rate limiting and any pre-dial host check
+	// (Config.CheckTunnelHost) run before TLS termination or DNS resolution
+	// (Resolver.LookupNetIP), so refused CONNECTs emit zero DNS queries.
+	// Wildcard unnamed Azure Key Vaults (s.unnamedVault) and pending MCP OAuth
+	// enrollment hosts (routeMCPEnroll) can resolve arbitrary hostnames and
+	// share the same per-caller budget.
+	if s.route == routeTunnel || s.unnamedVault || s.route == routeMCPEnroll {
+		if allowed, retryAfter := p.tunnelLimits.allow(s.tunnelLimitKey()); !allowed {
+			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusTooManyRequests, "reason", "tunnel_rate_limit")
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			http.Error(w, tunnelRateLimitRefusal, http.StatusTooManyRequests)
+			return
+		}
+	}
+	if s.unnamedVault {
+		if err := p.checkTunnelHost(s.name, s.host); err != nil {
+			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusForbidden, "reason", err.Error())
+			http.Error(w, "scro: "+err.Error(), http.StatusForbidden)
+			return
 		}
 	}
 
@@ -1052,8 +1111,9 @@ const (
 	exchangeOffRefusal = "scro: JWT exchange is not configured; tell the person"
 	// The refusals of a token whose secret matched (C159), which only whoever
 	// holds the secret reads, as does expiredMessage's (C179).
-	addressRefusal  = "scro: machine token not valid from this address; the person changes its source CIDRs, or binds it again at its next use, on the vault page"
-	firstUseRefusal = "scro: machine token waits for its first use, which binds it to this address while the vault is unlocked; ask the person to unlock the vault"
+	addressRefusal         = "scro: machine token not valid from this address; the person changes its source CIDRs, or binds it again at its next use, on the vault page"
+	firstUseRefusal        = "scro: machine token waits for its first use, which binds it to this address while the vault is unlocked; ask the person to unlock the vault"
+	tunnelRateLimitRefusal = "scro: too many blind-tunnel CONNECT attempts for this machine token; wait a moment and try again"
 )
 
 // refuseKeepingOpen answers the first CONNECT of a connection that lacks a

@@ -116,9 +116,11 @@ For each `CONNECT host:port` on the proxy listener:
    a credential naming them. For a token that may use an `azure`
    credential every `*.vault.azure.net` host is terminated, named or not: a
    scro placeholder sent to a vault no credential names is refused with the way
-   to add it, and any other request goes on as the client sent it. Any other host, a credentialed host for any other token among
-   them, gets a **blind tunnel** if the network guard allows it, otherwise
-   `403`.
+   to add it, and any other request goes on as the client sent it; unnamed
+   Key Vault hosts share the per-caller blind-tunnel rate limit and run
+   `Config.CheckTunnelHost` before TLS termination or DNS resolution. Any other host, a credentialed host for any other token among
+   them, gets a **blind tunnel** if the per-caller rate limit and network guard allow it, otherwise
+   `429` (with `Retry-After`) or `403` (C-blind-tunnel-connect-limit).
    **Other names of a host.** When a `CONNECT` uses another name for a
    host the proxy terminates for the token, the proxy looks for the host's
    own name (C567). It drops the dot that ends a fully qualified name, in
@@ -951,6 +953,21 @@ machine.
   is not an interface address, so the person names it. `serve` warns at start
   when `SCRO_PROXY_SELF_ADDRS` is empty. The vault origin host is not resolved: behind
   a CDN its addresses are the CDN's, not the VM's.
+- Each machine token has a per-caller rate limit on blind-tunnel `CONNECT`
+  attempts (`DefaultTunnelRatePerMin` = 120/min sustained, `DefaultTunnelBurst`
+  = 40 burst, enforced while the vault is locked too) that returns
+  `429 Too Many Requests` with `Retry-After` before any DNS lookup
+  (C-blind-tunnel-connect-limit). Persistent machine tokens and their forwarder
+  sessions and subsessions key on token ID (`tok:<token_id>`); ephemeral tokens
+  minted via JWT exchange key on verified `InstanceID` (`eph:<instance_id>`,
+  falling back to `eph-trust:<trust_id>` or `tok:<token_id>`), so re-exchanging
+  a JWT does not reset the budget. Wildcard unnamed Azure Key Vault hosts
+  (`*.vault.azure.net` not named by any credential the token may use) and
+  pending MCP OAuth enrollment hosts share this budget; named credentialed
+  hosts, the agent host, and `pg.scro.agent` do not. Any pre-dial blind-tunnel
+  host check (`Config.CheckTunnelHost`) also runs before TLS termination or DNS
+  resolution on blind tunnels and unnamed Azure Key Vault hosts, so refused
+  hostnames emit zero DNS queries.
 
 ## Vault
 
