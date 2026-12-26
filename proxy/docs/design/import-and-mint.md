@@ -187,8 +187,9 @@ EOF
 printf '%s\n' 'scro: wrote ~/.config/scro/env. Load it in one shell:' '  . ~/.config/scro/env' 'or start one agent with it, with the scro CLI:' '  scro run -- claude' '  scro run -- codex' '  scro run -- opencode' 'and an MCP server, as the command its harness starts:' '  scro run -- scro mcp' 'or, without the scro CLI:' '  (. ~/.config/scro/env && exec claude)'
 ```
 
-The page offers the command in two variants, under "Where scro applies"
-(C137):
+The page offers the command in two variants (C137). After a mint, both fold
+under "Other ways to set it up" (C-one-setup-line); for a stored token, the
+person picks one under "Where scro applies":
 
 - **Env file only**, the default, as above: it writes the env file and
   changes no shell. Only a shell that loads it uses scro, and every other
