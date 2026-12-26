@@ -1754,6 +1754,7 @@ fly network.write
   App_Certificates_custom_create
   App_Certificates_custom_delete
   App_Certificates_delete
+  App_Certificates_update
   App_IPAssignments_create
   App_IPAssignments_delete
   POST api.fly.io/api/v1/apps/{app}/egress_ips/{ip}/promote
@@ -1824,6 +1825,7 @@ fly secret.write
   says: set or remove
   says: set or remove any secret or secret key
   Secret_create
+  Secret_create_only
   Secret_delete
   Secretkey_delete
   Secretkey_generate
