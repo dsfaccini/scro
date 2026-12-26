@@ -250,8 +250,172 @@ describe("targets", () => {
     assert.strictEqual(refused({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "api.example.com/*", zone_name: 123 }] }), "bad-value")
   })
 
-  it("leaves a GraphQL query's account and zone unknown", () => {
-    assert.deepStrictEqual(only({ method: "POST", url: `${api}/graphql`, body: { query: "{ viewer { zones { zoneTag } } }" } }).unknown, ["account", "zone"])
+  it("extracts a single accountTag or zoneTag from a GraphQL query and fails closed otherwise", () => {
+    const gql = (body: object) => only({ method: "POST", url: `${api}/graphql`, body })
+    const otherAccount = "9a7806061c88ada191ed06f989cc3dac"
+    const otherZone = "1a2b3c4d5e6f708192a3b4c5d6e7f809"
+
+    // Inline literals (viewer and top-level)
+    const acctInline = gql({ query: `{ viewer { accounts(filter: { accountTag: "${account}" }) { d1QueriesAdaptiveGroups { count } } } }` })
+    assert.deepInclude(acctInline, { action: "analytics.query", account, zoneId: undefined, zone: undefined, resource: "", unknown: [], unresolved: [], lookups: [] })
+
+    const zoneInline = gql({ query: `{ viewer { zones(filter: { zoneTag: "${zone}" }) { httpRequests1dGroups(limit: 7) { sum { requests } } } } }` })
+    assert.deepInclude(zoneInline, { action: "analytics.query", account: undefined, zoneId: zone, zone: undefined, resource: "", unknown: [], unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: zone }] })
+
+    const topLevelAcct = gql({ query: `{ accounts(filter: { accountTag: "${account}" }) { __typename } }` })
+    assert.deepInclude(topLevelAcct, { account, unknown: [], unresolved: [] })
+
+    const topLevelZone = gql({ query: `{ zones(filter: { zoneTag: "${zone}" }) { __typename } }` })
+    assert.deepInclude(topLevelZone, { zoneId: zone, unknown: [], unresolved: ["zone"] })
+
+    // Variables, variable defaults, runtime override, and explicit null
+    assert.strictEqual(
+      gql({ query: "query ($a: string) { viewer { accounts(filter: { accountTag: $a }) { __typename } } }", variables: { a: account } }).account,
+      account,
+    )
+    assert.strictEqual(
+      gql({ query: `query ($a: string = "${account}") { viewer { accounts(filter: { accountTag: $a }) { __typename } } }` }).account,
+      account,
+    )
+    assert.strictEqual(
+      gql({ query: `query ($a: string = "${account}") { viewer { accounts(filter: { accountTag: $a }) { __typename } } }`, variables: { a: otherAccount } }).account,
+      otherAccount,
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query ($a: string = "${account}") { viewer { accounts(filter: { accountTag: $a }) { __typename } } }`, variables: { a: null } }).unknown,
+      ["account", "zone"],
+    )
+    assert.strictEqual(
+      gql({ query: "query ($f: AccountFilter) { viewer { accounts(filter: $f) { __typename } } }", variables: { f: { accountTag: account } } }).account,
+      account,
+    )
+
+    // Single-element *_in vs repeated same tag vs multi-element *_in
+    assert.strictEqual(gql({ query: `{ viewer { accounts(filter: { accountTag_in: ["${account}"] }) { __typename } } }` }).account, account)
+    assert.strictEqual(gql({ query: `{ viewer { accounts(filter: { accountTag_in: ["${account}", "${account}"] }) { __typename } } }` }).account, account)
+    assert.strictEqual(gql({ query: `{ viewer { zones(filter: { zoneTag_in: ["${zone}"] }) { __typename } } }` }).zoneId, zone)
+    assert.strictEqual(
+      gql({ query: "query ($z: [string]) { viewer { zones(filter: { zoneTag_in: $z }) { __typename } } }", variables: { z: [zone] } }).zoneId,
+      zone,
+    )
+    assert.deepStrictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag_in: ["${account}", "${otherAccount}"] }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag_in: [] }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag: "${account}", accountTag_in: ["${otherAccount}"] }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.strictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag: "${account}", accountTag_in: ["${account}"] }) { __typename } } }` }).account,
+      account,
+    )
+
+    // Aliased fields: single alias extracts, conflicting aliases fail closed
+    assert.strictEqual(gql({ query: `{ viewer { z: zones(filter: { zoneTag: "${zone}" }) { __typename } } }` }).zoneId, zone)
+    assert.deepStrictEqual(
+      gql({ query: `{ viewer { z1: zones(filter: { zoneTag: "${zone}" }) { __typename } z2: zones(filter: { zoneTag: "${otherZone}" }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `{ v1: viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } } v2: viewer { zones(filter: { zoneTag: "${otherZone}" }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+
+    // Fragments: same target ok, hidden second target (named or inline or @include(if: false)) fails closed, cycles fail closed without throwing
+    assert.strictEqual(
+      gql({ query: `query { viewer { ...F } } fragment F on viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } }` }).zoneId,
+      zone,
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } ...F } } fragment F on viewer { zones(filter: { zoneTag: "${otherZone}" }) { __typename } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } ... on viewer { zones(filter: { zoneTag: "${otherZone}" }) { __typename } } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: `query { viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } ... @include(if: false) { zones(filter: { zoneTag: "${otherZone}" }) { __typename } } } }` }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: "query { viewer { ...A } } fragment A on viewer { ...B } fragment B on viewer { ...A }" }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: "query { viewer { ...Missing } }" }).unknown,
+      ["account", "zone"],
+    )
+    // Diamond DAG fragment succeeds without exponential work
+    const diamond = gql({
+      query: `query { viewer { ...A ...B } } fragment A on viewer { ...C } fragment B on viewer { ...C } fragment C on viewer { accounts(filter: { accountTag: "${account}" }) { __typename } }`,
+    })
+    assert.strictEqual(diamond.account, account)
+
+    // Multi-operation document with operationName: extracts executed op only; missing/unknown/ambiguous fails closed
+    const multi = `query A { viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } } query B { viewer { accounts(filter: { accountTag: "${otherAccount}" }) { __typename } } }`
+    assert.strictEqual(gql({ query: multi, operationName: "A" }).account, account)
+    assert.strictEqual(gql({ query: multi, operationName: "B" }).account, otherAccount)
+    assert.deepStrictEqual(gql({ query: multi }).unknown, ["account", "zone"])
+    assert.deepStrictEqual(gql({ query: multi, operationName: "Missing" }).unknown, ["account", "zone"])
+    assert.deepStrictEqual(gql({ query: multi, operationName: "" }).unknown, ["account", "zone"])
+    assert.deepStrictEqual(
+      gql({ query: `query A { viewer { accounts(filter: { accountTag: "${account}" }) { __typename } } } query A { viewer { accounts(filter: { accountTag: "${otherAccount}" }) { __typename } } }`, operationName: "A" }).unknown,
+      ["account", "zone"],
+    )
+
+    // Mixed accounts + zones fails closed
+    assert.deepStrictEqual(
+      gql({ query: `{ viewer { accounts(filter: { accountTag: "${account}" }) { __typename } zones(filter: { zoneTag: "${zone}" }) { __typename } } }` }).unknown,
+      ["account", "zone"],
+    )
+
+    // Missing filter, OR, AND, neq, duplicate filter key/arg, non-string/invalid tag, enum literal, unknown root/viewer fields, __schema all fail closed
+    for (const query of [
+      "{ viewer { zones { zoneTag } } }",
+      "{ viewer { accounts { accountTag } } }",
+      "{ viewer { __typename } }",
+      `{ viewer { zones(filter: { OR: [{ zoneTag: "${zone}" }, { zoneTag: "${otherZone}" }] }) { __typename } } }`,
+      `{ viewer { zones(filter: { AND: [{ zoneTag: "${zone}" }] }) { __typename } } }`,
+      `{ viewer { zones(filter: { zoneTag_neq: "${zone}" }) { __typename } } }`,
+      `{ viewer { accounts(filter: { accountTag: "${account}", accountTag_neq: "${otherAccount}" }) { __typename } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}", zoneTag: "${otherZone}" }) { __typename } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }, filter: { zoneTag: "${otherZone}" }) { __typename } } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }, extra: 1) { __typename } } }`,
+      '{ viewer { zones(filter: { zoneTag: "*" }) { __typename } } }',
+      '{ viewer { zones(filter: { zoneTag: "../evil" }) { __typename } } }',
+      '{ viewer { zones(filter: { zoneTag: "" }) { __typename } } }',
+      "{ viewer { zones(filter: { zoneTag: 123 }) { __typename } } }",
+      "{ viewer { zones(filter: { zoneTag: SOME_ENUM }) { __typename } } }",
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } otherField } }`,
+      `{ viewer { zones(filter: { zoneTag: "${zone}" }) { __typename } } otherRoot }`,
+      "{ __schema { types { name } } }",
+    ]) {
+      assert.deepStrictEqual(gql({ query }).unknown, ["account", "zone"], query)
+    }
+
+    // Non-string variable fails closed
+    assert.deepStrictEqual(
+      gql({ query: "query ($z: string) { viewer { zones(filter: { zoneTag: $z }) { __typename } } }", variables: { z: 123 } }).unknown,
+      ["account", "zone"],
+    )
+    assert.deepStrictEqual(
+      gql({ query: "query ($z: [string]) { viewer { zones(filter: { zoneTag_in: $z }) { __typename } } }", variables: { z: [zone, 123] } }).unknown,
+      ["account", "zone"],
+    )
+    // Undeclared variable fails closed
+    assert.deepStrictEqual(
+      gql({ query: "query { viewer { zones(filter: { zoneTag: $z }) { __typename } } }", variables: { z: zone } }).unknown,
+      ["account", "zone"],
+    )
+    // Invalid envelope member types are refused
+    assert.strictEqual(refused({ method: "POST", url: `${api}/graphql`, body: { query: "{ viewer { __typename } }", operationName: 123 } }), "bad-value")
+    assert.strictEqual(refused({ method: "POST", url: `${api}/graphql`, body: { query: "{ viewer { __typename } }", variables: "not-an-object" } }), "bad-value")
   })
 })
 

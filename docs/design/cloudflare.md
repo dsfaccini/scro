@@ -641,7 +641,21 @@ As A§3 "Parser spec", R§5:
   action per request, with the key count and the first ten keys, since
   Wrangler sends 1000 keys per request (`BATCH_KEY_MAX`, verified).
 - **GraphQL:** the document's operation types; a `mutation` or a
-  `subscription` is `Unclassified`.
+  `subscription` is `Unclassified`, and a non-null non-string
+  `operationName` or non-null non-object `variables` is refused as
+  `bad-value`. The executed query operation's
+  `accounts(filter: { accountTag | accountTag_in })` and
+  `zones(filter: { zoneTag | zoneTag_in })` selections (at root or under
+  `viewer`, through named and inline fragments, walking all selections even
+  when annotated with `@skip`/`@include`) resolve statically from string
+  literals, `variables`, and declared defaults. One valid `accountTag` sets
+  `account`; one valid `zoneTag` sets `zoneId` and triggers a zone lookup.
+  Ambiguous operations, non-executable definitions, fragment cycles or
+  unknown/duplicate fragments, duplicate variable definitions or object
+  fields, enum literals, unknown root or `viewer` fields, mixed `accounts` and
+  `zones` selections, `OR`/`AND`/negated/empty/dynamic filters, extra
+  arguments, excessive nesting, missing selection sets, and multiple distinct
+  tags leave `account` and `zone` unknown.
 - **Other reads:** account update `settings.enforce_twofactor`; R2 public
   access `enabled`; Logpush `destination_conf`'s scheme and host; email
   routing `actions[]` of type `forward` and their addresses; tunnel
@@ -1000,9 +1014,10 @@ report.
   accounts with `GET /accounts`, has the person pick one when it lists
   several, and hands off the version that adds one `allow` rule per action
   on that account, never `*`, which would tie with each default; the
-  `deny` rows stay denied, and GraphQL analytics, user routes and other
-  accounts keep their defaults (C369 to C372,
-  `docs/design/service-onboarding.md` §6.7). A Cloudflare
+   `deny` rows stay denied, and GraphQL analytics queries whose target scro
+   cannot read, user routes and other accounts keep their defaults (C369 to
+   C372, C-cloudflare-graphql-targets, `docs/design/service-onboarding.md`
+   §6.7). A Cloudflare
   credential with no gate gets a notice: it skips the gate, and Edit rules
   or Replace stores it with the gate and the preset's current rules (C315,
   C366). The `.env` import and the intake store a Cloudflare token on its
@@ -1238,10 +1253,12 @@ Each step lands on `main` with its folder's check green.
    encoded `.`, a second `metadata` part, an unknown query key, a GraphQL
    mutation, a batch over the 50 by-id cap, a cut body on an `allow` row).
    Since built: the weekly model job, `cloudflare-models.md` (C354, §8.1),
-   with the upkeep checks that read the model in `upkeep.ts`. Still to
-   build: reading a GraphQL document's `zoneTag` and `accountTag`, which
-   leave a query's account and zone unknown; and a route publish's zone from
-   its body.
+   with the upkeep checks that read the model in `upkeep.ts`, reading a
+   GraphQL document's single `zoneTag` or `accountTag` (`classify.ts`), which
+   resolves `analytics.query` targets for scoped rules and timed grants, and
+   reading an account-level route publish's `zone_id` (lookup) or display-only
+   `zone_name` (leaving `zone` unknown) from its body (`accountRoute` in
+   `classify.ts`).
 3. **Gate module:** built (`gate/packages/core/src/cloudflare/`
    `lookup.ts`, `policy.ts`, `grant.ts`, `intent.ts`, `present.ts`,
    `recheck.ts`, `policy-diff.ts`, `proposal.ts`;
@@ -1456,8 +1473,8 @@ lookups (`dns_records/{id}`, Worker settings):
 `GET /client/v4/user/tokens/verify`, `GET /client/v4/user`,
 `GET /client/v4/accounts` (which `wrangler whoami` and `wrangler` without
 `account_id` call), `GET /client/v4/zones` without `account.id`,
-`GET /client/v4/memberships`, and `POST /client/v4/graphql` (until `accountTag`
-/ `zoneTag` parsing in §14 item 2 lands).
+`GET /client/v4/memberships`, and `POST /client/v4/graphql` queries whose
+`account` and `zone` scro cannot determine from the document and variables.
 
 - **Single-candidate fallback:** when `candidates.length === 1` and that
   credential is not mapped to a different account/zone, allow as today —
