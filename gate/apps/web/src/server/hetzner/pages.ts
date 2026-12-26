@@ -50,6 +50,7 @@ import {
   HetznerPolicy,
   hetznerPolicyDiff,
   hetznerPolicyEnds,
+  hetznerPolicyRules,
   HetznerProposalChange,
   hetznerRuleReach,
   type HetznerRule,
@@ -65,7 +66,7 @@ import {
   proposeHetznerPrefix,
 } from "@scro/core/hetzner"
 import { Effect, Result, Schema } from "effect"
-import { hetznerRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import { durationsUnder, gateApprovalOptions } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
@@ -397,7 +398,7 @@ export const hetznerPolicyPages: PolicyPages<HetznerGateTypes> = {
   applyEdits: applyHetznerEdits,
   lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: hetznerEditText,
-  ruleLoopholes: hetznerRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(hetznerPolicyRules, rule),
   changeNamesGate: true,
   firstBaseline: () => hetznerDefaultPolicy,
   comparer: () => ({

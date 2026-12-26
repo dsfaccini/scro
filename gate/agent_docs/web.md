@@ -260,9 +260,10 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     /api/credentials/check` (reads the token's GitHub user through the
     proxy process with that id).
   - `proxy-credentials.ts`: the credential read (`proxy/docs/seam.md` §8,
-    C149), the id, gate, group and display label of each credential with a
-    gate, served only while the vault is unlocked. A label is shown beside its
-    id and decides nothing.
+    C149), the id, gate, group, display label, and (for `aws` credentials)
+    allowed regional `sts_regions` of each credential with a gate, served only
+    while the vault is unlocked. A label is shown beside its id and decides
+    nothing.
 - `src/styles.css`: the one stylesheet: color tokens for light and dark (the
   OS setting picks), type in rem, which the person's text size scales
   (`html[data-text-size]`, C506), space, then components and pages in the
@@ -281,7 +282,9 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
   hand-offs (`handOff`, `unlockOnVault`, `approveOnVault`, `approveGroupOnVault`, `signOnVault`,
   `openMachine`, `liftFreeze`). `vault-lock.ts` says what the vault's
   state stops; `landing.ts` where a signed-in browser lands (C134). `policy-view.ts` turns a
-  policy or a diff into what the pages show; `draft.ts` holds the editor's
+  policy or a diff into what the pages show (`aws-policy-view.ts` holds AWS's
+  loophole helper and `policy-panels.ts` lazy-loads non-default `/policy` gate
+  panels, C-policy-panel-code-splitting); `draft.ts` holds the editor's
   draft edits. `grant-words.ts` says what a grant scope covers.
   `activity-api.ts` holds the History page's schemas, `now-api.ts` the Now page's, `approval-api.ts` the
   approval and push schemas, `approval-status.ts` the state text an approval

@@ -68,12 +68,13 @@ import {
   workspaceRoleAxis,
   workspaceRuleChip,
   workspaceRuleReach,
+  workspacePolicyRules,
   workspaceStopAskingDrafts,
   workspaceTitle,
   type WorkspaceRule,
 } from "@scro/core/googleworkspace"
 import { Effect, Result, Schema } from "effect"
-import { workspaceRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import { gateApprovalOptions } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
@@ -606,7 +607,7 @@ export const workspacePolicyPages: PolicyPages<WorkspaceGateTypes> = {
       },
     ]),
   editText: workspaceEditText,
-  ruleLoopholes: workspaceRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(workspacePolicyRules, rule),
   changeNamesGate: true,
   suggestions: workspaceSuggestedDomains(workspaceGateId),
   // A Google Workspace policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.

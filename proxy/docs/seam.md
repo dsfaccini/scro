@@ -1104,10 +1104,15 @@ Authorization: Bearer {seam secret}
 ```
 
 - `id` is the credential id, `gate` the gate id, `group` the credential
-  group or `""`, and `label` the display label or `""`. The list holds every
-  stored credential that carries a gate, in `state.json` order. A credential
-  without a gate is left out: the gate process never reads with it or picks
-  it. No other member: no secret, placeholder, env name, rule or record MAC.
+  group or `""`, and `label` the display label or `""`. For an `aws`
+  credential whose allowlist permits `POST /` on one or more regional
+  `sts.<region>.amazonaws.com` hosts in the `sigv4` host table (`aws`
+  partition regions matching `sigv4.RegionPattern`), `sts_regions` lists those
+  regions in allowlist order without duplicates; it is omitted when empty and
+  on every other gate. The list holds every stored credential that carries a
+  gate, in `state.json` order. A credential without a gate is left out: the
+  gate process never reads with it or picks it. No other member: no secret,
+  placeholder, env name, raw rule or record MAC.
 - **Only while unlocked.** The unlock verified every record MAC and the state
   MAC, and every later credential change is the proxy process's own. While
   locked, and before the first unlock, it answers `503`

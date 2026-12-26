@@ -948,15 +948,206 @@ describe("phone layout", () => {
     await pick.waitFor()
     // C506: a pick opens that gate's policy.
     assert.includeMembers(await pick.locator("option").allTextContents(), ["GitHub", "AWS", "Google Cloud", "Cloudflare", "Railway"])
+    // Header stability: scrollbar-gutter: stable keeps nav width constant between short and tall views.
+    assert.strictEqual(await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter), "stable")
+    // #173: Copy policy button copies the in-force policy JSON and shows immediate feedback.
+    await page.evaluate(() => {
+      let copied = ""
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copied = text
+            Reflect.set(window, "__scroCopiedPolicy", text)
+          },
+          readText: async () => copied,
+        },
+      })
+    })
+    await page.getByRole("button", { name: "Copy policy" }).click()
+    await page.getByRole("button", { name: "Copied policy" }).waitFor()
+    const copiedGithub = await page.evaluate(() => String(Reflect.get(window, "__scroCopiedPolicy") ?? ""))
+    const parsedGithub = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          gate: Schema.Literal("github"),
+          version: Schema.NullOr(Schema.Int),
+          signedAt: Schema.NullOr(Schema.Number),
+          policy: Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) }),
+        }),
+      ),
+    )(copiedGithub)
+    assert.strictEqual(parsedGithub.gate, "github")
     await fitsWidth("the gate select")
-    await pick.selectOption("aws")
-    await page.waitForURL(/\/policy\?gate=aws$/)
-    assert.strictEqual(await page.getByRole("combobox", { name: "Gate" }).inputValue(), "aws")
+    // Hovering/focusing the gate selector must NOT eagerly fan out all 12 inactive provider chunks (C-policy-panel-code-splitting).
+    const fetchedPanels: Array<string> = []
+    const onReq = (request: { url: () => string }) => {
+      const m = /\/assets\/([A-Za-z]+PolicyPanel)-[^/]+\.js/.exec(request.url())
+      if (m?.[1] !== undefined) fetchedPanels.push(m[1])
+    }
+    page.on("request", onReq)
+    try {
+      await pick.focus()
+      await pick.hover()
+      await page.waitForTimeout(100)
+      assert.deepStrictEqual(fetchedPanels, [], "focusing/hovering Gate select must not preload all inactive panels")
+      // Delay the AwsPolicyPanel chunk to prove switching from GitHub keeps GitHub visible with zero <Loading /> flash.
+      const releaseAwsChunk = Promise.withResolvers<void>()
+      const sawAwsChunk = Promise.withResolvers<void>()
+      const awsChunkRoute = /\/assets\/AwsPolicyPanel-[^/]+\.js/
+      await page.route(awsChunkRoute, async (route) => {
+        sawAwsChunk.resolve()
+        await releaseAwsChunk.promise
+        await route.continue()
+      })
+      try {
+        await pick.selectOption("aws")
+        await page.waitForURL(/\/policy\?gate=aws$/)
+        await sawAwsChunk.promise
+        // Previous GitHub view must remain visible (no blank/pending fallback) while the lazy chunk is in flight.
+        assert.strictEqual(await page.locator(".policy-panel-pending").count(), 0, "switching from GitHub must not flash pending fallback")
+        assert.isTrue(await page.getByRole("button", { name: "Edit the policy" }).isVisible(), "previous GitHub panel stays visible while AWS chunk loads")
+        releaseAwsChunk.resolve()
+        await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
+        assert.strictEqual(await page.getByRole("combobox", { name: "Gate" }).inputValue(), "aws")
+        assert.deepStrictEqual(fetchedPanels, ["AwsPolicyPanel"], "picking AWS loads only AwsPolicyPanel")
+      } finally {
+        releaseAwsChunk.resolve()
+        await page.unroute(awsChunkRoute)
+      }
+      // Persistent chunk failure shows ErrorBoundary with preserved gatePick, clears cleanly when switching away
+      // without clicking Retry, resets so returning later loads fresh, and also recovers directly via Retry.
+      const flyChunkRoute = /\/assets\/FlyPolicyPanel-[^/]+\.js/
+      let failFly = true
+      await page.route(flyChunkRoute, async (route) => {
+        if (failFly) {
+          await route.abort("failed")
+        } else {
+          await route.continue()
+        }
+      })
+      try {
+        await page.getByRole("combobox", { name: "Gate" }).selectOption("fly")
+        await page.getByText("Could not load this policy panel.").waitFor()
+        assert.isTrue(await page.getByRole("combobox", { name: "Gate" }).isVisible(), "gate selector stays usable in error boundary")
+        // Switch away without clicking Retry: error boundary must clear immediately and render GitHub cleanly.
+        await page.getByRole("combobox", { name: "Gate" }).selectOption("github")
+        await page.getByRole("button", { name: "Edit the policy" }).waitFor()
+        assert.strictEqual(await page.getByText("Could not load this policy panel.").count(), 0, "switching away clears error boundary")
+        // Re-enable Fly and switch back without clicking Retry: onReset must have evicted the failed entry.
+        failFly = false
+        await page.getByRole("combobox", { name: "Gate" }).selectOption("fly")
+        await page.getByRole("button", { name: "Edit the Fly.io policy" }).waitFor()
+        // Also verify direct in-place Retry recovery on a failed chunk.
+        const gcpChunkRoute = /\/assets\/GcpPolicyPanel-[^/]+\.js/
+        let failGcp = true
+        await page.route(gcpChunkRoute, async (route) => {
+          if (failGcp) {
+            await route.abort("failed")
+          } else {
+            await route.continue()
+          }
+        })
+        try {
+          await page.getByRole("combobox", { name: "Gate" }).selectOption("gcp")
+          await page.getByText("Could not load this policy panel.").waitFor()
+          failGcp = false
+          await page.getByRole("button", { name: "Retry" }).click()
+          await page.getByRole("button", { name: "Edit the Google Cloud policy" }).waitFor()
+        } finally {
+          await page.unroute(gcpChunkRoute)
+        }
+        await page.getByRole("combobox", { name: "Gate" }).selectOption("aws")
+        await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
+      } finally {
+        await page.unroute(flyChunkRoute)
+      }
+    } finally {
+      page.off("request", onReq)
+    }
+    // #173: clipboard failure surfaces accessible error state without throwing.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async () => Promise.reject(new Error("denied")) },
+      })
+    })
+    await page.getByRole("button", { name: "Copy policy" }).click()
+    await page.getByRole("button", { name: "Copy policy failed" }).waitFor()
+    await page.evaluate(() => {
+      let copied = ""
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copied = text
+            Reflect.set(window, "__scroCopiedPolicy", text)
+          },
+          readText: async () => copied,
+        },
+      })
+    })
+    // #173 on non-GitHub gate policy panel too.
+    await page.getByRole("button", { name: /Copy policy/ }).click()
+    await page.getByRole("button", { name: "Copied policy" }).waitFor()
+    const copiedAws = await page.evaluate(() => String(Reflect.get(window, "__scroCopiedPolicy") ?? ""))
+    const parsedAws = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          gate: Schema.Literal("aws"),
+          version: Schema.NullOr(Schema.Int),
+          signedAt: Schema.NullOr(Schema.Number),
+          policy: Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) }),
+        }),
+      ),
+    )(copiedAws)
+    assert.strictEqual(parsedAws.gate, "aws")
     await page.getByRole("button", { name: "Edit the AWS policy" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
     await fitsWidth("the AWS policy editor")
+
+    // #188: AWS STS check region prefills from credentialRegions and restricts multi-region credentials to a <select>.
+    const awsPolicyRoute = /\/api\/policy\?gate=aws$/
+    const JsonRecord = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
+    await page.route(awsPolicyRoute, async (route) => {
+      const response = await route.fetch()
+      const data = Schema.decodeUnknownSync(JsonRecord)(await response.text())
+      await route.fulfill({
+        response,
+        body: JSON.stringify({ ...data, credentialRegions: { "aws-eu": ["us-east-2", "eu-west-1"] } }),
+      })
+    })
+    try {
+      await page.goto(`${origin}/policy?gate=aws`)
+      await page.getByRole("button", { name: "Edit the AWS policy" }).click()
+      const editor = page.locator("textarea.policy-json")
+      const current = Schema.decodeUnknownSync(JsonRecord)(await editor.inputValue())
+      await editor.fill(
+        JSON.stringify(
+          {
+            ...current,
+            credentials: [
+              { credential: "aws-eu", account: "222222222222" },
+              { credential: "aws-manual", account: "333333333333" },
+            ],
+          },
+          null,
+          2,
+        ),
+      )
+      await page.getByRole("button", { name: "Review changes" }).click()
+      const euRegion = page.getByLabel("Region to check aws-eu in")
+      assert.strictEqual(await euRegion.evaluate((el) => el.tagName), "SELECT")
+      assert.strictEqual(await euRegion.inputValue(), "us-east-2")
+      assert.deepStrictEqual(await euRegion.locator("option").allTextContents(), ["us-east-2", "eu-west-1"])
+      const manualRegion = page.getByLabel("Region to check aws-manual in")
+      assert.strictEqual(await manualRegion.evaluate((el) => el.tagName), "INPUT")
+      assert.notStrictEqual(await manualRegion.getAttribute("placeholder"), "us-east-1")
+    } finally {
+      await page.unroute(awsPolicyRoute)
+    }
 
     await mapAwsCredential(page, origin, vault)
     const id = await awsAsk(origin, awsAuthorizeCall("laptop-claude", "secretsmanager GetSecretValue"))

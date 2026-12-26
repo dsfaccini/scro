@@ -5,7 +5,7 @@ import { WebConfig } from "./config"
 import { ProxyCredentials } from "./proxy-credentials"
 
 const seamSecret = "seam-secret-0123456789abcdef0123456789"
-const seamExample = `{"credentials":[{"id":"github-k3n9x2ab","gate":"github","group":"github","label":"acme org"},{"id":"aws-main","gate":"aws","group":"","label":""}]}`
+const seamExample = `{"credentials":[{"id":"github-k3n9x2ab","gate":"github","group":"github","label":"acme org"},{"id":"aws-main","gate":"aws","group":"","label":"","sts_regions":["us-east-2","eu-west-1"]}]}`
 
 /** A fetch listener on 127.0.0.1 that answers every request with `reply`, and records each request's method, path and bearer. */
 const fakeListener = (reply: { status: number; body: string }) =>
@@ -62,7 +62,7 @@ describe("the credential read (C149)", () => {
       const listener = yield* fakeListener({ status: 200, body: seamExample })
       assert.deepStrictEqual(yield* list(listener.url), [
         { id: "github-k3n9x2ab", gate: "github", group: "github", label: "acme org" },
-        { id: "aws-main", gate: "aws", group: "", label: "" },
+        { id: "aws-main", gate: "aws", group: "", label: "", sts_regions: ["us-east-2", "eu-west-1"] },
       ])
       assert.deepStrictEqual(listener.requests, [`GET /v1/credentials Bearer ${seamSecret}`])
     }).pipe(Effect.scoped),
@@ -75,6 +75,9 @@ describe("the credential read (C149)", () => {
         { status: 503, body: `{"error":"vault locked"}` },
         { status: 200, body: `{"credentials":[{"id":"GitHub Main","gate":"github","group":"","label":""}]}` },
         { status: 200, body: `{"credentials":[{"id":"github-a","gate":"github","group":"","label":"","placeholder":"scro-github-a"}]}` },
+        { status: 200, body: `{"credentials":[{"id":"aws-a","gate":"aws","group":"","label":"","sts_regions":["not-a-region"]}]}` },
+        { status: 200, body: `{"credentials":[{"id":"aws-a","gate":"aws","group":"","label":"","sts_regions":[]}]}` },
+        { status: 200, body: `{"credentials":[{"id":"github-a","gate":"github","group":"","label":"","sts_regions":["us-east-1"]}]}` },
         { status: 200, body: `{"credentials":[{"id":"github-a","gate":"github","group":""}]}` },
         { status: 200, body: "not json" },
       ]) {

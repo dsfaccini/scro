@@ -4976,7 +4976,9 @@ await capture("token-menu");
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done())));
   checks.menuCoversScrolled = await page.evaluate(() => {
     scrollTo(0, document.documentElement.scrollHeight);
-    const { clientWidth: w, clientHeight: ht } = document.documentElement;
+    const doc = document.documentElement;
+    const w = Math.floor(Math.min(doc.clientWidth, doc.getBoundingClientRect().width));
+    const ht = doc.clientHeight;
     const icon = document.querySelector("#token-list > li.token-card:last-child .block-button").getBoundingClientRect();
     const at = [[1, 1], [w - 1, 1], [1, ht - 1], [w - 1, ht - 1], [icon.x + icon.width / 2, icon.y + icon.height / 2]];
     const hit = at.map(([x, y]) => document.elementFromPoint(x, y)?.className);
