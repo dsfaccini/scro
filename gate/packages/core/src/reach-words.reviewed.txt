@@ -1949,6 +1949,162 @@ gcp vertex.invoke
   aiplatform.publishers.models.predictLongRunning
   aiplatform.publishers.models.streamGenerateContent
 
+googleworkspace event.delete
+  says: delete any event or series of events on
+  says: delete any event or series of events on any calendar
+  calendar.events.delete
+
+googleworkspace event.move
+  says: move any event to any calendar from
+  says: move any event to any calendar
+  calendar.events.move
+
+googleworkspace event.read
+  says: read any event, calendar or free/busy time of
+  says: read any event, calendar or free/busy time
+  calendar.acl.get
+  calendar.acl.list
+  calendar.calendarList.get
+  calendar.calendarList.list
+  calendar.calendars.get
+  calendar.colors.get
+  calendar.events.get
+  calendar.events.instances
+  calendar.events.list
+  calendar.freebusy.query
+  calendar.settings.get
+  calendar.settings.list
+
+googleworkspace event.write
+  says: create or change any guestless event on
+  says: create or change any guestless event on any calendar
+  calendar.events.import
+  calendar.events.insert
+  calendar.events.patch
+  calendar.events.update
+
+googleworkspace file.comment
+  says: add, change or delete any comment or reply on
+  says: add, change or delete any comment or reply on any file
+  drive.comments.create
+  drive.comments.delete
+  drive.comments.update
+  drive.replies.create
+  drive.replies.delete
+  drive.replies.update
+
+googleworkspace file.create
+  says: create any file outside a named folder
+  drive.files.create
+
+googleworkspace file.read
+  says: read metadata, content, comments or sharing of
+  says: read metadata, content, comments or sharing of any file or shared drive
+  drive.about.get
+  drive.accessproposals.get
+  drive.accessproposals.list
+  drive.approvals.get
+  drive.approvals.list
+  drive.apps.get
+  drive.apps.list
+  drive.changes.getStartPageToken
+  drive.changes.list
+  drive.comments.get
+  drive.comments.list
+  drive.drives.get
+  drive.drives.list
+  drive.files.download
+  drive.files.export
+  drive.files.generateIds
+  drive.files.get
+  drive.files.list
+  drive.files.listLabels
+  drive.operations.get
+  drive.permissions.get
+  drive.permissions.list
+  drive.replies.get
+  drive.replies.list
+  drive.revisions.get
+  drive.revisions.list
+  drive.teamdrives.get
+  drive.teamdrives.list
+
+googleworkspace file.trash
+  says: trash
+  says: move any file to the trash
+
+googleworkspace file.unshare
+  says: take away anyone's access to
+  says: take away anyone's access to any file
+  drive.permissions.delete
+
+googleworkspace file.write
+  says: edit, rename, copy, relabel or change revisions of
+  says: create, copy, edit, rename, relabel or move any file
+  drive.files.copy
+  drive.files.modifyLabels
+  drive.files.update
+  drive.revisions.update
+
+googleworkspace mail.draft
+  says: create or change any mail draft
+  gmail.users.drafts.create
+  gmail.users.drafts.update
+
+googleworkspace mail.insert
+  says: put any message in the mailbox without sending it
+  gmail.users.messages.import
+  gmail.users.messages.insert
+
+googleworkspace mail.organize
+  says: change labels on, archive, untrash or manage labels for any mail
+  gmail.users.labels.create
+  gmail.users.labels.patch
+  gmail.users.labels.update
+  gmail.users.messages.batchModify
+  gmail.users.messages.modify
+  gmail.users.messages.untrash
+  gmail.users.threads.modify
+  gmail.users.threads.untrash
+
+googleworkspace mail.read
+  says: read any mail, labels or mail settings
+  gmail.users.drafts.get
+  gmail.users.drafts.list
+  gmail.users.getProfile
+  gmail.users.history.list
+  gmail.users.labels.get
+  gmail.users.labels.list
+  gmail.users.messages.attachments.get
+  gmail.users.messages.get
+  gmail.users.messages.list
+  gmail.users.settings.cse.identities.get
+  gmail.users.settings.cse.identities.list
+  gmail.users.settings.cse.keypairs.get
+  gmail.users.settings.cse.keypairs.list
+  gmail.users.settings.delegates.get
+  gmail.users.settings.delegates.list
+  gmail.users.settings.filters.get
+  gmail.users.settings.filters.list
+  gmail.users.settings.forwardingAddresses.get
+  gmail.users.settings.forwardingAddresses.list
+  gmail.users.settings.getAutoForwarding
+  gmail.users.settings.getImap
+  gmail.users.settings.getLanguage
+  gmail.users.settings.getPop
+  gmail.users.settings.getVacation
+  gmail.users.settings.sendAs.get
+  gmail.users.settings.sendAs.list
+  gmail.users.settings.sendAs.smimeInfo.get
+  gmail.users.settings.sendAs.smimeInfo.list
+  gmail.users.threads.get
+  gmail.users.threads.list
+
+googleworkspace mail.trash
+  says: move any mail to the trash or spam
+  gmail.users.messages.trash
+  gmail.users.threads.trash
+
 railway access.revoke
   says: remove any member, access group, invitation, trusted domain or chat binding of, or leave,
   says: remove any member, access group, invitation, trusted domain or chat binding, or leave any project or workspace,

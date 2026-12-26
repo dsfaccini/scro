@@ -39,6 +39,12 @@ export const parseHetznerIntent = parseIntentWith(HetznerIntent)
 
 const fact = (key: string, label: string, value: string, code = false): IntentFact => ({ key, label, value, code })
 
+const pad2 = (n: number): string => String(n).padStart(2, "0")
+const formatUtc = (ms: number): string => {
+  const d = new Date(ms)
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} UTC`
+}
+
 /** The body members each action's approval shows; the gate names any other as not shown. */
 const shownMembers = (action: HetznerCallAction): ReadonlyArray<string> => {
   switch (action.action) {
@@ -81,7 +87,9 @@ export const gatherHetznerIntent = (
       if (created !== undefined) {
         if (created.serverType !== undefined) facts.push(fact("hetzner:server:type", "Type", created.serverType, true))
         if (created.image !== undefined) facts.push(fact("hetzner:server:image", "Image", created.image, true))
-        if (created.location !== undefined) facts.push(fact("hetzner:server:location", "Location", created.location))
+        if (created.location !== undefined) {
+          facts.push(fact("hetzner:server:location", created.locationKind === "datacenter" ? "Datacenter" : "Location", created.location))
+        }
         facts.push(
           fact(
             "hetzner:server:ssh_keys",
@@ -116,6 +124,7 @@ export const gatherHetznerIntent = (
       if (info.status !== undefined) facts.push(fact("hetzner:server:status", "Status", info.status))
       if (info.serverType !== undefined) facts.push(fact("hetzner:server:type", "Type", info.serverType, true))
       if (info.location !== undefined) facts.push(fact("hetzner:server:location", "Location", info.location))
+      if (info.createdAt !== undefined) facts.push(fact("hetzner:server:created", "Created", formatUtc(info.createdAt)))
       facts.push(
         fact("hetzner:server:addresses", "Public addresses", info.addresses.length > 0 ? info.addresses.join(", ") : "none", true),
         fact("hetzner:server:self", "The scro VM's server", info.isSelf ? "yes" : "no"),
@@ -188,12 +197,33 @@ export const hetznerIntentMatchesCredential = (intent: HetznerIntent, credential
 
 export const hetznerIntentSignedActions = (intent: HetznerIntent): ReadonlyArray<HetznerIntentAction> => intent.actions
 
-const toCallAction = (a: HetznerIntentAction): HetznerCallAction => {
+const toCallAction = (a: HetznerIntentAction, facts: ReadonlyArray<IntentFact>): HetznerCallAction => {
   const server = a.targets.server
+  const factOf = (key: string): string | undefined => facts.find((f) => f.key === key)?.value
   const hasCreateMeta =
     a.action === "server.create" &&
     server !== undefined &&
-    (a.targets.serverType !== undefined || a.targets.location !== undefined || a.targets.bodyNoNameHmac !== undefined)
+    (a.targets.serverType !== undefined ||
+      a.targets.location !== undefined ||
+      a.targets.bodyNoNameHmac !== undefined ||
+      factOf("hetzner:server:image") !== undefined)
+  const status = factOf("hetzner:server:status")
+  const serverType = factOf("hetzner:server:type")
+  const location = factOf("hetzner:server:location")
+  const createdRaw = factOf("hetzner:server:created")
+  const createdMs = createdRaw === undefined ? Number.NaN : Date.parse(createdRaw)
+  const rawAddresses = factOf("hetzner:server:addresses")
+  const rawSelf = factOf("hetzner:server:self")
+  const hasServerMeta =
+    (a.action === "server.delete" || a.action === "server.rename") &&
+    server !== undefined &&
+    (status !== undefined ||
+      serverType !== undefined ||
+      location !== undefined ||
+      createdRaw !== undefined ||
+      rawAddresses !== undefined ||
+      rawSelf !== undefined)
+  const image = factOf("hetzner:server:image")
   return {
     action: a.action,
     targets: server === undefined ? {} : { server },
@@ -201,11 +231,26 @@ const toCallAction = (a: HetznerIntentAction): HetznerCallAction => {
     ...(server === undefined ? {} : { server }),
     ...(a.targets.serverId === undefined ? {} : { serverId: a.targets.serverId }),
     ...(a.targets.newName === undefined ? {} : { newName: a.targets.newName }),
+    ...(hasServerMeta && server !== undefined
+      ? {
+          serverInfo: {
+            id: a.targets.serverId ?? "",
+            name: server,
+            ...(status === undefined ? {} : { status }),
+            ...(serverType === undefined ? {} : { serverType }),
+            ...(location === undefined ? {} : { location }),
+            ...(Number.isSafeInteger(createdMs) && createdMs > 0 ? { createdAt: createdMs } : {}),
+            addresses: rawAddresses === undefined || rawAddresses === "none" ? [] : rawAddresses.split(", ").filter((s) => s !== ""),
+            isSelf: rawSelf === "yes",
+          },
+        }
+      : {}),
     ...(hasCreateMeta && server !== undefined
       ? {
           createInfo: {
             name: server,
             ...(a.targets.serverType === undefined ? {} : { serverType: a.targets.serverType }),
+            ...(image === undefined ? {} : { image }),
             ...(a.targets.location === undefined ? {} : { location: a.targets.location }),
             ...(a.targets.locationKind === undefined ? {} : { locationKind: a.targets.locationKind }),
             ...(a.targets.bodyNoNameHmac === undefined ? {} : { bodyNoNameHmac: a.targets.bodyNoNameHmac }),
@@ -217,14 +262,15 @@ const toCallAction = (a: HetznerIntentAction): HetznerCallAction => {
   }
 }
 
-export const hetznerIntentActions = (intent: HetznerIntent): ReadonlyArray<HetznerCallAction> => intent.actions.map(toCallAction)
+export const hetznerIntentActions = (intent: HetznerIntent): ReadonlyArray<HetznerCallAction> =>
+  intent.actions.map((a) => toCallAction(a, intent.facts))
 
 export const hetznerAskedAction = (intent: HetznerIntent): HetznerCallAction | undefined => {
   const asked = intent.actions.filter((a) => a.mode === "ask")
   if (asked.length !== 1) return undefined
   const [only] = asked
   if (only === undefined) return undefined
-  return toCallAction(only)
+  return toCallAction(only, intent.facts)
 }
 
 /** The `bodyNoNameHmac` recorded on a `server.create` intent's asked action, if any. */

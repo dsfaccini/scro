@@ -10,7 +10,7 @@
 // - a failed lookup denies as unreviewable without opening an approval or
 //   grant;
 // - self-address match flags a danger context line, and GET /api/policy?gate=hetzner works.
-import { type AuthorizeRequest, AuthorizeRequest as AuthorizeRequestSchema, decodeRenderModel, intentBodyHmac, unshownLimit } from "@scro/core"
+import { type AuthorizeRequest, AuthorizeRequest as AuthorizeRequestSchema, decodeRenderModel, intentBodyHmac, sentenceText, unshownLimit } from "@scro/core"
 import { hetznerGateId, type HetznerGateTypes, HetznerLookupFailed, type HetznerPolicy, HetznerResolver } from "@scro/core/hetzner"
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Effect, Fiber, Layer, Redacted, Schema } from "effect"
@@ -33,6 +33,8 @@ import {
   vaultCall,
   worldLayer,
 } from "../../../test/harness"
+import { wrongSelections } from "../../../test/approval-picks"
+import { notOffered, timeChoices } from "../../lib/approval-form"
 import { revokeGrant } from "../activity"
 import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
 import { AgentBlocks } from "../approvals/agent-blocks"
@@ -132,8 +134,9 @@ describe("the Hetzner Cloud gate", () => {
       const detail = yield* approvalDetail(browser, id)
       assert.strictEqual(detail.view[0]?.title, "Delete a Hetzner server")
       assert.isNotNull(detail.options?.forAWhile)
-      assert.strictEqual(detail.options?.stopAsking?.reaches.length, 1)
+      assert.strictEqual(detail.options?.stopAsking?.reaches.length, 2)
       assert.strictEqual(detail.options?.stopAsking?.reaches[0]?.chip, "bltest-vm")
+      assert.strictEqual(detail.options?.stopAsking?.reaches[1]?.chip, "bltest-*")
 
       const begun = yield* begin("approval.begin", { approval_id: id })
       if (begun._tag !== "Success") return assert.fail("approval.begin refused")
@@ -297,9 +300,11 @@ describe("the Hetzner Cloud gate", () => {
       assert.strictEqual(detail.view[0]?.title, "Create a Hetzner server")
       assert.strictEqual(detail.options?.forAWhile?.label, "Create servers")
       assert.strictEqual(detail.options?.forAWhile?.widths[0]?.chip, "Exact (bltest-vm)")
-      assert.strictEqual(detail.options?.stopAsking?.reaches.length, 1)
+      assert.strictEqual(detail.options?.stopAsking?.reaches.length, 2)
       assert.strictEqual(detail.options?.stopAsking?.reaches[0]?.chip, "bltest-vm")
+      assert.strictEqual(detail.options?.stopAsking?.reaches[1]?.chip, "bltest-*")
       assert.include(detail.options?.stopAsking?.reaches[0]?.sentence ?? "", "create Hetzner server bltest-vm with any request body")
+      assert.include(detail.options?.stopAsking?.reaches[1]?.sentence ?? "", "create Hetzner servers named bltest-* with any request body")
 
       const begun = yield* begin("approval.begin", { approval_id: id })
       if (begun._tag !== "Success") return assert.fail("approval.begin refused")
@@ -604,4 +609,86 @@ describe("the Hetzner Cloud gate", () => {
       if (delExpired.decision === "deny") assert.isTrue(delExpired.pending_approval)
     }).pipe(Effect.provide(layerWith(testGate)))
   }, 15_000)
+
+  it.effect("restores Location/Type chips, surfaces no-SSH-key warning, aligns namePrefix capReason/stillAsks/StopAsking, and hints invalid prefixes", () => {
+    const testHmac = makeHetznerBodyNoNameHmac(Redacted.make("test-seam-secret-that-is-at-least-32-chars"))
+    const testGate = makeTestHetznerGate(
+      HetznerResolver.of({
+        fetch: (_cred, url) =>
+          url === "https://api.hetzner.cloud/v1/servers/42"
+            ? Effect.succeed({ status: 200, body: serverJson(42, "bltest-vm") })
+            : Effect.fail(new HetznerLookupFailed({ detail: `unexpected ${url}` })),
+        selfAddresses: Effect.succeed([]),
+        hmacBodyWithoutName: testHmac,
+      }),
+    )
+    return Effect.gen(function* () {
+      const { browser, phone } = yield* signedIn
+      const aborted = new AbortController()
+      aborted.abort()
+
+      // 1. Delete & rename both surface Location + Type chips.
+      yield* decide(testGate, hetznerCall("DELETE", "https://api.hetzner.cloud/v1/servers/42"), aborted.signal)
+      const [delId = ""] = yield* pendingApprovals(browser)
+      const delDetail = yield* approvalDetail(browser, delId)
+      assert.deepStrictEqual(delDetail.targetChips, [
+        { tone: "a", label: "Server", text: "bltest-vm" },
+        { tone: "b", label: "Location", text: "fsn1" },
+        { tone: "c", label: "Type", text: "cx23" },
+      ])
+      assert.deepStrictEqual(wrongSelections(delDetail), [])
+
+      yield* decide(testGate, hetznerCall("PUT", "https://api.hetzner.cloud/v1/servers/42", JSON.stringify({ name: "other-vm" })), aborted.signal)
+      const renameIds = yield* pendingApprovals(browser)
+      const renameId = renameIds.find((x) => x !== delId) ?? ""
+      const renameDetail = yield* approvalDetail(browser, renameId)
+      assert.deepStrictEqual(renameDetail.targetChips, [
+        { tone: "a", label: "Server", text: "bltest-vm" },
+        { tone: "b", label: "Location", text: "fsn1" },
+        { tone: "c", label: "Type", text: "cx23" },
+      ])
+
+      // 2. Create with prefixable name + no ssh_keys + datacenter: chips, width-aware capReason, stillAsks, StopAsking prefix + parts.
+      const createBody = JSON.stringify({ name: "bltest-7f3a", server_type: "ccx63", image: "ubuntu-24.04", datacenter: "fsn1-dc14" })
+      yield* decide(testGate, hetznerCall("POST", "https://api.hetzner.cloud/v1/servers", createBody), aborted.signal)
+      const createIds = yield* pendingApprovals(browser)
+      const createId = createIds.find((x) => x !== delId && x !== renameId) ?? ""
+      const createDetail = yield* approvalDetail(browser, createId)
+      assert.deepStrictEqual(createDetail.targetChips, [
+        { tone: "a", label: "Server", text: "bltest-7f3a" },
+        { tone: "b", label: "Datacenter", text: "fsn1-dc14" },
+        { tone: "c", label: "Type", text: "ccx63" },
+        { tone: "warning", label: "SSH keys", text: "No SSH key — Hetzner returns a root password" },
+      ])
+      const exactW = createDetail.options?.forAWhile?.widths.find((w) => w.key === "server")
+      const prefixW = createDetail.options?.forAWhile?.widths.find((w) => w.key === "namePrefix")
+      assert.include(exactW?.capReason ?? "", "1 h and 20 uses")
+      assert.include(prefixW?.capReason ?? "", "24 h and 100 uses")
+      assert.include(prefixW?.stillAsks[0] ?? "", "user_data")
+      const onceTimes = timeChoices(createDetail, { _tag: "Once" }, 0).choices
+      assert.isTrue(onceTimes.some((c) => c.pick === null && c.text.includes("pick bltest-* for up to 24 h")))
+      const prefixReach = createDetail.options?.stopAsking?.reaches.find((r) => r.reach === "namePrefix")
+      assert.isDefined(prefixReach)
+      assert.strictEqual(prefixReach?.chip, "bltest-*")
+      assert.strictEqual(sentenceText(prefixReach?.parts ?? []), "create Hetzner servers named bltest-* with any request body")
+      assert.deepStrictEqual(wrongSelections(createDetail), [])
+
+      // StopAsking with reach: "namePrefix" works end-to-end.
+      const stop = yield* browser.post(stopAskingRoute, "/api/approvals/stop-asking", { approvalId: createId, reach: "namePrefix" })
+      assert.strictEqual(stop.status, 200)
+      assert.strictEqual((yield* signDraft(phone, stop, true)).status, 200)
+      assert.strictEqual((yield* decide(testGate, hetznerCall("POST", "https://api.hetzner.cloud/v1/servers", JSON.stringify({ name: "bltest-9999", server_type: "cx23", image: "ubuntu-24.04" })))).decision, "allow")
+
+      // 3. Create with non-prefixable name ("singleton"): Request details explains why namePrefix is not offered.
+      const singletonBody = JSON.stringify({ name: "singleton", server_type: "cx23", image: "ubuntu-24.04", location: "fsn1", ssh_keys: ["mac"] })
+      yield* decide(testGate, hetznerCall("POST", "https://api.hetzner.cloud/v1/servers", singletonBody), aborted.signal)
+      const afterIds = yield* pendingApprovals(browser)
+      const singletonId = afterIds.find((x) => x !== delId && x !== renameId && x !== createId) ?? ""
+      const singletonDetail = yield* approvalDetail(browser, singletonId)
+      const locked = notOffered(singletonDetail)
+      assert.lengthOf(locked, 1)
+      assert.include(locked[0]?.reason ?? "", "cannot form a prefix")
+      assert.deepStrictEqual(wrongSelections(singletonDetail), [])
+    }).pipe(Effect.provide(layerWith(testGate)))
+  })
 })

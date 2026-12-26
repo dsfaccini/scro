@@ -15,7 +15,7 @@ import { checkedWorkspaceGrant, coveringWorkspaceGrants, type WorkspaceGrant, wo
 import { buildWorkspaceIntent, gatherWorkspaceIntent, parseWorkspaceIntent, type WorkspaceIntent, workspaceAgentSummary, workspaceIntentActions, workspaceIntentSummary, workspaceRetryRequest } from "./intent"
 import { classifyWorkspaceCall, WorkspaceResolver } from "./lookup"
 import { evaluateWorkspace, workspaceDefaultPolicy, WorkspacePolicy, type WorkspaceRule, workspaceSuggestedDomain } from "./policy"
-import { workspaceTitle } from "./title"
+import { workspaceOtherTitle, workspaceTitle } from "./title"
 import { workspaceWhen } from "./when"
 import { workspaceAgentProposalIssue, workspaceChangeLines, workspacePolicyChange, workspacePolicyDiff } from "./policy-diff"
 import { workspaceApprovalContext, workspaceGrantOffer, workspaceNoGrantReason, workspacePresenter } from "./present"
@@ -404,6 +404,11 @@ describe("the approval", () => {
     for (const name of workspaceActionNames) {
       if (!workspaceActions[name].locked) assert.isAtMost(title(realRequests[name]).length, 80, name)
     }
+    // write.other methods get natural verb-first titles instead of awkward "Insert calendars" / "Approve approvals".
+    assert.strictEqual(workspaceOtherTitle("calendar.calendars.insert"), "Create a calendar")
+    assert.strictEqual(workspaceOtherTitle("drive.approvals.approve"), "Approve a file approval request")
+    assert.strictEqual(workspaceOtherTitle("drive.drives.hide"), "Mark a shared drive as hidden")
+    assert.strictEqual(workspaceOtherTitle("calendar.channels.stop"), "Stop a Calendar push channel")
   })
 
   it("names a file and an event to the person, and only their ids to the agent", () => {
@@ -520,6 +525,40 @@ describe("from now on", () => {
     assert.strictEqual(workspacePolicyEnds(policyOf([{ action: "mail.send", when: { recipient: "ana@example.com" }, mode: "deny" }]), intent, null, 1), "forbidden")
     assert.strictEqual(workspaceRuleReach(draft.rule), "send any mail to ana@example.com, without attachments")
     assert.strictEqual(workspaceRuleChip(draft.rule), "ana@example.com, no attachments")
+
+    // event.move rules note moving to any destination calendar.
+    const [moveDraft] = workspaceStopAskingDrafts(base, intentOf(base, realRequests["event.move"]))
+    if (moveDraft === undefined) throw new Error("no move draft")
+    assert.strictEqual(workspaceRuleReach(moveDraft.rule), "move any event from calendar primary to any calendar")
+  })
+
+  it("preserves Drive file names, (external) markers, warning tone, and 'in any role but owner' on Vault grant offers", () => {
+    const extShare = intentOf(workspaceDefaultPolicy, realRequests["file.share"])
+    const extOffer = workspaceGrantOffer(workspaceDefaultPolicy, extShare)
+    assert.isNotNull(extOffer)
+    assert.deepStrictEqual(
+      extOffer?.choices.map((c) => [c.width, c.tone, c.label]),
+      [
+        ["exact", "warning", "Share file “Budget 2027” with ana@example.com (external) as reader"],
+        ["anyRole", "warning", "Share file “Budget 2027” with ana@example.com (external) in any role but owner"],
+      ],
+    )
+    const intShare = intentOf(base, realRequests["file.share"])
+    const intOffer = workspaceGrantOffer(base, intShare)
+    assert.strictEqual(intOffer?.choices.find((c) => c.width === "exact")?.tone, "info")
+    assert.strictEqual(intOffer?.choices.find((c) => c.width === "exact")?.label, "Share file “Budget 2027” with ana@example.com as reader")
+
+    const extInvite = intentOf(workspaceDefaultPolicy, realRequests["event.invite"])
+    const inviteOffer = workspaceGrantOffer(workspaceDefaultPolicy, extInvite)
+    assert.deepStrictEqual(
+      inviteOffer?.choices.map((c) => [c.width, c.tone, c.label]),
+      [["exact", "warning", "Create or change any event with bo@other.example (external) on calendar primary"]],
+    )
+
+    const moveOffer = workspaceGrantOffer(base, intentOf(base, realRequests["event.move"]))
+    assert.strictEqual(moveOffer?.choices[0]?.label, "Move event Standup from calendar primary to calendar team@group.calendar.google.com")
+    const trashOffer = workspaceGrantOffer(base, intentOf(base, realRequests["file.trash"]))
+    assert.strictEqual(trashOffer?.choices[0]?.label, "Move file “Budget 2027” to the trash")
   })
 })
 

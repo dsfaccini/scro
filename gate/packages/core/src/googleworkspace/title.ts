@@ -9,6 +9,36 @@ import { workspaceUploads } from "./facts"
 import type { WorkspaceIntent, WorkspaceIntentAction } from "./intent"
 import { workspaceOtherAction } from "./policy"
 
+const otherTitles: Readonly<Record<string, string>> = {
+  "gmail.users.stop": "Stop Gmail push notices",
+  "calendar.channels.stop": "Stop a Calendar push channel",
+  "drive.channels.stop": "Stop a Drive push channel",
+  "drive.accessproposals.resolve": "Reject a request for access to a file",
+  "drive.approvals.approve": "Approve a file approval request",
+  "drive.approvals.cancel": "Cancel a file approval request",
+  "drive.approvals.comment": "Comment on a file approval request",
+  "drive.approvals.decline": "Reject a file approval request",
+  "drive.approvals.reassign": "Assign a file approval request to someone else",
+  "drive.approvals.start": "Start a file approval request",
+  "drive.drives.create": "Create a shared drive",
+  "drive.drives.hide": "Mark a shared drive as hidden",
+  "drive.drives.unhide": "Restore a hidden shared drive to view",
+  "drive.drives.update": "Change a shared drive's settings",
+  "drive.teamdrives.create": "Create a shared drive",
+  "drive.teamdrives.update": "Change a shared drive's settings",
+  "calendar.calendars.insert": "Create a calendar",
+  "calendar.calendars.patch": "Change a calendar's settings",
+  "calendar.calendars.update": "Change a calendar's settings",
+  "calendar.calendarList.insert": "Add a calendar to your list",
+  "calendar.calendarList.delete": "Remove a calendar from your list",
+  "calendar.calendarList.patch": "Change a calendar's list settings",
+  "calendar.calendarList.update": "Change a calendar's list settings",
+}
+
+/** Human-readable title for a `write.other` Google Workspace discovery method. */
+export const workspaceOtherTitle = (methodId: string): string =>
+  otherTitles[methodId] ?? operationWords(methodId.split(".").slice(-2).toReversed().join("."))
+
 const isFolder = (intent: WorkspaceIntent): boolean => intent.facts.some((f) => f.key === "file:type" && f.value === "application/vnd.google-apps.folder")
 
 /** The value of a body member the approval shows. */
@@ -125,7 +155,7 @@ const words = (intent: WorkspaceIntent, action: WorkspaceIntentAction): string |
     case "watch":
       return "Send change notices to an outside address"
     case workspaceOtherAction:
-      return operationWords(methodId.split(".").slice(-2).toReversed().join("."))
+      return workspaceOtherTitle(methodId)
     default:
       return undefined
   }

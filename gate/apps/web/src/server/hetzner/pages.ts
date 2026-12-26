@@ -2,7 +2,7 @@
  * The Hetzner Cloud gate's stores and page hooks for approvals, grants,
  * policy and proposals.
  */
-import { approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, intentRequestBodyHmac, type Sentence, sentence, shownName, titleWords } from "@scro/core"
+import { approvalSchemas, choice, type EntityChip, entityChipsFromAxes, fact, type GrantError, intentRequestBodyHmac, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, shownName, titleWords } from "@scro/core"
 import {
   hetznerActions,
   applyHetznerEdits,
@@ -35,8 +35,11 @@ import {
   hetznerPolicyEnds,
   HetznerProposalChange,
   hetznerRuleReach,
+  type HetznerRule,
   hetznerRuleWarnings,
   hetznerScopeAxes,
+  hetznerServerAxis,
+  hetznerLocationAxis,
   hetznerStopAskingDrafts,
   hetznerWidthCapFor,
   isHetznerHighImpact,
@@ -105,19 +108,38 @@ const grantReach = (scope: HetznerGrantScope): string => {
   return `send this exact create of Hetzner server ${scope.server} again`
 }
 
-const oneServer = (server: string): Sentence => sentence`create ${choice("server", `Hetzner server ${shownName(server)}`)}`
+const word = (text: string): Sentence[number] => ({ kind: "word", text })
+
+const oneServer = (verb: "create" | "delete", server: string): Sentence =>
+  sentence`${word(verb)} ${choice("server", `Hetzner server ${shownName(server)}`)}`
+
+const prefixServers = (verb: "create" | "delete", prefix: string): Sentence =>
+  sentence`${word(verb)} ${choice("server", `Hetzner servers named ${prefix}*`)}`
 
 /** The approval sentence of a grant; `stillAsks` and the pinned details say what it keeps. */
 const grantSentence = (scope: HetznerGrantScope): Sentence =>
   scope.width === "namePrefix" && scope.prefix !== undefined
-    ? sentence`create ${choice("server", `Hetzner servers named ${scope.prefix}*`)}`
+    ? prefixServers("create", scope.prefix)
     : scope.action === "server.create"
-      ? oneServer(scope.server)
-      : [fact(grantReach(scope))]
+      ? oneServer("create", scope.server)
+      : scope.action === "server.delete"
+        ? oneServer("delete", scope.server)
+        : [fact(grantReach(scope))]
+
+const ruleSentenceOf = (rule: HetznerRule): Sentence | undefined => {
+  const { server } = rule
+  if (server === undefined) return undefined
+  const named = server.endsWith("*") ? `Hetzner servers named ${server}` : `Hetzner server ${shownName(server)}`
+  if (rule.action === "server.create") return sentence`create ${choice("server", named)} with any request body`
+  if (rule.action === "server.delete") return sentence`delete ${choice("server", named)}`
+  return undefined
+}
 
 const requestSentence = (intent: HetznerIntent): Sentence => {
   const action = hetznerAskedAction(intent)
-  return action?.action === "server.create" && action.server !== undefined ? oneServer(action.server) : [fact(titleWords(hetznerIntentSummary(intent)))]
+  if (action?.action === "server.create" && action.server !== undefined) return oneServer("create", action.server)
+  if (action?.action === "server.delete" && action.server !== undefined) return oneServer("delete", action.server)
+  return [fact(titleWords(hetznerIntentSummary(intent)))]
 }
 
 const isWidth = Schema.is(HetznerGrantWidth)
@@ -160,6 +182,36 @@ const widthWords = (
   }
 }
 
+const widthCapReason = (action: HetznerCallAction, width: string, hasPrefix: boolean): string | undefined => {
+  if (action.action !== "server.create") return undefined
+  if (width === "namePrefix") {
+    return "Name-prefix create grants cap at 24 h and 100 uses because creating servers incurs ongoing spend and each grant pins the rest of the create body."
+  }
+  return hasPrefix
+    ? "Exact server creates cap at 1 h and 20 uses; switch to the name prefix for up to 24 h and 100 uses."
+    : "Creating servers incurs ongoing spend and may return a root password, so timed grants stay capped at 1 h and 20 uses."
+}
+
+const runtimeAxes = (action: HetznerCallAction): ReadonlyArray<ScopeAxis> => {
+  if (action.action !== "server.create" || action.server === undefined || proposeHetznerPrefix(action.server) !== undefined) {
+    return hetznerScopeAxes
+  }
+  return [
+    resolveScopeAxis(hetznerServerAxis, {
+      options: [
+        { id: "server", label: `Hetzner server ${shownName(action.server)}`, active: true, widthKey: "server" },
+        {
+          id: "namePrefix",
+          label: "Hetzner servers by prefix",
+          active: false,
+          lockedReason: `Server name ${action.server} cannot form a prefix: use lowercase letters, digits, and at least 3 characters ending in - (such as bltest-1).`,
+        },
+      ],
+    }),
+    hetznerLocationAxis,
+  ]
+}
+
 const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
   const action = hetznerAskedAction(intent)
   if (action === undefined) return null
@@ -174,25 +226,38 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
     ...(action.action === "server.create" ? { grantLabel: "Create servers" } : {}),
     width: (width) => widthWords(policy, intent.agentId, action, width, bodyHmac, bodyNoNameHmac),
     preselected: undefined,
-    scopeAxes: hetznerScopeAxes,
-    drafts: hetznerStopAskingDrafts(policy, intent).map((draft) => ({
-      reach: draft.reach,
-      chip: draft.rule.server ?? "this server",
-      may: hetznerRuleReach(draft.rule),
-      anyOf: draft.anyOf,
-      highImpact: hetznerAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
-    })),
+    scopeAxes: runtimeAxes(action),
+    drafts: hetznerStopAskingDrafts(policy, intent).map((draft) => {
+      const parts = ruleSentenceOf(draft.rule)
+      return {
+        reach: draft.reach,
+        chip: draft.rule.server ?? "this server",
+        may: hetznerRuleReach(draft.rule),
+        ...(parts === undefined ? {} : { parts }),
+        anyOf: draft.anyOf,
+        highImpact: hetznerAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+      }
+    }),
   })
   if (base === null || base.forAWhile === null) return base
+  const hasPrefix = base.forAWhile.widths.some((w) => w.key === "namePrefix")
   const enrichedWidths = base.forAWhile.widths.map((w) => {
     const extra = widthWords(policy, intent.agentId, action, w.key, bodyHmac, bodyNoNameHmac)
     if (extra === undefined) return w
+    const capReason = widthCapReason(action, w.key, hasPrefix)
+    const stillAsks =
+      action.action === "server.create"
+        ? w.key === "namePrefix"
+          ? ["a create that changes any setting other than the server name (image, SSH keys, user_data, firewalls, networks, labels, type, or location)"]
+          : ["a create with any other settings"]
+        : w.stillAsks
     return {
       ...w,
       cap: extra.cap,
       durations: extra.durations,
       uses: extra.uses,
-      stillAsks: action.action === "server.create" && w.key !== "namePrefix" ? ["a create with any other settings"] : w.stillAsks,
+      stillAsks,
+      ...(capReason === undefined ? {} : { capReason }),
       ...(extra.tone === undefined ? {} : { tone: extra.tone }),
       ...(extra.prefixDefault === undefined ? {} : { prefixDefault: extra.prefixDefault }),
       ...(extra.serverName === undefined ? {} : { serverName: extra.serverName }),
@@ -209,13 +274,22 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
 }
 
 /** Scro-verified structured target chips for Hetzner Cloud approvals derived from `hetznerScopeAxes` (D29). */
-export const hetznerTargetChips = (intent: HetznerIntent) => {
+export const hetznerTargetChips = (intent: HetznerIntent): ReadonlyArray<EntityChip> => {
   const action = hetznerAskedAction(intent)
   if (action === undefined) return []
-  return entityChipsFromAxes(hetznerScopeAxes, {
+  const location = action.serverInfo?.location ?? action.createInfo?.location
+  const serverType = action.serverInfo?.serverType ?? action.createInfo?.serverType
+  const locationLabel = action.action === "server.create" && action.createInfo?.locationKind === "datacenter" ? "Datacenter" : "Location"
+  const base = entityChipsFromAxes(hetznerScopeAxes, {
     server: action.server,
-    location: action.serverInfo?.location ?? action.createInfo?.location,
-  })
+    location,
+  }).map((chip) => (chip.label === "Location" ? { ...chip, label: locationLabel } : chip))
+  const typeChip: ReadonlyArray<EntityChip> = serverType === undefined ? [] : [{ tone: "c", label: "Type", text: serverType }]
+  const noSshKeyWarning: ReadonlyArray<EntityChip> =
+    action.action === "server.create" && intent.facts.find((f) => f.key === "hetzner:server:ssh_keys")?.value === "none"
+      ? [{ tone: "warning", label: "SSH keys", text: "No SSH key — Hetzner returns a root password" }]
+      : []
+  return [...base, ...typeChip, ...noSshKeyWarning]
 }
 
 export const hetznerApprovalPages: ApprovalPages<HetznerGateTypes, GateServices> = {
