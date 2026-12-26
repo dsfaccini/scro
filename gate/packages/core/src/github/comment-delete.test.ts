@@ -463,6 +463,55 @@ describe("C-comment-delete-conditions: comment.delete author and delete-vs-minim
         { key: "comment-delete:2:author", label: "Comment 2: Comment author", value: "octocat (vaulted account)", code: false },
         { key: "comment-delete:2:classifier", label: "Comment 2: Minimize reason", value: "outdated", code: true },
       ])
+
+      // Deduplicated earlier duplicate deletes + later minimizeComment must match classifier by nodeId, never positionally.
+      const dedupedBody = {
+        query:
+          'mutation { a: deleteIssueComment(input: {id: "IC_other"}) { clientMutationId } b: deleteIssueComment(input: {id: "IC_other"}) { clientMutationId } c: minimizeComment(input: {subjectId: "IC_own", classifier: ABUSE}) { minimizedComment { isMinimized } } }',
+      }
+      const dedupedReq = yield* request("POST", "https://api.github.com/graphql", { body: dedupedBody })
+      const dedupedActions = yield* classify(dedupedReq)
+      const dedupedDecision = evaluate(base, { agentId: "laptop", actions: dedupedActions })
+      const dedupedFacts = yield* gatherIntentFacts(dedupedDecision.actions, base, dedupedBody, yield* requestFactsContext(dedupedReq))
+      assert.deepStrictEqual(dedupedFacts.facts, [
+        { key: "comment-delete:1:kind", label: "Comment 1: Comment action", value: "delete permanently", code: false },
+        { key: "comment-delete:1:author", label: "Comment 1: Comment author", value: "alice", code: true },
+        { key: "comment-delete:2:kind", label: "Comment 2: Comment action", value: "minimize (reversible)", code: false },
+        { key: "comment-delete:2:author", label: "Comment 2: Comment author", value: "octocat (vaulted account)", code: false },
+        { key: "comment-delete:2:classifier", label: "Comment 2: Minimize reason", value: "abuse", code: true },
+      ])
+
+      // Conflicting classifiers on two aliased minimizeComment calls targeting the same subjectId must surface in request:unshown, never silently hide ABUSE.
+      const conflictBody = {
+        query:
+          'mutation { a: minimizeComment(input: {subjectId: "IC_own", classifier: OUTDATED}) { minimizedComment { isMinimized } } b: minimizeComment(input: {subjectId: "IC_own", classifier: ABUSE}) { minimizedComment { isMinimized } } }',
+      }
+      const conflictReq = yield* request("POST", "https://api.github.com/graphql", { body: conflictBody })
+      const conflictActions = yield* classify(conflictReq)
+      const conflictDecision = evaluate(base, { agentId: "laptop", actions: conflictActions })
+      const conflictFacts = yield* gatherIntentFacts(conflictDecision.actions, base, conflictBody, yield* requestFactsContext(conflictReq))
+      assert.deepStrictEqual(conflictFacts.facts, [
+        { key: "comment-delete:kind", label: "Comment action", value: "minimize (reversible)", code: false },
+        { key: "comment-delete:author", label: "Comment author", value: "octocat (vaulted account)", code: false },
+        { key: "request:unshown", label: "Not shown here", value: "1. minimizeComment.classifier, 2. minimizeComment.classifier", code: true },
+      ])
+
+      // Delete + minimize on the same subjectId stay separate actions; each matches only its own kind in unshownRequest.
+      const mixedSameBody = {
+        query:
+          'mutation { a: deleteIssueComment(input: {id: "IC_own"}) { clientMutationId } b: minimizeComment(input: {subjectId: "IC_own", classifier: SPAM}) { minimizedComment { isMinimized } } }',
+      }
+      const mixedSameReq = yield* request("POST", "https://api.github.com/graphql", { body: mixedSameBody })
+      const mixedSameActions = yield* classify(mixedSameReq)
+      const mixedSameDecision = evaluate(base, { agentId: "laptop", actions: mixedSameActions })
+      const mixedSameFacts = yield* gatherIntentFacts(mixedSameDecision.actions, base, mixedSameBody, yield* requestFactsContext(mixedSameReq))
+      assert.deepStrictEqual(mixedSameFacts.facts, [
+        { key: "comment-delete:1:kind", label: "Comment 1: Comment action", value: "delete permanently", code: false },
+        { key: "comment-delete:1:author", label: "Comment 1: Comment author", value: "octocat (vaulted account)", code: false },
+        { key: "comment-delete:2:kind", label: "Comment 2: Comment action", value: "minimize (reversible)", code: false },
+        { key: "comment-delete:2:author", label: "Comment 2: Comment author", value: "octocat (vaulted account)", code: false },
+        { key: "comment-delete:2:classifier", label: "Comment 2: Minimize reason", value: "spam", code: true },
+      ])
     }).pipe(Effect.provide(github)),
   )
 })

@@ -88,7 +88,7 @@ export const grantReach = (
       return `${verb} comments${by}${on} in ${repo}`
     }
     case "review.dismiss": {
-      if (scope.wholeRepo) return `dismiss or delete any review in ${repo}`
+      if (scope.wholeRepo) return `dismiss or delete any review of any pull request in ${repo}`
       const by = targets.author === undefined ? "" : ` by ${shown(targets.author)}`
       const on = targets.pr === undefined ? " of any pull request" : ` of pull request ${targets.pr}`
       return `dismiss or delete any review${by}${on} in ${repo}`

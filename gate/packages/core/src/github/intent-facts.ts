@@ -1388,20 +1388,25 @@ const advisoryFacts: Gatherer = ({ action }, requestJson, _policy, context) => {
   return Effect.succeed({ facts, agentText, unreviewable: [] })
 }
 
-const isCommentDeleteMutation = (field: string): boolean =>
-  field === "deleteIssueComment" ||
-  field === "deletePullRequestReviewComment" ||
-  field === "deleteDiscussionComment" ||
-  field === "minimizeComment"
+const commentDeleteSlot = (
+  allActions: ReadonlyArray<GatherInput>,
+  index: number,
+): { readonly multiple: boolean; readonly slot: number; readonly prefix: string; readonly labelPrefix: string } => {
+  const total = allActions.filter(({ action: a }) => a.action === "comment.delete").length
+  const slot = allActions.slice(0, index + 1).filter(({ action: a }) => a.action === "comment.delete").length
+  const multiple = total > 1
+  return {
+    multiple,
+    slot,
+    prefix: multiple ? `comment-delete:${slot}:` : "comment-delete:",
+    labelPrefix: multiple ? `Comment ${slot}: ` : "",
+  }
+}
 
 /** Deleting or minimizing a comment: operation reversibility, looked-up author, comment id and minimize reason. */
 const commentDelete: Gatherer = ({ action }, _json, _policy, context, index, allActions) => {
   if (action.action !== "comment.delete") return Effect.succeed(none)
-  const total = allActions.filter(({ action: a }) => a.action === "comment.delete").length
-  const slot = allActions.slice(0, index + 1).filter(({ action: a }) => a.action === "comment.delete").length
-  const multiple = total > 1
-  const prefix = multiple ? `comment-delete:${slot}:` : "comment-delete:"
-  const labelPrefix = multiple ? `Comment ${slot}: ` : ""
+  const { prefix, labelPrefix } = commentDeleteSlot(allActions, index)
   const facts: Array<IntentFact> = []
   if (action.targets.kind !== undefined) {
     facts.push({
@@ -1425,24 +1430,29 @@ const commentDelete: Gatherer = ({ action }, _json, _policy, context, index, all
   }
   const commentId = context.rest?.params.get("comment_id")
   if (commentId !== undefined) facts.push({ key: `${prefix}id`, label: `${labelPrefix}Comment id`, value: commentId, code: true })
-  const commentMutations = context.mutations?.filter(({ field }) => isCommentDeleteMutation(field)) ?? []
-  const matchedMutation = commentMutations[slot - 1]
-  const minimizeInput =
-    matchedMutation !== undefined
-      ? matchedMutation.field === "minimizeComment"
-        ? matchedMutation.input
-        : undefined
-      : action.targets.kind === "minimize"
-        ? mutationInput(context, ["minimizeComment"])
-        : undefined
-  const classifier = stringField(minimizeInput, "classifier")
-  if (classifier !== undefined) {
-    facts.push({
-      key: `${prefix}classifier`,
-      label: `${labelPrefix}Minimize reason`,
-      value: classifier.toLowerCase(),
-      code: true,
-    })
+  if (action.targets.kind === "minimize") {
+    const mutations = context.mutations ?? []
+    const matched =
+      action.targets.nodeId !== undefined
+        ? mutations.filter(({ field, input }) => field === "minimizeComment" && input["subjectId"] === action.targets.nodeId)
+        : mutations.length === 1 && mutations[0]?.field === "minimizeComment"
+          ? mutations
+          : []
+    if (matched.length > 0) {
+      const classifiers = matched.map(({ input }) => stringField(input, "classifier"))
+      if (classifiers.every((c): c is string => c !== undefined)) {
+        const normalized = new Set(classifiers.map((c) => c.toLowerCase()))
+        const [only] = normalized
+        if (normalized.size === 1 && only !== undefined) {
+          facts.push({
+            key: `${prefix}classifier`,
+            label: `${labelPrefix}Minimize reason`,
+            value: only,
+            code: true,
+          })
+        }
+      }
+    }
   }
   return Effect.succeed({ ...none, facts })
 }
@@ -1637,11 +1647,29 @@ const unshownRequest = (
         if (mutations.length === 1 && actions.some(({ action }) => action.action === actionName && action.targets.headSha === input["expectedHeadOid"])) return ["expectedHeadOid"]
       }
       if (field === "minimizeComment") {
-        const matched = actions.some(({ action }) => action.action === "comment.delete" && action.targets.nodeId !== undefined && action.targets.nodeId === input["subjectId"])
-        return [...(matched || mutations.length === 1 ? shownMutationFields(field, input) : []), ...(matched ? ["subjectId"] : [])]
+        const actionIndex = actions.findIndex(
+          ({ action }) =>
+            action.action === "comment.delete" &&
+            action.targets.kind === "minimize" &&
+            action.targets.nodeId !== undefined &&
+            action.targets.nodeId === input["subjectId"],
+        )
+        if (actionIndex === -1) return []
+        const { prefix } = commentDeleteSlot(actions, actionIndex)
+        const rawClassifier = input["classifier"]
+        const classifierShown =
+          typeof rawClassifier === "string" &&
+          facts.get(`${prefix}classifier`)?.value === rawClassifier.toLowerCase()
+        return ["subjectId", ...(classifierShown ? ["classifier"] : [])]
       }
       if (field === "deleteIssueComment" || field === "deletePullRequestReviewComment" || field === "deleteDiscussionComment") {
-        const matched = actions.some(({ action }) => action.action === "comment.delete" && action.targets.nodeId !== undefined && action.targets.nodeId === input["id"])
+        const matched = actions.some(
+          ({ action }) =>
+            action.action === "comment.delete" &&
+            action.targets.kind === "delete" &&
+            action.targets.nodeId !== undefined &&
+            action.targets.nodeId === input["id"],
+        )
         return matched ? ["id"] : []
       }
       if (mutations.length === 1) {

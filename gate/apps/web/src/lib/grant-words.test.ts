@@ -40,7 +40,7 @@ describe("grant words", () => {
     )
     assert.strictEqual(
       grantReach({ ...scope, action: "review.dismiss", wholeRepo: true, targets: {} }),
-      "dismiss or delete any review in octo/hello",
+      "dismiss or delete any review of any pull request in octo/hello",
     )
   })
 })

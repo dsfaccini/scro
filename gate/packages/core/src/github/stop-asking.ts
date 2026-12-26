@@ -216,8 +216,10 @@ const variant = (policy: Policy, action: ClassifiedAction, key: StillAsksKey): C
       return withTarget(action, { author: "human-reviewer" })
     case "permanentDelete":
       return withTarget(action, { kind: "delete" })
-    case "otherAuthors":
-      return withTarget(action, { author: "other-author" })
+    case "otherAuthors": {
+      const taken = new Set([action.targets.author, action.targets.viewer].filter((v): v is string => v !== undefined).map(fold))
+      return withTarget(action, { author: taken.has("other-author") ? "another-author" : "other-author" })
+    }
   }
 }
 
@@ -255,8 +257,9 @@ const companionGuards = (
       highImpactPushBranches.map((pattern): Rule => ({ action: action.action, repo: added.repo, when: { base: pattern }, mode: "ask" })),
     )
   }
-  if (action.action === "review.dismiss" && added.when?.author === botAuthorToken) {
-    guardIfProtected("humanReviewer", [])
+  if (action.action === "review.dismiss") {
+    if (added.when?.author === botAuthorToken) guardIfProtected("humanReviewer", [])
+    else if (added.when?.author === selfAuthorToken) guardIfProtected("otherAuthors", [])
   }
   if (action.action === "comment.delete") {
     if (added.when?.kind === "minimize") guardIfProtected("permanentDelete", [])
