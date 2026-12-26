@@ -100,7 +100,8 @@ export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
         ? `account ${shownAccount}`
         : ""
   const how = scope.width === "anyOperation" ? "any operation" : (scope.operationId ?? "this operation")
-  return `${scope.action} (${how})${where === "" ? "" : ` on ${where}`}`
+  const ofType = isShown(scope.targets.recordType) ? ` of type ${scope.targets.recordType}` : ""
+  return `${scope.action} (${how})${where === "" ? "" : ` on ${where}`}${ofType}`
 }
 
 const isWidth = Schema.is(CloudflareGrantWidth)
@@ -142,7 +143,10 @@ const widthWords = (policy: CloudflarePolicy, agentId: string, action: Cloudflar
                 ...(width === "exact" ? { operation: operation.operation } : anyOperation(action.action, cloudflareReachWords[action.action])),
                 model: width === "anyModel" ? "any model" : stripCloudflareModelPrefix(scope.targets.resource ?? operation.target),
               })
-            : operationSentence(operation, { any: width === "anyOperation" }),
+            : operationSentence(operation, {
+                any: width === "anyOperation",
+                ...(width === "anyOperation" && isShown(scope.targets.recordType) ? { target: `${operation.target} of type ${scope.targets.recordType}` } : {}),
+              }),
         }),
     ...(cap === "none" ? {} : { cap }),
     ...(width === "modelFamily" || width === "anyModel" ? { tone: "warning" as const } : {}),
@@ -218,7 +222,7 @@ export const cloudflareTargetChips = (intent: CloudflareIntent) => {
   }
   return entityChipsFromAxes(cloudflareScopeAxes, {
     resource: action.resource,
-    zone: action.zone,
+    zone: action.unknown.includes("zone") ? undefined : action.zone,
     operation: action.operationId,
   })
 }
@@ -257,7 +261,7 @@ const cloudflareRuntimeAxes = (policy: CloudflarePolicy, intent: CloudflareInten
   return cloudflareScopeAxes.filter((axis) => {
     if (axis.id === "model") return false
     if (axis.targetSlot === "resource") return isShown(action.resource)
-    if (axis.targetSlot === "zone") return isShown(action.zone)
+    if (axis.targetSlot === "zone") return !action.unknown.includes("zone") && isShown(action.zone)
     return action.operationId !== ""
   })
 }

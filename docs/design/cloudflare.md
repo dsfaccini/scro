@@ -726,15 +726,26 @@ A rule is `{action, account, zone, resource, when, mode}`:
   `app/{Access app id}`; also `worker/{dispatch namespace}/{script}` for a
   Workers for Platforms script, `store/{Secrets Store id}`, `model/{Workers
   AI model}`, `container/{container application id}`, `registry/{image
-  registry domain}` and `setting/{zone setting id}`. The first collection in the
-  path that names one gives it; a path that names none gives `""`.
+  registry domain}`, `setting/{zone setting id}`, and path-parameterized
+  resources such as `ruleset-phase/{ruleset phase}`,
+  `ruleset-rule/{ruleset id}/{rule id}`, `ruleset/{ruleset id}`,
+  `snippet/{snippet name}`, `route/{route id}`, `logpush/{job id}`,
+  `custom-hostname/{custom hostname id}`, `gateway-rule/{rule id}`, and
+  `firewall-rule/{rule id}`. The first collection in the path that names one
+  gives it; any other path carrying extra path parameters beyond
+  `{account_id}` and `{zone_id}` falls back to `{prefix}/{param...}` so no
+  parameterized target collapses to `""`. Only a path with no extra path
+  parameters and no body-named resource gives `""`
+  (C-cloudflare-path-resource-scoping).
 - `when`: `agent`, `recordType` (`A`, `CNAME`, `MX`, …) and
   `secretBindings` (`false` matches a deploy whose code can read no secret,
   as far as the body and the lookup show).
 
 Grants scope by action, account, zone and resource, as G§4.4, at up to
 four widths: `exact`, this operation on these targets; `anyOperation`,
-any operation of the same action on the same targets, offered only where
+any operation of the same action on the same targets (including
+`recordType` on `dns.record_write` and `dns.record_delete`, where
+type-changing or renaming writes offer `exact` only), offered only where
 the action names a resource; and, for `ai.invoke` model calls with a
 pinned account (`resource` starting with `model/`), `modelFamily`
 (`targets.resource` set to `model/@cf/<vendor>/*` or

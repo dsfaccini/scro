@@ -12,9 +12,11 @@
  * The rule names the request's account, its zone and resource for the
  * resource reach, and its record type and whether its code can read a
  * secret. A target scro could not read stays out of the rule, so the rule
- * reaches any: a Worker's custom domain whose zone the gate does not look
- * up reaches every zone. An account scro could not read gets no draft: the
- * rule would reach every account.
+ * reaches any (disclosed via `anyOf` on both resource and account drafts):
+ * an account-level Worker route whose zone the gate does not look up reaches
+ * every zone, while a non-Worker call whose zone is unverified gets no draft
+ * (matching `cloudflareGrantIssue`). An account scro could not read gets no
+ * draft: the rule would reach every account.
  */
 import { Schema } from "effect"
 import { revealInvisible } from "../intent-schema"
@@ -27,7 +29,7 @@ import {
   type StopAskingMachineReach,
 } from "../stop-asking"
 import { cloudflareModelFamily } from "./ai-model"
-import { type CloudflareGrant, coveringCloudflareGrants, isCloudflareModelAction } from "./grant"
+import { type CloudflareGrant, coveringCloudflareGrants, isAccountWorkerRoute, isCloudflareModelAction } from "./grant"
 import { type CloudflareIntent, cloudflareIntentActions } from "./intent"
 import {
   type CloudflareConditions,
@@ -103,11 +105,15 @@ export const cloudflareStopAskingDrafts = (
     ]
     return ruleDraftsWith(cloudflarePolicyRules, { policy, agentId: intent.agentId, action, candidates: modelCandidates, isPolicy, machine })
   }
+  // When zone is unverified and timed grants are blocked (e.g., an account-level domain update naming only
+  // zone_name with no zone_id or Worker resource), do not escalate to a permanent whole-account allow draft.
+  if (doubt("zone") && !isAccountWorkerRoute(action)) return []
   const isDnsRecord = action.action === "dns.record_write" || action.action === "dns.record_delete"
   // For DNS record writes/deletes with a known zone, scope to zone + recordType (a new record's name is one-off);
   // for zone-level routes without a resource, scope to the zone rather than offering only whole-account.
   const narrowResource = isDnsRecord && zone !== undefined ? undefined : resource
   const hasNarrow = narrowResource !== undefined || zone !== undefined
+  const zoneAnyOf = doubt("zone") ? ["zone", ...anyOf] : anyOf
   const candidates: ReadonlyArray<RuleDraftCandidate<CloudflareRule, CloudflareStopAskingReach>> = [
     ...(hasNarrow
       ? [
@@ -121,11 +127,11 @@ export const cloudflareStopAskingDrafts = (
               ...conditions,
               mode: "allow" as const,
             },
-            anyOf: doubt("zone") ? ["zone", ...anyOf] : anyOf,
+            anyOf: zoneAnyOf,
           },
         ]
       : []),
-    { reach: "account", rule: { action: pattern, account, ...conditions, mode: "allow" }, anyOf },
+    { reach: "account", rule: { action: pattern, account, ...conditions, mode: "allow" }, anyOf: zoneAnyOf },
   ]
   return ruleDraftsWith(cloudflarePolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }

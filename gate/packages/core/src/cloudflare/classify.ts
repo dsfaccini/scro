@@ -372,6 +372,9 @@ const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdict
   [/\/workers\/dispatch\/namespaces\/\{dispatch_namespace\}\/scripts\/\{script_name\}/, (p) => `worker/${param(p, "dispatch_namespace")}/${param(p, "script_name")}`],
   [/\/(workers\/scripts|triggers|builds\/workers)\/\{script_name\}/, (p) => `worker/${param(p, "script_name")}`],
   [/\/workers\/services\/\{service_name\}/, (p) => `worker/${param(p, "service_name")}`],
+  [/\/workers\/routes\/\{route_id\}/, (p) => `route/${param(p, "route_id")}`],
+  [/\/workers\/domains\/records\/\{record_id\}/, (p) => `domain/${param(p, "record_id")}`],
+  [/\/workers\/domains\/\{domain_id\}/, (p) => `domain/${param(p, "domain_id")}`],
   [/\/(r2\/buckets|event_notifications\/r2|r2-catalog|basin-catalog)\/\{bucket_name\}/, (p, j) => `bucket/${j}/${param(p, "bucket_name")}`],
   [/\/storage\/kv\/namespaces\/\{namespace_id\}/, (p) => `kv/${param(p, "namespace_id")}`],
   [/\/d1\/database\/\{database_id\}/, (p) => `d1/${param(p, "database_id")}`],
@@ -379,6 +382,11 @@ const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdict
   [/\/queues\/\{queue_id\}/, (p) => `queue/${param(p, "queue_id")}`],
   [/\/(cfd_tunnel|warp_connector|tunnels)\/\{tunnel_id\}/, (p) => `tunnel/${param(p, "tunnel_id")}`],
   [/\/access\/apps\/\{app_id\}/, (p) => `app/${param(p, "app_id")}`],
+  [/\/access\/policies\/\{policy_id\}/, (p) => `access-policy/${param(p, "policy_id")}`],
+  [/\/access\/service_tokens\/\{service_token_id\}/, (p) => `service-token/${param(p, "service_token_id")}`],
+  [/\/access\/bookmarks\/\{bookmark_id\}/, (p) => `access-bookmark/${param(p, "bookmark_id")}`],
+  [/\/access\/tags\/\{tag_name\}/, (p) => `access-tag/${param(p, "tag_name")}`],
+  [/\/access\/custom_pages\/\{custom_page_id\}/, (p) => `access-page/${param(p, "custom_page_id")}`],
   [/\/secrets_store\/stores\/\{store_id\}/, (p) => `store/${param(p, "store_id")}`],
   [
     /\/ai\/run\/\{model_name\+\}/,
@@ -389,7 +397,111 @@ const resourceCollections: ReadonlyArray<readonly [RegExp, (p: Params, jurisdict
   ],
   [/\/containers\/applications\/\{application_id\}/, (p) => `container/${param(p, "application_id")}`],
   [/\/containers\/registries\/\{domain\}/, (p) => `registry/${param(p, "domain")}`],
+  [/\/rulesets\/phases\/\{ruleset_phase\}/, (p) => `ruleset-phase/${param(p, "ruleset_phase")}`],
+  [/\/rulesets\/\{ruleset_id\}\/rules\/\{rule_id\}/, (p) => `ruleset-rule/${param(p, "ruleset_id")}/${param(p, "rule_id")}`],
+  [/\/rulesets\/\{ruleset_id\}\/versions\/\{ruleset_version\}/, (p) => `ruleset-version/${param(p, "ruleset_id")}/${param(p, "ruleset_version")}`],
+  [/\/rulesets\/\{ruleset_id\}/, (p) => `ruleset/${param(p, "ruleset_id")}`],
+  [/\/snippets\/\{snippet_name\}/, (p) => `snippet/${param(p, "snippet_name")}`],
+  [/\/logpush\/jobs\/\{job_id\}/, (p) => `logpush/${param(p, "job_id")}`],
+  [/\/logpush\/transformers\/\{transformer_id\}/, (p) => `logpush-transformer/${param(p, "transformer_id")}`],
+  [/\/logpush\/datasets\/\{dataset_id\}/, (p) => `logpush-dataset/${param(p, "dataset_id")}`],
+  [
+    /\/custom_hostnames\/\{custom_hostname_id\}\/certificate_pack\/\{certificate_pack_id\}\/certificates\/\{certificate_id\}/,
+    (p) => `custom-hostname/${param(p, "custom_hostname_id")}/${param(p, "certificate_pack_id")}/${param(p, "certificate_id")}`,
+  ],
+  [/\/custom_hostnames\/\{custom_hostname_id\}/, (p) => `custom-hostname/${param(p, "custom_hostname_id")}`],
+  [/\/gateway\/rules\/\{rule_id\}/, (p) => `gateway-rule/${param(p, "rule_id")}`],
+  [/\/gateway\/lists\/\{list_id\}/, (p) => `gateway-list/${param(p, "list_id")}`],
+  [/\/gateway\/locations\/\{location_id\}/, (p) => `gateway-location/${param(p, "location_id")}`],
+  [/\/firewall\/(?:access_rules\/rules|rules)\/\{rule_id\}/, (p) => `firewall-rule/${param(p, "rule_id")}`],
+  [/\/firewall\/lockdowns\/\{lock_downs_id\}/, (p) => `firewall-rule/${param(p, "lock_downs_id")}`],
+  [/\/firewall\/ua_rules\/\{ua_rule_id\}/, (p) => `firewall-rule/${param(p, "ua_rule_id")}`],
+  [/\/firewall\/waf\/overrides\/\{overrides_id\}/, (p) => `waf-override/${param(p, "overrides_id")}`],
+  [/\/firewall\/waf\/packages\/\{package_id\}\/groups\/\{group_id\}/, (p) => `waf-group/${param(p, "package_id")}/${param(p, "group_id")}`],
+  [/\/firewall\/waf\/packages\/\{package_id\}\/rules\/\{rule_id\}/, (p) => `waf-rule/${param(p, "package_id")}/${param(p, "rule_id")}`],
+  [/\/firewall\/waf\/packages\/\{package_id\}/, (p) => `waf-package/${param(p, "package_id")}`],
+  [/\/rate_limits\/\{rate_limit_id\}/, (p) => `rate-limit/${param(p, "rate_limit_id")}`],
+  [/\/pagerules\/\{pagerule_id\}/, (p) => `pagerule/${param(p, "pagerule_id")}`],
+  [/\/load_balancers\/pools\/\{pool_id\}/, (p) => `lb-pool/${param(p, "pool_id")}`],
+  [/\/load_balancers\/monitors\/\{monitor_id\}/, (p) => `lb-monitor/${param(p, "monitor_id")}`],
+  [/\/load_balancers\/monitor_groups\/\{monitor_group_id\}/, (p) => `lb-monitor-group/${param(p, "monitor_group_id")}`],
+  [/\/load_balancers\/\{load_balancer_id\}/, (p) => `load-balancer/${param(p, "load_balancer_id")}`],
+  [/\/waiting_rooms\/\{waiting_room_id\}\/events\/\{event_id\}/, (p) => `waiting-room/${param(p, "waiting_room_id")}/events/${param(p, "event_id")}`],
+  [/\/waiting_rooms\/\{waiting_room_id\}\/rules\/\{rule_id\}/, (p) => `waiting-room/${param(p, "waiting_room_id")}/rules/${param(p, "rule_id")}`],
+  [/\/waiting_rooms\/\{waiting_room_id\}/, (p) => `waiting-room/${param(p, "waiting_room_id")}`],
+  [/\/rules\/lists\/\{list_id\}/, (p) => `list/${param(p, "list_id")}`],
+  [/\/spectrum\/apps\/\{app_id\}/, (p) => `spectrum-app/${param(p, "app_id")}`],
+  [/\/email\/routing\/rules\/\{rule_identifier\}/, (p) => `email-rule/${param(p, "rule_identifier")}`],
+  [/\/email\/routing\/addresses\/\{destination_address_identifier\}/, (p) => `email-address/${param(p, "destination_address_identifier")}`],
+  [/\/custom_pages\/assets\/\{asset_name\}/, (p) => `custom-page-asset/${param(p, "asset_name")}`],
+  [/\/custom_pages\/\{identifier\}/, (p) => `custom-page/${param(p, "identifier")}`],
+  [/\/custom_certificates\/\{custom_certificate_id\}/, (p) => `certificate/${param(p, "custom_certificate_id")}`],
+  [/\/client_certificates\/\{client_certificate_id\}/, (p) => `certificate/${param(p, "client_certificate_id")}`],
+  [/\/keyless_certificates\/\{keyless_certificate_id\}/, (p) => `certificate/${param(p, "keyless_certificate_id")}`],
+  [/\/mtls_certificates\/\{mtls_certificate_id\}/, (p) => `certificate/${param(p, "mtls_certificate_id")}`],
+  [/\/ssl\/(?:certificate_packs|verification)\/\{certificate_pack_id\}/, (p) => `certificate/${param(p, "certificate_pack_id")}`],
+  [/\/origin_tls_client_auth(?:\/hostnames\/certificates)?\/\{certificate_id\}/, (p) => `certificate/${param(p, "certificate_id")}`],
+  [/\/acm\/custom_trust_store\/\{custom_origin_trust_store_id\}/, (p) => `certificate/${param(p, "custom_origin_trust_store_id")}`],
+  [/^\/certificates\/\{certificate_id\}/, (p) => `certificate/${param(p, "certificate_id")}`],
+  [/\/tokens\/\{token_id\}/, (p) => `token/${param(p, "token_id")}`],
+  [/\/challenges\/widgets\/\{sitekey\}/, (p) => `widget/${param(p, "sitekey")}`],
+  [
+    /\/builds\/triggers\/\{trigger_uuid\}\/environment_variables\/\{environment_variable_key\}/,
+    (p) => `build-trigger/${param(p, "trigger_uuid")}/${param(p, "environment_variable_key")}`,
+  ],
+  [/\/builds\/triggers\/\{trigger_uuid\}/, (p) => `build-trigger/${param(p, "trigger_uuid")}`],
+  [
+    /\/workflows\/\{workflow_name\}\/instances\/\{instance_id\}\/events\/\{event_type\}/,
+    (p) => `workflow/${param(p, "workflow_name")}/${param(p, "instance_id")}/${param(p, "event_type")}`,
+  ],
+  [/\/workflows\/\{workflow_name\}\/instances\/\{instance_id\}/, (p) => `workflow/${param(p, "workflow_name")}/${param(p, "instance_id")}`],
+  [/\/workflows\/\{workflow_name\}/, (p) => `workflow/${param(p, "workflow_name")}`],
+  [/\/vectorize\/(?:v2\/)?indexes\/\{index_name\}/, (p) => `vectorize/${param(p, "index_name")}`],
 ]
+
+/**
+ * Fallback resource for any path template that carries path parameters beyond
+ * `{account_id}` and `{zone_id}` and matched no explicit `resourceCollections`
+ * entry: pins every extra path parameter in template order under a normalized
+ * kind derived from its preceding literal segments (never `"model"`, which is
+ * reserved for Workers AI models).
+ */
+const fallbackPathResource = (template: string, params: Params): string | undefined => {
+  const segments = template.slice(1).split("/")
+  const values: Array<string> = []
+  let kind: string | undefined
+  const literals: Array<string> = []
+  const kindFromLiterals = (): string =>
+    literals
+      .slice(-2)
+      .join("-")
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9-]+/g, "-")
+      .replaceAll(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+  for (const seg of segments) {
+    const whole = /^\{([A-Za-z0-9_-]+)\+?\}$/.exec(seg)
+    if (whole !== null) {
+      const name = whole[1] ?? ""
+      if (name === "account_id" || name === "zone_id") continue
+      kind ??= kindFromLiterals()
+      values.push(param(params, name))
+      continue
+    }
+    if (seg.includes("{")) {
+      const mixed = [...seg.matchAll(/\{([A-Za-z0-9_-]+)\}/g)].map((m) => m[1] ?? "")
+      if (mixed.length > 0) {
+        kind ??= kindFromLiterals()
+        for (const name of mixed) values.push(param(params, name))
+      }
+      continue
+    }
+    if (seg !== "accounts" && seg !== "zones") literals.push(seg)
+  }
+  if (values.length === 0) return undefined
+  const safeKind = kind === undefined || kind === "" || kind === "model" ? "path" : kind
+  return `${safeKind}/${values.join("/")}`
+}
 
 const workersV2 = /^\/accounts\/\{account_id\}\/workers\/workers\/\{worker_id\}(\/|$)/
 
@@ -426,7 +538,8 @@ const pathTargets = (match: CloudflareMatch, jurisdiction: string): PathTargets 
   if (first !== undefined && first.resource === undefined) {
     return { account, zoneId, resource: undefined, unknown: ["resource"], unresolved, lookups }
   }
-  return { account, zoneId, resource: first?.resource ?? "", unknown: [], unresolved, lookups }
+  const resource = first?.resource ?? fallbackPathResource(template, p) ?? ""
+  return { account, zoneId, resource, unknown: [], unresolved, lookups }
 }
 
 /** `cf-r2-jurisdiction`, read into the bucket target (§7.6); `default` when absent. */
@@ -1186,7 +1299,7 @@ const primary = (b: Builder, base: CloudflareActionName, split: CloudflareSplit 
   if ((op.method === "POST" || op.method === "PUT") && zoneRoutes.test(op.template)) {
     if (cutBody(b, false)) return add(b, base, { resource: undefined, unknown: ["resource"] })
     const script = stringMember(json(b), "script")
-    return add(b, base, { resource: script === undefined ? "" : `worker/${script}` })
+    return add(b, base, { resource: script === undefined ? b.path.resource : `worker/${script}` })
   }
   if (base === "worker.route_write") return accountRoute(b, base)
   if (aiBodyModelOperations.has(op.id)) return aiBodyModel(b, base)

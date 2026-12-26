@@ -8,9 +8,11 @@
  * - `exact`: the same operation on the same targets, every target the
  *   re-check compares (`cloudflareSignedKeys`);
  * - `anyOperation`: any operation of the same action on the same account,
- *   zone and resource, such as every step of one `wrangler deploy` that
- *   deploys the Worker: the script upload, the triggers and the Workflows
- *   `PUT`. Offered only for an action that names a resource.
+ *   zone and resource (plus `recordType` on `dns.record_write` and
+ *   `dns.record_delete`, where type-changing or renaming writes offer `exact`
+ *   only), such as every step of one `wrangler deploy` that deploys the
+ *   Worker: the script upload, the triggers and the Workflows `PUT`. Offered
+ *   only for an action that names a resource.
  * - `modelFamily`: for `ai.invoke` model calls with a structural
  *   `@cf/<vendor>/<model>` or `@hf/<vendor>/<model>` prefix, any `ai.invoke`
  *   op on `model/@<ns>/<vendor>/*` in the pinned account.
@@ -75,6 +77,9 @@ export const CloudflareGrantScope = Schema.Struct({
     if (scope.width !== "exact" && scope.operationId !== undefined) {
       return `a ${scope.width} grant must omit operationId`
     }
+    if (scope.width === "anyOperation" && (scope.action === "dns.record_write" || scope.action === "dns.record_delete") && scope.targets.recordType === undefined) {
+      return `a ${scope.action} anyOperation grant must pin targets.recordType`
+    }
     if (scope.width === "modelFamily") {
       if (scope.action !== "ai.invoke") return `${scope.action} gets no modelFamily grant`
       if (scope.targets.account === undefined) return "a modelFamily grant must pin targets.account"
@@ -101,13 +106,28 @@ export type CloudflareGrant = typeof CloudflareGrant.Type
 /** The targets `anyOperation` keeps. */
 const anyOperationKeys: ReadonlyArray<CloudflareSignedKey> = ["account", "zoneId", "zone", "resource"]
 
+const isDnsRecordAction = (action: Pick<CloudflareCallAction, "action">): boolean =>
+  action.action === "dns.record_write" || action.action === "dns.record_delete"
+
+/** The single effective DNS record type of a DNS write or delete, or `undefined` when absent or changing type. */
+const singleDnsRecordType = (action: CloudflareCallAction): string | undefined => {
+  const afterType = action.record?.type
+  const beforeType = action.before?.type
+  const types = [...new Set([afterType ?? beforeType, beforeType].filter((t): t is string => t !== undefined && t !== ""))]
+  return types.length === 1 ? types[0] : undefined
+}
+
+/** Whether a DNS write renames an existing record to another name, touching two record names. */
+const renamesDnsRecord = (action: CloudflareCallAction): boolean =>
+  action.before?.name !== undefined && `record/${action.before.name}` !== action.resource
+
 /** Account-level Worker routes and custom domains (`PUT …/routes`, `POST …/domains/changeset`, `PUT …/domains/records`) name the Worker on an account path with no zone in the URL, so a grant scoped to `{account, resource}` is still valid. */
-const isAccountWorkerRoute = (action: CloudflareCallAction): boolean =>
+export const isAccountWorkerRoute = (action: CloudflareCallAction): boolean =>
   action.action === "worker.route_write" &&
   action.zoneId === undefined &&
   action.account !== undefined &&
   action.resource !== undefined &&
-  action.resource !== ""
+  action.resource.startsWith("worker/")
 
 /** Why `action` gets no grant, or `undefined` when it can. The cap is checked apart. */
 export const cloudflareGrantIssue = (action: CloudflareCallAction): string | undefined =>
@@ -122,6 +142,7 @@ export const cloudflareGrantIssue = (action: CloudflareCallAction): string | und
 export const cloudflareGrantWidthsFor = (action: CloudflareCallAction): ReadonlyArray<CloudflareGrantWidth> => {
   if (cloudflareGrantIssue(action) !== undefined) return []
   if (action.resource === "") return ["exact"]
+  if (isDnsRecordAction(action) && (singleDnsRecordType(action) === undefined || renamesDnsRecord(action))) return ["exact"]
   if (isCloudflareModelAction(action) && hasPinnedAccount(action)) {
     const family = cloudflareModelFamily(action.resource)
     return family === undefined ? ["exact", "anyOperation", "anyModel"] : ["exact", "anyOperation", "modelFamily", "anyModel"]
@@ -155,6 +176,10 @@ const targetsAt = (action: CloudflareCallAction, width: CloudflareGrantWidth): C
   for (const k of width === "exact" ? cloudflareSignedKeys : anyOperationKeys) {
     const v = signed[k]
     if (v !== undefined && v !== "") out[k] = v
+  }
+  if (width === "anyOperation" && isDnsRecordAction(action)) {
+    const rt = singleDnsRecordType(action)
+    if (rt !== undefined) out.recordType = rt
   }
   return out
 }
@@ -270,10 +295,21 @@ export const cloudflareGrantContains = (outer: CloudflareGrantScope, inner: Clou
     return outer.targets.resource !== undefined && cloudflareModelFamily(inner.targets.resource) === outer.targets.resource
   }
   if (outer.width === "anyOperation") {
-    return (
-      (inner.width === "anyOperation" || inner.width === "exact") &&
-      anyOperationKeys.every((k) => outer.targets[k] === inner.targets[k])
-    )
+    if (inner.width !== "anyOperation" && inner.width !== "exact") return false
+    if (!anyOperationKeys.every((k) => outer.targets[k] === inner.targets[k])) return false
+    if (isDnsRecordAction(outer)) {
+      const outerType = outer.targets.recordType
+      if (outerType === undefined) return false
+      if (inner.width === "anyOperation") return inner.targets.recordType === outerType
+      const innerAfter = inner.targets.recordType ?? inner.targets.beforeType
+      const innerBefore = inner.targets.beforeType ?? inner.targets.recordType
+      return (
+        innerAfter === outerType &&
+        innerBefore === outerType &&
+        (inner.targets.before === undefined || inner.targets.before === outer.targets.resource)
+      )
+    }
+    return true
   }
   return inner.width === "exact" && outer.operationId === inner.operationId && sameTargets(outer.targets, inner.targets)
 }

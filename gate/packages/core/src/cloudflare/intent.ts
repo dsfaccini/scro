@@ -431,15 +431,19 @@ export const cloudflareActionWhere = (action: {
   readonly account?: string | undefined
   readonly zone?: string | undefined
   readonly resource?: string | undefined
+  readonly unknown?: ReadonlyArray<string> | undefined
 }): string => {
   const resource = action.resource === undefined || action.resource === "" ? undefined : cloudflareResourceText(action.resource)
+  const unverifiedZone = action.zone !== undefined && action.unknown?.includes("zone") === true
   const where =
     resource !== undefined
       ? action.zone === undefined
         ? resource
-        : `${resource} (${action.zone})`
+        : `${resource} (${unverifiedZone ? `${action.zone}, unverified` : action.zone})`
       : action.zone !== undefined
-        ? `zone ${action.zone}`
+        ? unverifiedZone
+          ? `unverified zone ${action.zone}`
+          : `zone ${action.zone}`
         : action.account !== undefined
           ? `account ${action.account}`
           : ""
