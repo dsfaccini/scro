@@ -51,7 +51,7 @@ export const storeChoiceAbout = (
     </p>
     <p>Still denied: {deniedText}.</p>
     <p>
-      Still asks: a GraphQL analytics query, which names its account inside the query, and any call outside the account. History, an agent
+      Still asks: a GraphQL analytics query without a single readable target, and any call outside the account. History, an agent
       block and a later edit of the Cloudflare policy work as before, with no new key.
     </p>
   </>

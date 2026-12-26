@@ -216,8 +216,8 @@ type Options struct {
 	Blocks Blocks
 	// Canaries manages breach-canary incidents, policy mirrors, and decoy health.
 	Canaries CanaryStore
-	// Runs lists the runs of a cloud job that hold a live ephemeral token,
-	// newest first; nil lists none.
+	// Runs lists connected and recently signed-in runs of a cloud job (within
+	// jwttrust.RecentRunWindow), connected first and newest first; nil lists none.
 	Runs func(trustID string) []jwttrust.Run
 	// Sessions lists recently seen forwarder sessions for a machine name; nil lists none.
 	Sessions func(agentID string) []SessionView

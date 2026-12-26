@@ -639,6 +639,7 @@ Each credential has one injection per credentialed host:
 |---|---|
 | `bearer` | `Authorization: Bearer {secret}` |
 | `token` | `Authorization: token {secret}` |
+| `key` | `Authorization: Key {secret}` |
 | `basic` | `Authorization: Basic base64({name}:{secret})` |
 | `flyv1` | `Authorization: FlyV1 {secret}`: a Fly.io token, whose secret is its macaroons without the scheme word. A credential with a `flyv1` injection stores only such a secret (`fly.CheckToken`): its `basic` injection on `registry.fly.io` sends it as it is, as flyctl does. The placeholder is read after `FlyV1` or `Bearer`, since flyctl sends a token that is no macaroon as a bearer token (`docs/design/fly.md` §5.1). The scrub also takes each macaroon of the comma-separated secret. |
 | `header` | `{name}: {secret}` |
@@ -698,6 +699,11 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `e2b` | `api.e2b.app` | `header` `X-API-Key` | Verified `ApiKeyAuth` routes under `/sandboxes`, `/v2/sandboxes`, `/snapshots`, `/templates`, `/default-templates`, `/v2/templates`, `/v3/templates`, `/volumes`, `/events/sandboxes`, `/teams/*/metrics`, `/unstable/templates/search`, `/unstable/builds` | `/api-keys/**`, `/secrets/**`, `/events/webhooks/**`, `PATCH` `/templates/*`, `PATCH` `/v2/templates/*`, `PUT` `/sandboxes/*/network`, `/admin/**`, `/nodes/**`, `/clusters/**`, `/unstable/admin/**`, `/unstable/management/**` |
 | `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; the writes that add without moving money, such as `POST` `/v1/products`, `/v1/checkouts`, `/v1/customers`, `/v1/events/ingest` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`, `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`, `refunds/**`; `PATCH` `subscriptions/*`; `POST` `PUT` `PATCH` `DELETE` `payouts/**`, `payout-accounts/**` |
 | `polar-sandbox` | `sandbox-api.polar.sh` | `bearer` | `/v1/**` | none |
+| `fal` | `fal.run`, `queue.fal.run`, `rest.alpha.fal.ai`, `api.fal.ai` | `key` | `fal.run/**`, `queue.fal.run/**`, `POST` `GET` `rest.alpha.fal.ai/storage/upload/**`, `GET` `api.fal.ai/v1/models/**`, `GET` `api.fal.ai/v1/openapi.json`, `GET` `api.fal.ai/v1/meta` | `api.fal.ai/v1/` + `keys/**`, `auth/**`, `secrets/**`, `admin/**`, `account/**`, `billing/**` |
+| `vercel` | `api.vercel.com` | `bearer` | `GET` reads across user, teams, projects (masked `v9`/`v10` env lists only), deployments, aliases, domains, DNS records, and webhooks; ask rules cover promotes, alias mutations, env var writes/deletes, DNS record mutations, webhook writes, and deployment creates/cancels/deletes | `POST` `PUT` `PATCH` `DELETE` `/*/user/tokens/**`, `/*/teams/*/members/**`, `/*/teams/*/invites/**`, `/*/access-groups/**`; `/*/oauth/**`; `GET` `/*/projects/*/env/*`, `/*/env/*`, `/*/registrar/domains/*/auth-code`; `POST` `/*/registrar/domains/*/buy`, `/*/registrar/domains/*/transfer`; `DELETE` `/*/teams/*`, `/*/projects/*`, `/*/domains/*` |
+| `planetscale` | `api.planetscale.com` | `header` `Authorization` | `GET` `/v1/organizations/**`, `GET` `/v1/user`; ask rules cover branch and backup deletes | `POST` `/v1/organizations/*/databases/*/branches/*/passwords/**`, `/v1/organizations/*/databases/*/branches/*/roles/**`; `/v1/organizations/*/service-tokens/**`, `/v1/organizations/*/oauth-applications/**`, `/v1/oauth/**`; `POST` `PUT` `PATCH` `DELETE` `/v1/organizations/*/members/**`, `/v1/organizations/*/invitations/**`, `/v1/organizations/*/teams/**`, `/v1/organizations/*/databases/*/webhooks/**`; `DELETE` `/v1/organizations/*/databases/*` |
+| `scrapecreators` | `api.scrapecreators.com` | `header` `x-api-key` | `GET` `POST` `/**` | none |
+| `agent37` | `api.agent37.com`, `sandbox.agent37.app` | `bearer` on `api.agent37.com`; `header` `X-Agent37-Key` on `sandbox.agent37.app` | `api.agent37.com` instance lifecycle and template reads (ask on `DELETE` `/v1/instances/*`); `POST` `sandbox.agent37.app/v1/instances/*/exec` (workspace-wide key scope) | `api.agent37.com/v1/` + `keys/**`, `api-keys/**`, `workspace/**`, `billing/**`; `POST` `api.agent37.com/v1/instances/*/public-ports/**`, `api.agent37.com/v1/instances/*/signed-urls/**` |
 
 Every rule takes any method unless the table says otherwise; a `WEBSOCKET`
 rule names a socket route, whose socket protocol mints nothing
@@ -1423,12 +1429,14 @@ credential offers and credential requests in memory only.
 - The lock icon on a machine's and a cloud job's card blocks it for an hour,
   or lifts its block (see "Blocks"). A block of a whole machine starts after
   one confirm, and a lift goes straight to the passkey; for a cloud job with
-  connected or blocked runs, `openBlockDialog` asks which. While a
+  connected, recently signed-in, blocked, or linked runs, `openBlockDialog`
+  asks which and preselects a linked run. While a
   block is in force the icon is filled, in the warning color, and the card
   shows a badge, such as "Blocked 58 min". On a phone that badge takes the
   place of the text before it, so the card keeps its height. The page reads
   the blocks with its lists and every 15 s.
-- `#machine=<machine name>[&return=<return path>]`, the gate app's link,
+- `#machine=<machine name>[&instance=<instance id>][&return=<return path>]`,
+  the gate app's link,
   opens the machine's or the cloud job's card, marked, with the focus on its
   lock icon. It blocks nothing by itself. The notice after a block or a lift
   links back to the return path.
@@ -2048,7 +2056,7 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 | `GET /`, `GET /assets/{name}` | — | the vault page (HTML, CSS, JavaScript modules), gzipped when the request takes gzip |
 | `POST /v1/challenges` | `{action}` | `{nonce, challenge, expires_at}` |
 | `POST /v1/actions` | `{action, nonce, …}` | `{ok: true}`; `ca.replace` returns `{ok: true, ca_hash, ca_curve, ca_sha256}`, `token.mint` returns `{token, id, agent_id, expires_at}`, `token.replace` the same and `revoked`, `token.renew` `{id, agent_id, expires_at}`, `token.set_credentials` `{id, agent_id, credentials}`, `token.set_label` `{id, agent_id, label}`, `token.set_alerts` `{id, agent_id, alerts_s}`, `credential.set_label` `{id, label}`, `token.set_cidrs` `{id, agent_id, source_cidrs}`, `intake.open` `{intake_id, code, expires_at}`, `jwt_trust.put` `{ok: true, jwt_trust}` |
-| `GET /v1/jwt-trusts` | — | `{jwt_trusts: [...], presets: [...]}` (read-cookie protected); each cloud job's `runs` are `[{instance_id, display_hint, connected_at}]`, the runs that hold a live ephemeral token, newest first |
+| `GET /v1/jwt-trusts` | — | `{jwt_trusts: [...], presets: [...]}` (read-cookie protected); each cloud job's `runs` are `[{instance_id, display_hint, connected_at, connected}]`, listing live runs and disconnected runs that signed in within `RecentRunWindow` (1 h, up to 64 per trust in memory), connected first and newest first |
 | `GET /v1/blocks` | — | read cookie; `{blocks: [{agent_id, instance_id, started_at, ends_at}]}`, those in force (`instance_id` is absent for a block of a whole machine or cloud job; see "Blocks") |
 | `POST /v1/blocks` | `{agent_id, instance_id?}` | read cookie; the block, started or started again for an hour; `404` when no machine token or cloud job has the machine name, `415` for a content type but `application/json` |
 | `POST /v1/jwt-trusts/check` | `{id, ...}` | `{ok, jwks_uri, key_count, control_status?, foreign_status?, error?}`: setup-time JWKS and optional control/foreign JWT check in an isolated verifier (read-cookie protected, requires unlocked vault) |

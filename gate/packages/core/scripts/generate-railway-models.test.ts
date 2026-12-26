@@ -30,7 +30,7 @@ const inputFields = (sdl: string): ReadonlyArray<InputValueDefinitionNode> =>
 
 const pinnedDocument = parse(railwayModel.sdl)
 
-/** The pinned schema with a mutation added, one removed, an input field added, a default and an enum (of two mutations' inputs) changed, and two flagged fields added. */
+/** The pinned schema with a mutation added, one removed, an input field added, a default and an enum (of three mutations' inputs) changed, and two flagged fields added. */
 const changed: DocumentNode = (() => {
   const edited = visit(pinnedDocument, {
     ObjectTypeDefinition: (n) => {
@@ -79,9 +79,14 @@ describe("the report", () => {
         "",
         `Written by \`gate/packages/core/scripts/generate-railway-models.ts --diff\` from the live schema of \`https://backboard.railway.com/graphql/v2\`, introspected with no token and normalised as the vendored copy is (SHA-256 \`${"a".repeat(64)}\`), and the live \`https://backboard.railway.com/schema/environment.schema.json\` (SHA-256 \`${"b".repeat(64)}\`), against the pin of ${railwayModel.schema.date} in \`vendor/railway/pin.json\`. Until the pin bump the gate denies every field, argument and patch member the vendored copies lack. Each entry names where it lands after the bump, by \`mutation-actions.ts\`, \`secrets.ts\` and \`patch.ts\` as they are now.`,
         "",
-        "Mutations: 1 new, 3 changed, 1 removed. Queries: 1 new, 0 changed, 0 removed. Secret-bearing fields: 1 new, 0 changed, 0 removed. Patch members: 1 new, 1 changed, 1 removed.",
+        "Mutations: 1 new, 4 changed, 1 removed. Queries: 1 new, 0 changed, 0 removed. Secret-bearing fields: 1 new, 0 changed, 0 removed. Patch members: 1 new, 1 changed, 1 removed.",
         "",
         "### Mutations",
+        "",
+        "#### Changed: `projectCreate`",
+        "",
+        "- Row: `project.write`",
+        "- Changed `input.repo.kind`: `ServiceKind (WEBSITE | FUNCTION)`, was `ServiceKind (WEBSITE)`",
         "",
         "#### Removed: `projectFavoriteSet`",
         "",

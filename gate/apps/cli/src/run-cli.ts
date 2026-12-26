@@ -2,6 +2,7 @@
 import { BunServices } from "@effect/platform-bun"
 import { Cause, ConfigProvider, Effect, Exit, Layer, Redacted, Runtime, type Terminal } from "effect"
 import { TestConsole } from "effect/testing"
+import { AttestationTransport } from "./attestation/live"
 import { runScro } from "./cli"
 import { ScroClient } from "./client"
 import { ForwarderSystem } from "./forwarder/setup"
@@ -203,6 +204,7 @@ export const runCli = (
     readonly self?: Layer.Layer<SelfCommand>
     readonly serviceSystem?: Layer.Layer<ServiceSystem>
     readonly forwarderSystem?: Layer.Layer<ForwarderSystem>
+    readonly attestationTransport?: Layer.Layer<AttestationTransport>
     readonly terminal?: Layer.Layer<Terminal.Terminal>
   },
   ...args: Array<string>
@@ -229,5 +231,6 @@ export const runCli = (
     Effect.provide(options.self ?? failingSelf),
     Effect.provide(options.serviceSystem ?? inertServiceSystem),
     Effect.provide(options.forwarderSystem ?? inertForwarderSystem),
+    Effect.provide(options.attestationTransport ?? AttestationTransport.layer),
     Effect.provide(options.terminal === undefined ? BunServices.layer : Layer.merge(BunServices.layer, options.terminal)),
   )

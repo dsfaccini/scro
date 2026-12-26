@@ -8,6 +8,8 @@ import { canonicalPolicy } from "./store"
 export interface StoredProposalOf<P, E> {
   readonly id: string
   readonly agentId: string
+  /** Proxy-verified immutable instance identity under `agentId`, if any. */
+  readonly instanceId: string | null
   /** Agent-written, invisible characters stripped. */
   readonly reason: string
   readonly edits: ReadonlyArray<E>
@@ -22,11 +24,12 @@ export type StoredProposal = StoredProposalOf<Policy, PolicyEdit>
 const ProposalRow = Schema.Struct({
   id: Schema.String,
   agent_id: Schema.String,
+  instance_id: Schema.NullOr(Schema.String),
   reason: Schema.String,
   edits: Schema.String,
   policy: Schema.String,
   base: Schema.NullOr(Schema.Int),
-  status: Schema.Literals(["open", "applied", "rejected"]),
+  status: Schema.Literals(["open", "applied", "rejected", "withdrawn"]),
   version: Schema.NullOr(Schema.Int),
   created_at: Schema.Int,
   closed_at: Schema.NullOr(Schema.Int),
@@ -55,6 +58,12 @@ const stateOf = (row: typeof ProposalRow.Type): ProposalState => {
         rejectedAt: closedAt,
         ...(row.reject_reason === null ? {} : { reason: row.reject_reason }),
       }
+    case "withdrawn":
+      return {
+        _tag: "Withdrawn",
+        createdAt,
+        withdrawnAt: closedAt,
+      }
   }
 }
 
@@ -67,14 +76,14 @@ export interface ProposalStoreOf<P, E> {
   find(id: string): Effect.Effect<Option.Option<StoredProposalOf<P, E>>>
   /** The newest proposals first. */
   readonly list: Effect.Effect<ReadonlyArray<StoredProposalOf<P, E>>>
-  /** One agent's proposals, newest first. */
-  listByAgent(agentId: string): Effect.Effect<ReadonlyArray<StoredProposalOf<P, E>>>
+  /** One agent's proposals, newest first; when `instanceId` is provided, scoped to that instance (or `null` for non-instance tokens). */
+  listByAgent(agentId: string, instanceId?: string | null): Effect.Effect<ReadonlyArray<StoredProposalOf<P, E>>>
   /** One agent's open proposals on every gate: its limits count them all (C74). */
   countOpen(agentId: string): Effect.Effect<number>
   /** The proposals one agent made after `since` on every gate. */
   countSince(agentId: string, since: number): Effect.Effect<number>
-  /** Stores a new state, and the policy a rebase computed. */
-  update(id: string, state: ProposalState, policy: P): Effect.Effect<void>
+  /** Atomically transitions an open proposal to `state` (and stores `policy`). Returns `false` if no longer open. */
+  update(id: string, state: ProposalState, policy: P): Effect.Effect<boolean>
 }
 
 /**
@@ -93,6 +102,7 @@ export const makeProposalStore = <P, E>(
         const proposal: StoredProposalOf<P, E> = {
           id: row.id,
           agentId: row.agent_id.toLowerCase(),
+          instanceId: row.instance_id,
           reason: row.reason,
           edits: yield* Schema.decodeEffect(codecs.edits)(row.edits),
           policy: yield* Schema.decodeEffect(codecs.policy)(row.policy),
@@ -121,6 +131,14 @@ export const makeProposalStore = <P, E>(
             reject_reason: state.reason ?? null,
             applied_edits: null,
           }
+        case "Withdrawn":
+          return {
+            status: "withdrawn",
+            version: null,
+            closed_at: state.withdrawnAt,
+            reject_reason: null,
+            applied_edits: null,
+          }
       }
     }
 
@@ -130,6 +148,7 @@ export const makeProposalStore = <P, E>(
           id: proposal.id,
           gate,
           agent_id: proposal.agentId.toLowerCase(),
+          instance_id: proposal.instanceId,
           reason: proposal.reason,
           edits: yield* Effect.fromResult(canonicalJson(proposal.edits)),
           policy: yield* canonicalPolicy(proposal.policy),
@@ -162,8 +181,17 @@ export const makeProposalStore = <P, E>(
       execute: (agentId) =>
         sql`SELECT * FROM proposals WHERE gate = ${gate} AND agent_id = ${agentId} ORDER BY created_at DESC, rowid DESC LIMIT 100`,
     })
-    const listByAgent = (agentId: string) =>
-      byAgent(agentId.toLowerCase()).pipe(
+    const byAgentAndInstance = SqlSchema.findAll({
+      Request: Schema.Struct({ agentId: Schema.String, instanceId: Schema.NullOr(Schema.String) }),
+      Result: ProposalRow,
+      execute: ({ agentId, instanceId }) =>
+        sql`SELECT * FROM proposals WHERE gate = ${gate} AND agent_id = ${agentId} AND instance_id IS ${instanceId} ORDER BY created_at DESC, rowid DESC LIMIT 100`,
+    })
+    const listByAgent = (agentId: string, instanceId?: string | null) =>
+      (instanceId === undefined
+        ? byAgent(agentId.toLowerCase())
+        : byAgentAndInstance({ agentId: agentId.toLowerCase(), instanceId })
+      ).pipe(
         Effect.orDie,
         Effect.flatMap((rows) => Effect.forEach(rows, toProposal)),
       )
@@ -193,8 +221,10 @@ export const makeProposalStore = <P, E>(
 
     const update = (id: string, state: ProposalState, policy: P) =>
       Effect.gen(function* () {
-        yield* sql`UPDATE proposals SET ${sql.update({ ...columns(state), policy: yield* canonicalPolicy(policy) })}
-                   WHERE id = ${id} AND gate = ${gate}`
+        const rows = yield* sql`UPDATE proposals SET ${sql.update({ ...columns(state), policy: yield* canonicalPolicy(policy) })}
+                   WHERE id = ${id} AND gate = ${gate} AND status = 'open'
+                   RETURNING id`
+        return rows.length > 0
       }).pipe(Effect.orDie)
 
     const store: ProposalStoreOf<P, E> = { insert, find, list, listByAgent, countOpen, countSince, update }

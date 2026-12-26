@@ -101,7 +101,8 @@ type jwtTrustView struct {
 	ControlSub  string            `json:"control_sub"`
 	CreatedAt   time.Time         `json:"created_at"`
 	UpdatedAt   time.Time         `json:"updated_at"`
-	// Runs are the runs that hold a live ephemeral token, newest first.
+	// Runs are connected and recently signed-in runs (within RecentRunWindow),
+	// connected first and newest first.
 	Runs []runView `json:"runs"`
 }
 
@@ -111,6 +112,7 @@ type runView struct {
 	InstanceID  string    `json:"instance_id"`
 	DisplayHint string    `json:"display_hint"`
 	ConnectedAt time.Time `json:"connected_at"`
+	Connected   bool      `json:"connected"`
 }
 
 func (h *Handler) runs(trustID string) []runView {
@@ -119,7 +121,7 @@ func (h *Handler) runs(trustID string) []runView {
 		return out
 	}
 	for _, r := range h.o.Runs(trustID) {
-		out = append(out, runView{r.InstanceID, r.DisplayHint, r.ConnectedAt})
+		out = append(out, runView{r.InstanceID, r.DisplayHint, r.ConnectedAt, r.Connected})
 	}
 	return out
 }

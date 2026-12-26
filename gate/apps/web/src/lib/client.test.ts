@@ -36,13 +36,28 @@ describe("a hand-off's return path (R8, docs/design/ui-states.md §3)", () => {
 
   it("builds each machine link of link_fragments.json with a return path, which the vault page reads back", () => {
     const links: {
-      machine: ReadonlyArray<{ vault_origin: string; agent_id: string; return_path: string | null; url: string }>
+      machine: ReadonlyArray<{
+        vault_origin: string
+        agent_id: string
+        instance_id: string | null
+        return_path: string | null
+        url: string
+      }>
     } = JSON.parse(readFileSync(new URL("../../../../../proxy/docs/testdata/link_fragments.json", import.meta.url), "utf8"))
     const withReturn = links.machine.filter((link) => link.return_path !== null)
     assert.isAbove(withReturn.length, 0)
     for (const link of withReturn) {
-      assert.strictEqual(vaultHref(link.vault_origin, machineFragment(link.agent_id, link.return_path ?? undefined)), link.url)
+      assert.strictEqual(
+        vaultHref(link.vault_origin, machineFragment(link.agent_id, link.return_path ?? undefined, link.instance_id)),
+        link.url,
+      )
     }
+    assert.strictEqual(
+      machineFragment("ci-web", "/approvals/apr_1", "jwt:web-deploy:run:12345"),
+      "machine=ci-web&instance=jwt:web-deploy:run:12345&return=/approvals/apr_1",
+    )
+    // Invalid instance ids are omitted rather than producing a link the vault page refuses.
+    assert.strictEqual(machineFragment("ci-web", "/approvals/apr_1", "not-valid"), "machine=ci-web&return=/approvals/apr_1")
   })
 
   it("refuses vault page URLs whose scheme is neither https: nor http:", () => {

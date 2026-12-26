@@ -19,6 +19,9 @@ import { flyReachWords } from "./fly/reach-words"
 import { methodAction } from "./gcp/method-actions"
 import { gcpDocuments } from "./gcp/models.gen"
 import { gcpReachWords } from "./gcp/reach-words"
+import { workspaceMethodAction } from "./googleworkspace/method-actions"
+import { workspaceDocuments } from "./googleworkspace/models.gen"
+import { workspaceReachWords } from "./googleworkspace/reach-words"
 import { mutationRows as railwayMutations } from "./railway/mutation-actions"
 import { railwayReachWords } from "./railway/reach-words"
 import type { ReachPhrase } from "./sentence"
@@ -55,6 +58,17 @@ describe("the words of an action", () => {
       ...[...restRows, ...webRows, ...registryRows].map((row): Placed => [`${row.methods.join("|")} ${row.host}${row.template}`, [row.action]]),
     ]
     const gcp = gcpDocuments.flatMap((doc) => doc.methods.map(({ id }): Placed => [id, [methodAction(id) ?? ""]]))
+    const googleworkspace: ReadonlyArray<Placed> = [
+      ...workspaceDocuments.flatMap((doc) => doc.methods.map(({ id }): Placed => [id, [workspaceMethodAction(id) ?? ""]])),
+      // Body-refined Google Workspace routes whose classifier moves them to another action.
+      ["drive.files.create (with parents)", ["file.write"]],
+      ["drive.files.update (with trashed: true)", ["file.trash"]],
+      ["gmail.users.messages.modify (adding TRASH or SPAM)", ["mail.trash"]],
+      ["gmail.users.messages.batchModify (adding TRASH or SPAM)", ["mail.trash"]],
+      ["gmail.users.threads.modify (adding TRASH or SPAM)", ["mail.trash"]],
+      ["calendar.events.patch (with status: cancelled)", ["event.delete"]],
+      ["calendar.events.update (with status: cancelled)", ["event.delete"]],
+    ]
     const railway = Object.entries(railwayMutations).map(([field, row]): Placed => [`mutation ${field}`, [row.action]])
     const aws = Object.entries(operationActions).flatMap(([service, rows]) =>
       Object.entries(rows).map(([operation, [action, , also = []]]): Placed => [`${service} ${operation}`, [action, ...also]]),
@@ -67,6 +81,7 @@ describe("the words of an action", () => {
       ...reviewed("cloudflare on a secrets store,", { "secret.write": cloudflareReachPhrase("secret.write", "store/s") }, cloudflare.filter(([operation]) => operation.includes("/secrets_store/"))),
       ...reviewed("fly", flyReachWords, fly),
       ...reviewed("gcp", gcpReachWords, gcp),
+      ...reviewed("googleworkspace", workspaceReachWords, googleworkspace),
       ...reviewed("railway", railwayReachWords, railway),
     ].join("\n")
     await expect(text, `An action's words or operations changed. ${steps}`).toMatchFileSnapshot("./reach-words.reviewed.txt")

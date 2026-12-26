@@ -11,7 +11,7 @@
  *   the account is narrower than its default in scope alone, so it wins.
  * - **What stays.** Locked actions stay denied, as in every policy, and so
  *   do the actions whose default is `deny`. An action whose account the gate
- *   cannot tell, such as a GraphQL analytics query, matches an `allow` rule
+ *   cannot tell, such as a GraphQL analytics query without a single readable target, matches an `allow` rule
  *   only through `*` (doubt, §8.4), so it keeps its default; so does a call
  *   on another account or on a user route, which names none.
  * - **Rules, not credentials.** A Cloudflare rule names no credential, so

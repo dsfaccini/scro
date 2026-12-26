@@ -78,27 +78,31 @@ input AccessGroupUpdateInput {
 
 type AccessRule {
   disallowed: String
+  """
+  Set when a trial or Free workspace's project or service count is what refuses it.
+  """
+  limit: ResourceLimit
 }
 
 enum ActiveFeatureFlag {
   AGENT_BYOK
   AGENT_BYOK_FIREWORKS
-  CHAT_SANDBOX
+  AGENT_FORKS_V2
+  AGENT_IAC_BACKBONE
+  AUTOMATION_TEMPLATES
   CLEARANCE
-  CLOUD_AGENTS
   CLOUD_AGENT_BUILDER
-  CLOUD_AGENT_CHAT
   CLOUD_AGENT_ROOTFS_SIZE
   CONNECTOR_TUNNELS
   CS_MCP_EXPRESS
   MAGIC_CONFIG
-  MANAGED_DATABASE_EDIT_WARNING
-  MANAGED_DATABASE_SETUP
+  MCP_APPS
   PRIORITY_BOARDING
   RAILQL
   RAILWAY_AGENT_DASHBOARD
   RAILWAY_AUTOMATIONS
   TRACING
+  USAGE_RAILQL
   VERIFIERS
   VM_STORAGE_TRACES
 }
@@ -113,33 +117,38 @@ enum ActivePlatformFlag {
   AI_GATEWAY_AGENTS
   ALERT_SUS_USERS_CRON_KILLSWITCH
   AUTOMATION_PR_TRIGGER_WEBHOOK
-  BLOCK_TRIAL_RESTRICTION_APPEALS
   BUILD_DEPLOY_QUEUE_V2
   CAC_T0_KILLSWITCH
   CANVAS_CROSS_ENV_GUARD_ENFORCE
-  CHAT_SANDBOX
   CLICKHOUSE_WORKSPACE_LIMIT_ENFORCE
+  CONNECTOR_TUNNELS_KILLSWITCH
   CS_MCP
   CS_MCP_EXPRESS
   CTRD_IMAGE_STORE_ROLLOUT
+  CVE_SHADOW_READS
   DEFAULT_USAGE_ALERTS
   DEK_REGISTRY_CACHE
   DEK_REGISTRY_RECORD_ON_MISS
   DEMO_PERCENTAGE_ROLLOUT
   DEPLOYMENT_ARCHIVE_PRODUCE
   DEPLOYMENT_DIAGNOSIS_KILLSWITCH
+  DEPLOYMENT_RETENTION_ARCHIVE
+  DEPLOYMENT_RETENTION_SEED
   DEPLOY_SUPERSEDE_ON_PUSH
   DEV_STUDIO
   DEV_STUDIO_ANON_PROVISIONS
   DOMAIN_RECONCILE_KILLSWITCH
   EMAIL_FORWARDING_KILLSWITCH
-  EMAIL_LOGIN_EIGHT_DIGIT_CODES
   EMAIL_LOGIN_UNANSWERED_PAUSE
   ENVIRONMENT_PATCH_ARCHIVE_PRODUCE
   ENVIRONMENT_PATCH_ARCHIVE_READ
   ENVIRONMENT_PATCH_ARCHIVE_READ_SIMULATE
+  ENVIRONMENT_PATCH_PRUNE
+  GEMINI_DECISIONS_ROLLOUT
+  INBOUND_HOOKS_RECEIVER
   KAFKA_EPHEMERAL_ENVIRONMENT_UPDATES
   LOGS_LONG_WINDOW_CHUNKING
+  MANAGED_VOLUME_MIGRATION_KILLSWITCH
   MCP_OAUTH_AUDIENCE_ENFORCE
   MCP_OAUTH_CIMD
   MCP_OAUTH_SCOPE_CHALLENGES
@@ -159,12 +168,22 @@ enum ActivePlatformFlag {
   RADAR_DNS_ANON_ENFORCEMENT
   RADAR_HTTP_PATTERN_DETECTION
   RADAR_SIGNUP_ENFORCE
+  RAILQL_GET_LOGS_NUDGE
+  RAILQL_HIDE_OLD_MCP_TOOLS
+  RAILQL_ROLLOUT
+  RBS_FREE_PLAN_DEFAULT
+  RBS_HOBBY_PLAN_DEFAULT
+  RBS_PRO_PLAN_DEFAULT
   RELAY_SPEND_RESERVATION_KILLSWITCH
+  RESTRICTED_SOURCE_REUSE_ENFORCE
+  RESTRICTED_WORKSPACE_API_ENFORCE
   RESTRICTION_ABUSE_QUEUE
   SECRETS_SHADOW_COMPARE_SAMPLE
   SECRET_SCANNING_EMAIL
   SECRET_SCANNING_REVOKE
   SERVICEINSTANCE_DATALOADER_FOR_STATIC_URL
+  SIGNAL_ROLLOUTS
+  SLIDING_BILLING_THRESHOLD
   SPLIT_USAGE_QUERIES
   SSH_ANON_PROVISIONING
   SSH_ANON_REFUSE_NO_PTY
@@ -176,7 +195,8 @@ enum ActivePlatformFlag {
   STRIPE_WEBHOOK_DISPUTE_CANCELLATION
   TRIAL_RELAY_MODEL_ALLOWLIST_KILLSWITCH
   UPDATED_VM_QUERIES
-  USAGE_CH_READS
+  USAGE_RAILQL_ROLLOUT
+  USAGE_SETTLED_DAY_CACHE
   VERIFIERS
   VM_COUPON_MIGRATION
   VM_ROLLOUT_EVACUATE
@@ -187,26 +207,23 @@ enum ActivePlatformFlag {
 }
 
 enum ActiveProjectFeatureFlag {
+  BUCKET_FORKS
+  INBOUND_HOOKS
   LEGACY_CONFIG_AS_CODE
+  OTEL_METRICS
   PLACEHOLDER
   RBS_VOLUMES
   TRACING_AUTO_INSTRUMENTATION
   VERIFIERS
-  VM_CRON
-  VM_NEW_SERVICES
-  VM_PRE_DEPLOY
-  VM_VOLUMES
-  VOLUME_AUTO_GROW
-  VULN_PATCH_VOLUME_GROW
-  WEBSITES
+  VM_CONFORMANCE_PROJECT
 }
 
 enum ActiveServiceFeatureFlag {
   COPY_VOLUME_TO_ENVIRONMENT
-  LIVENESS_CHECKS
   PLACEHOLDER
   SKIPPED_BUILDS
   USE_DEPLOYMENT_VMS
+  VM_CONFORMANCE_SERVICE
 }
 
 type AdoptionInfo implements Node {
@@ -244,10 +261,14 @@ input AgentDashboardFeedbackInput {
   error: String
   """What failed, as the dashboard said."""
   failure: String
-  """problem: reported from something that failed, with what failed."""
+  """
+  problem: reported from something that failed, with what failed. leaving: sent while switching back to the classic dashboard, with why.
+  """
   kind: AgentDashboardFeedbackKind
   message: String
   path: String
+  """With kind leaving: why the person switched back."""
+  reasons: [AgentDashboardLeaveReason!]
   replayUrl: String
   runId: String
   sentiment: AgentDashboardFeedbackSentiment
@@ -256,6 +277,7 @@ input AgentDashboardFeedbackInput {
 
 enum AgentDashboardFeedbackKind {
   feedback
+  leaving
   problem
 }
 
@@ -263,6 +285,14 @@ enum AgentDashboardFeedbackSentiment {
   negative
   neutral
   positive
+}
+
+enum AgentDashboardLeaveReason {
+  hardToFind
+  justLooking
+  missingFeature
+  prefersClassic
+  slowOrBuggy
 }
 
 input AgentUsageLimitSetInput {
@@ -426,6 +456,10 @@ input BucketCreateInput {
 }
 
 type BucketInstanceDetails {
+  """
+  True while every request to this bucket is refused because its workspace is suspended: a cancelled or unpaid subscription, a hard usage limit reached, or trial or plan credit used up. Null when it cannot be told.
+  """
+  isAccessSuspended: Boolean
   objectCount: BigInt!
   sizeBytes: BigInt!
 }
@@ -531,6 +565,32 @@ type ChangeSetPreview {
   changeSet: JSON!
   diagnostics: JSON!
   effects: JSON!
+}
+
+"""A published Railway product changelog entry."""
+type ChangelogEntry {
+  """
+  Full Markdown body of the changelog entry (populated on changelogEntry).
+  """
+  content: String
+  """Short summary of the changelog entry."""
+  description: String
+  """Stable CMS ID for the changelog entry."""
+  id: String!
+  """Optional issue number for the changelog entry."""
+  number: String
+  """Optional preview image URL."""
+  previewImageUrl: String
+  """When the changelog entry was published."""
+  publishedAt: DateTime!
+  """URL slug of the changelog entry."""
+  slug: String!
+  """Title of the changelog entry."""
+  title: String!
+  """When the changelog entry was last updated."""
+  updatedAt: DateTime!
+  """Public URL of the changelog entry on railway.com."""
+  url: String!
 }
 
 """
@@ -655,6 +715,14 @@ type CloudAgent {
   source: CloudAgentSource
   status: CloudAgentStatus!
   """
+  Temporary volumes attached to this cloud agent. Empty for personal agents owned by another member.
+  """
+  tempVolumes: [SandboxTempVolume!]!
+  """
+  Whether the caller may use this agent's chat: its owner, anyone with MEMBER access when it has no owner, and staff with an active sudo. The same answer cloudAgentHarnessToken gives this caller, so a client can show a teammate's chat as not theirs without asking for a token it would be refused.
+  """
+  viewerCanDrive: Boolean!
+  """
   Where the agent's work stands: its most urgent session's status. Kept while the agent sleeps.
   """
   workStatus: CloudAgentWorkStatus!
@@ -735,6 +803,21 @@ type CloudAgentDomain {
   prefix: String!
 }
 
+"""
+A chat client's timings for one flow (opening, resuming or starting a chat). Backboard emits only the flows, phases and tag values it defines.
+"""
+input CloudAgentExperienceReportInput {
+  attempts: Int!
+  client: String!
+  cloudAgentId: String!
+  flow: String!
+  flowId: String!
+  outcome: String!
+  phases: JSON!
+  visible: Boolean
+  woke: Boolean!
+}
+
 input CloudAgentFeedbackInput {
   activeTools: [String!]!
   agentVersion: String!
@@ -754,9 +837,59 @@ input CloudAgentFeedbackInput {
   tuiVersion: String!
 }
 
+"""
+Whether the agent's owner can make a GitHub write from the chat, and when not, what to fix on GitHub.
+"""
+type CloudAgentGithubAccess {
+  """create_repo | push | open_pr."""
+  action: String!
+  """
+  For org_owner_required, what an owner is asked to do: install | add_repo | update_permissions | unsuspend | grant_push.
+  """
+  ask: String
+  """
+  The page on GitHub that fixes it, always on github.com. Null for github_not_linked (the dashboard's connect flow fixes it) and when only an owner's settings would.
+  """
+  fixUrl: String
+  """
+  Why not: github_not_linked | sso_required | app_not_installed | app_suspended | repo_not_granted | missing_permission | org_owner_required. Null when ok, or when GitHub refused for a reason none of these name.
+  """
+  kind: String
+  """The owner's own GitHub login, when one is linked."""
+  login: String
+  ok: Boolean!
+  """The GitHub account the write targets."""
+  owner: String
+  """`owner/name`; null for a repository not created yet."""
+  repo: String
+}
+
+"""
+The name of one output of a chat: a turn that put something out, named once by what it did.
+"""
+type CloudAgentOutputName {
+  name: String!
+  """
+  The key of the message that started the turn, as the agent's history gives it.
+  """
+  turnKey: String!
+}
+
 type CloudAgentRepository {
   path: String!
   repo: String!
+}
+
+input CloudAgentScratchpadCreateInput {
+  agentDefinition: String
+  contextKeys: [String!]
+  name: String
+  """
+  Without a name: the prompt to name the Scratchpad from. The create answers with a random name, and the project is renamed a moment later; the random name stays when none can be made.
+  """
+  namePrompt: String
+  source: CloudAgentSourceInput
+  workspaceId: String!
 }
 
 """The state of one coding agent session in a cloud agent."""
@@ -767,6 +900,10 @@ type CloudAgentSnapshot {
   The session's latest prompt, truncated for display. Null if none was reported or you can't manage this agent.
   """
   latestPrompt: String
+  """
+  The session's name: the title its owner set, else its first generated title, which later prompts don't change (title follows the latest prompt). Falls back to title. Null until either exists or if you can't manage this agent.
+  """
+  name: String
   """
   The session's first prompt, truncated for display. Null if none was reported or you can't manage this agent.
   """
@@ -810,13 +947,29 @@ type CloudAgentSource {
   branch: String
   """Selected checkout directory; null means /app."""
   dir: String
+  """
+  With status FAILED: why the repository isn't in the agent's workspace, and the next step, in words for the person and the agent. Null otherwise, and once the agent's git has reached the repository since (it cloned or fetched it itself).
+  """
+  failure: String
+  """
+  With failure: its cause, access | dns | timeout | other. access is fixed on GitHub (githubAccess says what to fix, when it could be told); the rest by asking the agent to clone it again.
+  """
+  failureKind: String
+  """
+  With failureKind access: what to fix on GitHub, as the owner's GitHub answered when the clone failed. The card re-checks it (cloudAgentGithubAccess, action CLONE).
+  """
+  githubAccess: CloudAgentGithubAccess
   """owner/repo."""
   repo: String!
   repos: [CloudAgentRepository!]
   """Service the repo was resolved from, when given."""
   serviceId: String
   """
-  Clone progress. Failed never blocks the agent; only CLONING should hold a launch.
+  The services the task needs running in the agent's machine, and how their bring-up went. Null when none was asked for.
+  """
+  stack: CloudAgentStack
+  """
+  Clone progress. Failed never blocks the agent; only CLONING should hold a launch. Null while a first Ship is creating the repository's service (its outcome is cloudAgentShipState).
   """
   status: CloudAgentSourceStatus
 }
@@ -837,6 +990,39 @@ enum CloudAgentSourceStatus {
   CLONING
   FAILED
   READY
+}
+
+"""
+The services a cloud agent's task needs running in its own machine, as picked from its first message, and how their bring-up with `railway stack` went. Names only.
+"""
+type CloudAgentStack {
+  """classifier | launched_from | nothing: what decided."""
+  basis: String
+  """Databases added because a running service reads them."""
+  dependencies: [String!]!
+  """With FAILED: the services that did not come up."""
+  failedServices: [String!]
+  """The environment's services that do not run here."""
+  leftOut: [String!]!
+  """With FAILED: why, in a sentence for the person."""
+  reason: String
+  """The services the task needs, as picked."""
+  services: [String!]!
+  state: CloudAgentStackState!
+  updatedAt: DateTime!
+  """Why these services, in a short line for a person."""
+  why: String
+}
+
+"""
+Where a cloud agent's stack is: Jev still picking, nothing needed, handed to the engine, running, or failed.
+"""
+enum CloudAgentStackState {
+  ASSESSING
+  FAILED
+  NONE
+  STARTING
+  UP
 }
 
 """State reported by a cloud agent."""
@@ -1068,6 +1254,10 @@ The agent's offer to publish its workspace as a GitHub repository and a Railway 
 """
 type CloudAgentTaskPublish {
   error: String
+  """
+  With FAILED: a page on github.com that fixes it, when one does (the Railway GitHub app's installation or repository access, the account's email settings). Retrying won't help until it's fixed there.
+  """
+  fixUrl: String
   """
   The repository and service name the agent asked for; the agent's own name when absent.
   """
@@ -1333,6 +1523,10 @@ type Customer implements Node {
   isUsageSubscriber: Boolean!
   isWithdrawingToCredits: Boolean!
   planLimitOverride: PlanLimitOverride
+  """
+  The billing period before the current one. Null when there is none, such as during a trial or the first period of a subscription.
+  """
+  previousBillingPeriod: BillingPeriod
   remainingUsageCreditBalance: Float!
   spendCommitment: SpendCommitment
   state: SubscriptionState!
@@ -1442,6 +1636,10 @@ type DNSRecords {
 input DatabasePasswordResetInput {
   databaseType: String!
   environmentId: String!
+  """
+  Act on the database's read-only credential (the `READONLY_` variables) instead of the read and write one: adds it where the database has none, and gives it a new password where it has one. PostgreSQL and MySQL. A PostgreSQL database redeploys either way; a PostgreSQL HA cluster restarts its members one at a time and the call returns before that ends (`rotationInProgress`). A MySQL database, cluster or not, gets the user while it runs and does not restart; a new password redeploys the services that reference it.
+  """
+  readOnly: Boolean
   serviceId: String!
 }
 
@@ -1460,6 +1658,11 @@ type DatabasePasswordRotationProgress {
   memberServiceId: String
   memberServiceName: String
   phase: String!
+}
+
+input DatabaseReadOnlyPublicUrlAddInput {
+  environmentId: String!
+  serviceId: String!
 }
 
 """
@@ -1506,6 +1709,7 @@ type DeploymentCreator {
 
 type DeploymentDeploymentInstance {
   id: String!
+  region: String
   status: DeploymentInstanceStatus!
 }
 
@@ -1590,6 +1794,7 @@ enum DeploymentInstanceStatus {
   RUNNING
   SKIPPED
   STOPPED
+  UNRESPONSIVE
 }
 
 input DeploymentListInput {
@@ -2000,6 +2205,10 @@ type EnvironmentPatch implements Node {
   lastAppliedError: String
   message: String
   patch(decryptVariables: Boolean): EnvironmentConfig!
+  """
+  Whose staged changes these are: null for the environment's own, `agent:<id>` for a chat's.
+  """
+  stagingLane: String
   status: EnvironmentPatchStatus!
   updatedAt: DateTime!
   """
@@ -2637,7 +2846,19 @@ type Mutation {
   """Create a bucket in a project"""
   bucketCreate(input: BucketCreateInput!): Bucket!
   """Reset the credentials for a bucket in an environment"""
-  bucketCredentialsReset(bucketId: String!, environmentId: String!, projectId: String!, redeployDependents: Boolean): BucketS3CompatibleCredentials!
+  bucketCredentialsReset(
+    bucketId: String!
+    environmentId: String!
+    projectId: String!
+    """
+    Reset the bucket's read-only credentials instead and leave its own credentials alone; only the services that reference the read-only credentials are redeployed. On a bucket that has no read-only credentials yet, this creates them in every environment of the bucket.
+    """
+    readOnly: Boolean
+    """
+    Redeploy the services whose variables reference this bucket, so they start using the new credentials. Defaults to true, because a service keeps the revoked key until it is redeployed. Pass false to redeploy them yourself.
+    """
+    redeployDependents: Boolean
+  ): BucketS3CompatibleCredentials!
   """Updates a bucket."""
   bucketUpdate(id: String!, input: BucketUpdateInput!): Bucket!
   """
@@ -2691,6 +2912,10 @@ type Mutation {
     serviceName: String
   ): CloudAgentDeployResult!
   """
+  Report how long a chat flow took on the client. Fire and forget: the result carries nothing.
+  """
+  cloudAgentExperienceReport(input: CloudAgentExperienceReportInput!): Boolean!
+  """
   Send lightweight agent feedback to Railway. Returns the report ID after delivery.
   """
   cloudAgentFeedbackCreate(input: CloudAgentFeedbackInput!): String!
@@ -2709,7 +2934,7 @@ type Mutation {
     variables: JSON
   ): CloudAgent!
   """
-  Mint a short-lived (5m) JWT for the agent's harness WebSocket (see agentWsUrl). The in-VM gate verifies signature/exp/aud and pins it to this agent. Mint one per dial; the token only has to survive the upgrade.
+  A token for the agent's harness gate: its WebSocket (see agentWsUrl) and its HTTP endpoints on the same host. It is valid for 5 minutes, and any request made before then can reuse it.
   """
   cloudAgentHarnessToken(environmentId: String!, id: ID!): String!
   """
@@ -2720,6 +2945,34 @@ type Mutation {
     """The harness's session id."""
     sessionId: String
   ): Boolean!
+  """
+  Name one output of a chat (a turn that puts something out) once, by what the turn does: from what it asked, the agent's plan and, once done, its reply. A turn already named keeps its name. Null when nothing usable came of it. Requires permission to manage the agent.
+  """
+  cloudAgentOutputName(
+    """What that message asked; empty for a turn no person started."""
+    ask: String!
+    """The chat's name, to make a vague ask specific."""
+    chatName: String
+    cloudAgentId: ID!
+    """The steps the agent planned for the turn."""
+    plan: [String!]
+    """What the agent said once the turn was done; none while it works."""
+    reply: String
+    """The harness's session id."""
+    sessionId: String!
+    """
+    The key of the message that started the turn, as the agent's history gives it.
+    """
+    turnKey: String!
+  ): String
+  """Create an agent in a workspace's Scratchpad."""
+  cloudAgentScratchpadCreate(input: CloudAgentScratchpadCreateInput!): CloudAgent!
+  """Promote a draft to a workspace project without deploying it."""
+  cloudAgentScratchpadPromote(
+    id: String!
+    """Optional project name to apply when creating the project."""
+    name: String
+  ): CloudAgent!
   """
   Set a session's title, shown over its generated one. An empty title clears it.
   """
@@ -2754,6 +3007,10 @@ type Mutation {
   """
   cloudAgentTaskRespond(input: CloudAgentTaskRespondInput!): CloudAgentTaskRespondResult!
   """
+  Promote a cloud agent temporary volume at mountPath into an independent, unattached permanent project volume in the same environment and region. Crash-consistent copy; the cloud agent and its temporary volume stay intact, and the promoted volume becomes visible under ordinary project and environment permissions and is billed separately.
+  """
+  cloudAgentTempVolumePromote(cloudAgentId: ID!, environmentId: ID!, mountPath: String!): Volume!
+  """
   Restore an archived cloud agent. Requires permission to manage the agent.
   """
   cloudAgentUnarchive(id: ID!): Boolean!
@@ -2763,7 +3020,9 @@ type Mutation {
   customDomainCreate(input: CustomDomainCreateInput!): CustomDomain!
   """Deletes a custom domain."""
   customDomainDelete(id: String!): Boolean!
-  """Issues a new certificate"""
+  """
+  Requests a new certificate for a custom domain. Refused while the current certificate is valid for more than 30 days, and within 15 minutes of the previous request for the domain.
+  """
   customDomainIssueCertificate(id: String!): Boolean!
   """Updates a custom domain."""
   customDomainUpdate(environmentId: String!, id: String!, targetPort: Int): Boolean!
@@ -2775,6 +3034,10 @@ type Mutation {
   Reset database credentials, coordinating all members for an HA cluster. On an HA cluster the rotation keeps running after this returns (`rotationInProgress`); follow `databasePasswordRotationProgress` until it reports DONE.
   """
   databasePasswordReset(input: DatabasePasswordResetInput!): DatabasePasswordResetResponse!
+  """
+  Add the public read-only URL (`READONLY_DATABASE_PUBLIC_URL`) to a database, or to the pooler in front of it, that has the read-only credential and public access. The credential is never written with a public URL: this is the only way one comes to exist. Nothing is redeployed. Refused on a service with no public access and on an HA cluster. False when the service already had the URL.
+  """
+  databaseReadOnlyPublicUrlAdd(input: DatabaseReadOnlyPublicUrlAddInput!): Boolean!
   """Approves a deployment."""
   deploymentApprove(id: String!): Boolean!
   """Cancels a deployment."""
@@ -2789,6 +3052,10 @@ type Mutation {
   deploymentRestart(id: String!): Boolean!
   """Rolls back to a deployment."""
   deploymentRollback(id: String!): Boolean!
+  """
+  Puts a Serverless deployment to sleep now, as an idle one sleeps. The next request wakes it.
+  """
+  deploymentSleep(id: String!): Boolean!
   """Stops a deployment."""
   deploymentStop(id: String!): Boolean!
   """Creates a deployment trigger."""
@@ -3019,7 +3286,9 @@ type Mutation {
   projectClearanceDefaultUpdate(input: ProjectClearanceDefaultUpdateInput!): Boolean!
   """Creates a new project."""
   projectCreate(input: ProjectCreateInput!): Project!
-  """Deletes a project."""
+  """
+  Deletes a project immediately, with no way to undo. Prefer projectScheduleDelete, which can be cancelled during a 48 hour grace period.
+  """
   projectDelete(id: String!): Boolean!
   """
   Star or unstar a project for the authenticated user. Returns the resulting state.
@@ -3125,8 +3394,16 @@ type Mutation {
   sandboxDestroy(environmentId: String!, id: String!): Sandbox
   """Execute a command inside a running sandbox."""
   sandboxExec(command: String!, environmentId: String!, id: String!, timeoutSec: Int): SandboxExecResult! @deprecated(reason: "Use sandbox.exec() in the Railway SDK or `railway sandbox exec` in the CLI.")
+  """
+  Copy a running sandbox count times from one moment: its disk is captured once and every copy boots from that capture. Nothing is saved, and the source keeps running. Returns once the copies exist; each reports its own status and failureReason.
+  """
+  sandboxFork(input: SandboxForkInput!): [Sandbox!]!
   """Extend a sandbox's lifetime."""
   sandboxHeartbeat(environmentId: String!, id: String!): Sandbox
+  """
+  Promote a sandbox temporary volume at mountPath into an independent, unattached permanent project volume in the same environment and region. Crash-consistent copy; the sandbox and its temporary volume stay intact, and the promoted volume becomes visible under ordinary project and environment permissions and is billed separately.
+  """
+  sandboxTempVolumePromote(environmentId: String!, mountPath: String!, sandboxId: String!): Volume!
   """Build a sandbox template into a bootable checkpoint."""
   sandboxTemplateBuild(environmentId: String!, input: SandboxTemplateInput!): SandboxTemplateBuild!
   """Connect a service to a source"""
@@ -3373,6 +3650,8 @@ type Mutation {
   ): Boolean!
   """Restore a volume instance from a backup"""
   volumeInstanceBackupRestore(
+    """Where the backup is restored. Defaults to IN_PLACE."""
+    destination: VolumeInstanceBackupRestoreDestination
     """
     Optional: for HA cluster restores, service IDs of replicas that should also receive the backup
     """
@@ -3947,33 +4226,38 @@ enum PlatformFeatureFlag {
   AI_GATEWAY_AGENTS
   ALERT_SUS_USERS_CRON_KILLSWITCH
   AUTOMATION_PR_TRIGGER_WEBHOOK
-  BLOCK_TRIAL_RESTRICTION_APPEALS
   BUILD_DEPLOY_QUEUE_V2
   CAC_T0_KILLSWITCH
   CANVAS_CROSS_ENV_GUARD_ENFORCE
-  CHAT_SANDBOX
   CLICKHOUSE_WORKSPACE_LIMIT_ENFORCE
+  CONNECTOR_TUNNELS_KILLSWITCH
   CS_MCP
   CS_MCP_EXPRESS
   CTRD_IMAGE_STORE_ROLLOUT
+  CVE_SHADOW_READS
   DEFAULT_USAGE_ALERTS
   DEK_REGISTRY_CACHE
   DEK_REGISTRY_RECORD_ON_MISS
   DEMO_PERCENTAGE_ROLLOUT
   DEPLOYMENT_ARCHIVE_PRODUCE
   DEPLOYMENT_DIAGNOSIS_KILLSWITCH
+  DEPLOYMENT_RETENTION_ARCHIVE
+  DEPLOYMENT_RETENTION_SEED
   DEPLOY_SUPERSEDE_ON_PUSH
   DEV_STUDIO
   DEV_STUDIO_ANON_PROVISIONS
   DOMAIN_RECONCILE_KILLSWITCH
   EMAIL_FORWARDING_KILLSWITCH
-  EMAIL_LOGIN_EIGHT_DIGIT_CODES
   EMAIL_LOGIN_UNANSWERED_PAUSE
   ENVIRONMENT_PATCH_ARCHIVE_PRODUCE
   ENVIRONMENT_PATCH_ARCHIVE_READ
   ENVIRONMENT_PATCH_ARCHIVE_READ_SIMULATE
+  ENVIRONMENT_PATCH_PRUNE
+  GEMINI_DECISIONS_ROLLOUT
+  INBOUND_HOOKS_RECEIVER
   KAFKA_EPHEMERAL_ENVIRONMENT_UPDATES
   LOGS_LONG_WINDOW_CHUNKING
+  MANAGED_VOLUME_MIGRATION_KILLSWITCH
   MCP_OAUTH_AUDIENCE_ENFORCE
   MCP_OAUTH_CIMD
   MCP_OAUTH_SCOPE_CHALLENGES
@@ -3993,12 +4277,22 @@ enum PlatformFeatureFlag {
   RADAR_DNS_ANON_ENFORCEMENT
   RADAR_HTTP_PATTERN_DETECTION
   RADAR_SIGNUP_ENFORCE
+  RAILQL_GET_LOGS_NUDGE
+  RAILQL_HIDE_OLD_MCP_TOOLS
+  RAILQL_ROLLOUT
+  RBS_FREE_PLAN_DEFAULT
+  RBS_HOBBY_PLAN_DEFAULT
+  RBS_PRO_PLAN_DEFAULT
   RELAY_SPEND_RESERVATION_KILLSWITCH
+  RESTRICTED_SOURCE_REUSE_ENFORCE
+  RESTRICTED_WORKSPACE_API_ENFORCE
   RESTRICTION_ABUSE_QUEUE
   SECRETS_SHADOW_COMPARE_SAMPLE
   SECRET_SCANNING_EMAIL
   SECRET_SCANNING_REVOKE
   SERVICEINSTANCE_DATALOADER_FOR_STATIC_URL
+  SIGNAL_ROLLOUTS
+  SLIDING_BILLING_THRESHOLD
   SPLIT_USAGE_QUERIES
   SSH_ANON_PROVISIONING
   SSH_ANON_REFUSE_NO_PTY
@@ -4010,7 +4304,8 @@ enum PlatformFeatureFlag {
   STRIPE_WEBHOOK_DISPUTE_CANCELLATION
   TRIAL_RELAY_MODEL_ALLOWLIST_KILLSWITCH
   UPDATED_VM_QUERIES
-  USAGE_CH_READS
+  USAGE_RAILQL_ROLLOUT
+  USAGE_SETTLED_DAY_CACHE
   VERIFIERS
   VM_COUPON_MIGRATION
   VM_ROLLOUT_EVACUATE
@@ -4243,6 +4538,7 @@ type Project implements Node {
   groups(after: String, before: String, first: Int, last: Int): ProjectGroupsConnection!
   id: ID!
   isPublic: Boolean!
+  isScratchpad: Boolean!
   isTempProject: Boolean!
   members: [ProjectMember!]!
   name: String!
@@ -4314,6 +4610,10 @@ input ProjectCreateInput {
 input ProjectCreateRepo {
   branch: String!
   fullRepoName: String!
+  """
+  Creates the repo's service as a Website when WEBSITE. Null for ordinary services.
+  """
+  kind: ServiceKind
 }
 
 type ProjectDeploymentTriggersConnection {
@@ -4597,13 +4897,20 @@ input ProjectUpdateInput {
 }
 
 enum ProjectUsageProperty {
+  AGENT_TOKEN_USAGE
   BACKUP_USAGE
+  CLOUD_AGENT_USAGE
+  CONTAINER_USAGE
   CPU_USAGE
   CURRENT_USAGE
   DISK_USAGE
   ESTIMATED_USAGE
   MEMORY_USAGE
   NETWORK_USAGE
+  OBJECT_STORAGE_USAGE
+  SANDBOX_USAGE
+  STORAGE_USAGE
+  VM_USAGE
 }
 
 type ProjectVolumesConnection {
@@ -4714,8 +5021,18 @@ type Query {
   """Get the S3-compatible credentials for a bucket"""
   bucketInstanceDetails(bucketId: String!, environmentId: String!): BucketInstanceDetails
   """Get the S3-compatible credentials for a bucket"""
-  bucketS3Credentials(bucketId: String!, environmentId: String!, projectId: String!): [BucketS3CompatibleCredentials!]!
-  """Fetch logs for a build"""
+  bucketS3Credentials(
+    bucketId: String!
+    environmentId: String!
+    projectId: String!
+    """
+    Get the bucket's read-only credentials instead: a second key that reads and lists objects and is refused every write and delete. The list is empty when the bucket has none; bucketCredentialsReset with readOnly creates them.
+    """
+    readOnly: Boolean
+  ): [BucketS3CompatibleCredentials!]!
+  """
+  Fetch logs for a build. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `build_logs{deployment=<id>}`. See https://docs.railway.com/observability/railql
+  """
   buildLogs(
     deploymentId: String!
     endDate: DateTime
@@ -4730,6 +5047,24 @@ type Query {
   """
   canvasViewMergePreview(sourceEnvironmentId: String!, targetEnvironmentId: String!): CanvasViewMergePreview!
   """
+  List published Railway changelog entries newest first, optionally filtered by a search query.
+  """
+  changelogEntries(
+    """Maximum number of entries to return (1–50, default 20)."""
+    limit: Int
+    """
+    Optional search term matched against entry titles, descriptions, and content.
+    """
+    query: String
+  ): [ChangelogEntry!]!
+  """
+  Fetch a single published Railway changelog entry by slug, including its Markdown content.
+  """
+  changelogEntry(
+    """The changelog entry slug."""
+    slug: String!
+  ): ChangelogEntry
+  """
   A cloud agent by ID, within an environment. Null when the agent belongs to another one, so a caller cannot render an agent it has switched away from.
   """
   cloudAgent(environmentId: ID!, id: ID!): CloudAgent
@@ -4741,6 +5076,14 @@ type Query {
   Shell and exec sessions running on a cloud agent's VM that you can reconnect to. Null if the agent has no running machine.
   """
   cloudAgentConsoleSessions(after: String, before: String, cloudAgentId: ID!, first: Int, last: Int): QueryCloudAgentConsoleSessionsConnection
+  """
+  The names of a chat's outputs, each turn that put something out, as cloudAgentOutputName gave them. Requires permission to manage the agent.
+  """
+  cloudAgentOutputNames(
+    cloudAgentId: ID!
+    """The harness's session id."""
+    sessionId: String!
+  ): [CloudAgentOutputName!]!
   """
   Read a task turn without waking the VM: the latest on the agent/session, or taskId's.
   """
@@ -4789,14 +5132,23 @@ type Query {
   """
   Progress of the HA password rotation running for a cluster, or null when none is.
   """
-  databasePasswordRotationProgress(environmentId: String!, serviceId: String!): DatabasePasswordRotationProgress
+  databasePasswordRotationProgress(
+    environmentId: String!
+    """
+    Report the change to the cluster's read-only credential that `databasePasswordReset` started with `readOnly`, instead of the password rotation.
+    """
+    readOnly: Boolean
+    serviceId: String!
+  ): DatabasePasswordRotationProgress
   """Find a single deployment"""
   deployment(id: String!): Deployment!
   """Get the deployment events for a deployment"""
   deploymentEvents(after: String, before: String, first: Int, id: String!, last: Int): QueryDeploymentEventsConnection!
   """Get the deployment instance executions for a deployment."""
   deploymentInstanceExecutions(after: String, before: String, first: Int, input: DeploymentInstanceExecutionListInput!, last: Int): QueryDeploymentInstanceExecutionsConnection!
-  """Fetch logs for a deployment"""
+  """
+  Fetch logs for a deployment. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `logs{deployment=<id>}`. See https://docs.railway.com/observability/railql
+  """
   deploymentLogs(
     deploymentId: String!
     endDate: DateTime
@@ -4816,7 +5168,9 @@ type Query {
   The cloud agent `ssh dev.new` lands you in, or null when the next connection will create one.
   """
   devNewLandingTarget: CloudAgent
-  """Fetch individual DNS query logs for an environment"""
+  """
+  Fetch individual DNS query logs for an environment. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `dns{service=api}`. See https://docs.railway.com/observability/railql
+  """
   dnsQueryLogs(
     """Latest date to look for logs after the anchor"""
     afterDate: String
@@ -4865,7 +5219,7 @@ type Query {
   """
   environmentHistory(after: String, environmentId: String!, filter: HistoryFilterInput, first: Int): ProjectHistoryConnection!
   """
-  Fetch logs for a project environment. Build logs are excluded unless a snapshot ID is explicitly provided in the filter
+  Fetch logs for a project environment. Build logs are excluded unless a snapshot ID is explicitly provided in the filter. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `logs{service=api level=error}`. See https://docs.railway.com/observability/railql
   """
   environmentLogs(
     """Latest date to look for logs after the anchor"""
@@ -4943,7 +5297,7 @@ type Query {
   """Get a list of scopes the user has installed the installation to"""
   githubWritableScopes: [String!]!
   """
-  Get HTTP request duration metrics for a service (avg, p50, p90, p95, p99)
+  Get HTTP request duration metrics for a service (avg, p50, p90, p95, p99). Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `http{service=api} rollup histogram(total_duration) | p95`. See https://docs.railway.com/observability/railql
   """
   httpDurationMetrics(
     """The end of the period to get metrics for."""
@@ -4963,7 +5317,9 @@ type Query {
     """
     stepSeconds: Int
   ): HttpDurationMetricsResult!
-  """Fetch HTTP logs for a deployment"""
+  """
+  Fetch HTTP logs for a deployment. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `http{deployment=<id>}`. See https://docs.railway.com/observability/railql
+  """
   httpLogs(
     """Latest date to look for logs after the anchor"""
     afterDate: String
@@ -4983,7 +5339,9 @@ type Query {
     limit: Int
     startDate: String @deprecated(reason: "This argument has no effect. Use beforeDate/anchorDate/afterDate instead.")
   ): [HttpLog!]!
-  """Get HTTP request metrics for a service"""
+  """
+  Get HTTP request metrics for a service. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `http{service=api} rollup count`. See https://docs.railway.com/observability/railql
+  """
   httpMetrics(
     """The end of the period to get metrics for."""
     endDate: DateTime!
@@ -5002,7 +5360,9 @@ type Query {
     """
     stepSeconds: Int
   ): HttpMetricsResult!
-  """Get HTTP request metrics for a service, grouped by status code"""
+  """
+  Get HTTP request metrics for a service, grouped by status code. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `http{service=api} rollup count by http_status`. See https://docs.railway.com/observability/railql
+  """
   httpMetricsGroupedByStatus(
     """The end of the period to get metrics for."""
     endDate: DateTime!
@@ -5027,7 +5387,9 @@ type Query {
   loginSessionOrigin(code: String!): LoginSessionOrigin
   """Gets the authenticated user."""
   me: User!
-  """Get metrics for a project, environment, and service"""
+  """
+  Get metrics for a project, environment, and service. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `metric railway.cpu.time{service=api} | sum | rate`. See https://docs.railway.com/observability/railql
+  """
   metrics(
     """
     The averaging window when computing CPU usage. By default, it is the same as the `sampleRateSeconds`.
@@ -5060,7 +5422,7 @@ type Query {
     workspaceId: String
   ): [MetricsResult!]!
   """
-  Cloud agents you own, across every project and environment you can reach. Answers "where are my agents" in one request; `cloudAgents` needs one call per environment. Machine fields (`status`, `domain`, `domains`) read the last observed state in batched queries, so selecting them across many environments is fine.
+  Cloud agents you own, across every project and environment you can reach. The dashboard can also request workspace Scratchpad agents. Answers "where are my agents" in one request; `cloudAgents` needs one call per environment. Machine fields (`status`, `domain`, `domains`) read the last observed state in batched queries, so selecting them across many environments is fine.
   """
   myCloudAgents(
     """
@@ -5072,7 +5434,9 @@ type Query {
   The point-in-time window a MySQL service's binlog archive can restore to, resolved from the archive bucket: the oldest full backup (floor), the newest shipped binlog (ceiling) and every full backup's timestamp. archiveConfigured is false when the service carries no complete BINLOG_ARCHIVE_* contract.
   """
   mysqlPitrRestorableWindow(environmentId: String!, serviceId: String!): MysqlPitrRestorableWindow!
-  """Fetch individual network flow logs for an environment"""
+  """
+  Fetch individual network flow logs for an environment. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `flows{service=api}`. See https://docs.railway.com/observability/railql
+  """
   networkFlowLogs(
     """Latest date to look for logs after the anchor"""
     afterDate: String
@@ -5180,6 +5544,50 @@ type Query {
   projectsByIds(ids: [String!]!): [Project!]!
   """Get public Railway stats."""
   publicStats: PublicStats!
+  """
+  Evaluates a RailQL expression over exactly one of an environment or a workspace. A query that fails to compile, resolve or run is an error with `extensions.code` `RAILQL_QUERY_ERROR` and its problems in `extensions.diagnostics`, each shaped like `RailqlDiagnostic`. A workspace's usage is not open to every account yet; a caller without it gets `RAILQL_NOT_ENABLED`
+  """
+  railqlQuery(
+    """Defaults to now"""
+    endDate: DateTime
+    """An environment, for its metrics, logs and traces"""
+    environmentId: String
+    """The histogram companion of a Rows-typed query; an error on any other"""
+    histogram: RailqlHistogramInput
+    """
+    The expression, e.g. `metric railway.cpu.time{service=api} | sum | rate`, or for usage `metric railway.cost | sum by project`
+    """
+    query: String!
+    """Paging for a Rows-typed query; ignored otherwise"""
+    rows: RailqlRowsInput
+    """Clamped to retention"""
+    startDate: DateTime!
+    """
+    The step; defaults to about 300 points over the range, never under 30 s, or 15 minutes for usage. 0 is one step spanning the range: one value per series
+    """
+    stepSeconds: Int
+    """A workspace, for its usage. Needs the admin role"""
+    workspaceId: String
+  ): RailqlResult!
+  """
+  The metrics and event sources a RailQL query may reference, for exactly one of an environment or a workspace
+  """
+  railqlSchema(
+    """An environment, for its metrics, logs and traces"""
+    environmentId: String
+    """A workspace, for its usage. Needs the admin role"""
+    workspaceId: String
+  ): RailqlSchema!
+  """
+  Compiles a RailQL query against exactly one of an environment or a workspace, and resolves its names without running it. Problems with the query come back in `diagnostics`, not as an error
+  """
+  railqlValidate(
+    """An environment, for its metrics, logs and traces"""
+    environmentId: String
+    query: String!
+    """A workspace, for its usage. Needs the admin role"""
+    workspaceId: String
+  ): RailqlValidation!
   """Get a Railway domain by ID"""
   railwayDomain(id: String!): RailwayDomain!
   """Get a Railway domain by its domain name within a workspace"""
@@ -5260,6 +5668,10 @@ type Query {
   Evaluate a signal against an evaluation context (pure resolution; does not mutate registry state).
   """
   signalEvaluate(context: JSON!, name: String!, owner: String): SignalEvaluation!
+  """
+  A flag rollout as its chat card draws it: step, last check and each goal's chart.
+  """
+  signalRollout(projectId: String!, rolloutId: String!): JSON
   """List signals registered for an owner scope."""
   signals(owner: String): [Signal!]!
   """
@@ -5315,7 +5727,7 @@ type Query {
   """Count all published templates."""
   templatesCount: Int!
   """
-  The spans of one trace, oldest first. Only spans belonging to the environment are returned
+  The spans of one trace, oldest first. Only spans belonging to the environment are returned. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `spans{trace_id=<id>}`. See https://docs.railway.com/observability/railql
   """
   trace(
     environmentId: String!
@@ -5325,7 +5737,7 @@ type Query {
     traceId: String!
   ): [TraceSpan!]!
   """
-  Traces of an environment with at least one span matching the filter, newest first
+  Traces of an environment with at least one span matching the filter, newest first. Prefer `railqlQuery` (RailQL), which reads the same data with filtering, aggregation and paging: pass the environment's `environmentId` and a query such as `traces{service=api}`. See https://docs.railway.com/observability/railql
   """
   traces(
     """Latest span start to consider (ISO); defaults to now"""
@@ -5737,6 +6149,371 @@ type QueryWorkspaceTemplatesConnectionEdge {
 
 scalar RailpackInfo
 
+"""
+What `@path` reads on an event source: a JSON object (a log line's members), flat key-value maps (a span's attributes), or nothing
+"""
+enum RailqlAttributes {
+  MAP
+  NONE
+  OBJECT
+}
+
+"""Opaque cursors for the next page; null when the page is empty"""
+type RailqlCursors {
+  newest: String
+  oldest: String
+}
+
+"""
+A problem with a query, positioned in its text. `code` names it, e.g. `E_UNKNOWN_LABEL`; the RailQL errors and limits docs list every code
+"""
+type RailqlDiagnostic {
+  code: String!
+  """Structured numbers behind the message, e.g. series counts per label"""
+  details: JSON
+  """Exclusive end offset into the query string, in UTF-16 code units"""
+  end: Int!
+  fix: RailqlFix
+  message: String!
+  """`error` or `warning`"""
+  severity: String!
+  """Inclusive start offset into the query string, in UTF-16 code units"""
+  start: Int!
+}
+
+"""An event source a query may read"""
+type RailqlEventSource {
+  attributes: RailqlAttributes!
+  """UCUM unit of `rollup count`, e.g. `{requests}`"""
+  countUnit: String!
+  description: String!
+  fields: [RailqlFieldDefinition!]!
+  filterOnly: [RailqlFilterOnlyDefinition!]!
+  """
+  For a derived source, the source its filter matches: a row is in when one of that source's events matches (`traces` filters `spans`)
+  """
+  filterSource: String
+  """Labels a rollup may group by that have no column of their own"""
+  foldLabels: [String!]!
+  """Whether events have a message, which a quoted search matches"""
+  hasMessage: Boolean!
+  labels: [RailqlLabelDefinition!]!
+  retentionDays: Int!
+  retired: [RailqlRetiredName!]!
+  source: String!
+}
+
+"""A name an event rollup function may take"""
+type RailqlFieldDefinition {
+  """
+  Other spellings a filter accepts for this name; clients never suggest them
+  """
+  aliases: [String!]!
+  description: String!
+  name: String!
+  type: RailqlFieldType!
+  """UCUM unit; `1` for a plain number or text"""
+  unit: String!
+}
+
+"""
+How a value reads: a number, text, or JSON (a rows column holding an open-set attribute map or a span's events)
+"""
+enum RailqlFieldType {
+  JSON
+  NUMBER
+  TEXT
+}
+
+"""A name a filter may use that has no column to group on or aggregate"""
+type RailqlFilterOnlyDefinition {
+  aliases: [String!]!
+  case: RailqlValueCase
+  name: String!
+  """Why the name has no column to group on"""
+  reason: String
+  topLevelOnly: Boolean!
+  values: [String!]
+}
+
+"""A rewrite of the whole query the client may apply with one click"""
+type RailqlFix {
+  query: String!
+  title: String!
+}
+
+"""Whether more rows exist past this page on either side"""
+type RailqlHasMore {
+  newer: Boolean!
+  older: Boolean!
+}
+
+"""
+The histogram companion of a Rows-typed query: counts per bucket over the range for the same filter. An error on any other query
+"""
+input RailqlHistogramInput {
+  """
+  Labels to count by; defaults to the source's severity or status label (`level`, `http_status_class`, `status`, `direction`)
+  """
+  by: [String!]
+  """
+  Buckets across the range; the step is max(10 s, range / maxBuckets) on the grid's ladder. Defaults to 50, caps at 1000
+  """
+  maxBuckets: Int
+}
+
+"""The OpenTelemetry instrument kind of a series"""
+enum RailqlKind {
+  Counter
+  Gauge
+  Histogram
+  UpDownCounter
+}
+
+type RailqlLabel {
+  """
+  The value as a human name: a `service`, `peer`, `volume`, `project`, `agent` or `automation` id's name, a `user` id's name or email, a `deployment` id's label (its image, CLI message or commit message), a `replica` id's region; null when the value already reads as is
+  """
+  display: String
+  key: String!
+  value: String!
+}
+
+"""A name a query may group by and filter on"""
+type RailqlLabelDefinition {
+  """
+  Other spellings a filter accepts for this name; clients never suggest them
+  """
+  aliases: [String!]!
+  case: RailqlValueCase
+  description: String!
+  """
+  A per-row identifier (a request, span or trace id): each value names one event, so clients suggest no values for it
+  """
+  identifier: Boolean!
+  """Values are Railway ids, which a client resolves to names"""
+  isId: Boolean!
+  name: String!
+  """
+  A filter may use this name only as a top-level conjunct, because it narrows the query's scope rather than filtering rows
+  """
+  topLevelOnly: Boolean!
+  """
+  Every value of an enumerated name, in its stored spelling; null when the values are open
+  """
+  values: [String!]
+}
+
+"""A metric a query may read"""
+type RailqlMetricDefinition {
+  description: String!
+  kind: RailqlKind!
+  name: String!
+  """Attribute labels a series may carry"""
+  pointLabels: [String!]!
+  """Labels every series of the metric carries"""
+  resourceLabels: [String!]!
+  """UCUM unit"""
+  unit: String!
+}
+
+"""
+How one ranked grouping (`by top 10 service`) chose its groups: exactly, or from a bounded summary of its Source
+"""
+type RailqlRanking {
+  """
+  When not exact, in the unit of the score: no group folded into Other scores more than this above a group kept; null when exact
+  """
+  bound: Float
+  """
+  Exclusive end offset of the ranked grouping in the query string, in UTF-16 code units
+  """
+  end: Int!
+  """Whether the groups kept are certainly the highest scoring ones"""
+  exact: Boolean!
+  """
+  Inclusive start offset of the ranked grouping in the query string, in UTF-16 code units
+  """
+  start: Int!
+}
+
+union RailqlResult = RailqlRowsResult | RailqlScalarResult | RailqlSeriesResult
+
+enum RailqlResultType {
+  ROWS
+  SCALAR
+  SERIES
+}
+
+"""
+A name an event source no longer has, with the spellings that replaced it
+"""
+type RailqlRetiredName {
+  name: String!
+  replacedBy: [String!]!
+}
+
+"""One row, its values aligned to the result's columns"""
+type RailqlRow {
+  """
+  Aligned to `values`: each value as a human name, as a label's `display` reads (a `service` or `peer` id's name, a `deployment` id's label, a `replica` id's region); null when the value already reads as is
+  """
+  display: [String]!
+  """
+  Aligned to `columns`; null is an absent value. A JSON column's value is an object (attributes) or a list (a span's events)
+  """
+  values: [JSON]!
+}
+
+"""A column of a rows result: its name and how it reads"""
+type RailqlRowColumn {
+  name: String!
+  type: RailqlFieldType!
+}
+
+"""Paging for a Rows-typed query"""
+input RailqlRowsInput {
+  """
+  A subset of the source's columns; defaults to every column but the JSON ones (`attributes`, a span's `span_attributes`, `resource_attributes` and `events`), which are asked for by name
+  """
+  columns: [String!]
+  """An opaque cursor from a previous page; absent pages from the end"""
+  cursor: String
+  """Rows after the cursor; defaults to 0, caps at 5000"""
+  newer: Int
+  """
+  Rows at or before the cursor; defaults to 100, caps at 5000. 0 does not look, so `hasMore.older` is false
+  """
+  older: Int
+}
+
+"""
+The rows a Rows-typed query produced, newest first, with paging cursors
+"""
+type RailqlRowsResult {
+  columns: [RailqlRowColumn!]!
+  cursors: RailqlCursors!
+  hasMore: RailqlHasMore!
+  """
+  The histogram companion the request asked for: `<source>{<filter>} rollup count by <by>` over the range; null when none was asked for
+  """
+  histogram: RailqlSeriesResult
+  rangeEnd: DateTime!
+  rangeStart: DateTime!
+  """
+  Tuples in `columns` order, newest first; ids are ids, named in `display`
+  """
+  rows: [RailqlRow!]!
+  warnings: [RailqlWarning!]!
+}
+
+"""A query with no source, e.g. `8 GiB`"""
+type RailqlScalarResult {
+  unit: String!
+  value: Float!
+}
+
+"""
+Everything a RailQL query against a scope may reference. Label values and attribute keys are not part of it; they come from their own queries.
+"""
+type RailqlSchema {
+  events: [RailqlEventSource!]!
+  """What each label a metric carries means"""
+  metricLabels: [RailqlLabelDefinition!]!
+  metrics: [RailqlMetricDefinition!]!
+  """
+  Changes whenever anything else on this type does, so a client can cache the schema by it
+  """
+  version: String!
+}
+
+"""One series of a RailQL result"""
+type RailqlSeries {
+  """The series' labels; empty when the query collapses to one series"""
+  labels: [RailqlLabel!]!
+  """
+  Labels whose value is Other: the series folds together every group a ranked grouping (`by top 10 service`) left out. They are not in `labels`, so an Other series and one that lacks the label are told apart.
+  """
+  other: [String!]!
+  """
+  Aligned to the result's timestamps; null is a gap; a number, or for a Histogram a distribution {type: "exponential", count, sum, min, max, scale, factor, zeroThreshold, zeroCount, positive, negative} (bucket i covers (factor·2^(i/2^scale), factor·2^((i+1)/2^scale)], positive and negative values apart, [index, count] pairs) or {type: "explicit", count, sum, min, max, bounds, counts} (bucket i covers (bounds[i-1], bounds[i]]); sum, min and max are null when unknown
+  """
+  values: [JSON]!
+}
+
+"""The series a RailQL query produced over a shared time grid"""
+type RailqlSeriesResult {
+  kind: RailqlKind!
+  """
+  Whether a graph that ends at now may stay current by running the same query from the first of its last 5 buckets (`timestamps`) at this `stepSeconds`, and splicing that in. False for a single step, and for a query whose steps depend on the whole range (`cumsum`) or on which series have rows in it.
+  """
+  liveTail: Boolean!
+  rangeEnd: DateTime!
+  """
+  The range read, after retention: later than the requested start when a source keeps less (see the `W_RANGE_CLAMPED` warning)
+  """
+  rangeStart: DateTime!
+  """
+  One per ranked grouping, in the order they appear in the query; empty without one
+  """
+  rankings: [RailqlRanking!]!
+  """
+  Series that differ only in the ranked keys of the query's last ranked grouping come in rank order, Other last
+  """
+  series: [RailqlSeries!]!
+  """
+  The effective step, after the 30 s floor and the point cap; the range itself for `stepSeconds: 0`
+  """
+  stepSeconds: Int!
+  """
+  Bucket starts in unix seconds; one, the range's start, for `stepSeconds: 0`
+  """
+  timestamps: [Int!]!
+  """
+  UCUM unit of the values, e.g. "By", "s", "By/s", "%"
+  """
+  unit: String!
+  warnings: [RailqlWarning!]!
+  windowSeconds: Int
+}
+
+"""What a query would produce, without running it"""
+type RailqlValidation {
+  """The query in canonical form"""
+  canonical: String
+  """
+  Every column a rows query's pages can carry, in order. The JSON ones are left out of a page unless `RailqlRowsInput.columns` names them
+  """
+  columns: [RailqlRowColumn!]
+  diagnostics: [RailqlDiagnostic!]!
+  """The labels each series of the result carries"""
+  keys: [String!]
+  kind: RailqlKind
+  resultType: RailqlResultType
+  """The event source a rows query reads"""
+  source: String
+  unit: String
+  valid: Boolean!
+  windowSeconds: Int
+}
+
+"""
+The case a name's values are stored in; a filter value is normalised to it
+"""
+enum RailqlValueCase {
+  LOWER
+  UPPER
+}
+
+type RailqlWarning {
+  code: String!
+  """
+  Structured facts behind the message; for `W_RANGE_CLAMPED`, the `source`, the `reason` (`plan`, `stored`, `visibility`, or `unavailable` when the plan's retention couldn't be loaded), the `days` kept and the instant read `from`
+  """
+  details: JSON
+  message: String!
+}
+
 type RailwayDomain {
   autoRenewEnabled: Boolean!
   connectedServiceInstances: [ConnectedServiceInstance!]!
@@ -6011,6 +6788,20 @@ type ResourceAccess {
   project: AccessRule!
 }
 
+"""
+A plan's count limit that refuses a create, and how much of it the workspace uses.
+"""
+type ResourceLimit {
+  kind: ResourceLimitKind!
+  max: Int!
+  used: Int!
+}
+
+enum ResourceLimitKind {
+  PROJECTS
+  SERVICES
+}
+
 enum ResourceOwnerType {
   WORKSPACE
 }
@@ -6055,21 +6846,41 @@ type SSHSignupTrial {
 
 type Sandbox {
   createdAt: DateTime!
+  """
+  Minutes of inactivity before the sandbox is destroyed, or 0 if it never idles out. Null for a destroyed sandbox, or when it can't be read right now.
+  """
+  destroyAfterIdleMinutes: Int
   """Railway-provided public HTTP domains whose routes have been published."""
   domains: [SandboxDomain!]!
   environmentId: String!
+  """
+  Why the sandbox failed. Null unless it failed; an image pull failure stays reported after the sandbox is destroyed.
+  """
+  failureReason: SandboxFailureReason
   id: ID!
   """
-  Minutes of inactivity before the sandbox is destroyed. 0 means it never idles out; null means unknown, including for a destroyed sandbox.
+  Minutes of inactivity before the sandbox is destroyed, or 0 if it never idles out. Null for a destroyed sandbox, or when it can't be read right now.
   """
-  idleTimeoutMinutes: Int
+  idleTimeoutMinutes: Int @deprecated(reason: "Use destroyAfterIdleMinutes.")
+  """
+  The external registry image the sandbox booted from, as given at create (lowercased). Forks and checkpoint restores of it report null. Null for any other boot source.
+  """
+  image: String
+  """Unique among the environment's live sandboxes. Null when unnamed."""
+  name: String
   networkIsolation: SandboxNetworkIsolation!
   """
   Hostname on the environment's private network, e.g. <name>.railway.internal, reachable on any port from services in that environment. Null when the VM is isolated or its private endpoint isn't registered yet.
   """
   privateDomain: String
   region: String!
+  """
+  Minutes of inactivity before the sandbox sleeps, or null if it never sleeps.
+  """
+  sleepAfterIdleMinutes: Int
   status: SandboxStatus!
+  """Temporary volumes attached to this sandbox."""
+  tempVolumes: [SandboxTempVolume!]!
 }
 
 """
@@ -6086,11 +6897,23 @@ type SandboxCheckpoint {
 }
 
 input SandboxCreateInput {
+  """
+  Minutes of inactivity before the sandbox is destroyed. Any value <= 0 means never idle out (plan-gated). Defaults to the plan's default idle timeout.
+  """
+  destroyAfterIdleMinutes: Int
   environmentId: String!
   """
   Minutes of inactivity before the sandbox is destroyed. Any value <= 0 means never idle out (plan-gated). Defaults to the plan's default idle timeout.
   """
-  idleTimeoutMinutes: Int
+  idleTimeoutMinutes: Int @deprecated(reason: "Use destroyAfterIdleMinutes.")
+  """
+  Boot from an image in an external registry (e.g. python:3.12-slim). Mutually exclusive with template and sourceSandboxId.
+  """
+  image: String
+  """
+  The sandbox's name: 1 to 63 letters, digits, dots, dashes or underscores, starting with a letter or digit. Unique among the environment's live sandboxes; a taken name is refused.
+  """
+  name: String
   """
   Network access for the sandbox. Defaults to ISOLATED (no private network access). Public domains require PRIVATE to be selected explicitly.
   """
@@ -6100,17 +6923,27 @@ input SandboxCreateInput {
   """
   publicDomains: [SandboxDomainInput!]
   """
-  Region to place the sandbox in (e.g. us-west2, us-east4-eqdc4a). Defaults to the platform default region when omitted.
+  Region to place the sandbox in (e.g. us-west2, us-east4-eqdc4a). Defaults to the workspace's preferred region when it can host sandboxes, else the platform default region.
   """
   region: String
+  """Credentials to pull a private image. Only valid with image."""
+  registryCredentials: RegistryCredentialsInput
   """
   Creation-time CPU and memory, including for forks and checkpoint restores. Each omitted or null field uses the workspace's sandbox default; explicit values must not exceed its independent VM maximum.
   """
   resources: SandboxResourcesInput
   """
-  Fork an existing running sandbox in this environment. Mutually exclusive with template.
+  Minutes of inactivity before the sandbox sleeps until its next exec, SSH session or HTTP request. Must be less than destroyAfterIdleMinutes; omit to never sleep.
+  """
+  sleepAfterIdleMinutes: Int
+  """
+  Fork an existing running sandbox in this environment. Mutually exclusive with template and image.
   """
   sourceSandboxId: String
+  """
+  Temporary RBS volumes to mount into the sandbox for its lifetime, in order. Supports up to 4 non-overlapping mounts; each specifies mountPath and either sizeMb (fresh volume) or forkOfVolumeId (an active durable VolumeInstance in this environment; all fork sources must be in the same zone in the sandbox's region).
+  """
+  tempVolumes: [SandboxTempVolumeInput!]
   template: SandboxTemplateInput
   """
   Environment variables baked into the sandbox, available to every command. Values may contain Railway variable references (e.g. ${{shared.FOO}}, ${{ServiceName.BAR}}), resolved at create time.
@@ -6143,6 +6976,60 @@ type SandboxExecResult {
   stdout: String!
   timedOut: Boolean!
   truncated: Boolean!
+}
+
+"""Why a sandbox failed."""
+enum SandboxFailureReason {
+  """The image could not be unpacked."""
+  IMAGE_BAD_IMAGE
+  """The credentials cannot pull this image."""
+  IMAGE_FORBIDDEN
+  """The image reference is invalid."""
+  IMAGE_INVALID
+  """The image or tag does not exist."""
+  IMAGE_NOT_FOUND
+  """The image is larger than allowed."""
+  IMAGE_TOO_LARGE
+  """The registry needs credentials, or rejected the ones given."""
+  IMAGE_UNAUTHORIZED
+  """The image is in a format or for a platform sandboxes cannot run."""
+  IMAGE_UNSUPPORTED
+  """Any other failure."""
+  UNKNOWN
+}
+
+input SandboxForkInput {
+  """
+  How many copies, 1 to 10. Defaults to 1. Refused when the plan's running sandboxes have no room for them all.
+  """
+  count: Int
+  """
+  Minutes of inactivity before each copy is destroyed. Any value <= 0 means never idle out (plan-gated). Defaults to the plan's default idle timeout.
+  """
+  destroyAfterIdleMinutes: Int
+  environmentId: String!
+  """
+  Retrying with the same key returns the same sandboxes and never forks again. The same key with a different request is refused with IDEMPOTENCY_CONFLICT. Kept for 24 hours.
+  """
+  idempotencyKey: String
+  """
+  Minutes of inactivity before each copy is destroyed. Any value <= 0 means never idle out (plan-gated). Defaults to the plan's default idle timeout.
+  """
+  idleTimeoutMinutes: Int @deprecated(reason: "Use destroyAfterIdleMinutes.")
+  """
+  One copy is named this; several are named <name>-1 to <name>-<count>. 1 to 63 letters, digits, dots, dashes or underscores, starting with a letter or digit, derived names included. Defaults to <source name or short id>-fork-<n>, free in the environment. A taken or invalid name refuses the whole call before anything is copied.
+  """
+  name: String
+  """
+  CPU and memory for every copy. Each omitted or null field uses the workspace's sandbox default.
+  """
+  resources: SandboxResourcesInput
+  """The running sandbox to fork, in this environment."""
+  sandboxId: String!
+  """
+  Minutes of inactivity before each copy sleeps until its next exec, SSH session or HTTP request. Must be less than destroyAfterIdleMinutes; omit to never sleep.
+  """
+  sleepAfterIdleMinutes: Int
 }
 
 """Controls a sandbox's access to the environment's private network."""
@@ -6207,6 +7094,58 @@ enum SandboxStatus {
   DESTROYING
   FAILED
   RUNNING
+  """
+  Asleep after going idle. Its next exec, SSH session or HTTP request wakes it.
+  """
+  SLEEPING
+}
+
+"""One temporary volume attached to a sandbox or cloud agent."""
+type SandboxTempVolume {
+  """Absolute mount path inside the sandbox or cloud agent."""
+  mountPath: String!
+  """
+  Declared size in decimal MB for a fresh temporary volume. Null for forked temporary volumes whose capacity is resolved on demand.
+  """
+  sizeMb: Int
+  """Current lifecycle state of the temporary volume."""
+  state: SandboxTempVolumeState!
+}
+
+"""
+A temporary RBS volume mounted into the sandbox for its lifetime. Specify mountPath and exactly one of sizeMb or forkOfVolumeId.
+"""
+input SandboxTempVolumeInput {
+  """
+  ID of an active durable VolumeInstance in this environment to fork from (not a Volume metadata ID). All fork sources must be placed in the same zone in the sandbox's region. Mutually exclusive with sizeMb.
+  """
+  forkOfVolumeId: String
+  """
+  Canonical absolute non-root path inside the sandbox where the volume is mounted (e.g. /data).
+  """
+  mountPath: String!
+  """
+  Size in decimal MB for a fresh temporary volume. Must be positive and at most the plan's volume size limit. Mutually exclusive with forkOfVolumeId.
+  """
+  sizeMb: Int
+}
+
+"""Lifecycle state of a temporary volume attached to a sandbox."""
+enum SandboxTempVolumeState {
+  """The temporary volume has been deleted."""
+  DELETED
+  """The temporary volume is being deleted."""
+  DELETING
+  """
+  A copy of the temporary volume is currently being promoted to a permanent project volume.
+  """
+  PROMOTING
+  """The temporary volume is being provisioned."""
+  PROVISIONING
+  """The temporary volume is ready and mounted."""
+  READY
+  """The temporary volume's current state could not be read."""
+  UNKNOWN
 }
 
 """
@@ -6236,7 +7175,7 @@ input SandboxTemplateInput {
   """
   name: String
   """
-  Placement region for the build sandbox. The resulting checkpoint lives in this region, and sandboxes created from the template boot there. Defaults to the platform default; only the cold build consults it (a built template's own region wins).
+  Placement region for the build sandbox. The resulting checkpoint lives in this region, and sandboxes created from the template boot there. Defaults to the workspace's preferred region when it can host sandboxes, else the platform default; only the cold build consults it (a built template's own region wins).
   """
   region: String
   """
@@ -6267,6 +7206,8 @@ type Service implements Node {
   isRestricted: Boolean!
   """Null for an ordinary service."""
   kind: ServiceKind
+  """Always true: liveness checks run for every service."""
+  livenessEnabled: Boolean! @deprecated(reason: "Liveness checks run for every service.")
   name: String!
   """
   The takedown notice blocking deployment, readable by workspace members and staff. Public-project visibility does not grant notice access.
@@ -6414,6 +7355,8 @@ type ServiceInstance implements Node {
   hasEverDeployed: Boolean!
   healthcheckCommand: String
   healthcheckPath: String
+  """Port for TCP healthchecks; null probes the service port."""
+  healthcheckPort: Int
   healthcheckTimeout: Int
   healthcheckType: HealthcheckType
   hideUnhealthyReplicas: Boolean!
@@ -6424,7 +7367,7 @@ type ServiceInstance implements Node {
   latestDeployment: Deployment
   nextCronRunAt: DateTime
   nixpacksPlan: JSON
-  numReplicas: Int
+  numReplicas: Int @deprecated(reason: "Use multiRegionConfig instead. Read it from Environment.config under services.<serviceId>.deploy.multiRegionConfig, which holds the replica count for each region.")
   overlapSeconds: Int
   preDeployCommand: JSON
   preDeployTimeoutSeconds: Int
@@ -6450,6 +7393,10 @@ type ServiceInstance implements Node {
   tracingEnabled: Boolean!
   updatedAt: DateTime!
   upstreamUrl: String
+  """
+  Whether this instance still uses Config as Code: it has a config file path, or a deploy has read a repo config file. Setting railwayConfigFile to an empty string ends it.
+  """
+  usesConfigAsCode: Boolean!
   """
   For a cron service run by a VM deployment: how many seconds after each scheduled time its runs start, the same on every run. Null otherwise.
   """
@@ -6507,6 +7454,7 @@ input ServiceInstanceUpdateInput {
   drainingSeconds: Int
   healthcheckCommand: String
   healthcheckPath: String
+  healthcheckPort: Int
   healthcheckTimeout: Int
   healthcheckType: HealthcheckType
   hideUnhealthyReplicas: Boolean
@@ -6846,7 +7794,9 @@ input StaleWhileRevalidateInput {
 }
 
 type Subscription {
-  """Stream logs for a build"""
+  """
+  Stream logs for a build. Prefer the `railqlRows` subscription (RailQL), which streams the same data with filtering and paging: pass the environment's `environmentId` and a query such as `build_logs{deployment=<id>}`. See https://docs.railway.com/observability/railql
+  """
   buildLogs(
     deploymentId: String!
     """Filter logs by a string. Providing an empty value will match all logs."""
@@ -6860,7 +7810,9 @@ type Subscription {
   deploymentEvents(id: String!): DeploymentEvent!
   """Subscribe to deployment instance executions for a specific deployment"""
   deploymentInstanceExecutions(input: DeploymentInstanceExecutionInput!): DeploymentInstanceExecution!
-  """Stream logs for a deployment"""
+  """
+  Stream logs for a deployment. Prefer the `railqlRows` subscription (RailQL), which streams the same data with filtering and paging: pass the environment's `environmentId` and a query such as `logs{deployment=<id>}`. See https://docs.railway.com/observability/railql
+  """
   deploymentLogs(
     deploymentId: String!
     """Filter logs by a string. Providing an empty value will match all logs."""
@@ -6868,7 +7820,9 @@ type Subscription {
     """Limit the number of logs returned (defaults 100, max 5000)"""
     limit: Int
   ): [Log!]!
-  """Stream individual DNS query logs for an environment"""
+  """
+  Stream individual DNS query logs for an environment. Prefer the `railqlRows` subscription (RailQL), which streams the same data with filtering and paging: pass the environment's `environmentId` and a query such as `dns{service=api}`. See https://docs.railway.com/observability/railql
+  """
   dnsQueryLogs(
     """Latest date to look for logs after the anchor"""
     afterDate: String
@@ -6890,7 +7844,9 @@ type Subscription {
     """Filter by service ID (optional)"""
     serviceId: String
   ): [DnsQueryLog!]!
-  """Stream logs for a project environment"""
+  """
+  Stream logs for a project environment. Prefer the `railqlRows` subscription (RailQL), which streams the same data with filtering and paging: pass the environment's `environmentId` and a query such as `logs{service=api level=error}`. See https://docs.railway.com/observability/railql
+  """
   environmentLogs(
     """Latest date to look for logs after the anchor"""
     afterDate: String
@@ -6907,8 +7863,18 @@ type Subscription {
     filter: String
   ): [Log!]!
   """Subscribe to updates for the staged patch for a single environment."""
-  environmentStagedPatch(environmentId: String!): EnvironmentPatch!
-  """Stream HTTP logs for a deployment"""
+  environmentStagedPatch(
+    """
+    The caller's open canvas chat: its own staged changes, when it has a lane.
+    """
+    chatId: String
+    """A chat's cloud agent: its own staged changes, when it has a lane."""
+    cloudAgentId: String
+    environmentId: String!
+  ): EnvironmentPatch!
+  """
+  Stream HTTP logs for a deployment. Prefer the `railqlRows` subscription (RailQL), which streams the same data with filtering and paging: pass the environment's `environmentId` and a query such as `http{deployment=<id>}`. See https://docs.railway.com/observability/railql
+  """
   httpLogs(
     """Latest date to look for logs after the anchor"""
     afterDate: String
@@ -6924,7 +7890,9 @@ type Subscription {
     """Filter logs using a query syntax"""
     filter: String
   ): [HttpLog!]!
-  """Stream network flow logs for an environment"""
+  """
+  Stream network flow logs for an environment. Prefer the `railqlRows` subscription (RailQL), which streams the same data with filtering and paging: pass the environment's `environmentId` and a query such as `flows{service=api}`. See https://docs.railway.com/observability/railql
+  """
   networkFlowLogs(
     """Latest date to look for logs after the anchor"""
     afterDate: String
@@ -6950,6 +7918,20 @@ type Subscription {
   Subscribe to notification delivery updates (created and resolved) for the authenticated user
   """
   notificationDeliveryUpdated: NotificationDeliveryUpdate!
+  """
+  Tails a Rows-typed RailQL query: the requested page first, then rows as they arrive. A row that lands up to 60 s, and within 5 000 rows, behind the tail's position (producer clocks, spans written when they end) comes later and older than rows already sent, so insert by timestamp; later or further back it is not sent. Every page's `cursors.newest` is the tail's position, past every row sent and every range read through, to resume from. Completes after 10 minutes; ends with an error after three failed polls in a row. An account can have 5 tails open at once by default; one more fails with the error code `RAILQL_TAIL_LIMIT` until one ends
+  """
+  railqlRows(
+    environmentId: String!
+    """A Rows-typed expression, e.g. `logs{level=error}`"""
+    query: String!
+    """
+    The first page. Pass the newest cursor you hold with `older: 0` to get only the rows since
+    """
+    rows: RailqlRowsInput
+    """Clamped to retention; the range always ends at now"""
+    startDate: DateTime!
+  ): RailqlRowsResult!
   """Subscribe to migration progress updates for a volume"""
   replicationProgress(volumeInstanceId: String!): VolumeReplicationProgressUpdate!
 }
@@ -7216,6 +8198,10 @@ input TemplateDeployV2Input {
   """
   stageOnly: Boolean
   teamId: String @deprecated(reason: "Use workspaceId instead - teams are now workspaces")
+  """
+  The template's share code. Required to deploy another workspace's unpublished template that ships a private repository.
+  """
+  templateCode: String
   templateId: String!
   workspaceId: String
 }
@@ -7747,6 +8733,14 @@ type VolumeInstanceBackup {
   scheduleId: String
   usedMB: Int
   volumeInstanceSizeMB: Int
+}
+
+"""
+Where a backup is restored. IN_PLACE: a staged change swaps the restored volume onto the service the backup came from. NEW_SERVICE: a copy of that service is staged in the same environment with the restored volume, and the source service is not changed.
+"""
+enum VolumeInstanceBackupRestoreDestination {
+  IN_PLACE
+  NEW_SERVICE
 }
 
 type VolumeInstanceBackupSchedule implements Node {

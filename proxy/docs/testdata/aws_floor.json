@@ -1,6 +1,6 @@
 {
   "description": "The proxy process's floor behind the AWS gate (proxy/docs/design/aws-proxy.md sections 8 and 9, gate/docs/design/aws-gate.md section 3 \"Secret members\"). mint_guard.markers: the output secret members of the locked rows on the IAM, STS and SSM hosts, each matched as an XML element and a JSON key. never_fetch: every operation of secret.read, parameter.read, ssm.data_read, sts.credential_mint, ssm.credential_mint and ssm.snapshot_url, plus the reads whose output holds a secret member, as service_model:Operation. Written by gate/packages/core/scripts/generate-aws-models.ts; do not edit.",
-  "botocore": "1.44.15",
+  "botocore": "1.45.8",
   "mint_guard": {
     "service_models": [
       "iam",
@@ -10,6 +10,8 @@
     "markers": [
       "ActivationCode",
       "Base32StringSeed",
+      "Certificate",
+      "ContextAssertion",
       "QRCodePNG",
       "SecretAccessKey",
       "ServiceCredentialSecret",
@@ -63,10 +65,12 @@
     "sts:AssumeRoleWithSAML",
     "sts:AssumeRoleWithWebIdentity",
     "sts:AssumeRoot",
+    "sts:GetCertificate",
     "sts:GetDelegatedAccessToken",
     "sts:GetFederationToken",
     "sts:GetScopedCredentials",
     "sts:GetSessionToken",
-    "sts:GetWebIdentityToken"
+    "sts:GetWebIdentityToken",
+    "sts:IssueWorkloadIdentityContext"
   ]
 }

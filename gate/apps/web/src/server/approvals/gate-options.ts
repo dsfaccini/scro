@@ -48,6 +48,8 @@ export interface GateReachWords {
   readonly may: string
   /** The approval sentence of this reach, where `ruleSentence` of the action has no words for it. */
   readonly parts?: Sentence
+  /** What still asks after this policy change, one phrase each. */
+  readonly stillAsks?: ReadonlyArray<string>
   /** The targets scro could not read, which the rule leaves out. */
   readonly anyOf: ReadonlyArray<string>
   /** Only the person may make it: the approval page shows the change before the vault page. */
@@ -135,6 +137,7 @@ export const gateApprovalOptions = (input: {
       chip: draft.chip,
       sentence: everySentence,
       parts: draft.parts ?? ruleSentence(input.action, draft.may, input.phrase),
+      ...(draft.stillAsks === undefined || draft.stillAsks.length === 0 ? {} : { stillAsks: draft.stillAsks }),
       ...(anyText === "" ? {} : { note: anyText.trim() }),
       highImpact: draft.highImpact,
       machines,
