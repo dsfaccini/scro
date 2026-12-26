@@ -339,6 +339,7 @@ func Cloudflare() Preset {
 			deny(post, "/accounts/*/oauth_clients"),
 			deny(post, "/accounts/*/oauth_clients/*/rotate_secret"),
 			deny(post, "/accounts/*/stream/keys"),
+			deny(post, "/accounts/*/media/keys"),
 			deny(anyMethod, "/accounts/*/images/v1/keys/**"),
 			deny(post, "/accounts/*/artifacts/namespaces/*/tokens"),
 			deny(anyMethod, "/accounts/*/devices/override_codes"),

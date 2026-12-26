@@ -366,8 +366,11 @@ cloudflare ai.invoke
   POST /accounts/{account_id}/ai/run/{model_name+}
   POST /accounts/{account_id}/ai/v1/chat/completions
   POST /accounts/{account_id}/ai/v1/embeddings
+  POST /accounts/{account_id}/ai/v1/messages
+  POST /accounts/{account_id}/ai/v1/responses
   POST /accounts/{account_id}/ai/websearch
   POST /accounts/{account_id}/browser-rendering/accessibilityTree
+  POST /accounts/{account_id}/browser-rendering/batch
   POST /accounts/{account_id}/browser-rendering/content
   POST /accounts/{account_id}/browser-rendering/crawl
   POST /accounts/{account_id}/browser-rendering/devtools/browser
@@ -381,6 +384,21 @@ cloudflare ai.invoke
   POST /accounts/{account_id}/browser-rendering/script
   POST /accounts/{account_id}/browser-rendering/script/{session_id}
   POST /accounts/{account_id}/browser-rendering/snapshot
+  POST /accounts/{account_id}/browser-run/accessibilityTree
+  POST /accounts/{account_id}/browser-run/batch
+  POST /accounts/{account_id}/browser-run/content
+  POST /accounts/{account_id}/browser-run/crawl
+  POST /accounts/{account_id}/browser-run/devtools/browser
+  POST /accounts/{account_id}/browser-run/devtools/browser/{session_id}/live_view
+  POST /accounts/{account_id}/browser-run/json
+  POST /accounts/{account_id}/browser-run/links
+  POST /accounts/{account_id}/browser-run/markdown
+  POST /accounts/{account_id}/browser-run/pdf
+  POST /accounts/{account_id}/browser-run/scrape
+  POST /accounts/{account_id}/browser-run/screenshot
+  POST /accounts/{account_id}/browser-run/script
+  POST /accounts/{account_id}/browser-run/script/{session_id}
+  POST /accounts/{account_id}/browser-run/snapshot
 
 cloudflare analytics.query
   says: query any analytics of
@@ -406,15 +424,25 @@ cloudflare app.secret_mint
   GET /accounts/{account_id}/workflows/{workflow_name}/instances/{instance_id}/subscribe/token
   PATCH /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}
   POST /accounts/{account_id}/calls/apps
+  POST /accounts/{account_id}/calls/apps/{app_id}/secrets/rotate
   POST /accounts/{account_id}/calls/turn_keys
   POST /accounts/{account_id}/challenges/widgets
   POST /accounts/{account_id}/challenges/widgets/{sitekey}/rotate_secret
+  POST /accounts/{account_id}/media/live_inputs
+  POST /accounts/{account_id}/media/live_inputs/{live_input_identifier}/disable
+  POST /accounts/{account_id}/media/live_inputs/{live_input_identifier}/enable
+  POST /accounts/{account_id}/media/live_inputs/{live_input_identifier}/outputs
+  POST /accounts/{account_id}/media/live_inputs/{live_input_identifier}/rotate_keys
+  POST /accounts/{account_id}/media/{identifier}/token
   POST /accounts/{account_id}/moq/relays
   POST /accounts/{account_id}/moq/relays/{relay_id}/tokens
   POST /accounts/{account_id}/networkquality/token
   POST /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/livestreams
   POST /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants
   POST /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}/token
+  POST /accounts/{account_id}/realtime/sfu_apps
+  POST /accounts/{account_id}/realtime/sfu_apps/{app_id}/secrets/rotate
+  POST /accounts/{account_id}/realtime/turn_keys
   POST /accounts/{account_id}/stream/live_inputs
   POST /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/disable
   POST /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/enable
@@ -422,6 +450,9 @@ cloudflare app.secret_mint
   POST /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/rotate_keys
   POST /accounts/{account_id}/stream/{identifier}/token
   PUT /accounts/{account_id}/challenges/widgets/{sitekey}
+  PUT /accounts/{account_id}/media/live_inputs/{live_input_identifier}
+  PUT /accounts/{account_id}/media/live_inputs/{live_input_identifier}/outputs/{output_identifier}
+  PUT /accounts/{account_id}/media/webhook
   PUT /accounts/{account_id}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}
   PUT /accounts/{account_id}/stream/live_inputs/{live_input_identifier}
   PUT /accounts/{account_id}/stream/live_inputs/{live_input_identifier}/outputs/{output_identifier}
@@ -476,6 +507,8 @@ cloudflare build.trigger
 
 cloudflare cache.purge
   says: purge any cached file or tag of
+  DELETE /zones/{zone_id}/environments/{environment_id}/purge_cache
+  DELETE /zones/{zone_id}/purge_cache
   POST /zones/{zone_id}/environments/{environment_id}/purge_cache
   POST /zones/{zone_id}/purge_cache
 
@@ -487,6 +520,7 @@ cloudflare credential.revoke
   DELETE /accounts/{account_id}/access/service_tokens/{service_token_id}
   DELETE /accounts/{account_id}/artifacts/namespaces/{namespace}/tokens/{id}
   DELETE /accounts/{account_id}/builds/workers/{script_name}/deploy_hooks/{deploy_hook_uuid}
+  DELETE /accounts/{account_id}/media/keys/{identifier}
   DELETE /accounts/{account_id}/moq/relays/{relay_id}/tokens/{jti}
   DELETE /accounts/{account_id}/oauth_clients/{oauth_client_id}
   DELETE /accounts/{account_id}/oauth_clients/{oauth_client_id}/rotate_secret
@@ -909,6 +943,9 @@ cloudflare secret.read
   GET /accounts/{account_id}/logpush/datasets/{dataset_id}/jobs
   GET /accounts/{account_id}/logpush/jobs
   GET /accounts/{account_id}/logpush/jobs/{job_id}
+  GET /accounts/{account_id}/media/live_inputs/{live_input_identifier}
+  GET /accounts/{account_id}/media/live_inputs/{live_input_identifier}/outputs
+  GET /accounts/{account_id}/media/webhook
   GET /accounts/{account_id}/pay-per-crawl/terms/signature
   GET /accounts/{account_id}/pcaps
   GET /accounts/{account_id}/pcaps/ownership
@@ -1003,6 +1040,7 @@ cloudflare security.write
   DELETE /zones/{zone_id}/schema_validation/schemas/{schema_id}
   DELETE /zones/{zone_id}/schema_validation/settings/operations/{operation_id}
   DELETE /zones/{zone_id}/security-center/securitytxt
+  DELETE /zones/{zone_id}/session_identifier
   DELETE /zones/{zone_id}/smart_shield/healthchecks/{healthcheck_id}
   DELETE /zones/{zone_id}/token_validation/config/{config_id}
   DELETE /zones/{zone_id}/token_validation/rules/{rule_id}
@@ -1100,6 +1138,7 @@ cloudflare security.write
   PUT /zones/{zone_id}/schema_validation/settings/operations/{operation_id}
   PUT /zones/{zone_id}/security-center/insights/{issue_id}/dismiss
   PUT /zones/{zone_id}/security-center/securitytxt
+  PUT /zones/{zone_id}/session_identifier
   PUT /zones/{zone_id}/smart_shield/healthchecks/{healthcheck_id}
   PUT /zones/{zone_id}/token_validation/config/{config_id}/credentials
 
@@ -1107,9 +1146,11 @@ cloudflare spend.commit
   says: buy, transfer or change the registration of, order any certificate for, change the plan of, or turn Argo or Cache Reserve on or off for,
   says: buy, transfer or change any domain registration, order any certificate, change any zone's plan, or turn Argo or Cache Reserve on or off,
   PATCH /accounts/{account_id}/registrar/registrations/{domain_name}
+  PATCH /accounts/{account_id}/registrar/registrations/{domain_name}/contacts
   PATCH /zones/{zone_id}/argo/smart_routing
   PATCH /zones/{zone_id}/cache/cache_reserve
   POST /accounts/{account_id}/registrar/registrations
+  POST /accounts/{account_id}/registrar/registrations/{domain_name}/contacts/update-cancel
   POST /accounts/{account_id}/registrar/registrations/{domain_name}/transfer-in
   POST /zones/{zone_id}/ssl/certificate_packs/order
 
@@ -1216,16 +1257,18 @@ cloudflare tunnel.write
   DELETE /accounts/{account_id}/teamnet/routes/network/{ip_network_encoded}
   DELETE /accounts/{account_id}/teamnet/routes/{route_id}
   DELETE /accounts/{account_id}/teamnet/virtual_networks/{virtual_network_id}
-  DELETE /accounts/{account_id}/tunnels/{tunnel_id}/hostnames/{hostname_id}
+  DELETE /accounts/{account_id}/warp/{tunnel_id}/hostnames/{hostname_id}
   DELETE /accounts/{account_id}/warp_connector/{tunnel_id}
+  DELETE /accounts/{account_id}/warp_connector/{tunnel_id}/hostnames/{hostname_id}
   DELETE /accounts/{account_id}/zerotrust/routes/hostname/{hostname_route_id}
   DELETE /accounts/{account_id}/zerotrust/subnets/warp/{subnet_id}
   PATCH /accounts/{account_id}/cfd_tunnel/{tunnel_id}
   PATCH /accounts/{account_id}/teamnet/routes/network/{ip_network_encoded}
   PATCH /accounts/{account_id}/teamnet/routes/{route_id}
   PATCH /accounts/{account_id}/teamnet/virtual_networks/{virtual_network_id}
-  PATCH /accounts/{account_id}/tunnels/{tunnel_id}/hostnames/{hostname_id}
+  PATCH /accounts/{account_id}/warp/{tunnel_id}/hostnames/{hostname_id}
   PATCH /accounts/{account_id}/warp_connector/{tunnel_id}
+  PATCH /accounts/{account_id}/warp_connector/{tunnel_id}/hostnames/{hostname_id}
   PATCH /accounts/{account_id}/zerotrust/routes/hostname/{hostname_route_id}
   PATCH /accounts/{account_id}/zerotrust/subnets/cloudflare_source/{address_family}
   PATCH /accounts/{account_id}/zerotrust/subnets/warp/{subnet_id}
@@ -1233,8 +1276,9 @@ cloudflare tunnel.write
   POST /accounts/{account_id}/teamnet/routes
   POST /accounts/{account_id}/teamnet/routes/network/{ip_network_encoded}
   POST /accounts/{account_id}/teamnet/virtual_networks
-  POST /accounts/{account_id}/tunnels/{tunnel_id}/hostnames
+  POST /accounts/{account_id}/warp/{tunnel_id}/hostnames
   POST /accounts/{account_id}/warp_connector
+  POST /accounts/{account_id}/warp_connector/{tunnel_id}/hostnames
   POST /accounts/{account_id}/zerotrust/routes/hostname
   POST /accounts/{account_id}/zerotrust/subnets/warp
   PUT /accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations
@@ -1394,6 +1438,7 @@ cloudflare zerotrust.write
   DELETE /accounts/{account_id}/gateway/lists/{list_id}
   DELETE /accounts/{account_id}/gateway/locations/{location_id}
   DELETE /accounts/{account_id}/gateway/pacfiles/{pacfile_id}
+  DELETE /accounts/{account_id}/gateway/profiles/{profile_id}
   DELETE /accounts/{account_id}/gateway/proxy_endpoints/{proxy_endpoint_id}
   DELETE /accounts/{account_id}/gateway/rules/{rule_id}
   DELETE /accounts/{account_id}/one/integrations/{id}
@@ -1440,6 +1485,7 @@ cloudflare zerotrust.write
   POST /accounts/{account_id}/cws/tenant-structures/{structure_id}/nodes
   POST /accounts/{account_id}/cws/tenant-structures/{structure_id}/nodes/batch
   POST /accounts/{account_id}/cws/workloads
+  POST /accounts/{account_id}/data-security/posture/actions/jobs
   POST /accounts/{account_id}/data-security/posture/content/export
   POST /accounts/{account_id}/data-security/posture/finding_types
   POST /accounts/{account_id}/data-security/posture/finding_types/validate
@@ -1530,6 +1576,7 @@ cloudflare zerotrust.write
   POST /accounts/{account_id}/gateway/lists/upload
   POST /accounts/{account_id}/gateway/locations
   POST /accounts/{account_id}/gateway/pacfiles
+  POST /accounts/{account_id}/gateway/profiles
   POST /accounts/{account_id}/gateway/proxy_endpoints
   POST /accounts/{account_id}/gateway/rules
   POST /accounts/{account_id}/gateway/rules/{rule_id}/reset_expiration
@@ -1593,6 +1640,7 @@ cloudflare zerotrust.write
   PUT /accounts/{account_id}/gateway/locations/{location_id}
   PUT /accounts/{account_id}/gateway/logging
   PUT /accounts/{account_id}/gateway/pacfiles/{pacfile_id}
+  PUT /accounts/{account_id}/gateway/profiles/{profile_id}
   PUT /accounts/{account_id}/gateway/rules/{rule_id}
   PUT /accounts/{account_id}/zerotrust/region
   PUT /accounts/{account_id}/zt_risk_scoring/behaviors
