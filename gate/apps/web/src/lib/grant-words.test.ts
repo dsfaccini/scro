@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { grantReach, grantScopeText } from "./grant-words"
+import { grantReach, grantScopeText, stillAsksWords } from "./grant-words"
 
 const limit = { minutes: 15, uses: 5 }
 
@@ -42,5 +42,7 @@ describe("grant words", () => {
       grantReach({ ...scope, action: "review.dismiss", wholeRepo: true, targets: {} }),
       "dismiss or delete any review of any pull request in octo/hello",
     )
+    assert.strictEqual(stillAsksWords("comment.delete", "otherAuthors"), "comments by other people")
+    assert.strictEqual(stillAsksWords("review.dismiss", "otherAuthors"), "reviews by other people")
   })
 })

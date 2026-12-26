@@ -1618,8 +1618,6 @@ const shownMutationFields = (field: string, input: Readonly<Record<string, JsonV
     case "approveDeployments":
     case "rejectDeployments":
       return ["comment"]
-    case "minimizeComment":
-      return ["classifier"]
     default:
       return []
   }

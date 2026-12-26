@@ -218,7 +218,8 @@ const variant = (policy: Policy, action: ClassifiedAction, key: StillAsksKey): C
       return withTarget(action, { kind: "delete" })
     case "otherAuthors": {
       const taken = new Set([action.targets.author, action.targets.viewer].filter((v): v is string => v !== undefined).map(fold))
-      return withTarget(action, { author: taken.has("other-author") ? "another-author" : "other-author" })
+      const candidate = ["other-author", "another-author", "third-author"].find((name) => !taken.has(name)) ?? "third-author"
+      return withTarget(action, { author: candidate })
     }
   }
 }

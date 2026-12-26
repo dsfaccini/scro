@@ -512,6 +512,20 @@ describe("C-comment-delete-conditions: comment.delete author and delete-vs-minim
         { key: "comment-delete:2:author", label: "Comment 2: Comment author", value: "octocat (vaulted account)", code: false },
         { key: "comment-delete:2:classifier", label: "Comment 2: Minimize reason", value: "spam", code: true },
       ])
+
+      // Non-string classifier is not emitted and must surface in request:unshown.
+      const nonStringBody = {
+        query: 'mutation { minimizeComment(input: {subjectId: "IC_own", classifier: 123}) { minimizedComment { isMinimized } } }',
+      }
+      const nonStringReq = yield* request("POST", "https://api.github.com/graphql", { body: nonStringBody })
+      const nonStringActions = yield* classify(nonStringReq)
+      const nonStringDecision = evaluate(base, { agentId: "laptop", actions: nonStringActions })
+      const nonStringFacts = yield* gatherIntentFacts(nonStringDecision.actions, base, nonStringBody, yield* requestFactsContext(nonStringReq))
+      assert.deepStrictEqual(nonStringFacts.facts, [
+        { key: "comment-delete:kind", label: "Comment action", value: "minimize (reversible)", code: false },
+        { key: "comment-delete:author", label: "Comment author", value: "octocat (vaulted account)", code: false },
+        { key: "request:unshown", label: "Not shown here", value: "classifier", code: true },
+      ])
     }).pipe(Effect.provide(github)),
   )
 })

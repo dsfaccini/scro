@@ -124,7 +124,7 @@ export const stillAsksWords = (action: string, key: StillAsksKey): string => {
     case "permanentDelete":
       return "permanent comment deletions"
     case "otherAuthors":
-      return "comments by other people"
+      return action === "review.dismiss" ? "reviews by other people" : "comments by other people"
   }
 }
 
