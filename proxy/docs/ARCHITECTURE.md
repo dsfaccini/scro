@@ -1621,26 +1621,26 @@ credential offers and credential requests in memory only.
   `~/.config/scro/ca.pem`; a heredoc that writes the setup lines to the
   token's env file under `umask 077`, so mode `0600`: `~/.config/scro/env`,
   or `~/.config/scro/env.<machine name>` when that has another agent's
-  `HTTPS_PROXY` line (`pickEnvFile`, C426); then, by the
-  variant picked under "Where scro applies" (C137), either a `printf` of how
+  `HTTPS_PROXY` line (`pickEnvFile`, C426); then, by
+  variant (C137), either a `printf` of how
   to load the env file in one shell, start one agent or an MCP server with it
   through `scro run` (C151), or start one agent without the CLI (**Env file
   only**, the default), or the line `. "$HOME/.config/scro/env"` added once to
   `~/.$(basename "$SHELL")rc` and that line, so the shell that runs it has the
   lines too (**Every shell**); for `env.<machine name>` both variants print the
   hints with `scro run --agent`. The page writes the
-  CA only when the PEM holds nothing but certificates. Above **Copy setup
-  line**, the page shows the command to run on the machine
-  (`scro setup env --connect` for **Env file only**,
-  `scro setup env --connect --every-shell` for **Every shell**, or
-  `sudo scro setup forwarder --user NAME` from an admin terminal for **Token
-  forwarder**, which keeps the machine token under its own OS user and
-  hides "Without the scro CLI"). **Copy setup line** copies the setup line,
+  CA only when the PEM holds nothing but certificates. The page shows one setup line, the same
+  for every way to set the machine up (C-one-setup-line). Above **Copy setup
+  line** it names the default command, `sudo scro setup forwarder --user NAME`
+  from an admin terminal, which keeps the machine token under its own OS user.
+  Under "Other ways to set it up" it folds `scro setup env --connect` (**Env
+  file only**) and `scro setup env --connect --every-shell` (**Every shell**),
+  each with its hint and, under "Without the scro CLI", its setup command with
+  its line count and copy icon. **Copy setup line** copies
   `https://AGENT:TOKEN@HOST:PORT ca-sha256=HEX`, the SHA-256 of the CA's DER (C497),
-  to paste at that command's hidden prompt, and waits for the CA read; if the
-  read fails, it copies the setup command and a line before it offers the
-  download. The line folds under "Show the setup line", and the setup command
-  under it, "Without the scro CLI", with its line count and copy icon. "Copied" shows inside the
+  to paste at the command's hidden prompt, and waits for the verified CA read;
+  if the read fails, the page withholds the line and the commands and offers a
+  retry. The line folds under "Show the setup line". "Copied" shows inside the
   button, which keeps its width; on a touch screen an info hint beside it
   says the copy reaches a Mac only with Handoff on, which the page cannot
   check (C261).

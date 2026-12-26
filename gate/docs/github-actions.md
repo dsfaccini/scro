@@ -87,8 +87,8 @@ the vault page, **Machines**, **Add machine**
   on GitHub-hosted runners, `100.64.0.0/10` on a tailnet, or keep "The
   address of its first use" on a self-hosted runner at a fixed address.
 
-The page shows the setup command once, under **Show the setup line**, **Without
-the scro CLI**. Copy two
+The page shows the setup command once, under **Other ways to set it up**,
+**Without the scro CLI**. Copy two
 things from it before you tap **Done, hide the token**: the value of its `HTTPS_PROXY` line, which
 holds the token, and its placeholder lines, such as
 `export GH_TOKEN=scro-github-k3n9x2ab`. The CA is public: the setup command

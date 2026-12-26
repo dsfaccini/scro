@@ -890,8 +890,8 @@ https://scro.dev/docs/llms.txt lists every page.
   the process list and shell history. The setup
   line is `https://AGENT:TOKEN@HOST:PORT ca-sha256=HEX`, 64 hex digits. The CLI
   checks the proxy CA against the hash itself, and on a mismatch writes nothing.
-  Without the CLI, the person runs the setup command under **Show the setup
-  line**, **Without the scro CLI** instead. Then run `scro whoami`. Run
+  Without the CLI, the person runs the setup command under **Other ways to
+  set it up**, **Without the scro CLI** instead. Then run `scro whoami`. Run
   `scro setup aws` once an AWS credential is in the vault (offer the `aws` shim
   first, "Work on AWS"), offer the `e2b` shim before `scro setup e2b` ("Work on
   E2B"), and run `scro setup gcloud` once a `gcp` credential is (offer the

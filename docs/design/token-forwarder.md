@@ -1,7 +1,7 @@
 # Token forwarder
 
 Status: built (`gate/apps/cli/src/forwarder/`, `scro forwarder`, `scro setup forwarder`,
-and the vault page's **Token forwarder** variant — now the default setup path
+and the vault page's setup line after a mint — now the default setup path
 with hardware-bound machine keys and local session groups,
 `docs/design/hardware-machine-identity.md`, C-hardware-machine-identity).
 The owner answered Q2 to Q6 on 2026-12-07 (C494) and Q1 (`proxy/PRODUCT.md`
@@ -385,10 +385,10 @@ needs an admin once, to make an OS user and install a system service.
 - On an agent factory: recommend it.
 - On the person's own machine: offer it.
 
-After a mint, the vault page's setup dialog gains a third variant beside
-**Env file only** and **Every shell**: **Token forwarder**. It shows
-`sudo scro setup forwarder --user NAME` and copies the setup line to paste at
-its prompt.
+After a mint, the vault page shows one setup line and the command to paste it
+at, `sudo scro setup forwarder --user NAME`. **Env file only** and **Every
+shell**, which take the same line, fold under **Other ways to set it up**
+(C-one-setup-line).
 
 ## 5. sudo and root
 
@@ -457,7 +457,7 @@ root or its own OS user.
 |---|---|
 | `gate/apps/cli` | `scro forwarder` (the service); `scro setup forwarder`; `proxyAgentId` and `holdsOtherAgent` in `keys/env-file.ts` take the forwarder line; `scro setup env --connect` refuses a machine name the forwarder holds; `scro doctor` names a forwarder whose version differs, one whose service does not run, whose latest start failed or could not be checked, and a machine token left in an env file of a forwarded machine name |
 | `gate/apps/cli/src/proxy-refusal.ts` | nothing: it already sends its `CONNECT` over plain TCP to an `http:` proxy, and reads the listener's reason when the forwarder passes the `407` on as it came |
-| `proxy/internal/admin/assets` | the vault page's **Token forwarder** variant (§4.6) |
+| `proxy/internal/admin/assets` | the vault page's setup line and its commands after a mint (§4.6) |
 | the proxy listener, the gate process | nothing |
 | `gate/skills/scro/SKILL.md` | "machine token missing, unknown or expired": the row's check prints no `scro_` for a forwarder line, whose password starts with `scrofw_`; then the forwarder holds the token, and the person runs its setup again; a connection to `localhost` on the forwarder's port that is refused or hangs: the forwarder may be down, tell the person; "Never print the env file" stays, for the forwarder secret |
 | `gate/docs/agent-machine.md` | §4.6's question; step 6's forwarder variant; "Never print the env file" |
