@@ -13,6 +13,7 @@ import { Sha256Hex } from "../authorize-request"
 import { CredentialId } from "../credential"
 import type { PolicyChangePresentation } from "../gate-module"
 import { GrantCap } from "../grant"
+import { sameCanonical } from "../lower-policy"
 import { Mode } from "../mode"
 import { globRank } from "../pattern"
 import {
@@ -222,4 +223,45 @@ export const applyPgEdits = (policy: PgPolicy, edits: ReadonlyArray<PgPolicyEdit
     Schema.decodeUnknownResult(PgPolicy)({ targets, rules: policy.rules, grantCaps: policy.grantCaps }),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
+}
+
+/**
+ * Lowers a desired `PgPolicy` against `base` into `PinTarget`/`UnpinTarget` edits.
+ * Refuses `rules` or `grantCaps` changes, which have no pg proposal edits.
+ */
+export const lowerPgDesiredPolicy = (
+  base: PgPolicy,
+  desired: PgPolicy,
+): Result.Result<ReadonlyArray<PgPolicyEdit>, string> => {
+  if (!sameCanonical(base.rules, desired.rules)) {
+    return Result.fail("pg rules changes cannot be represented by policy proposal edits")
+  }
+  if (!sameCanonical(base.grantCaps, desired.grantCaps)) {
+    return Result.fail("pg grantCaps changes cannot be represented by policy proposal edits")
+  }
+  const baseById = new Map<string, PgTargetPin>()
+  for (const target of base.targets) baseById.set(target.targetId, target)
+  const desiredById = new Map<string, PgTargetPin>()
+  for (const target of desired.targets) {
+    if (desiredById.has(target.targetId)) {
+      return Result.fail(`Duplicate pg target ${target.targetId} in desired policy cannot be represented by proposal edits`)
+    }
+    desiredById.set(target.targetId, target)
+  }
+  const edits: Array<PgPolicyEdit> = []
+  for (const target of base.targets) {
+    if (!desiredById.has(target.targetId)) {
+      edits.push({ _tag: "UnpinTarget", targetId: target.targetId })
+    }
+  }
+  for (const target of desired.targets) {
+    const prev = baseById.get(target.targetId)
+    if (prev === undefined || !sameCanonical(prev, target)) {
+      edits.push({ _tag: "PinTarget", target })
+    }
+  }
+  if (edits.length === 0) {
+    return Result.fail("Desired policy makes no changes to the base policy")
+  }
+  return Result.succeed(edits)
 }

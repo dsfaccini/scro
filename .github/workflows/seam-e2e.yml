@@ -112,6 +112,7 @@ on:
       - proxy/internal/admin/offer_status.go
       - proxy/internal/admin/verifyassertion.go
       - proxy/internal/proxy/enroll.go
+      - proxy/internal/proxy/github_release.go
       - proxy/internal/proxy/keyproof.go
       - proxy/internal/webauthn/offer.go
       - proxy/internal/testing/brokeradmin/brokeradmin.go

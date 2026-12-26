@@ -22,9 +22,9 @@ export const flyReachWords: Partial<Readonly<Record<FlyActionName, ReachPhrase>>
   "volume.write": ["create, change, extend, fork or snapshot", "create, change, extend, fork or snapshot any volume"],
   "volume.delete": ["destroy", "destroy any volume with snapshots kept"],
   "network.write": "add, change or remove any IP address or certificate of",
-  "postgres.write": ["fork, or make any change to anything, users and backups included, in", "create or fork any Postgres cluster, or make any change to any cluster's settings, databases, users, backups, extensions and attachments,"],
+  "postgres.write": ["fork, or make any change to anything (users and backups included) in", "create or fork any Postgres cluster, or make any change to any cluster's settings, databases, users, backups, extensions and attachments,"],
   "postgres.restore": ["restore any backup over", "restore any Postgres cluster from any backup"],
-  "postgres.query": ["run any SQL, reads and writes, on", "run any SQL, reads and writes, on any Postgres database"],
+  "postgres.query": ["run any SQL (reads and writes) on", "run any SQL (reads and writes) on any Postgres database"],
   "credential.revoke": "delete any credential, membership, invitation, trust or WireGuard peer of",
 }
 

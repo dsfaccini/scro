@@ -6,6 +6,7 @@
 import { type GateActionsReply, type GateTypes, grantCapForWith } from "@scro/core"
 import {
   type ActionsReply,
+  type AgentProposal,
   type AgentProposals,
   actionNames,
   actions,
@@ -31,7 +32,7 @@ import { everyGate, type GateServices } from "../gate-registry"
 import { defaultGate, gateNamed } from "../policy/handlers"
 import { markNotified } from "../notify/notifier"
 import { ProposalNotices } from "../notify/proposal-notices"
-import { createProposal } from "../policy/proposals"
+import { createProposal, createProposalFromPolicy, withdrawAgentProposal } from "../policy/proposals"
 import { PolicyStore } from "../policy/store"
 import { ProxyCredentials } from "../proxy-credentials"
 import { dryRun } from "./can"
@@ -205,21 +206,24 @@ export const can = (call: AgentCall) =>
     return agentJson(yield* dryRun(call, query))
   })
 
-/** A proposal's body before its edits are read with the gate's schema. */
-const ProposalBody = Schema.Struct({ gate: Schema.optionalKey(Schema.String), reason: Schema.String, edits: Schema.Unknown })
+/** A proposal's body in edit-list form before its edits are read with the gate's schema. */
+const EditProposalBody = Schema.Struct({ gate: Schema.optionalKey(Schema.String), reason: Schema.String, edits: Schema.Unknown })
 
-const proposeTo = <T extends GateTypes>(gate: ServedGate<T, GateServices>, call: AgentCall, body: typeof ProposalBody.Type) =>
+/** A proposal's body in desired-policy form before its policy is read with the gate's schema. */
+const PolicyProposalBody = Schema.Struct({
+  gate: Schema.optionalKey(Schema.String),
+  reason: Schema.String,
+  baseVersion: Schema.NullOr(Schema.Int),
+  policy: Schema.Unknown,
+})
+
+const notifyAndReplyProposal = <T extends GateTypes>(
+  gate: ServedGate<T, GateServices>,
+  call: AgentCall,
+  created: { readonly id: string; readonly base: number | null; readonly noEffect: ReadonlyArray<number> },
+  edits: ReadonlyArray<T["edit"]>,
+) =>
   Effect.gen(function* () {
-    // A key the gate's edits lack is refused, not dropped: dropping a rule's `repo` on another gate would widen the rule.
-    const edits = yield* Schema.decodeUnknownEffect(gate.policyPages.editsSchema, { onExcessProperty: "error" })(body.edits).pipe(
-      Effect.mapError((error) => new ApiError({ status: 400, message: `Invalid request body: ${error.message}` })),
-    )
-    const created = yield* createProposal(gate, call.agentId, edits, body.reason).pipe(
-      Effect.catchTags({
-        ProposalRateLimited: (error) => Effect.fail(new ApiError({ status: 429, message: error.message })),
-        InvalidProposal: (error) => Effect.fail(new ApiError({ status: 400, message: error.message })),
-      }),
-    )
     // A proposal that changes no answer asks nothing of the person, so it notifies nothing, at a start either.
     if (created.noEffect.length === edits.length) {
       yield* markNotified([waitingId.proposal(created.id)])
@@ -245,19 +249,109 @@ const proposeTo = <T extends GateTypes>(gate: ServedGate<T, GateServices>, call:
     })
   })
 
+const proposeEditsTo = <T extends GateTypes>(gate: ServedGate<T, GateServices>, call: AgentCall, body: typeof EditProposalBody.Type) =>
+  Effect.gen(function* () {
+    // A key the gate's edits lack is refused, not dropped: dropping a rule's `repo` on another gate would widen the rule.
+    const edits = yield* Schema.decodeUnknownEffect(gate.policyPages.editsSchema, { onExcessProperty: "error" })(body.edits).pipe(
+      Effect.mapError((error) => new ApiError({ status: 400, message: `Invalid request body: ${error.message}` })),
+    )
+    const created = yield* createProposal(gate, call.agentId, edits, body.reason, call.instanceId ?? null).pipe(
+      Effect.catchTags({
+        ProposalRateLimited: (error) => Effect.fail(new ApiError({ status: 429, message: error.message })),
+        InvalidProposal: (error) => Effect.fail(new ApiError({ status: 400, message: error.message })),
+      }),
+    )
+    return yield* notifyAndReplyProposal(gate, call, created, edits)
+  })
+
+const proposePolicyTo = <T extends GateTypes>(gate: ServedGate<T, GateServices>, call: AgentCall, body: typeof PolicyProposalBody.Type) =>
+  Effect.gen(function* () {
+    // Unknown policy fields are refused rather than silently dropped.
+    const desired = yield* Schema.decodeUnknownEffect(gate.policyPages.policySchema, { onExcessProperty: "error" })(body.policy).pipe(
+      Effect.mapError((error) => new ApiError({ status: 400, message: `Invalid policy: ${error.message}` })),
+    )
+    const created = yield* createProposalFromPolicy(
+      gate,
+      call.agentId,
+      body.baseVersion,
+      desired,
+      body.reason,
+      call.instanceId ?? null,
+    ).pipe(
+      Effect.catchTags({
+        ProposalRateLimited: (error) => Effect.fail(new ApiError({ status: 429, message: error.message })),
+        StaleBaseProposal: (error) => Effect.fail(new ApiError({ status: 409, message: error.message })),
+        InvalidProposal: (error) => Effect.fail(new ApiError({ status: 400, message: error.message })),
+      }),
+    )
+    return yield* notifyAndReplyProposal(gate, call, created, created.edits)
+  })
+
+const readJsonObject = (call: AgentCall) =>
+  Effect.gen(function* () {
+    const text = yield* Effect.try({
+      try: () => decoder.decode(call.body),
+      catch: () => new ApiError({ status: 400, message: "The request body is not UTF-8" }),
+    })
+    const parsed = yield* Effect.try({
+      try: (): unknown => JSON.parse(text),
+      catch: () => new ApiError({ status: 400, message: "The request body is not JSON" }),
+    })
+    return yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Unknown))(parsed).pipe(
+      Effect.mapError(() => new ApiError({ status: 400, message: "Invalid request body: expected a JSON object" })),
+    )
+  })
+
 /**
  * POST /v1/agent/proposals: 201 with the page where the person reviews it.
- * `gate` names the gate whose policy the edits change; without it, GitHub's
- * (`ProposeRequest`).
+ * Accepts either typed edits (`{ gate?, reason, edits }`) or a desired policy
+ * JSON document (`{ gate?, reason, baseVersion, policy }`). Without `gate`,
+ * targets GitHub's policy.
  */
 export const propose = (call: AgentCall) =>
   Effect.gen(function* () {
-    const body = yield* readBody(ProposalBody, call)
-    if (body.reason.length > maxProposalReasonLength) {
-      return yield* new ApiError({ status: 400, message: `Invalid request body: the reason is over ${maxProposalReasonLength} characters` })
+    const raw = yield* readJsonObject(call)
+    const hasEdits = Object.hasOwn(raw, "edits")
+    const hasPolicy = Object.hasOwn(raw, "policy")
+    if (hasEdits && hasPolicy) {
+      return yield* new ApiError({ status: 400, message: "Invalid request body: provide either edits or policy, not both" })
     }
-    const gate = yield* gateNamed(body.gate)
-    return yield* gate.use((g) => proposeTo(g, call, body))
+    if (hasPolicy) {
+      const body = yield* Schema.decodeUnknownEffect(PolicyProposalBody, { onExcessProperty: "error" })(raw).pipe(
+        Effect.mapError((error) => new ApiError({ status: 400, message: `Invalid request body: ${error.message}` })),
+      )
+      if (body.reason.length > maxProposalReasonLength) {
+        return yield* new ApiError({ status: 400, message: `Invalid request body: the reason is over ${maxProposalReasonLength} characters` })
+      }
+      const gate = yield* gateNamed(body.gate)
+      return yield* gate.use((g) => proposePolicyTo(g, call, body))
+    }
+    if (hasEdits) {
+      const body = yield* Schema.decodeUnknownEffect(EditProposalBody, { onExcessProperty: "error" })(raw).pipe(
+        Effect.mapError((error) => new ApiError({ status: 400, message: `Invalid request body: ${error.message}` })),
+      )
+      if (body.reason.length > maxProposalReasonLength) {
+        return yield* new ApiError({ status: 400, message: `Invalid request body: the reason is over ${maxProposalReasonLength} characters` })
+      }
+      const gate = yield* gateNamed(body.gate)
+      return yield* gate.use((g) => proposeEditsTo(g, call, body))
+    }
+    return yield* new ApiError({ status: 400, message: "Invalid request body: expected edits or policy with baseVersion" })
+  })
+
+/** POST /v1/agent/proposals/{id}/withdraw: withdraws one open proposal owned by the calling agent. */
+export const withdrawProposal = (call: AgentCall, id: string) =>
+  Effect.gen(function* () {
+    const { origin } = yield* WebConfig
+    const { gate, proposal } = yield* withdrawAgentProposal(call, id)
+    return agentJson({
+      id: proposal.id,
+      gate,
+      reason: proposal.reason,
+      state: proposal.state,
+      stale: false,
+      url: proposalUrl(origin, proposal.id),
+    } satisfies AgentProposal)
   })
 
 /** GET /v1/agent/proposals: the calling agent's proposals to every gate's policy, newest first. */
@@ -268,7 +362,7 @@ export const listProposals = (call: AgentCall) =>
     const perGate = yield* everyGate((gate) =>
       Effect.gen(function* () {
         const { version } = yield* (yield* gate.policies).current
-        return (yield* (yield* gate.proposals).listByAgent(call.agentId)).map((p) => ({
+        return (yield* (yield* gate.proposals).listByAgent(call.agentId, call.instanceId ?? null)).map((p) => ({
           id: p.id,
           gate: gate.module.id,
           reason: p.reason,

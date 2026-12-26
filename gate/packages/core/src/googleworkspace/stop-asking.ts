@@ -8,12 +8,14 @@
  */
 import { Schema } from "effect"
 import { revealInvisible } from "../intent-schema"
+import { shownName } from "../sentence"
 import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith, type StopAskingMachineReach } from "../stop-asking"
 import type { WorkspaceAction } from "./classify"
 import { coveringWorkspaceGrants, type WorkspaceGrant } from "./grant"
 import { type WorkspaceIntent, workspaceIntentActions } from "./intent"
 import { evaluateWorkspace, type WorkspaceConditions, workspaceOtherAction, WorkspacePolicy, workspacePolicyRules, type WorkspaceRule } from "./policy"
 import { workspaceAskedAction } from "./present"
+import { workspaceOtherRulePhrase } from "./title"
 
 /** Where a Google Workspace "from now on" rule reaches. */
 export type WorkspaceStopAskingReach =
@@ -91,24 +93,42 @@ export const workspaceStopAskingDrafts = (policy: WorkspacePolicy, intent: Works
     : ruleDraftsWith(workspacePolicyRules, { policy, agentId: intent.agentId, action, candidates: candidatesOf(policy, action), isPolicy, machine })
 }
 
+const shownPerson = (intent: WorkspaceIntent | undefined, address: string): string =>
+  intent?.actions.some((a) => a.targets.recipient === address && a.party?.standing === "external") === true ? `${address} (external)` : address
+
+const shownFile = (intent: WorkspaceIntent | undefined, file: string): string => {
+  const name = intent?.facts.find((f) => f.key === "file:name")?.value
+  return name === undefined ? file : shownName(name)
+}
+
+const fileNoun = (intent: WorkspaceIntent | undefined): string =>
+  intent?.facts.some((f) => f.key === "file:type" && f.value === "application/vnd.google-apps.folder") === true ? "folder" : "file"
+
 /** What a draft's rule lets agents do, after "may". */
-export const workspaceRuleReach = (rule: WorkspaceRule): string => {
+export const workspaceRuleReach = (rule: WorkspaceRule, intent?: WorkspaceIntent): string => {
   const { recipient, recipientDomain, attachments, file, folder, calendar } = rule.when ?? {}
-  const whom = recipient ?? (recipientDomain === undefined ? "anyone" : `anyone at ${recipientDomain}`)
+  const whom = recipient !== undefined ? shownPerson(intent, recipient) : recipientDomain === undefined ? "anyone" : `anyone at ${recipientDomain}`
+  const fileText = file === undefined ? undefined : shownFile(intent, file)
+  const noun = fileNoun(intent)
   const text = () => {
     switch (rule.action) {
       case "mail.send":
         return `send any mail to ${whom}, ${attachments === undefined ? "with or without attachments" : attachments === "none" ? "without attachments" : "with attachments"}`
       case "file.share":
-        return `share ${file === undefined ? "any file" : `file ${file}`} with ${whom} in any role but owner`
+        return `share ${fileText === undefined ? "any file" : `${noun} ${fileText}`} with ${whom} in any role but owner`
       case "event.invite":
         return `create or change any event with ${whom} on ${calendar === undefined ? "any calendar" : `calendar ${calendar}`}`
+      case "event.move":
+        return `move any event from ${calendar === undefined ? "any calendar" : `calendar ${calendar}`} to any calendar`
     }
-    if (rule.action === "file.write" && file !== undefined) {
-      return folder === undefined ? `do file.write on file ${file}, but not put it in another folder` : `put file ${file} in folder ${folder}`
+    if (rule.action.startsWith("write.other:")) {
+      return workspaceOtherRulePhrase(rule.action.slice("write.other:".length))
+    }
+    if (rule.action === "file.write" && fileText !== undefined) {
+      return folder === undefined ? `do file.write on ${noun} ${fileText}, but not put it in another folder` : `put ${noun} ${fileText} in folder ${folder}`
     }
     const where = [
-      ...(file === undefined ? [] : [`file ${file}`]),
+      ...(fileText === undefined ? [] : [`${noun} ${fileText}`]),
       ...(folder === undefined ? [] : [`any file put in folder ${folder}`]),
       ...(calendar === undefined ? [] : [`calendar ${calendar}`]),
     ]
@@ -118,14 +138,15 @@ export const workspaceRuleReach = (rule: WorkspaceRule): string => {
 }
 
 /** A rule's scope in a short chip. */
-export const workspaceRuleChip = (rule: WorkspaceRule): string => {
+export const workspaceRuleChip = (rule: WorkspaceRule, intent?: WorkspaceIntent): string => {
   const { recipient, recipientDomain, attachments, file, folder, calendar } = rule.when ?? {}
+  const noun = fileNoun(intent)
   return revealInvisible(
     [
-      ...(recipient === undefined ? [] : [recipient]),
+      ...(recipient === undefined ? [] : [shownPerson(intent, recipient)]),
       ...(recipientDomain === undefined ? [] : [`anyone at ${recipientDomain}`]),
       ...(attachments === undefined ? [] : [attachments === "none" ? "no attachments" : "with attachments"]),
-      ...(file === undefined ? [] : [`file ${file}`]),
+      ...(file === undefined ? [] : [`${noun} ${shownFile(intent, file)}`]),
       ...(folder === undefined ? [] : [`folder ${folder}`]),
       ...(calendar === undefined ? [] : [`calendar ${calendar}`]),
     ].join(", "),

@@ -75,6 +75,7 @@ const routePolicyPages: PolicyPages<RouteGateTypes> = {
   editsSchema,
   editsJson,
   applyEdits: () => Result.fail(new EditConflict({ edit: 0, message: "the generic gate has no policy; edit ask rules on the credential in the vault" })),
+  lowerDesiredPolicy: () => Result.fail("the generic gate has no policy; edit ask rules on the credential in the vault"),
   editText: () => "none",
   agentGuide: { highImpact: () => false, edits: [] },
   ruleLoopholes: () => [],

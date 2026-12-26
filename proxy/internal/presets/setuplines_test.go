@@ -93,7 +93,8 @@ type setupLinesFile struct {
 
 // servedNoProxy is proxy.NoProxy's list, which presets cannot import.
 var servedNoProxy = []string{"localhost", "::1", "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "161.26.0.0/16", "166.8.0.0/14", "168.63.129.16/32",
-	"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"}
+	"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+	ReleaseAssetsHost}
 
 func cred(id string, p Preset, env []string, placeholder string) store.Credential {
 	return store.Credential{ID: id, Allow: p.Allow, Deny: p.Deny, Inject: p.Inject, Gate: p.Gate, Env: env, Placeholder: placeholder}
@@ -187,7 +188,7 @@ func TestSetupLinesVectors(t *testing.T) {
 	if strings.TrimSpace(string(raw)) != string(wantRaw) {
 		t.Fatal("docs/testdata/setup_lines.json is stale; regenerate it with -update")
 	}
-	noProxy := regexp.MustCompile(`^export NO_PROXY=[0-9a-z.:/,]+$`)
+	noProxy := regexp.MustCompile(`^export NO_PROXY=[0-9a-z.:/,-]+$`)
 	for _, c := range want.Cases {
 		ca := CALines(c.CAHash)
 		for i, l := range c.Lines {
@@ -236,5 +237,55 @@ func TestSetupLinesVectors(t *testing.T) {
 	if rw := lines("a Railway project token"); !slices.Equal(rw[len(rw)-3:], []string{"export RAILWAY_NO_TELEMETRY=1", "export RAILWAY_HTTP_TIMEOUT=300", "export RAILWAY_TOKEN=scro-railway-project-k3n9x2ab"}) ||
 		slices.ContainsFunc(rw, func(l string) bool { return strings.HasPrefix(l, "export RAILWAY_API_TOKEN=") }) {
 		t.Errorf("Railway: %q", rw)
+	}
+}
+
+func TestNoProxyReleaseAssetsOverlap(t *testing.T) {
+	t.Parallel()
+	served := []string{"localhost", "::1", "10.0.0.0/8", ReleaseAssetsHost}
+	for _, nonOverlapping := range []string{
+		"github.com",
+		"api.github.com",
+		"uploads.github.com",
+		"objects.githubusercontent.com",
+		"githubusercontent.com",
+		"evilrelease-assets.githubusercontent.com",
+	} {
+		if OverlapsReleaseAssetsHost(nonOverlapping) {
+			t.Errorf("OverlapsReleaseAssetsHost(%q) = true, want false", nonOverlapping)
+		}
+		got := NoProxyEntries(served, []string{nonOverlapping})
+		if !slices.Contains(got, ReleaseAssetsHost) {
+			t.Errorf("NoProxyEntries(%q) = %v, want %s kept", nonOverlapping, got, ReleaseAssetsHost)
+		}
+	}
+	for _, overlapping := range []string{
+		ReleaseAssetsHost,
+		ReleaseAssetsHost + ":443",
+		ReleaseAssetsHost + ":8443",
+		ReleaseAssetsHost + ".",
+		strings.ToUpper(ReleaseAssetsHost),
+		"sub." + ReleaseAssetsHost,
+		"a.b." + ReleaseAssetsHost + ":8443",
+	} {
+		if !OverlapsReleaseAssetsHost(overlapping) {
+			t.Errorf("OverlapsReleaseAssetsHost(%q) = false, want true", overlapping)
+		}
+		got := NoProxyEntries(served, []string{overlapping})
+		if slices.Contains(got, ReleaseAssetsHost) {
+			t.Errorf("NoProxyEntries(%q) = %v, want %s omitted", overlapping, got, ReleaseAssetsHost)
+		}
+	}
+	for _, p := range All() {
+		for _, r := range slices.Concat(p.Allow, p.Deny) {
+			if OverlapsReleaseAssetsHost(r.Host) {
+				t.Errorf("built-in preset %s rule host %q overlaps %s", p.Name, r.Host, ReleaseAssetsHost)
+			}
+		}
+		for _, in := range p.Inject {
+			if OverlapsReleaseAssetsHost(in.Host) {
+				t.Errorf("built-in preset %s inject host %q overlaps %s", p.Name, in.Host, ReleaseAssetsHost)
+			}
+		}
 	}
 }

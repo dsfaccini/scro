@@ -1,7 +1,7 @@
 /**
  * Stores and page hooks for the opt-in shared direct LLM gate (`llm`).
  */
-import { anyOperation, approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, modelSentence, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, titleWords } from "@scro/core"
+import { anyOperation, approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, lowerRuleAndGrantCapPolicy, modelSentence, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, titleWords } from "@scro/core"
 import {
   applyLlmEdits,
   checkedLlmGrant,
@@ -251,6 +251,15 @@ export const llmPolicyPages: PolicyPages<LlmGateTypes> = {
   editsSchema: LlmProposalChange,
   editsJson,
   applyEdits: applyLlmEdits,
+  lowerDesiredPolicy: (base, desired) =>
+    lowerRuleAndGrantCapPolicy(base, desired, [
+      {
+        name: "payloadVisibility",
+        base: base.payloadVisibility ?? null,
+        desired: desired.payloadVisibility ?? null,
+        message: "payloadVisibility changes cannot be represented by policy proposal edits.",
+      },
+    ]),
   editText: llmEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(llmPolicyRules, rule),
   changeNamesGate: true,

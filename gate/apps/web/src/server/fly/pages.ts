@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, operationSentence, type OperationWords, type ScopeAxis } from "@scro/core"
+import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis } from "@scro/core"
 import {
   flyActions,
   applyFlyEdits,
@@ -220,6 +220,7 @@ export const flyPolicyPages: PolicyPages<FlyGateTypes> = {
   editsSchema: FlyProposalChange,
   editsJson,
   applyEdits: applyFlyEdits,
+  lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: flyEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(flyPolicyRules, rule),
   changeNamesGate: true,

@@ -273,6 +273,18 @@ const PRESET_BY_ENV = new Map([
   ["VULTR_API_KEY", "vultr"],
   // e2b-dev/E2B connectionConfig.ts, connection_config.py and cli/src/api.ts read E2B_API_KEY.
   ["E2B_API_KEY", "e2b"],
+  // fal-client and @fal-ai/client read FAL_KEY.
+  ["FAL_KEY", "fal"],
+  // Vercel CLI and REST API clients read VERCEL_TOKEN.
+  ["VERCEL_TOKEN", "vercel"],
+  // PlanetScale service tokens: paired from PLANETSCALE_SERVICE_TOKEN_ID and
+  // PLANETSCALE_SERVICE_TOKEN into <id>:<token> (pairPlanetScale).
+  ["PLANETSCALE_SERVICE_TOKEN", "planetscale"],
+  ["PLANETSCALE_SERVICE_TOKEN_ID", "planetscale"],
+  // ScrapeCreators clients read SCRAPECREATORS_API_KEY.
+  ["SCRAPECREATORS_API_KEY", "scrapecreators"],
+  // Agent37 workspace API keys read AGENT37_API_KEY across control and exec hosts.
+  ["AGENT37_API_KEY", "agent37"],
   ["GH_TOKEN", "github"],
   ["GITHUB_TOKEN", "github"],
   // The name GitHub's MCP server reads (github-mcp-server
@@ -327,7 +339,7 @@ const PATH_SUFFIXES = ["_PATH", "_FILE"];
 function pairedName(map, name) {
   let base = "";
   for (const [k, preset] of map) {
-    if (preset !== AWS_PRESET && k.length > base.length && name.startsWith(k) && SUFFIX.test(name.slice(k.length))) base = k;
+    if (preset !== AWS_PRESET && preset !== PLANETSCALE_PRESET && k.length > base.length && name.startsWith(k) && SUFFIX.test(name.slice(k.length))) base = k;
   }
   return base;
 }
@@ -575,8 +587,10 @@ export function planImport(entries) {
   const settings = [];
   const hosts = [];
   const aws = pairAws(entries);
+  const pscale = pairPlanetScale(aws.rest);
   for (const l of aws.listed) unmapped.push({ name: l.entry.name, line: l.entry.line, reason: l.reason });
-  for (const e of aws.rest) {
+  for (const l of pscale.listed) unmapped.push({ name: l.entry.name, line: l.entry.line, reason: l.reason });
+  for (const e of pscale.rest) {
     const m = classifyEnv(e.name, e.value);
     if (m.kind === "refuse") refused.push({ name: e.name, line: e.line, reason: m.reason });
     else if (m.kind === "unmapped") unmapped.push({ name: e.name, line: e.line });
@@ -591,6 +605,9 @@ export function planImport(entries) {
   for (const pair of aws.pairs) {
     const regions = [...new Set(["AWS_REGION", "AWS_DEFAULT_REGION"].map((n) => entries.find((e) => e.name === n)).filter(Boolean).map((e) => new TextDecoder().decode(e.value)))];
     credentials.push({ id: AWS_PRESET, preset: AWS_PRESET, names: pair.entries.map((e) => e.name), lines: pair.entries.map((e) => e.line), value: pair.value, regions });
+  }
+  for (const pair of pscale.pairs) {
+    credentials.push({ id: PLANETSCALE_PRESET, preset: PLANETSCALE_PRESET, names: pair.entries.map((e) => e.name), lines: pair.entries.map((e) => e.line), value: pair.value });
   }
   const ids = new Set(credentials.map((c) => c.id));
   const own = [...PRESET_BY_ENV.keys()];
@@ -703,6 +720,69 @@ export function profileRegions(p, entries) {
     if (!regions.includes(region)) out.set(m[1], [...regions, region]);
   }
   return out;
+}
+
+// ---- the preset planetscale: its service token pair ----
+
+const PLANETSCALE_PRESET = "planetscale";
+export const PLANETSCALE_ENV = { id: "PLANETSCALE_SERVICE_TOKEN_ID", secret: "PLANETSCALE_SERVICE_TOKEN" };
+
+// hasColonPair reports whether bytes holds a single ':' with non-empty halves,
+// as a combined PlanetScale <SERVICE_TOKEN_ID>:<SERVICE_TOKEN> header value.
+function hasColonPair(bytes) {
+  const first = bytes.indexOf(COLON);
+  return first > 0 && first < bytes.length - 1 && first === bytes.lastIndexOf(COLON);
+}
+
+// pairPlanetScale joins PLANETSCALE_SERVICE_TOKEN_ID and
+// PLANETSCALE_SERVICE_TOKEN from each source into <id>:<token> (new bytes the
+// caller zeroes), or accepts a lone PLANETSCALE_SERVICE_TOKEN that already
+// holds <id>:<token>. A bare PLANETSCALE_SERVICE_TOKEN without ':' and no ID,
+// a lone PLANETSCALE_SERVICE_TOKEN_ID, or a pair whose halves contain ':' are
+// listed with a reason instead of sealing an unusable credential.
+export function pairPlanetScale(entries) {
+  const groups = new Map();
+  const rest = [];
+  for (const e of entries) {
+    const part = e.name === PLANETSCALE_ENV.id ? "id" : e.name === PLANETSCALE_ENV.secret ? "secret" : null;
+    if (!part) {
+      rest.push(e);
+      continue;
+    }
+    const key = e.source ?? "";
+    if (!groups.has(key)) groups.set(key, { source: key, parts: {} });
+    groups.get(key).parts[part] = e;
+  }
+  const pairs = [];
+  const listed = [];
+  for (const g of groups.values()) {
+    const { id, secret } = g.parts;
+    if (id && secret) {
+      if (id.value.length === 0 || secret.value.length === 0 || id.value.includes(COLON) || secret.value.includes(COLON)) {
+        const reason = "PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN must be non-empty without ':' when paired";
+        listed.push({ entry: secret, reason }, { entry: id, reason });
+        continue;
+      }
+      const value = new Uint8Array(id.value.length + 1 + secret.value.length);
+      value.set(id.value);
+      value[id.value.length] = COLON;
+      value.set(secret.value, id.value.length + 1);
+      pairs.push({ source: g.source, entries: [secret, id], value });
+      continue;
+    }
+    if (secret) {
+      if (hasColonPair(secret.value)) {
+        pairs.push({ source: g.source, entries: [secret], value: Uint8Array.from(secret.value) });
+      } else {
+        listed.push({ entry: secret, reason: "the source has no PLANETSCALE_SERVICE_TOKEN_ID, and PLANETSCALE_SERVICE_TOKEN is not in <id>:<token> form" });
+      }
+      continue;
+    }
+    if (id) {
+      listed.push({ entry: id, reason: "the source has no PLANETSCALE_SERVICE_TOKEN, so there is no service token pair to store" });
+    }
+  }
+  return { pairs, listed, rest };
 }
 
 // ---- host templates: a preset's host_params ----
@@ -1010,7 +1090,7 @@ export const skippedGate = (presets, c) => (c.gate ? null
 export const upgradeRules = (p, c) => (hasTemplates(p) ? fillPreset(p, paramValues(p, c.allow), namedServices(p, c.allow))
   : { allow: p.allow, ...((p.ask || []).length ? { ask: p.ask } : {}), deny: p.deny, inject: p.inject });
 
-const ruleKey = (r) => `${(r.methods || []).slice().sort().join(",")} ${r.host} ${r.path}`;
+const ruleKey = (r) => `${(r.methods || []).map((m) => String(m).toUpperCase()).sort().join(",")} ${ruleHost(r.host)} ${r.path}`;
 
 // presetAskUpdate returns a non-gated preset whose ask rules stored credential
 // c does not yet carry (credential-prompts.md §6.2),
@@ -1023,6 +1103,54 @@ export const presetAskUpdate = (presets, c) => {
     && (c.allow || []).some((r) => namesHost(p, r.host))
     && p.ask.some((r) => !have.has(ruleKey(r)))) || null;
 };
+
+// askRuleShadowsAllow reports whether ask rule a completely shadows allow rule r
+// under allowlist.MatchWithAsk precedence (deny > ask > allow): same host,
+// every method of r matched by a, and every path of r matched by a.
+export function askRuleShadowsAllow(a, r) {
+  if (ruleHost(a.host) !== ruleHost(r.host)) return false;
+  const askMethods = new Set((a.methods || []).map((m) => String(m).toUpperCase()));
+  const allowMethods = (r.methods || []).map((m) => String(m).toUpperCase());
+  if (!askMethods.size || !allowMethods.length) return false;
+  const methodsCovered = allowMethods.every((m) => {
+    if (m === SOCKET_METHOD) return true;
+    if (m === "*") return askMethods.has("*");
+    return askMethods.has("*") || askMethods.has(m) || (m === "HEAD" && askMethods.has("GET"));
+  });
+  if (!methodsCovered) return false;
+  const aSegs = segments(a.path);
+  const aRest = aSegs[aSegs.length - 1] === "**";
+  if (aRest) aSegs.pop();
+  const rSegs = segments(r.path);
+  const rRest = rSegs[rSegs.length - 1] === "**";
+  if (rRest) rSegs.pop();
+  if (!aRest && rRest) return false;
+  if (aRest ? rSegs.length < aSegs.length : rSegs.length !== aSegs.length) return false;
+  return aSegs.every((p, i) => p === "*" || (rSegs[i] !== "*" && segmentMatches(p, rSegs[i], true)));
+}
+
+// presetAskUpdateRules builds the credential.set_rules payload for applying
+// preset's ask rules to stored credential c: adds missing preset ask rules,
+// removes matching deny rules, and removes allow rules completely shadowed by
+// the preset's ask rules so stale "not in preset" allow lines disappear.
+export function presetAskUpdateRules(c, preset) {
+  const presetAsk = preset.ask || [];
+  const askKeys = new Set(presetAsk.map(ruleKey));
+  const existingAsk = c.ask || [];
+  const existingAskKeys = new Set(existingAsk.map(ruleKey));
+  const ask = [...existingAsk, ...presetAsk.filter((r) => !existingAskKeys.has(ruleKey(r)))];
+  const deny = (c.deny || []).filter((r) => !askKeys.has(ruleKey(r)));
+  const storedAllow = c.allow || [];
+  const removedAllow = storedAllow.filter((r) => presetAsk.some((a) => askRuleShadowsAllow(a, r)));
+  const keptAllow = storedAllow.filter((r) => !presetAsk.some((a) => askRuleShadowsAllow(a, r)));
+  // Keep storedAllow if every allow rule would be dropped: credential.set_rules
+  // audit validation requires at least one allow rule.
+  const allow = keptAllow.length > 0 || storedAllow.length === 0 ? keptAllow : storedAllow;
+  return {
+    rules: { allow, ...(ask.length ? { ask } : {}), deny, inject: c.inject },
+    removedAllow: allow === keptAllow ? removedAllow : [],
+  };
+}
 
 // ---- the routes rules open (docs/design/websocket.md §3, §8.3) ----
 
@@ -1312,7 +1440,10 @@ export const GIT_CREDENTIAL_LINES = Object.freeze([
 // preset a credential is on, once; a comment for each credential with no
 // placeholder names; then one placeholder line per name.
 export function setupLinesFor({ credentials, presets, caHash, noProxy }) {
-  const entries = noProxyEntries(noProxy, credentials.flatMap((c) => (c.allow || []).map((r) => r.host)));
+  const entries = noProxyEntries(
+    noProxy,
+    credentials.flatMap((c) => [...(c.allow || []), ...(c.ask || []), ...(c.deny || []), ...(c.inject || [])].map((r) => r.host)),
+  );
   const lines = [...caLines(caHash), ...(entries.length ? [`export NO_PROXY=${entries.join(",")}`, 'export no_proxy="$NO_PROXY"'] : [])];
   for (const p of [...new Set(credentials.flatMap((c) => presetsNaming(presets, c)))]) {
     for (const line of presetLines(p, credentials.filter((c) => presetsNaming(presets, c).includes(p)))) if (!lines.includes(line)) lines.push(line);

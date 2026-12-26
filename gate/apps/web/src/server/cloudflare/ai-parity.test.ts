@@ -82,7 +82,7 @@ describe("Cloudflare ai.invoke composable server routes (#84)", () => {
         cloudflareTargetChips({ ...intent, agentText: [{ key: "agent:note", label: "Note", text: "spoofed-model" }] }),
         [
           { tone: "a", label: "Model", text: model },
-          { tone: "c", label: "Operation", text: "scro:ai-chat-completions" },
+          { tone: "c", label: "Operation", text: "workers-ai-post-openai-chat" },
         ],
       )
 
@@ -134,7 +134,7 @@ describe("Cloudflare ai.invoke composable server routes (#84)", () => {
       const browserIntent = yield* intentOf(browserUrl, browserBody)
       const browserOpts = cloudflareApprovalPages.options?.(askAiPolicy, browserIntent) ?? null
       assert.isNotNull(browserOpts)
-      assert.deepStrictEqual(cloudflareTargetChips(browserIntent), [{ tone: "c", label: "Operation", text: "brapi-post_Content" }])
+      assert.deepStrictEqual(cloudflareTargetChips(browserIntent), [{ tone: "c", label: "Operation", text: "brapi-post_Content-browser-rendering-deprecated" }])
       assert.isUndefined(browserOpts?.scopeAxes?.find((a) => a.id === "model"))
       assert.deepStrictEqual(browserOpts?.forAWhile?.widths.map((w) => w.key), ["exact"])
       assert.deepStrictEqual(browserOpts?.stopAsking?.reaches.map((r) => r.reach), ["account"])

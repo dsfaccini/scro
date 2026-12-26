@@ -841,8 +841,14 @@ export const signOnVault = async (draftPath: string, body: unknown): Promise<voi
   window.location.assign(vaultHref(draft.vaultUrl, `policy=${draft.draftId}${returnMember()}`))
 }
 
-/** The vault page's fragment that shows a machine or a cloud job, by its machine name, with `returnPath` as its way back. */
-export const machineFragment = (agentId: string, returnPath?: string) => `machine=${agentId}${returnMember(returnPath)}`
+const validMachineInstanceId = (id: string | null | undefined): id is string =>
+  typeof id === "string" &&
+  (/^jwt:[a-z0-9][a-z0-9._-]{0,63}:(?:[A-Za-z0-9._:/@-]{1,128}|h\$[0-9a-f]{32})$/.test(id) ||
+    /^fw:[A-Za-z0-9_-]{11}:g_[A-Za-z0-9_-]{4,32}(?:\/(?:m_[A-Za-z0-9_-]{1,32}|\*))?$/.test(id))
+
+/** The vault page's fragment that shows a machine or a cloud job, by its machine name, with an optional instance id and `returnPath` as its way back. */
+export const machineFragment = (agentId: string, returnPath?: string, instanceId?: string | null) =>
+  `machine=${agentId}${validMachineInstanceId(instanceId) ? `&instance=${instanceId}` : ""}${returnMember(returnPath)}`
 
 const vaultCredentialId = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
@@ -860,7 +866,8 @@ export const credentialHref = (vaultUrl: string | null, credentialId: string, re
 }
 
 /** Shows the machine or the cloud job on the vault page, where its lock icon lifts its block; its way back is this page. */
-export const openMachine = (agentId: string): Promise<void> => handOff(machineFragment(agentId))
+export const openMachine = (agentId: string, instanceId?: string | null): Promise<void> =>
+  handOff(machineFragment(agentId, undefined, instanceId))
 
 /** Lifts the freeze of a PR's head branch made at `frozenAt` on the vault page; its way back is this page. */
 export const liftFreeze = (prRepo: string, pr: number, frozenAt: number): Promise<void> =>

@@ -4,6 +4,7 @@
 import { approvalSchemas, titleSentence } from "@scro/core"
 import {
   applyPgEdits,
+  lowerPgDesiredPolicy,
   parsePgIntent,
   pgDefaultPolicy,
   pgGateId,
@@ -86,6 +87,7 @@ export const pgPolicyPages: PolicyPages<PgGateTypes> = {
   editsSchema: PgProposalChange,
   editsJson,
   applyEdits: applyPgEdits,
+  lowerDesiredPolicy: lowerPgDesiredPolicy,
   editText: (edit) =>
     edit._tag === "PinTarget"
       ? `Pin ${edit.target.targetId}@rev${edit.target.targetRevision}`

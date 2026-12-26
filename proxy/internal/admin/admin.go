@@ -32,6 +32,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/claim"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/jwttrust"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -216,8 +217,8 @@ type Options struct {
 	Blocks Blocks
 	// Canaries manages breach-canary incidents, policy mirrors, and decoy health.
 	Canaries CanaryStore
-	// Runs lists the runs of a cloud job that hold a live ephemeral token,
-	// newest first; nil lists none.
+	// Runs lists connected and recently signed-in runs of a cloud job (within
+	// jwttrust.RecentRunWindow), connected first and newest first; nil lists none.
 	Runs func(trustID string) []jwttrust.Run
 	// Sessions lists recently seen forwarder sessions for a machine name; nil lists none.
 	Sessions func(agentID string) []SessionView
@@ -818,6 +819,9 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		v.SealKey = &sk
 	}
 	st := h.o.Store.Snapshot()
+	if presets.AnyCredentialOverlapsReleaseAssets(st.Credentials) {
+		v.NoProxy = slices.DeleteFunc(v.NoProxy, func(e string) bool { return e == presets.ReleaseAssetsHost })
+	}
 	verified, ok := h.VerifiedPasskeys()
 	v.PasskeysVerified = ok
 	for _, p := range st.Passkeys {
@@ -1509,6 +1513,24 @@ func (h *Handler) checkActionAllowed(a parsedAction) error {
 		}
 	}
 	st := h.o.Store.Snapshot()
+	switch body := a.body.(type) {
+	case *tokenMintAction:
+		if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+			return err
+		}
+	case *tokenReplaceAction:
+		if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+			return err
+		}
+	case *tokenSetCredentialsAction:
+		if err := checkCredentialsNoProxy(st.Credentials, addedCredentials(st, body.ID, body.Credentials)); err != nil {
+			return err
+		}
+	case *jwtTrustPutAction:
+		if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+			return err
+		}
+	}
 	if err := checkNamesOnce([]store.Token{{AgentID: agent, Credentials: listed}}, st.Credentials, addedCredentials(st, had, listed)...); err != nil {
 		return err
 	}

@@ -1,7 +1,7 @@
 /**
  * The MCP gate's stores and page hooks for approvals, grants, policy and proposals.
  */
-import { approvalSchemas, choice, entityChipsFromAxes, type GrantError, scopeAxisId, type Sentence, titleWords } from "@scro/core"
+import { approvalSchemas, choice, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, scopeAxisId, type Sentence, titleWords } from "@scro/core"
 import {
   applyMcpEdits,
   checkedMcpGrant,
@@ -202,6 +202,7 @@ export const mcpPolicyPages: PolicyPages<McpGateTypes> = {
   editsSchema: McpProposalChange,
   editsJson,
   applyEdits: applyMcpEdits,
+  lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: mcpEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(mcpPolicyRules, rule),
   changeNamesGate: true,

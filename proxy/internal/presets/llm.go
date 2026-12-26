@@ -716,7 +716,8 @@ func DeepInfra() Preset {
 			// API keys: create answers the new key, "the only place it is
 			// ever returned" (openapi.json, CreatedApiToken.token); PATCH
 			// changes a key's scopes; vercel_export writes a key into a
-			// Vercel project.
+			// Vercel project (use the vercel preset directly for scoped
+			// Vercel env var writes, which ask through the generic gate).
 			// https://docs.deepinfra.com/account/authentication.md
 			rule(deepinfraAPI, anyMethod, "/v1/api-tokens/**"),
 			// A scoped JWT works like an API key, for up to a year.
