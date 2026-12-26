@@ -867,6 +867,9 @@ func checkRules(allow, ask, deny []allowlist.Rule, inject []store.Injection, gat
 		return fmt.Errorf("deny: %w", err)
 	}
 	covered := slices.Concat(allow, ask)
+	if err := checkNoProxyHosts(allow, ask, deny, inject); err != nil {
+		return err
+	}
 	if err := presetGates.check(covered, gate); err != nil {
 		return err
 	}
@@ -1120,6 +1123,34 @@ func checkAzure(inject []store.Injection, gate string) error {
 	}
 	if gate == azure.Gate && n == 0 {
 		return fmt.Errorf("a credential with gate %s must attach with azure_oauth on hosts of the Azure host table", azure.Gate)
+	}
+	return nil
+}
+
+// checkNoProxyHosts refuses any credential host that overlaps
+// presets.ReleaseAssetsHost under curl's NO_PROXY suffix rules (exact host or
+// any subdomain on any port), so NO_PROXY can never silently bypass a
+// credentialed route.
+func checkNoProxyHosts(allow, ask, deny []allowlist.Rule, inject []store.Injection) error {
+	for i, r := range allow {
+		if presets.OverlapsReleaseAssetsHost(r.Host) {
+			return fmt.Errorf("allow %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, r.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	for i, r := range ask {
+		if presets.OverlapsReleaseAssetsHost(r.Host) {
+			return fmt.Errorf("ask %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, r.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	for i, r := range deny {
+		if presets.OverlapsReleaseAssetsHost(r.Host) {
+			return fmt.Errorf("deny %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, r.Host, presets.ReleaseAssetsHost)
+		}
+	}
+	for i, in := range inject {
+		if presets.OverlapsReleaseAssetsHost(in.Host) {
+			return fmt.Errorf("inject %d: %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", i, in.Host, presets.ReleaseAssetsHost)
+		}
 	}
 	return nil
 }

@@ -441,17 +441,37 @@ export function widenedCidrs(before, after) {
   });
 }
 
+// RELEASE_ASSETS_HOST is GitHub's public release-asset CDN host, placed in
+// NO_PROXY for direct downloads unless a credential overlaps it.
+export const RELEASE_ASSETS_HOST = "release-assets.githubusercontent.com";
+
+// overlapsReleaseAssetsHost reports whether host (with or without a port or
+// trailing dot) matches RELEASE_ASSETS_HOST under curl's NO_PROXY suffix
+// rules: exact host or any subdomain on any port.
+export function overlapsReleaseAssetsHost(host) {
+  let name = String(host).trim().toLowerCase();
+  const colon = name.lastIndexOf(":");
+  if (colon >= 0 && name.indexOf(":") === colon) name = name.slice(0, colon);
+  if (name.endsWith(".")) name = name.slice(0, -1);
+  return name === RELEASE_ASSETS_HOST || name.endsWith(`.${RELEASE_ASSETS_HOST}`);
+}
+
 // noProxyEntries returns the entries of served, GET /v1/status's no_proxy,
-// that the setup lines put in NO_PROXY: localhost, ::1 and IPv4 prefixes, so
-// the line stays one assignment. It leaves out a prefix that holds one of
-// hosts, a credential's allow hosts with an optional port, when that is an
-// IPv4 address: the proxy process attaches the credential there, so a request
-// to it must not go direct. With 127.0.0.0/8 kept, 127.0.0.1 follows ::1:
+// that the setup lines put in NO_PROXY: localhost, ::1, IPv4 prefixes and
+// RELEASE_ASSETS_HOST, so the line stays one assignment. It leaves out a
+// prefix that holds one of hosts, a credential's allow/ask/inject hosts with
+// an optional port, when that is an IPv4 address, and leaves out
+// RELEASE_ASSETS_HOST when any host overlaps it under curl's NO_PROXY suffix
+// rules: the proxy process attaches the credential there, so a request to it
+// must not go direct. With 127.0.0.0/8 kept, 127.0.0.1 follows ::1:
 // Node matches NO_PROXY by name and exact address, never by prefix (C203).
 export function noProxyEntries(served, hosts) {
-  const held = hosts.map((x) => parseV4(String(x).replace(/:[0-9]{1,5}$/, ""))).filter((n) => n !== null);
+  const hostList = Array.isArray(hosts) ? hosts : [];
+  const held = hostList.map((x) => parseV4(String(x).replace(/:[0-9]{1,5}$/, ""))).filter((n) => n !== null);
+  const overlapsReleaseAssets = hostList.some(overlapsReleaseAssetsHost);
   const out = (Array.isArray(served) ? served : []).filter((e) => {
     if (e === "localhost" || e === "::1") return true;
+    if (e === RELEASE_ASSETS_HOST) return !overlapsReleaseAssets;
     const p = typeof e === "string" && /^[0-9.]+\/[0-9]{1,2}$/.test(e) ? parsePrefix(e) : null;
     return p !== null && !held.some((net) => covered({ width: 32, bits: 32, net }, [p]));
   });

@@ -32,6 +32,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/claim"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/jwttrust"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -818,6 +819,9 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		v.SealKey = &sk
 	}
 	st := h.o.Store.Snapshot()
+	if presets.AnyCredentialOverlapsReleaseAssets(st.Credentials) {
+		v.NoProxy = slices.DeleteFunc(v.NoProxy, func(e string) bool { return e == presets.ReleaseAssetsHost })
+	}
 	verified, ok := h.VerifiedPasskeys()
 	v.PasskeysVerified = ok
 	for _, p := range st.Passkeys {

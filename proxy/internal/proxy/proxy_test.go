@@ -2142,15 +2142,15 @@ func TestGitRefusalIsPlainText(t *testing.T) {
 // what to do.
 func TestRefusalTable(t *testing.T) {
 	t.Parallel()
-	for kind := refHeaderTooLarge; kind <= refGitHubTokenPermission; kind++ {
+	for kind := refHeaderTooLarge; kind <= refGitHubReleaseRedirect; kind++ {
 		spec, ok := refusals[kind]
 		hasNextStep := strings.Contains(spec.reason, "; ") || strings.Contains(spec.reason, ". ")
 		if !ok || spec.status < 400 || !hasNextStep || spec.logAs == "" {
 			t.Errorf("refusal %d: %+v", kind, spec)
 		}
 	}
-	if len(refusals) != int(refGitHubTokenPermission)+1 {
-		t.Errorf("table has %d kinds, constants %d", len(refusals), refGitHubTokenPermission+1)
+	if len(refusals) != int(refGitHubReleaseRedirect)+1 {
+		t.Errorf("table has %d kinds, constants %d", len(refusals), refGitHubReleaseRedirect+1)
 	}
 }
 

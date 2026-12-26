@@ -62,6 +62,8 @@ describe("the setup line check", () => {
       "export  GH_TOKEN=scro",
       "export GH_TOKEN=scro ",
       "export NO_PROXY=localhost;id",
+      "export NO_PROXY=-evil",
+      "export NO_PROXY=localhost,-evil",
       "export HTTPS_PROXY=https://evil.example:8080",
       "#no space",
       "# a comment\u001b[2J",
@@ -72,8 +74,9 @@ describe("the setup line check", () => {
     }
   })
 
-  it("passes a placeholder name in lower case", () => {
+  it("passes a placeholder name in lower case and hyphenated NO_PROXY hostnames", () => {
     assert.isTrue(isSetupLine("export openai_api_key=scro-openai-k3n9x2ab"))
+    assert.isTrue(isSetupLine("export NO_PROXY=localhost,::1,127.0.0.1,10.0.0.0/8,release-assets.githubusercontent.com"))
   })
 })
 

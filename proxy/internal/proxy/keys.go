@@ -463,7 +463,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		if p.cfg.CAHashFunc != nil {
 			caHash = p.cfg.CAHashFunc()
 		}
-		lines := presets.RefreshSetupLines(tokCreds, caHash, NoProxy())
+		lines := presets.RefreshSetupLines(tokCreds, caHash, p.noProxy())
 		credsView := make([]setupCredentialView, 0, len(tokCreds))
 		for _, c := range tokCreds {
 			credsView = append(credsView, setupCredentialView{ID: c.ID, Preset: presets.PresetOf(c), Label: c.Label, Env: nonNil(c.Env)})
