@@ -16,7 +16,8 @@
  * open ──apply──▶ applied
  *  │ ▲
  *  │ └─rebase─┘
- *  └──reject──▶ rejected
+ *  ├──reject───▶ rejected
+ *  └──withdraw─▶ withdrawn
  * ```
  *
  * `base` is the policy version the edits were applied to, `null` for the
@@ -118,7 +119,12 @@ export const ProposalRejected = Schema.TaggedStruct("Rejected", {
   reason: Schema.optionalKey(Schema.String),
 })
 
-export const ProposalState = Schema.Union([ProposalOpen, ProposalApplied, ProposalRejected])
+export const ProposalWithdrawn = Schema.TaggedStruct("Withdrawn", {
+  createdAt: Millis,
+  withdrawnAt: Millis,
+})
+
+export const ProposalState = Schema.Union([ProposalOpen, ProposalApplied, ProposalRejected, ProposalWithdrawn])
 export type ProposalState = typeof ProposalState.Type
 
 export const ProposalEvent = Schema.Union([
@@ -130,6 +136,7 @@ export const ProposalEvent = Schema.Union([
    */
   Schema.TaggedStruct("Apply", { at: Millis, current: Version, edits: Schema.optionalKey(Schema.Array(Schema.Int)) }),
   Schema.TaggedStruct("Reject", { at: Millis, reason: Schema.optionalKey(Schema.String) }),
+  Schema.TaggedStruct("Withdraw", { at: Millis }),
 ])
 export type ProposalEvent = typeof ProposalEvent.Type
 
@@ -168,6 +175,12 @@ export const proposalTransition = (
         createdAt: state.createdAt,
         rejectedAt: event.at,
         ...(event.reason === undefined ? {} : { reason: event.reason }),
+      })
+    case "Withdraw":
+      return Result.succeed({
+        _tag: "Withdrawn",
+        createdAt: state.createdAt,
+        withdrawnAt: event.at,
       })
   }
 }

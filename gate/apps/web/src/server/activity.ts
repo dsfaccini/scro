@@ -698,6 +698,8 @@ export const auditText = (record: Pick<AuditRecord, "kind" | "data" | "grant_id"
       return text(data, "was") === "approved"
         ? "the agent withdrew it before sending the request"
         : "the agent withdrew its approval request"
+    case "proposal.withdraw":
+      return "the agent withdrew its policy proposal"
     case "grant.create":
       return `you granted ${scopeText(data)}`
     case "grant.use":
