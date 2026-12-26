@@ -751,9 +751,15 @@ export const hasTemplates = (p) => Boolean(p && p.host_params && Object.keys(p.h
 // param, with a param before its suffix dropped: for the preset aws, its
 // service model; for the preset gcp, aiplatform in {l}-aiplatform.googleapis.com.
 export function templateService(host) {
-  for (const l of host.split(".")) {
+  const labels = host.split(".");
+  for (const l of labels) {
     const [param, suffix] = paramOf(l);
-    if (!param) return l;
+    if (!param) {
+      if (labels.length === 3 && labels[1] === "googleapis" && labels[2] === "com" && (l.startsWith("us-") || l.startsWith("eu-"))) {
+        return l.slice(3);
+      }
+      return l;
+    }
     if (suffix) return suffix.slice(1);
   }
   return "";
@@ -802,8 +808,10 @@ export const namesHost = (p, host) => templates(p).some((t) => bind(p, t, host))
 // names a credential from the preset aws names.
 export function paramValues(p, rules) {
   const out = {};
+  const all = templates(p);
   for (const r of rules) {
-    for (const t of templates(p)) {
+    if (all.some((t) => !t.includes("{") && bind(p, t, r.host))) continue;
+    for (const t of all) {
       const values = bind(p, t, r.host);
       if (!values) continue;
       for (const [param, v] of Object.entries(values)) {
@@ -850,8 +858,35 @@ function fillHost(p, template, values) {
 // holds.
 export function fillPreset(p, values, services = null) {
   const keep = (host) => services === null || services.includes(templateService(host));
-  const fill = (rules) => rules.filter((r) => keep(r.host)).flatMap((r) => fillHost(p, r.host, values).map((host) => ({ ...r, host })));
-  return { allow: fill(p.allow), deny: fill(p.deny), inject: fill(p.inject) };
+  const fillRules = (rules) => {
+    const out = [];
+    const seen = new Set();
+    for (const r of rules) {
+      if (!keep(r.host)) continue;
+      for (const host of fillHost(p, r.host, values)) {
+        const key = `${host}\0${(r.methods || []).join(",")}\0${r.path}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ ...r, host });
+      }
+    }
+    return out;
+  };
+  const fillInject = (inject) => {
+    const out = [];
+    const seen = new Set();
+    for (const r of inject) {
+      if (!keep(r.host)) continue;
+      for (const host of fillHost(p, r.host, values)) {
+        const key = `${host}\0${r.scheme}\0${r.name || ""}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ ...r, host });
+      }
+    }
+    return out;
+  };
+  return { allow: fillRules(p.allow), deny: fillRules(p.deny), inject: fillInject(p.inject) };
 }
 
 // fillSetup returns p's setup lines for credentials whose host params take

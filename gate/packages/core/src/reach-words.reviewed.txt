@@ -1873,6 +1873,11 @@ gcp object.write
   storage.objects.rewrite
   storage.objects.update
 
+gcp speech.recognize
+  says: run speech recognition on
+  speech.projects.locations.recognizers.batchRecognize
+  speech.projects.locations.recognizers.recognize
+
 gcp vertex.cache_write
   says: create, change or delete any context cache of
   aiplatform.projects.locations.cachedContents.create

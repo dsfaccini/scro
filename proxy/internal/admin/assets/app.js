@@ -3138,6 +3138,7 @@ const SERVICE_TITLES = {
   s3: "S3",
   // The preset gcp's: the Google host table, and its token host, which is no service.
   aiplatform: "Vertex AI",
+  speech: "Speech-to-Text",
   storage: "Cloud Storage",
   cloudresourcemanager: "Resource Manager",
   oauth2: "",

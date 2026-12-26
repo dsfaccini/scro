@@ -57,6 +57,7 @@ const actions = (sent: Sent): ReadonlyArray<readonly [GcpActionName, string | un
 
 const hostOf: Readonly<Record<GcpApi, string>> = {
   aiplatform: "aiplatform.googleapis.com",
+  speech: "speech.googleapis.com",
   storage: "storage.googleapis.com",
   iam: "iam.googleapis.com",
   cloudresourcemanager: "cloudresourcemanager.googleapis.com",
@@ -671,6 +672,136 @@ describe("each action from a real request", () => {
     assert.deepStrictEqual(actions({ method: "DELETE", url: `${crm}/v1/projects/p1` })[0]?.[0], "project.delete")
   })
 
+  it("Speech-to-Text v2: global, multi-region and regional hosts, recognize, batchRecognize, operations reads and recognizer/config writes", () => {
+    const speechGlobal = "https://speech.googleapis.com/v2/projects/p1/locations/global"
+    const speechUS = "https://us-speech.googleapis.com/v2/projects/p1/locations/us"
+    const speechEU = "https://eu-speech.googleapis.com/v2/projects/p1/locations/eu"
+    const speechRegional = "https://us-central1-speech.googleapis.com/v2/projects/p1/locations/us-central1"
+
+    // Inline :recognize on global, us, eu, and regional endpoints.
+    for (const [base, location] of [
+      [speechGlobal, "global"],
+      [speechUS, "us"],
+      [speechEU, "eu"],
+      [speechRegional, "us-central1"],
+    ] as const) {
+      const out = classified({
+        method: "POST",
+        url: `${base}/recognizers/_:recognize`,
+        body: { config: { autoDecodingConfig: {} }, content: "UklGRg==" },
+      })
+      assert.strictEqual(out.document, "speech.v2")
+      assert.strictEqual(out.method, "speech.projects.locations.recognizers.recognize")
+      assert.deepStrictEqual(
+        out.actions.map((a) => [a.action, a.targets, a.resource]),
+        [["speech.recognize", { project: "p1", location }, `projects/p1/locations/${location}/recognizers/_`]],
+      )
+    }
+
+    // Location mismatch between Speech host and path is refused.
+    assert.strictEqual(refused({ method: "POST", url: "https://us-speech.googleapis.com/v2/projects/p1/locations/eu/recognizers/_:recognize", body: {} }), "location")
+    assert.strictEqual(refused({ method: "POST", url: "https://us-central1-speech.googleapis.com/v2/projects/p1/locations/us/recognizers/_:recognize", body: {} }), "location")
+    assert.strictEqual(refused({ method: "POST", url: "https://x-speech.googleapis.com/v2/projects/p1/locations/us/recognizers/_:recognize", body: {} }), "host")
+
+    // :recognize reading from Cloud Storage adds object.read.
+    assert.deepStrictEqual(
+      actions({
+        method: "POST",
+        url: `${speechUS}/recognizers/my-rec:recognize`,
+        body: { config: { autoDecodingConfig: {} }, uri: "gs://audio-in/clip.wav" },
+      }),
+      [
+        ["speech.recognize", "projects/p1/locations/us/recognizers/my-rec"],
+        ["object.read", "gs://audio-in/clip.wav"],
+      ],
+    )
+
+    // :batchRecognize reading gs:// files and writing to gcsOutputConfig (camelCase and snake_case).
+    const batch = classified({
+      method: "POST",
+      url: `${speechEU}/recognizers/_:batchRecognize`,
+      body: {
+        files: [{ uri: "gs://audio-in/a.wav" }, { uri: "gs://audio-in/b.wav" }],
+        recognition_output_config: { gcs_output_config: { uri: "gs://audio-out/transcripts" } },
+      },
+    })
+    assert.deepStrictEqual(
+      batch.actions.map((a) => [a.action, a.resource, a.resourceSet]),
+      [
+        ["speech.recognize", "projects/p1/locations/eu/recognizers/_", undefined],
+        ["object.read", "gs://audio-in/a.wav", undefined],
+        ["object.read", "gs://audio-in/b.wav", undefined],
+        ["object.write", "gs://audio-out/transcripts", true],
+      ],
+    )
+
+    // Truncated :recognize / :batchRecognize bodies fail closed with unknown storage actions.
+    const cutRecognize = classified({
+      method: "POST",
+      url: `${speechUS}/recognizers/_:recognize`,
+      body: '{"content":"AAAA',
+      truncated: true,
+    })
+    assert.deepStrictEqual(cutRecognize.findings, [{ kind: "body-not-read" }])
+    assert.deepStrictEqual(
+      cutRecognize.actions.map((a) => [a.action, a.unknown]),
+      [
+        ["speech.recognize", []],
+        ["object.read", ["bucket", "object"]],
+      ],
+    )
+
+    const cutBatch = classified({
+      method: "POST",
+      url: `${speechUS}/recognizers/_:batchRecognize`,
+      body: '{"files":[',
+      truncated: true,
+    })
+    assert.deepStrictEqual(cutBatch.findings, [{ kind: "body-not-read" }])
+    assert.deepStrictEqual(
+      cutBatch.actions.map((a) => [a.action, a.unknown]),
+      [
+        ["speech.recognize", []],
+        ["object.read", ["bucket", "object"]],
+        ["object.write", ["bucket", "object"]],
+      ],
+    )
+
+    // Long-running operations and metadata reads classify as read.
+    for (const url of [
+      `${speechUS}/operations/op-123`,
+      `${speechUS}/operations`,
+      `${speechUS}/recognizers`,
+      `${speechUS}/recognizers/my-rec`,
+      `${speechUS}/config`,
+      `${speechUS}/customClasses`,
+      `${speechUS}/phraseSets`,
+      "https://speech.googleapis.com/v2/projects/p1/locations",
+      `${speechUS}`,
+    ]) {
+      assert.strictEqual(actions({ method: "GET", url })[0]?.[0], "read", url)
+    }
+
+    // Recognizer, customClass, phraseSet CRUD and location config updates classify as speech.write.
+    for (const [method, url, body] of [
+      ["POST", `${speechUS}/recognizers?recognizerId=r1`, { model: "chirp_2" }],
+      ["PATCH", `${speechUS}/recognizers/r1`, { displayName: "Updated" }],
+      ["DELETE", `${speechUS}/recognizers/r1`, undefined],
+      ["POST", `${speechUS}/recognizers/r1:undelete`, {}],
+      ["PATCH", `${speechUS}/config`, { kmsKeyName: "projects/p1/locations/us/keyRings/kr/cryptoKeys/k" }],
+      ["POST", `${speechUS}/customClasses?customClassId=cc1`, { items: [{ value: "scro" }] }],
+      ["PATCH", `${speechUS}/customClasses/cc1`, {}],
+      ["DELETE", `${speechUS}/customClasses/cc1`, undefined],
+      ["POST", `${speechUS}/customClasses/cc1:undelete`, {}],
+      ["POST", `${speechUS}/phraseSets?phraseSetId=ps1`, { phrases: [{ value: "scro" }] }],
+      ["PATCH", `${speechUS}/phraseSets/ps1`, {}],
+      ["DELETE", `${speechUS}/phraseSets/ps1`, undefined],
+      ["POST", `${speechUS}/phraseSets/ps1:undelete`, {}],
+    ] as const) {
+      assert.strictEqual(actions({ method, url, ...(body === undefined ? {} : { body }) })[0]?.[0], "speech.write", `${method} ${url}`)
+    }
+  })
+
   it("write.other names its method; a GET that writes is a write", () => {
     const out = classified({ method: "POST", url: `${vertex}/endpoints`, body: { displayName: "e" } })
     assert.deepStrictEqual(out.actions.map((a) => [a.action, a.operation]), [["write.other", "aiplatform.projects.locations.endpoints.create"]])
@@ -687,6 +818,8 @@ describe("each action from a real request", () => {
       { method: "POST", url: `${vertex}/customJobs`, body: { jobSpec: { serviceAccount: "s@p1.iam.gserviceaccount.com" } } },
       { method: "POST", url: `${vertex}/endpoints/e1:deployModel`, body: {} },
       { method: "POST", url: `${vertexBeta}/notebookRuntimes/r1:generateAccessToken`, body: {} },
+      { method: "POST", url: "https://us-speech.googleapis.com/v2/projects/p1/locations/us/recognizers/_:recognize", body: { content: "UklGRg==" } },
+      { method: "PATCH", url: "https://us-speech.googleapis.com/v2/projects/p1/locations/us/config", body: {} },
       { method: "POST", url: `${vertexBeta}/endpoints/e1:setIamPolicy`, body: {} },
       { method: "DELETE", url: `${storage}/storage/v1/b/bkt/o/a` },
       { method: "DELETE", url: `${storage}/storage/v1/b/bkt` },

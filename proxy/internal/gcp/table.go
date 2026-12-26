@@ -11,6 +11,7 @@ type API string
 
 const (
 	APIVertex          API = "aiplatform"
+	APISpeech          API = "speech"
 	APIStorage         API = "storage"
 	APIIAM             API = "iam"
 	APIResourceManager API = "cloudresourcemanager"
@@ -53,6 +54,8 @@ func Lookup(host string) (Row, bool) {
 	switch label {
 	case "aiplatform":
 		return Row{API: APIVertex}, true
+	case "speech":
+		return Row{API: APISpeech}, true
 	case "storage":
 		return Row{API: APIStorage}, true
 	case "iam":
@@ -63,7 +66,18 @@ func Lookup(host string) (Row, bool) {
 	if l, ok := strings.CutSuffix(label, "-aiplatform"); ok && locationPattern.MatchString(l) {
 		return Row{API: APIVertex, Location: l}, true
 	}
+	if l, ok := strings.CutSuffix(label, "-speech"); ok && locationPattern.MatchString(l) {
+		return Row{API: APISpeech, Location: l}, true
+	}
 	return Row{}, false
+}
+
+// IsGoogleAPIsHost reports whether host, a lowercase host name with no port or
+// with port 443, is a subdomain of googleapis.com.
+func IsGoogleAPIsHost(host string) bool {
+	name := strings.TrimSuffix(host, ":443")
+	label, ok := strings.CutSuffix(name, ".googleapis.com")
+	return ok && label != ""
 }
 
 // IsToken reports whether host is TokenHost.

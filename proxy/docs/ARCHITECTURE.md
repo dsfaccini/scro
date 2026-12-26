@@ -495,6 +495,8 @@ log adds the internal detail without header values.
 | 403 | Google refused the stored Google root: it may be revoked or need a new sign-in; ask the person to store a new root |
 | 502 | the proxy process could not get a Google access token; try again in a minute |
 | 403 | the matching credential does not fit this host: a host of the Google host table takes only a credential with the gate gcp and google_oauth injections; ask the person to store the credential again |
+| 403 | {host} is not in scro's Google Cloud host table, so scro cannot attach a Google Cloud credential there; hand this step to the person |
+| 403 | the credential {credential} does not name {host}; ask the person to add {host} to {credential} on the vault page, under Credentials, {credential}, Edit rules |
 | 401 | this Google Workspace host takes only the placeholder of a Google Workspace credential this token may use, as the bearer token; send the value of GOOGLE_WORKSPACE_CLI_TOKEN or GOG_ACCESS_TOKEN, or use the credentials file scro setup google-workspace writes |
 | 403 | a Google Workspace credential attaches only on /gmail/v1/ and /upload/gmail/v1/ of gmail.googleapis.com and on /drive/v3/, /upload/drive/v3/ and /calendar/v3/ of www.googleapis.com, with no empty path segment; call one of those APIs |
 | 400 | Google Workspace hosts take no batch request through the proxy process, since each call in it needs its own decision; send each call on its own |
@@ -1281,7 +1283,7 @@ credential offers and credential requests in memory only.
 - An offer is `{offer_id, preset, label, folder, for, regions, allow,
   drop_deny, enc, ciphertext}`: 16 random bytes, a preset, a label and folder
   by the store's rules, the machine names it proposes, regions only for `aws`,
-  which needs one, `gcp`, its Vertex AI locations, and `azure`, its Key Vault
+  which needs one, `gcp`, its Google Cloud locations, and `azure`, its Key Vault
   names, allow rules on the preset's hosts and the preset's deny
   rules it proposes to drop (`scro key add --allow` and `--drop-deny`), and
   the sealed key. A replace offer (`scro key replace <credential id>`)

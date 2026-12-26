@@ -722,6 +722,12 @@ type session struct {
 	// on either takes Google's error shape.
 	gcp         *gcp.Row
 	googleToken bool
+	// unlistedGoogle marks a *.googleapis.com host that no credential of the
+	// token names, for a token that may use a gcp credential: a request
+	// carrying a gcp placeholder bearer token gets a clear refusal naming the
+	// host, and any other request goes upstream as a blind tunnel would carry
+	// it.
+	unlistedGoogle bool
 	// workspace marks a Google Workspace host on which the token may use a
 	// credential with gate googleworkspace, where every refusal takes
 	// Google's error shape.
@@ -1391,6 +1397,11 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 	if azureRow.Vault != "" && len(p.azureCredentials(tok)) > 0 {
 		s.route = routeCredentialed
 		s.azure, s.unnamedVault = &azureRow, true
+		return s, nil
+	}
+	if gcp.IsGoogleAPIsHost(s.urlHost) && len(p.gcpCredentials(tok)) > 0 {
+		s.route = routeCredentialed
+		s.unlistedGoogle = true
 		return s, nil
 	}
 	if !s.ephemeral && !s.isSubsession && p.oauth != nil && p.oauth.Intents.Has(tok.ID, canonical) {

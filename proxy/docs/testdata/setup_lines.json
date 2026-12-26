@@ -523,6 +523,34 @@
           "path": "/**"
         },
         {
+          "host": "speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "us-speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "eu-speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "{l}-speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
           "host": "storage.googleapis.com",
           "methods": [
             "*"
@@ -567,6 +595,22 @@
         },
         {
           "host": "aiplatform.eu.rep.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "speech.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "us-speech.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "eu-speech.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "{l}-speech.googleapis.com",
           "scheme": "google_oauth"
         },
         {

@@ -310,8 +310,10 @@ func buildHostTemplates() hostTemplateFile {
 	}{
 		{map[string][]string{LocationParam: {"us-central1"}}, nil},
 		{map[string][]string{LocationParam: {"us-east5", "europe-west4"}}, nil},
+		{map[string][]string{LocationParam: {"us-central1", "us", "eu"}}, nil},
 		{map[string][]string{}, nil},
 		{map[string][]string{LocationParam: {"us-central1"}}, []string{"aiplatform"}},
+		{map[string][]string{LocationParam: {"us-central1"}}, []string{"speech"}},
 	} {
 		filled := g.Fill(c.values, c.services)
 		f.GCP.Fills = append(f.GCP.Fills, fillCase{c.values, c.services, filled.Allow, filled.Deny, filled.Inject})
@@ -319,7 +321,8 @@ func buildHostTemplates() hostTemplateFile {
 	for _, hosts := range [][]string{
 		{"us-east5-aiplatform.googleapis.com", "aiplatform.googleapis.com", "storage.googleapis.com"},
 		{"northamerica-northeast1-aiplatform.googleapis.com:443", "europe-west4-aiplatform.googleapis.com", "us-east5-aiplatform.googleapis.com"},
-		{"x-aiplatform.googleapis.com", "us-central1-aiplatform.mtls.googleapis.com", "aiplatform.example.com"},
+		{"speech.googleapis.com", "us-speech.googleapis.com", "eu-speech.googleapis.com", "us-central1-speech.googleapis.com"},
+		{"x-aiplatform.googleapis.com", "us-central1-aiplatform.mtls.googleapis.com", "aiplatform.example.com", "x-speech.googleapis.com"},
 	} {
 		var allow []allowlist.Rule
 		for _, h := range hosts {

@@ -325,6 +325,10 @@ func TestLookup(t *testing.T) {
 		"aiplatform.googleapis.com":                             {API: APIVertex},
 		"us-central1-aiplatform.googleapis.com":                 {API: APIVertex, Location: "us-central1"},
 		"northamerica-northeast1-aiplatform.googleapis.com:443": {API: APIVertex, Location: "northamerica-northeast1"},
+		"speech.googleapis.com":                                 {API: APISpeech},
+		"us-speech.googleapis.com":                              {API: APISpeech, Location: "us"},
+		"eu-speech.googleapis.com":                              {API: APISpeech, Location: "eu"},
+		"us-central1-speech.googleapis.com:443":                 {API: APISpeech, Location: "us-central1"},
 		"storage.googleapis.com":                                {API: APIStorage},
 		"iam.googleapis.com":                                    {API: APIIAM},
 		"cloudresourcemanager.googleapis.com":                   {API: APIResourceManager},
@@ -340,6 +344,7 @@ func TestLookup(t *testing.T) {
 		"oauth2.googleapis.com", "iamcredentials.googleapis.com", "sts.googleapis.com",
 		"bucket.storage.googleapis.com", "us-central1-aiplatform.mtls.googleapis.com",
 		"aiplatform.googleapis.com.evil.example", "generativelanguage.googleapis.com", "x-aiplatform.googleapis.com",
+		"x-speech.googleapis.com", "speech.us.rep.googleapis.com", "us-central1-speech.mtls.googleapis.com",
 	} {
 		if _, found := Lookup(h); found {
 			t.Errorf("%s is not in the table", h)
@@ -347,6 +352,16 @@ func TestLookup(t *testing.T) {
 	}
 	if !IsToken("oauth2.googleapis.com:443") || IsToken("accounts.google.com") {
 		t.Error("IsToken")
+	}
+	for _, h := range []string{"translate.googleapis.com", "us-speech.googleapis.com:443", "speech.us.rep.googleapis.com"} {
+		if !IsGoogleAPIsHost(h) {
+			t.Errorf("IsGoogleAPIsHost(%q) = false, want true", h)
+		}
+	}
+	for _, h := range []string{"googleapis.com", ".googleapis.com", "translate.googleapis.com:8443", "translate.googleapis.com.evil.example"} {
+		if IsGoogleAPIsHost(h) {
+			t.Errorf("IsGoogleAPIsHost(%q) = true, want false", h)
+		}
 	}
 }
 

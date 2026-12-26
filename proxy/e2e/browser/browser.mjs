@@ -3481,7 +3481,7 @@ checks.gcpForm = await page.evaluate(() => ({
   gate: document.getElementById("cred-gate").textContent,
   allow: document.getElementById("cred-allow").value,
 }));
-expect("GCP preset: the chooser lists its services", /Vertex AI, Cloud Storage, IAM and Resource Manager\./.test(checks.gcpChoice), checks.gcpChoice);
+expect("GCP preset: the chooser lists its services", /Vertex AI, Speech-to-Text, Cloud Storage, IAM and Resource Manager\./.test(checks.gcpChoice), checks.gcpChoice);
 expect("GCP preset: a multi-line field for the file first, a locations field, no regions or services, gate gcp, the global host already in the rules",
   checks.gcpForm.focused === "cred-google-root" && checks.gcpForm.root === "TEXTAREA" && checks.gcpForm.hidden && checks.gcpForm.locations && checks.gcpForm.gate === "gcp"
   && /aiplatform\.googleapis\.com\/\*\*/.test(checks.gcpForm.allow) && !/\{l\}/.test(checks.gcpForm.allow), checks.gcpForm);
@@ -3509,7 +3509,10 @@ await page.click("#tap-approve");
 await page.waitForSelector("#notice:not([hidden]) button", { timeout: 15000 });
 const gcpStored = await storedCredential(gcpId);
 expect("GCP preset: stored with gate gcp, google_oauth on every host and the location's host", assigned("gcp").test(gcpId) && gcpStored && gcpStored.gate === "gcp"
-  && gcpStored.inject.every((i) => i.scheme === "google_oauth") && gcpStored.inject.some((i) => i.host === "us-central1-aiplatform.googleapis.com")
+  && gcpStored.inject.every((i) => i.scheme === "google_oauth")
+  && gcpStored.inject.some((i) => i.host === "us-central1-aiplatform.googleapis.com")
+  && gcpStored.inject.some((i) => i.host === "us-central1-speech.googleapis.com")
+  && gcpStored.inject.some((i) => i.host === "us-speech.googleapis.com")
   && JSON.stringify(gcpStored.env) === JSON.stringify(["CLOUDSDK_AUTH_ACCESS_TOKEN", "GOOGLE_OAUTH_ACCESS_TOKEN"]) && (await page.inputValue("#cred-google-root")) === "", [gcpStored, await text("#error")]);
 expect("GCP preset: no secret member reaches the page's text or a draft", !(await pageText()).includes("browser-check-refresh-token")
   && !(await page.evaluate(() => JSON.stringify(Object.entries(localStorage)))).includes("browser-check"), null);

@@ -24,7 +24,7 @@ import { gcpDocumentNames, responseMarkers, serviceAccountMembers } from "../src
 declare const Bun: {
   readonly argv: ReadonlyArray<string>
   write(path: string, data: string): Promise<number>
-  file(path: string): { text(): Promise<string> }
+  file(path: string): { text(): Promise<string>; exists(): Promise<boolean> }
 }
 declare const console: { log(message: string): void }
 
@@ -45,7 +45,7 @@ const entries = (u: unknown): ReadonlyArray<readonly [string, unknown]> => Objec
 
 const apiOf = (name: string): GcpApi => {
   const api = name.split(".", 1)[0]
-  if (api === "aiplatform" || api === "storage" || api === "iam" || api === "cloudresourcemanager") return api
+  if (api === "aiplatform" || api === "speech" || api === "storage" || api === "iam" || api === "cloudresourcemanager") return api
   throw new Error(`${name}: not an API of the Google host table`)
 }
 
@@ -288,7 +288,9 @@ const main = async (): Promise<void> => {
   if (at >= 0 && source === undefined) throw new Error("--vendor needs the directory of the full discovery documents")
   if (source !== undefined) {
     for (const name of gcpDocumentNames) {
-      const full: unknown = JSON.parse(await Bun.file(`${source}/${name}.json`).text())
+      const file = Bun.file(`${source}/${name}.json`)
+      if (!(await file.exists())) continue
+      const full: unknown = JSON.parse(await file.text())
       await Bun.write(`${vendorDir}/${name}.json`, vendoredJson(trimDocument(node(full))))
     }
   }
