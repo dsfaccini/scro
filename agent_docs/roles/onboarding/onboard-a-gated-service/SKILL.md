@@ -147,5 +147,5 @@ Add a dated lesson each task. Remove a lesson once a check in code enforces it.
   An `allow` rule on `*` scoped to an account ties with each default rule,
   and the stricter mode wins, so it skips no ask. Name each action instead.
 - A rule scoped to a target matches only the calls whose target the gate can
-  read. A Cloudflare GraphQL query names its account inside the query, so it
-  keeps asking under any account-scoped rule. Say so on the screen.
+  read. A Cloudflare GraphQL query without a single readable target keeps
+  asking under any account-scoped rule. Say so on the screen.
