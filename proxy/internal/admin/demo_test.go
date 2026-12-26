@@ -23,14 +23,14 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
 )
 
-// TestDemoVault plays the key beat of the docs site demo (site/demo/)
+// TestDemoVault plays the key beat of the website demo
 // through the real admin handler: an unlocked vault with the GitHub
 // credential, the tokens of laptop and ci-web, laptop's scro request-key
 // openai, and the person storing the key it asks for, which the key check
 // finds valid at a fake api.openai.com. It checks the reads the vault page
 // makes, and that it records each one (checkPageReads), and with
 // SCRO_DEMO_VAULT_FIXTURE set to a path it writes them there for the demo's
-// fake backend (site/scripts/build-demo.ts).
+// fake backend.
 func TestDemoVault(t *testing.T) {
 	t.Parallel()
 	const secret = "sk-proj-DEMO-not-a-real-key"

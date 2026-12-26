@@ -50,15 +50,9 @@ A task may name a role. Read the role's `ROLE.md` before you start.
   `docs/design/design-system.md` for routine UI bugfixes and copy edits; also
   read `ROLE.md` and `agent_docs/roles/design-ux/ui-change/SKILL.md` before you
   add a screen, change a layout or interaction pattern, or edit visual tokens in
-  `gate/apps/web/`, `proxy/internal/admin/assets/` or `site/src/styles/`.
+  `gate/apps/web/` or `proxy/internal/admin/assets/`.
   Its standing session is `claude --agent design-ux-owner`,
   `agy --agent design-ux-owner`, or Codex's `design-ux-owner` subagent.
-- SEO and AEO owner: `agent_docs/roles/seo-aeo/ROLE.md`. Also read it before
-  you change `site/`, `site/pages.ts`, `README.md`,
-  `gate/apps/cli/packaging/README.md`, `llms.txt`, `robots.txt` or public
-  indexing and crawler settings.
-  Its standing session is `claude --agent seo-aeo-owner`,
-  `agy --agent seo-aeo-owner`, or Codex's `seo-aeo-owner` subagent.
 
 ## Text on screen
 
@@ -101,67 +95,24 @@ The reason: the person moves between views many times in a minute, often on a
 phone. A view that blanks or jumps makes every tap feel slow, and content that
 moves makes the next tap land on the wrong thing.
 
-## Docs site
+## User docs
 
-`site/` builds the docs site at `https://scro.dev/docs/` (Astro
-Starlight, bun) from the user docs where they are. `site/pages.ts` lists the
-published pages with their routes and one-line descriptions, in sidebar order.
-The build also serves each page as Markdown at its route with `.md`, the agent
-skill as `/docs/scro-skill.tar.gz`, and `llms.txt`, which lists every page.
-
-- When you move, rename or delete a file that `site/pages.ts` lists, update
-  `site/pages.ts` in the same commit.
-- Edit a published page in its source file. `site/src/content/docs/` and the
-  Markdown files and the archive in `site/public/` are generated and ignored
-  by git.
-- For a standalone page outside `/docs/`, set its root canonical in the Astro
-  page and move its directory and sitemap entry in `site/scripts/postbuild.ts`.
-  Use a build route that does not collide with a docs page. Keep links to
-  shared assets rooted at `/docs/`.
 - In guides, put verification and history notes in closed `<details>`
   blocks with a short `<summary>`. Keep instructions the reader needs in
   the guide's main flow.
-- A blog post is a dated piece, served at `/blog/<name>/`. Write it as
-  `docs/blog/<date>-<name>.md` with an H1, and list it first in `posts` in
-  `site/pages.ts`, with the slug `blog/<name>`, its date and a description.
-  The blog and its index at `/blog/` build only once `posts` lists one. A
-  page you keep current, such as `docs/why-scro.md`, goes in the docs.
-- A legal page, such as the terms or the privacy policy, serves at
-  `/<slug>/`. Write it as `docs/legal/<slug>.md` with an H1 and its effective
-  date, and list it in `legalPages` in `site/pages.ts` with a description.
-  The site publishes its text as written, and the footer of every docs page
-  links it. Change its text only with the product owner's approval.
-- Keep Cloudflare Access in front of `scro.dev` until the pre-launch
-  static SEO and discovery items in `agent_docs/roles/seo-aeo/ROLE.md` are live
-  and the product owner approves lifting it.
 - Write none of scro's prices in a doc, published or not: no plan,
   subscription or fee amount. The pricing page is their only source: a doc
   that needs a price links to it, and until that page is published, a doc
   gives neither a price nor a link.
-- Published pages show no decision ids: the sync step drops each id in
+- Published pages show no decision ids: the docs build strips each id in
   parentheses, such as "(C-decision-files)", "(C128)" or "(proxy D124)". Write
   each sentence so it reads whole without its ids.
-- `/docs/demo/` is the interactive demo (`site/demo/README.md`).
-  `site/scripts/postbuild.ts` copies it to the homepage, which is its
-  canonical URL and the only page Google reads the site name from. The build
-  records its data from the real gate, CLI and proxy, and builds the gate app
-  and the vault page into it. Run `bun install` in `gate/` and put Go on
-  `PATH` before `bun run build` in `site/`.
-- Before you deploy `site/`, and after you change `site/demo/`,
-  `gate/apps/web/demo/` or a test that records the demo's data, run
-  `bun scripts/demo-browser.ts` in `site/` after the build. It plays the
-  whole demo in headless Chrome; no CI runs it.
-- No CI deploys `site/`. Deploy from `main` after that check: in `site/`,
-  `wrangler deploy` uploads `dist/` to the Worker `scro-docs`
-  (`site/wrangler.jsonc`). Its Cloudflare token needs Workers Scripts edit on
-  the account, and DNS and Workers Routes edit on the zone `scro.dev`. Through
-  scro, run the installed `wrangler` binary: `npx` can bypass the proxy.
 
 ## Review of a docs change
 
 Before you push a change to a doc, have a reviewer with a fresh context review
-it: a subagent or a new session that has not seen your work. A doc is a page
-`site/pages.ts` lists, `GLOSSARY.md`, or a Markdown file under `docs/`,
+it: a subagent or a new session that has not seen your work. A doc is
+`README.md`, `GLOSSARY.md`, or a Markdown file under `docs/`,
 `gate/docs/` or `proxy/docs/`, except the history in `canary/`, `reviews/`
 and `research/`.
 
@@ -240,9 +191,8 @@ These rules are for the maintainers' agents. An outside contributor follows
   cut from `origin/main`, only while another agent edits overlapping files at
   the same time. Keep each branch to one concern.
 - Before every commit, run the check of each folder you changed: `bun run check`
-  in `gate/`, `make check` in `proxy/` and `push-relay/`, and `bun run build`
-  in `site/`. After a change to any Markdown file, also run `bun run sync`
-  in `site/`. A commit with a failing check does not merge.
+  in `gate/`, and `make check` in `proxy/` and `push-relay/`. A commit with a
+  failing check does not merge.
 - On `main`, when the checks pass, rebase on `origin/main`, resolve conflicts
   yourself, and push with `git push origin HEAD:main`. Fast-forward only; never
   force push.
@@ -295,11 +245,6 @@ These rules are for the maintainers' agents. An outside contributor follows
   list in the same commit.
 - When a check starts to read a file in the other folder, add that path to the
   workflow's `paths` list in the same commit.
-- `site-sync.yml` runs `bun run build:docs` (static UI check, sync, Astro build,
-  discovery files, link/SEO/AEO/budget/parity/private-leak checks) on a pull
-  request or a push to `main` that changes a Markdown file, `site/`,
-  `gate/apps/cli/packaging/names.json`, `gate/packages/core/src/`,
-  `scripts/check-ui-static.mjs`, or `docs/design/tokens.json`.
 - `seam-e2e.yml` runs the cross-process e2e only on a pull request or a push to
   `main` that changes a path in its `paths` list. A change that moves seam code
   updates that list in the same commit.

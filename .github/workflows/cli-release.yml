@@ -711,7 +711,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             CHANGELOG.md
-            site/public/releases/latest.json
+            releases/latest.json
             gate/apps/cli/packaging/release_manifest.py
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
@@ -749,27 +749,27 @@ jobs:
       - name: Verify latest.json stays stable on prerelease tags
         if: needs.verify-rc-gate.outputs.is_rc == 'true'
         run: |
-          python3 -B gate/apps/cli/packaging/release_manifest.py validate site/public/releases/latest.json
+          python3 -B gate/apps/cli/packaging/release_manifest.py validate releases/latest.json
           echo "Skipping latest.json update for prerelease tag $GITHUB_REF_NAME"
       - name: Generate and validate latest.json for stable release
         if: needs.verify-rc-gate.outputs.is_rc != 'true'
         id: latest-manifest
         run: |
-          python3 -B gate/apps/cli/packaging/release_manifest.py validate site/public/releases/latest.json
+          python3 -B gate/apps/cli/packaging/release_manifest.py validate releases/latest.json
           published_at="$(gh release view "$GITHUB_REF_NAME" --json publishedAt --jq .publishedAt)"
           out_dir="release-latest"
           python3 -B gate/apps/cli/packaging/release_manifest.py generate \
             --version "$VERSION" \
             --published-at "$published_at" \
             --changelog-md CHANGELOG.md \
-            --existing site/public/releases/latest.json \
+            --existing releases/latest.json \
             --skip-if-older \
             --out "$out_dir/latest.json"
           if [ -f "$out_dir/latest.json" ]; then
             python3 -B gate/apps/cli/packaging/release_manifest.py validate "$out_dir/latest.json" --changelog-md CHANGELOG.md
             gh release upload "$GITHUB_REF_NAME" "$out_dir/latest.json" --clobber
             echo "generated=true" >> "$GITHUB_OUTPUT"
-            echo "Review release-latest-json (summary, security, estimatedDuration, noRollback), copy to site/public/releases/latest.json on main, and deploy site/."
+            echo "Review release-latest-json (summary, security, estimatedDuration, noRollback), copy to releases/latest.json on main, and publish the website."
           else
             echo "generated=false" >> "$GITHUB_OUTPUT"
           fi

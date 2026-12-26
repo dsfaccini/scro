@@ -1,9 +1,9 @@
 /**
- * What the CLI prints in the docs site's demo (`site/demo/`), from the real
+ * What the CLI prints in the website's interactive demo, from the real
  * command: `scro key request openai` against the fake key routes, answered
  * with the credential the demo's vault page stores. With `SCRO_DEMO_CLI_LINES`
- * set to a path, it writes the lines there for the demo's build
- * (`site/scripts/build-demo.ts`); the demo puts the credential id the vault
+ * set to a path, it writes the lines there for the website demo build;
+ * the demo puts the credential id the vault
  * page drew in place of `demoCredentialId`.
  */
 import { writeFileSync } from "node:fs"

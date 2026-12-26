@@ -746,8 +746,7 @@ included, in the order to fix them.
 - **Passkey kinds.** A passkey either **unlocks** (it holds a wrapped vault
   key) or **approves only**.
 - **Workflow.** Each fix follows the repo's `AGENTS.md`:
-  - the folder's check: `make check` in `proxy/`, `bun run check` in `gate/`,
-    `bun run build` in `site/` for a published doc;
+  - the folder's check: `make check` in `proxy/`, `bun run check` in `gate/`;
   - a `DECISIONS.md` entry;
   - `GLOSSARY.md` terms before new concepts.
 - **The owner's decisions behind this list** (2026-11-26):
@@ -778,8 +777,7 @@ in b92f69f (C276). Fix 8 is built in `gate/apps/web/src/server/vault/policy.ts`
   scro cannot check any of it: WebAuthn tells it that the user verified, not
   how.
 - **Files.** `gate/docs/getting-started.md`, `proxy/docs/deploy.md`.
-- **Test.** `bun run build` in `site/`; both pages are published
-  (`site/pages.ts`).
+- **Test.** Verify both published pages build on the docs site.
 - **Depends on** nothing. Update it again when the recovery passkey ships.
 
 **Fix 2. G4, G5, G6: no device silences another device's notifications

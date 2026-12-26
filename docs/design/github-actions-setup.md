@@ -357,7 +357,6 @@ With the build, beside the plan's §10 list and the screens' §9:
 - `gate/docs/github-actions-planned.md` becomes the guide, without its
   marks; `gate/docs/github-actions.md` shrinks to self-hosted runners or
   goes.
-- `site/pages.ts` for both.
 - The agent skill: what a job's refusals mean.
 
 ## 9. The screens' decisions

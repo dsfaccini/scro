@@ -318,7 +318,7 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
   scro to its home screen (iOS sends Web Push only to such an app).
 - `test/`: test-only helpers. `software-authenticator.ts`, `harness.ts`,
   `fake-broker.ts`, `agent.ts`.
-- `demo/`: the docs site demo's build of this app (`site/demo/README.md`):
+- `demo/`: the website demo's build of this app:
   `vite.config.ts` builds the routes client-only under `/docs/demo/app/`,
   `shim.ts` sends the app's `/api/` calls to the demo's fake backend, and
   `story.test.ts` plays the demo's story through the real gate and records

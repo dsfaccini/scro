@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Static UI/CSS guard shared by gate (`bun run check`), proxy (`make check`),
-// and site (`bun run build:docs`).
+// Static UI/CSS guard shared by gate (`bun run check`) and proxy (`make check`).
 // Zero external dependencies; exits non-zero with exact file:line diagnostics.
 
 import fs from "node:fs"
@@ -11,6 +10,10 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const args = process.argv.slice(2)
 const surfaceIdx = args.indexOf("--surface")
 const surface = surfaceIdx >= 0 ? args[surfaceIdx + 1] : "all"
+if (!["all", "gate", "proxy"].includes(surface)) {
+  console.error(`check-ui-static: unknown --surface ${JSON.stringify(surface)} (expected all, gate, or proxy)`)
+  process.exit(1)
+}
 
 const failures = []
 const fail = (file, line, rule, detail) => {
@@ -434,19 +437,6 @@ if (surface === "all" || surface === "proxy") {
   })
   checkKnownVars("proxy/internal/admin/assets/style.css", ["--left", "--slot"])
   for (const file of ["style.css", "app.js", "index.html"]) checkRetired(`proxy/internal/admin/assets/${file}`)
-}
-
-if (surface === "all" || surface === "site") {
-  checkCss("site/src/styles/custom.css")
-  const siteCss = read("site/src/styles/custom.css")
-  const siteClean = stripCssComments(siteCss.text)
-  const siteVars = parseVars(siteClean)
-  if (siteVars.get("--sl-color-accent") !== tokens.light.accent) {
-    fail(siteCss.full, 1, "token-parity", `--sl-color-accent must match tokens.json light.accent (${tokens.light.accent})`)
-  }
-  if (!siteClean.includes(tokens.dark.accent)) {
-    fail(siteCss.full, 1, "token-parity", `site custom.css must reference tokens.json dark.accent (${tokens.dark.accent})`)
-  }
 }
 
 if (failures.length > 0) {

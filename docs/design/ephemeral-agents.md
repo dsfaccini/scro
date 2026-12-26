@@ -523,7 +523,6 @@ Each phase updates the context it touches:
   sandboxes and the tailnet model.
 - The agent skill `gate/skills/scro/SKILL.md`: the restart refusal.
 - `docs/design/telemetry.md` §2: a counter for sandbox token mints.
-- `site/pages.ts` for each guide.
 
 ## 9. The product owner's decisions (2026-12-09)
 

@@ -1,11 +1,11 @@
 /**
  * The demo's story, played through the real gate: every request the agent
  * sends goes through the authorizer, every decision through the approval
- * API and the vault relay, as `site/demo/` shows them. It checks each beat
+ * API and the vault relay, as the website demo shows them. It checks each beat
  * (what asks, what a grant lets through, what the policy denies) in `bun run
  * check`. With `SCRO_DEMO_FIXTURE` set to a path, it also writes there what
  * the gate app's pages and the vault page read at each step of every run,
- * which the demo's fake backend serves (`site/scripts/build-demo.ts`).
+ * which the website demo's fake backend serves.
  *
  * A run is one set of the person's decisions. While the fixture is written,
  * `node:crypto`'s random bytes are seeded and every run starts over from the

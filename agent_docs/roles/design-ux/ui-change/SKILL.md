@@ -1,11 +1,11 @@
 ---
 name: ui-change
-description: Workflow for adding a screen, changing a layout or interaction pattern, or updating visual tokens across scro's gate app, vault page, or docs site. Load before editing UI files for non-trivial changes; skip for one-line copy fixes or backend-only work.
+description: Workflow for adding a screen, changing a layout or interaction pattern, or updating visual tokens across scro's gate app and vault page. Load before editing UI files for non-trivial changes; skip for one-line copy fixes or backend-only work.
 ---
 
 # UI change workflow
 
-Follow these standing rules for every non-trivial change to `gate/apps/web/src/`, `proxy/internal/admin/assets/`, or `site/src/styles/`.
+Follow these standing rules for every non-trivial change to `gate/apps/web/src/` or `proxy/internal/admin/assets/`.
 
 ## Before editing
 
@@ -29,7 +29,7 @@ Follow these standing rules for every non-trivial change to `gate/apps/web/src/`
 
 ## Verification
 
-1. Run the surface checks: `bun run check` and `bun run browser` in `gate/`, `make check` and `make browser` in `proxy/`, `bun run build:docs` in `site/`.
+1. Run the surface checks: `bun run check` and `bun run browser` in `gate/`, and `make check` and `make browser` in `proxy/`.
 2. For a new screen, layout change or token edit, capture phone (`390x844`) and desktop (`1280x800`) screenshots in light and dark, including interactive, error, empty and overlong states.
 3. Spawn a fresh-context reviewer subagent with only those screenshots, `docs/design/design-system.md`, and the diff (no build transcript and no linter output) to check visual hierarchy, spacing, contrast, alignment and flow clarity, and to name each line the person does not need to act, each thing that looks tappable and is not, and each gap or row that differs from the same part of the approval screen. Fix material findings in one batch and re-verify once.
 

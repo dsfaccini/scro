@@ -299,7 +299,7 @@ access, and with the `workflow` scope it can change workflows.
 ### When you need a classic token
 
 GitHub Packages, `ghcr.io` included, take only classic tokens, and scro does
-not serve `ghcr.io` yet (`docs/backlog.md`). Keep a separate classic token
+not serve `ghcr.io` yet. Keep a separate classic token
 (https://github.com/settings/tokens/new) with only `read:packages` outside
 scro, for `docker login`, and keep the
 vaulted token fine-grained. A classic token in the vault costs more: `repo`

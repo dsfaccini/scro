@@ -78,5 +78,4 @@ The proposed pages under `docs/security/` are entry-point summaries. Canonical
 wire formats, refusal tables, and state-machine invariants remain in
 `proxy/docs/`, `gate/docs/`, `docs/design/`, and `verification/tla/`. When a
 security boundary changes, update its canonical doc and its `docs/security/`
-summary in the same pull request, and keep `site/pages.ts` in sync if these
-pages are published to `scro.dev/docs/`.
+summary in the same pull request.
