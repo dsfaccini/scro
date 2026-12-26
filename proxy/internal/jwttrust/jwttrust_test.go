@@ -779,3 +779,62 @@ func instanceKeyOf(t *testing.T, trust store.JWTTrust, claims map[string]any) st
 	}
 	return key
 }
+
+func TestEphemeralStoreRecentRuns(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	es := NewEphemeralStore(func() time.Time { return now })
+	trust := store.JWTTrust{ID: "web-deploy", AgentID: "ci-web", Issuer: store.IssuerGitHubActions}
+
+	_, et1, err := es.Mint(trust, "repo:octo/web:ref:refs/heads/main", "jwt:web-deploy:run:1001", "octo/web@refs/heads/main", 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	_, et2, err := es.Mint(trust, "repo:octo/web:ref:refs/heads/main", "jwt:web-deploy:run:1002", "octo/web@refs/heads/main", 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Revoking run 1001 (e.g. GitHub Actions sign-out step after failure) leaves it listed as disconnected.
+	if !es.RevokeToken(et1.Token.ID) {
+		t.Fatal("expected run 1001 token to revoke")
+	}
+	runs := es.Runs(trust.ID)
+	if len(runs) != 2 {
+		t.Fatalf("got %d runs, want 2: %+v", len(runs), runs)
+	}
+	if runs[0].InstanceID != "jwt:web-deploy:run:1002" || !runs[0].Connected {
+		t.Fatalf("runs[0] = %+v, want connected run:1002", runs[0])
+	}
+	if runs[1].InstanceID != "jwt:web-deploy:run:1001" || runs[1].Connected || runs[1].DisplayHint != "octo/web@refs/heads/main" {
+		t.Fatalf("runs[1] = %+v, want disconnected run:1001 with hint", runs[1])
+	}
+
+	// Locking the vault clears live tokens but retains recent runs for single-run blocking.
+	es.ClearAll()
+	if es.Len() != 0 {
+		t.Fatalf("expected 0 live tokens after ClearAll, got %d", es.Len())
+	}
+	runs = es.Runs(trust.ID)
+	if len(runs) != 2 || runs[0].Connected || runs[1].Connected {
+		t.Fatalf("after ClearAll runs = %+v, want 2 disconnected runs", runs)
+	}
+	if runs[0].InstanceID != et2.InstanceID || runs[1].InstanceID != et1.InstanceID {
+		t.Fatalf("after ClearAll order = %+v", runs)
+	}
+
+	// After RecentRunWindow passes, disconnected runs age out.
+	now = now.Add(RecentRunWindow)
+	if got := es.Runs(trust.ID); len(got) != 0 {
+		t.Fatalf("after RecentRunWindow got %+v, want empty", got)
+	}
+
+	// RevokeTrust clears retained recent runs for that trust.
+	if _, _, err := es.Mint(trust, "sub", "jwt:web-deploy:run:1003", "octo/web@main", 15*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	es.RevokeTrust(trust.ID)
+	if got := es.Runs(trust.ID); len(got) != 0 {
+		t.Fatalf("after RevokeTrust got %+v, want empty", got)
+	}
+}

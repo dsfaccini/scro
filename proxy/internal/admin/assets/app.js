@@ -10,7 +10,7 @@ import {
   AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup,
   gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
-  mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
+  mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
   STORE_CHOICE_GATES, storeChoicePath, unknownMethod, upgradeRules, wipe,
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
@@ -3026,11 +3026,7 @@ function presetAskUpdatePrompt(c) {
 }
 
 async function applyPresetAskUpdate(c, preset) {
-  const key = (r) => v.canonicalize(r);
-  const askKeys = new Set((preset.ask || []).map(key));
-  const ask = [...(c.ask || []), ...(preset.ask || []).filter((r) => !(c.ask || []).some((x) => key(x) === key(r)))];
-  const deny = (c.deny || []).filter((r) => !askKeys.has(key(r)));
-  const rules = { allow: c.allow, ...(ask.length ? { ask } : {}), deny, inject: c.inject };
+  const { rules } = presetAskUpdateRules(c, preset);
   const diff = rulesDiff(c, rules, "");
   const action = { kind: "credential.set_rules", id: c.id, ...rules };
   await signed(action, {
@@ -6077,19 +6073,28 @@ const runBlocks = (agentId, trustId) => blocks.filter((b) => b.agent_id === agen
 const sessionBlocks = (agentId, tokenId) => blocks.filter((b) => b.agent_id === agentId && b.instance_id && b.instance_id.startsWith(`fw:${tokenId}:`) && inForce(b));
 
 // machineSessions are the active forwarder sessions/groups of a machine token
-// to choose from in the Block modal, plus any already-blocked ones.
-function machineSessions(tok) {
+// to choose from in the Block modal, plus any already-blocked or linked ones.
+function machineSessions(tok, linkedInstanceId = null) {
   const blocked = sessionBlocks(tok.agent_id, tok.id);
   const byGroup = new Map();
   for (const s of (tok.sessions || [])) {
     const groupSel = `${s.group_id || s.instance_id}/*`;
     if (!byGroup.has(groupSel)) {
-      byGroup.set(groupSel, { id: groupSel, hint: s.display_hint, at: s.last_seen, block: blocked.find((b) => b.instance_id === groupSel) });
+      byGroup.set(groupSel, { id: groupSel, hint: s.display_hint, at: s.last_seen, connected: true, block: blocked.find((b) => b.instance_id === groupSel) });
     }
   }
   const active = [...byGroup.values()];
-  const gone = blocked.filter((b) => !active.some((r) => r.id === b.instance_id)).map((b) => ({ id: b.instance_id, hint: "", at: null, block: b }));
-  return [...active, ...gone];
+  const gone = blocked.filter((b) => !active.some((r) => r.id === b.instance_id)).map((b) => ({ id: b.instance_id, hint: "", at: null, connected: false, block: b }));
+  const list = [...active, ...gone];
+  const prefix = `fw:${tok.id}:`;
+  if (linkedInstanceId && linkedInstanceId.startsWith(prefix) && !list.some((r) => r.id === linkedInstanceId)) {
+    const group = linkedInstanceId.includes("/") ? linkedInstanceId.slice(0, linkedInstanceId.indexOf("/")) : linkedInstanceId;
+    const groupSel = `${group}/*`;
+    if (!list.some((r) => r.id === groupSel)) {
+      list.push({ id: linkedInstanceId, hint: "", at: null, connected: false, block: blocked.find((b) => b.instance_id === linkedInstanceId) });
+    }
+  }
+  return list;
 }
 
 // blockLeft says how long a block still holds.
@@ -6147,13 +6152,44 @@ async function loadBlocks() {
   renderBlocks();
 }
 
-// jobRuns are the runs of a cloud job to choose from: the connected ones,
-// and those blocked since.
-function jobRuns(trust) {
+// shortRunId strips the "jwt:<trust_id>:" or "fw:<token_id>:" prefix from an
+// instance id, leaving the run id (such as "run:12345") or forwarder suffix.
+function shortRunId(id) {
+  const first = id.indexOf(":");
+  if (first < 0) return id;
+  const second = id.indexOf(":", first + 1);
+  return second >= 0 ? id.slice(second + 1) : id;
+}
+
+// formatBlockChoiceTitle formats a run or session choice in the block dialog.
+// Cloud-job runs always show their verified run id alongside any untrusted
+// display hint (e.g. "run:12345 · octo/web@refs/heads/main") so sibling runs
+// of the same workflow are unambiguous.
+function formatBlockChoiceTitle(r, isMachine) {
+  const short = rm.reveal(shortRunId(r.id));
+  const hint = r.hint ? rm.reveal(r.hint) : "";
+  if (isMachine) return hint || short;
+  return hint && hint !== short ? `${short} · ${hint}` : short;
+}
+
+// jobRuns are the runs of a cloud job to choose from: connected and recently
+// seen runs, runs blocked since, and any run named by the approval link.
+function jobRuns(trust, linkedInstanceId = null) {
   const blocked = runBlocks(trust.agent_id, trust.id);
-  const connected = (trust.runs || []).map((r) => ({ id: r.instance_id, hint: r.display_hint, at: r.connected_at, block: blocked.find((b) => b.instance_id === r.instance_id) }));
-  const gone = blocked.filter((b) => !connected.some((r) => r.id === b.instance_id)).map((b) => ({ id: b.instance_id, hint: "", at: null, block: b }));
-  return [...connected, ...gone];
+  const known = (trust.runs || []).map((r) => ({
+    id: r.instance_id,
+    hint: r.display_hint,
+    at: r.connected_at,
+    connected: r.connected !== false,
+    block: blocked.find((b) => b.instance_id === r.instance_id),
+  }));
+  const gone = blocked.filter((b) => !known.some((r) => r.id === b.instance_id)).map((b) => ({ id: b.instance_id, hint: "", at: null, connected: false, block: b }));
+  const list = [...known, ...gone];
+  const prefix = `jwt:${trust.id}:`;
+  if (linkedInstanceId && linkedInstanceId.startsWith(prefix) && !list.some((r) => r.id === linkedInstanceId)) {
+    list.push({ id: linkedInstanceId, hint: "", at: null, connected: false, block: blocked.find((b) => b.instance_id === linkedInstanceId) });
+  }
+  return list;
 }
 
 // tapBlock lifts the block of a machine or a cloud job; with none it asks
@@ -6161,18 +6197,26 @@ function jobRuns(trust) {
 // forwarder sessions, of which.
 function tapBlock(agentId, trust, tok = null) {
   const whole = blockOf(agentId);
-  const runs = trust ? jobRuns(trust) : tok ? machineSessions(tok) : [];
-  if (whole && !runs.some((r) => r.block)) return run(() => liftBlock(whole))();
-  openBlockDialog(agentId, whole, runs, Boolean(tok));
+  const linkedInstance = machineLinked && machineLinked.agentId === agentId ? machineLinked.instanceId : null;
+  const runs = trust ? jobRuns(trust, linkedInstance) : tok ? machineSessions(tok, linkedInstance) : [];
+  if (whole && !runs.some((r) => r.block) && !linkedInstance) return run(() => liftBlock(whole))();
+  openBlockDialog(agentId, whole, runs, Boolean(tok), linkedInstance);
 }
 
 // blockPick is what the block dialog acts on: the target and its block, if any.
 let blockPick = null;
 
-function openBlockDialog(agentId, whole, runs, isMachine = false) {
+function openBlockDialog(agentId, whole, runs, isMachine = false, preferredInstance = null) {
   const choices = [
     { target: { agent_id: agentId }, block: whole, title: isMachine ? `All of ${agentId}` : "Every run", hint: isMachine ? "Every session on this machine until then." : "Those running now, and any that starts until then." },
-    ...runs.map((r) => ({ target: { agent_id: agentId, instance_id: r.id }, block: r.block, title: rm.reveal(r.hint || r.id.slice(r.id.indexOf(":", 4) + 1)), hint: r.at ? `${isMachine ? "Active" : "Connected"} ${fmtTime(r.at)}` : "Not connected" })),
+    ...runs.map((r) => ({
+      target: { agent_id: agentId, instance_id: r.id },
+      block: r.block,
+      title: formatBlockChoiceTitle(r, isMachine),
+      hint: r.connected && r.at
+        ? `${isMachine ? "Active" : "Connected"} ${fmtTime(r.at)}`
+        : r.at ? `Not connected · last seen ${fmtTime(r.at)}` : "Not connected",
+    })),
   ];
   const pick = (c) => {
     blockPick = c;
@@ -6182,7 +6226,17 @@ function openBlockDialog(agentId, whole, runs, isMachine = false) {
   $("block-dialog-title").textContent = `Block ${agentId}`;
   $("block-what").hidden = Boolean(runs.length);
   $("block-targets").hidden = !runs.length;
-  const start = runs.length ? choices.find((c) => c.block) || choices[0] : choices[0];
+  const matchPreferred = () => {
+    if (!preferredInstance) return null;
+    const exact = choices.find((c) => c.target.instance_id === preferredInstance);
+    if (exact) return exact;
+    if (isMachine && preferredInstance.startsWith("fw:") && preferredInstance.includes("/")) {
+      const groupSel = `${preferredInstance.slice(0, preferredInstance.indexOf("/"))}/*`;
+      return choices.find((c) => c.target.instance_id === groupSel) || null;
+    }
+    return null;
+  };
+  const start = matchPreferred() || (runs.length ? choices.find((c) => c.block) || choices[0] : choices[0]);
   fill($("block-choices"), ...(runs.length ? choices.map((c, i) => h("label", { class: "check choice" },
     h("input", { type: "radio", name: "block-target", checked: c === start, "aria-describedby": `block-target-${i}`, onchange: () => pick(c) }),
     h("span", { class: "choice-text" },
@@ -9412,6 +9466,48 @@ function showKeyBusy(k, on, note) {
   $("key-tap-note").textContent = note;
 }
 
+// isRejectedSealedOffer reports whether a failed key-store run came from an
+// immutable CLI-sealed offer whose secret failed validation (bad_request), so
+// re-reading the same offer would loop on the exact same rejected secret.
+function isRejectedSealedOffer(k) {
+  return Boolean(k && k.offer && !k.offer.sealed && k.error instanceof PageError && k.error.code === "bad_request");
+}
+
+// openManualKeyEntry closes the rejected CLI offer view and opens the manual
+// replace or add credential form with the offer's target/preset metadata.
+function openManualKeyEntry(k) {
+  closeKeyView({ dismiss: false });
+  if (k.replaces) {
+    openCredentialDialog(k.replaces);
+    return;
+  }
+  const preset = k.preset && k.preset.name !== CUSTOM_PRESET && k.preset.name !== "mcp"
+    ? (presetCache || []).find((x) => x.name === k.preset.name) || null
+    : null;
+  fillCredentialDialog(null);
+  chooseCredential(preset);
+  const form = $("credential-form");
+  form.credential_id.value = assignedIdOf(k.id, credentialChoice);
+  if (k.label) form.label.value = k.label;
+  if (preset && hasTemplates(preset) && (k.offer.regions || []).length) {
+    const param = offerParam(preset);
+    if (form[param]) form[param].value = k.offer.regions.join(" ");
+  }
+  writeRules(form, keyRules(k));
+  form.env.value = keyEnv(k).join(" ");
+  if (k.offer.gate === LLM_GATE && form.llm_gate) {
+    form.llm_gate.checked = true;
+    setGate(LLM_GATE);
+    syncLlmOptin();
+  }
+  if (!preset || widenings(k.offer).length > 0) $("rules-details").open = true;
+  showAgents(null, [...k.picked]);
+  updateRulesSummary();
+  saveCredentialDraft();
+  showDialog($("credential-dialog"));
+  focusCredentialDialog(null);
+}
+
 // One view per state of addKeyFlow. reading, done and gone fill the dialog
 // whole, so nothing of the state before stays (R1); the prompt's states only
 // change the foot under the button the person pressed.
@@ -9480,6 +9576,26 @@ const ADD_KEY_VIEWS = {
     const err = k.error;
     const text = err instanceof PageError ? err.message : String(err);
     const box = $("key-failed");
+    if (isRejectedSealedOffer(k)) {
+      const cliCmd = k.replaces ? `scro key replace ${k.replaces.id}` : `scro key add ${k.preset.name}`;
+      if (k.offer.mcp_oauth) {
+        fill(box,
+          h("p", { class: "danger-text" }, `Not stored: ${text}`),
+          h("p", { class: "hint" }, "This offer's sealed secret cannot be changed. Run ", h("code", { translate: "no" }, cliCmd), " again."),
+          h("p", null, h("button", { type: "button", "data-close": "" }, "Back to credentials")),
+          h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, err.code))));
+      } else {
+        fill(box,
+          h("p", { class: "danger-text" }, `Not stored: ${text}`),
+          h("p", { class: "hint" }, "This offer's sealed secret cannot be changed. Enter a valid key here, or run ", h("code", { translate: "no" }, cliCmd), " again."),
+          h("div", { class: "row" },
+            h("button", { type: "button", id: "key-enter-manual", onclick: () => openManualKeyEntry(k) }, k.replaces ? "Enter new secret manually" : "Enter key manually"),
+            h("button", { type: "button", class: "secondary", "data-close": "" }, "Back to credentials")),
+          h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, err.code))));
+      }
+      box.hidden = false;
+      return;
+    }
     fill(box,
       h("p", { class: "danger-text" }, `Not stored: ${text}`),
       h("p", null, h("button", { type: "button", onclick: () => {

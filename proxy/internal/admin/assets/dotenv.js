@@ -1010,7 +1010,7 @@ export const skippedGate = (presets, c) => (c.gate ? null
 export const upgradeRules = (p, c) => (hasTemplates(p) ? fillPreset(p, paramValues(p, c.allow), namedServices(p, c.allow))
   : { allow: p.allow, ...((p.ask || []).length ? { ask: p.ask } : {}), deny: p.deny, inject: p.inject });
 
-const ruleKey = (r) => `${(r.methods || []).slice().sort().join(",")} ${r.host} ${r.path}`;
+const ruleKey = (r) => `${(r.methods || []).map((m) => String(m).toUpperCase()).sort().join(",")} ${ruleHost(r.host)} ${r.path}`;
 
 // presetAskUpdate returns a non-gated preset whose ask rules stored credential
 // c does not yet carry (credential-prompts.md §6.2),
@@ -1023,6 +1023,54 @@ export const presetAskUpdate = (presets, c) => {
     && (c.allow || []).some((r) => namesHost(p, r.host))
     && p.ask.some((r) => !have.has(ruleKey(r)))) || null;
 };
+
+// askRuleShadowsAllow reports whether ask rule a completely shadows allow rule r
+// under allowlist.MatchWithAsk precedence (deny > ask > allow): same host,
+// every method of r matched by a, and every path of r matched by a.
+export function askRuleShadowsAllow(a, r) {
+  if (ruleHost(a.host) !== ruleHost(r.host)) return false;
+  const askMethods = new Set((a.methods || []).map((m) => String(m).toUpperCase()));
+  const allowMethods = (r.methods || []).map((m) => String(m).toUpperCase());
+  if (!allowMethods.length) return false;
+  const methodsCovered = allowMethods.every((m) => {
+    if (m === SOCKET_METHOD) return true;
+    if (m === "*") return askMethods.has("*");
+    return askMethods.has("*") || askMethods.has(m) || (m === "HEAD" && askMethods.has("GET"));
+  });
+  if (!methodsCovered) return false;
+  const aSegs = segments(a.path);
+  const aRest = aSegs[aSegs.length - 1] === "**";
+  if (aRest) aSegs.pop();
+  const rSegs = segments(r.path);
+  const rRest = rSegs[rSegs.length - 1] === "**";
+  if (rRest) rSegs.pop();
+  if (!aRest && rRest) return false;
+  if (aRest ? rSegs.length < aSegs.length : rSegs.length !== aSegs.length) return false;
+  return aSegs.every((p, i) => p === "*" || (rSegs[i] !== "*" && segmentMatches(p, rSegs[i], true)));
+}
+
+// presetAskUpdateRules builds the credential.set_rules payload for applying
+// preset's ask rules to stored credential c: adds missing preset ask rules,
+// removes matching deny rules, and removes allow rules completely shadowed by
+// the preset's ask rules so stale "not in preset" allow lines disappear.
+export function presetAskUpdateRules(c, preset) {
+  const presetAsk = preset.ask || [];
+  const askKeys = new Set(presetAsk.map(ruleKey));
+  const existingAsk = c.ask || [];
+  const existingAskKeys = new Set(existingAsk.map(ruleKey));
+  const ask = [...existingAsk, ...presetAsk.filter((r) => !existingAskKeys.has(ruleKey(r)))];
+  const deny = (c.deny || []).filter((r) => !askKeys.has(ruleKey(r)));
+  const storedAllow = c.allow || [];
+  const removedAllow = storedAllow.filter((r) => presetAsk.some((a) => askRuleShadowsAllow(a, r)));
+  const keptAllow = storedAllow.filter((r) => !presetAsk.some((a) => askRuleShadowsAllow(a, r)));
+  // Keep storedAllow if every allow rule would be dropped: credential.set_rules
+  // audit validation requires at least one allow rule.
+  const allow = keptAllow.length > 0 || storedAllow.length === 0 ? keptAllow : storedAllow;
+  return {
+    rules: { allow, ...(ask.length ? { ask } : {}), deny, inject: c.inject },
+    removedAllow: allow === keptAllow ? removedAllow : [],
+  };
+}
 
 // ---- the routes rules open (docs/design/websocket.md §3, §8.3) ----
 

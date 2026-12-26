@@ -1423,12 +1423,14 @@ credential offers and credential requests in memory only.
 - The lock icon on a machine's and a cloud job's card blocks it for an hour,
   or lifts its block (see "Blocks"). A block of a whole machine starts after
   one confirm, and a lift goes straight to the passkey; for a cloud job with
-  connected or blocked runs, `openBlockDialog` asks which. While a
+  connected, recently signed-in, blocked, or linked runs, `openBlockDialog`
+  asks which and preselects a linked run. While a
   block is in force the icon is filled, in the warning color, and the card
   shows a badge, such as "Blocked 58 min". On a phone that badge takes the
   place of the text before it, so the card keeps its height. The page reads
   the blocks with its lists and every 15 s.
-- `#machine=<machine name>[&return=<return path>]`, the gate app's link,
+- `#machine=<machine name>[&instance=<instance id>][&return=<return path>]`,
+  the gate app's link,
   opens the machine's or the cloud job's card, marked, with the focus on its
   lock icon. It blocks nothing by itself. The notice after a block or a lift
   links back to the return path.

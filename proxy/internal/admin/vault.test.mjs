@@ -218,7 +218,7 @@ test("link fragments: each link of link_fragments.json reads back, and each refu
   for (const s of links.setup) assert.deepEqual(v.parseLinkFragment(s.fragment), { kind: "setup", code: s.code });
   for (const o of links.offer) assert.deepEqual(v.parseLinkFragment(new URL(o.url).hash), { kind: "offer", offerId: o.offer_id }, o.url);
   for (const r of links.request) assert.deepEqual(v.parseLinkFragment(new URL(r.url).hash), { kind: "request", requestId: r.request_id }, r.url);
-  for (const m of links.machine) assert.deepEqual(v.parseLinkFragment(new URL(m.url).hash), { kind: "machine", agentId: m.agent_id, returnPath: m.return_path }, m.url);
+  for (const m of links.machine) assert.deepEqual(v.parseLinkFragment(new URL(m.url).hash), { kind: "machine", agentId: m.agent_id, instanceId: m.instance_id, returnPath: m.return_path }, m.url);
   for (const r of links.refused) {
     const got = v.parseLinkFragment(r.fragment);
     assert.equal(typeof got?.refused, "string", `${r.fragment}: ${r.why}`);
@@ -243,6 +243,132 @@ test("credential deep-links parse valid ids and refuse invalid ones", () => {
   assert.equal(typeof v.parseLinkFragment("#credential=INVALID!").refused, "string");
   assert.equal(typeof v.parseLinkFragment("#credential=github-k3n9x2ab&extra=1").refused, "string");
   assert.equal(typeof v.parseLinkFragment("#credential=github-k3n9x2ab&return=https://evil.example").refused, "string");
+});
+
+test("rejected CLI-sealed offer switches to manual entry instead of looping passkey (#165)", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const isRejFn = app.match(/^function isRejectedSealedOffer\([^)]*\) \{[\s\S]*?^\}/m);
+  const failedBranch = app.match(/^  failed: \(k\) => \{[\s\S]*?^  \},/m);
+  assert.ok(isRejFn && failedBranch, "expected isRejectedSealedOffer and ADD_KEY_VIEWS.failed");
+
+  class PageError extends Error {
+    constructor(code, message) {
+      super(message);
+      this.code = code;
+    }
+  }
+  const nodes = [];
+  const h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity) });
+  let manualCalls = 0;
+  let restartCalls = 0;
+  const ctx = runInNewContext(
+    `${isRejFn[0]}\nconst views = {\n${failedBranch[0]}\n};\n({ isRejectedSealedOffer, failed: views.failed })`,
+    {
+      PageError,
+      h,
+      $: () => ({ hidden: true }),
+      fill: (_el, ...items) => { nodes.length = 0; nodes.push(...items.flat(Infinity).filter(Boolean)); },
+      showKeyBusy: () => {},
+      openManualKeyEntry: () => { manualCalls++; },
+      ak: {},
+      sendKey: () => { restartCalls++; },
+      newKeyRun: (s) => s,
+      readKey: () => {},
+    },
+  );
+  const findButtons = (list) => list.flatMap((n) => (n && typeof n === "object" ? [...(n.tag === "button" ? [n] : []), ...findButtons(n.children || [])] : []));
+
+  // CLI-sealed replace offer rejected with bad_request: offers manual entry, never "Start again".
+  const cliReplace = {
+    source: { offerId: "offer1" },
+    offer: { offer_id: "offer1", preset: "fly" },
+    replaces: { id: "fly-main" },
+    preset: { name: "fly", title: "Fly.io" },
+    error: new PageError("bad_request", "the sealed secret is not a Fly token"),
+  };
+  assert.equal(ctx.isRejectedSealedOffer(cliReplace), true);
+  ctx.failed(cliReplace);
+  const replaceButtons = findButtons(nodes);
+  assert.ok(!replaceButtons.some((b) => b.children.includes("Start again")), "must not render Start again loop");
+  const manualBtn = replaceButtons.find((b) => b.attrs.id === "key-enter-manual");
+  assert.ok(manualBtn, "must render manual secret entry button");
+  manualBtn.attrs.onclick();
+  assert.equal(manualCalls, 1);
+
+  // Transient error (e.g. vault_locked) on CLI offer still offers Start again.
+  const transient = { ...cliReplace, error: new PageError("vault_locked", "locked") };
+  assert.equal(ctx.isRejectedSealedOffer(transient), false);
+  ctx.failed(transient);
+  const transientButtons = findButtons(nodes);
+  assert.ok(transientButtons.some((b) => b.children.includes("Start again")));
+
+  // Pasted secret (offer.sealed set) still offers Start again (returns to paste screen).
+  const pasted = { ...cliReplace, offer: { ...cliReplace.offer, sealed: { enc: "AA", ciphertext: "BB" } } };
+  assert.equal(ctx.isRejectedSealedOffer(pasted), false);
+  ctx.failed(pasted);
+  const pastedButtons = findButtons(nodes);
+  assert.ok(pastedButtons.some((b) => b.children.includes("Start again")));
+  assert.equal(restartCalls, 0);
+});
+
+test("cloud-job block dialog retains disconnected/linked runs, preselects linked run, and shows run id + hint (#160)", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const shortFn = app.match(/^function shortRunId\([^)]*\) \{[\s\S]*?^\}/m);
+  const titleFn = app.match(/^function formatBlockChoiceTitle\([^)]*\) \{[\s\S]*?^\}/m);
+  const jobRunsFn = app.match(/^function jobRuns\([^)]*\) \{[\s\S]*?^\}/m);
+  const openFn = app.match(/^function openBlockDialog\([^)]*\) \{[\s\S]*?^\}/m);
+  assert.ok(shortFn && titleFn && jobRunsFn && openFn);
+
+  const rendered = [];
+  const elems = {
+    "block-submit": { textContent: "", className: "" },
+    "block-dialog-title": { textContent: "" },
+    "block-what": { hidden: false },
+    "block-targets": { hidden: true },
+    "block-choices": {},
+    "block-dialog": {},
+  };
+  const h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity) });
+  const ctx = runInNewContext(
+    `let blockPick = null;\n${shortFn[0]}\n${titleFn[0]}\n${jobRunsFn[0]}\n${openFn[0]}\n({ jobRuns, openBlockDialog, getPick: () => blockPick })`,
+    {
+      rm: { reveal: (s) => s },
+      runBlocks: () => [],
+      blockLeft: () => "1 h",
+      fmtTime: () => "12:00",
+      $: (id) => elems[id],
+      h,
+      fill: (_el, ...items) => { rendered.length = 0; rendered.push(...items.flat(Infinity).filter(Boolean)); },
+      showDialog: () => {},
+    },
+  );
+  const trust = {
+    id: "web-deploy",
+    agent_id: "ci-web",
+    runs: [
+      { instance_id: "jwt:web-deploy:run:1002", display_hint: "octo/web@refs/heads/main", connected_at: "2026-12-26T12:01:00Z", connected: true },
+      { instance_id: "jwt:web-deploy:run:1001", display_hint: "octo/web@refs/heads/main", connected_at: "2026-12-26T12:00:00Z", connected: false },
+    ],
+  };
+  // Disconnected run from approval link that isn't in trust.runs at all (e.g. after proxy restart).
+  const runs = ctx.jobRuns(trust, "jwt:web-deploy:run:999");
+  assert.deepEqual([...runs.map((r) => r.id)], ["jwt:web-deploy:run:1002", "jwt:web-deploy:run:1001", "jwt:web-deploy:run:999"]);
+  ctx.openBlockDialog("ci-web", null, runs, false, "jwt:web-deploy:run:999");
+  assert.deepEqual({ ...ctx.getPick().target }, { agent_id: "ci-web", instance_id: "jwt:web-deploy:run:999" });
+
+  // Disconnected run retained in trust.runs is preselected with BOTH run id and display hint.
+  const runs2 = ctx.jobRuns(trust, "jwt:web-deploy:run:1001");
+  ctx.openBlockDialog("ci-web", null, runs2, false, "jwt:web-deploy:run:1001");
+  assert.deepEqual({ ...ctx.getPick().target }, { agent_id: "ci-web", instance_id: "jwt:web-deploy:run:1001" });
+  const titles = rendered.map((label) => label.children[1].children[0].children.join(""));
+  assert.deepEqual(titles, [
+    "Every run",
+    "run:1002 · octo/web@refs/heads/main",
+    "run:1001 · octo/web@refs/heads/main",
+  ]);
+  const hints = rendered.map((label) => label.children[1].children[1].children.join(""));
+  assert.equal(hints[1], "Connected 12:00");
+  assert.equal(hints[2], "Not connected · last seen 12:00");
 });
 
 test("setup validates the vault's input format before prompting for a passkey", async () => {

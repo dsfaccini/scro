@@ -219,6 +219,14 @@
     {
       "fragment": "#machine=laptop&block=1",
       "why": "the link shows the machine, and the person blocks it"
+    },
+    {
+      "fragment": "#machine=ci-web&instance=not-an-instance",
+      "why": "an instance id starts with jwt: or fw:"
+    },
+    {
+      "fragment": "#machine=ci-web&instance=jwt:web-deploy:run:1&instance=jwt:web-deploy:run:2",
+      "why": "an instance key twice"
     }
   ],
   "offer": [
@@ -239,12 +247,21 @@
     {
       "vault_origin": "https://vault.example.com",
       "agent_id": "laptop-claude",
+      "instance_id": null,
       "return_path": "/approvals/apr_AbCdEfGhIjKlMnOp",
       "url": "https://vault.example.com/#machine=laptop-claude&return=/approvals/apr_AbCdEfGhIjKlMnOp"
     },
     {
       "vault_origin": "https://vault.example.com",
+      "agent_id": "ci-web",
+      "instance_id": "jwt:web-deploy:run:12345",
+      "return_path": "/approvals/apr_AbCdEfGhIjKlMnOp",
+      "url": "https://vault.example.com/#machine=ci-web&instance=jwt:web-deploy:run:12345&return=/approvals/apr_AbCdEfGhIjKlMnOp"
+    },
+    {
+      "vault_origin": "https://vault.example.com",
       "agent_id": "ci.runner_2",
+      "instance_id": null,
       "return_path": null,
       "url": "https://vault.example.com/#machine=ci.runner_2"
     }
