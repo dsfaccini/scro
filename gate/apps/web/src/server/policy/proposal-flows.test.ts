@@ -1,6 +1,6 @@
 import { defaultPolicy, evaluateAction, type Policy, type ProposalChange } from "@scro/core/github"
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
+import { Clock, Deferred, Effect, Fiber, Layer, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { AgentError, AgentProposal, AgentProposals, agentPaths, PolicyReply, ProposalCreated } from "@scro/core/github"
@@ -15,9 +15,11 @@ import {
   begin,
   brokerCall,
   brokerPost,
+  brokerSecret,
   callFor,
   decode,
   holding,
+  origin,
   pendingApprovals,
   type Reply,
   runOutHold,
@@ -30,6 +32,7 @@ import {
   TestVault,
   TestWorld,
   vaultCall,
+  vaultOrigin,
   worldLayer,
 } from "../../../test/harness"
 import type { SoftwareAuthenticator } from "../../../test/software-authenticator"
@@ -37,7 +40,9 @@ import { PolicyReview, ProposalDetail, ProposalEditsReview, ProposalList } from 
 import { changeLines, editText } from "../../lib/policy-view"
 import { askAgainRoute, denyApprovalRoute } from "../approvals/handlers"
 import { sha256Base64Url } from "../crypto"
-import type { GateFence } from "../fence"
+import { sha256Hex } from "../device-proof"
+import { DeviceAuthority, DeviceAuthorityError, GateFence } from "../fence"
+import { deriveSeamSubkey, macDomains, signCanonicalMac, subkeyLabels } from "../proxy-devices"
 import type { AppServices } from "../runtime"
 import { reviewPolicy } from "./handlers"
 import {
@@ -987,6 +992,157 @@ describe("agent proposal withdrawal (#161)", () => {
       assert.strictEqual((yield* view(browser, p2.id)).proposal.state._tag, "Withdrawn")
     }).pipe(Effect.provide(testLayer)),
   )
+
+  it.effect("enforced mode: policy.begin -> withdraw -> policy.finish fails in Tx #1 without advancing proxy commit_seq or fencing Gate", () => {
+    const vaultId = "a".repeat(64)
+    const deviceId = Buffer.alloc(32, 1).toString("base64url")
+    const authId = Buffer.alloc(16, 2).toString("base64url")
+    const challengeDigest = Buffer.alloc(32, 3).toString("base64url")
+    let commitAuthorizeCalls = 0
+
+    const unsupported = (name: string) =>
+      Effect.fail(new DeviceAuthorityError({ status: 500, code: "unsupported", message: name, transient: false }))
+    const stubAuthority = Layer.succeed(
+      DeviceAuthority,
+      DeviceAuthority.of({
+        authorizeRequest: () => unsupported("authorizeRequest"),
+        checkLive: () => unsupported("checkLive"),
+        commitAuthorize: () => {
+          commitAuthorizeCalls++
+          return unsupported("commitAuthorize")
+        },
+        commitAuthorizeScopedDeny: () => unsupported("commitAuthorizeScopedDeny"),
+        checkLiveCommit: () => unsupported("checkLiveCommit"),
+        commitAcked: () =>
+          Effect.succeed({ ok: true as const, contiguous_acked_commit_seq: "0", gc_floor_commit_seq: "0" }),
+        commitAbortIfAbsent: () => unsupported("commitAbortIfAbsent"),
+        commitReconcile: () => unsupported("commitReconcile"),
+        sessionEnd: () => Effect.succeed({ ok: true as const }),
+        signoutEverywhere: () => Effect.succeed({ ok: true as const, global_signout_epoch: "2" }),
+        revocations: () =>
+          Effect.succeed({ vault_id: vaultId, enforcement_generation: "1", global_signout_epoch: "1", revocations: [] }),
+      }),
+    )
+    const baseLayer = Layer.mergeAll(testLayer, stubAuthority)
+    const enforcedLayer = GateFence.layer.pipe(Layer.provideMerge(baseLayer))
+
+    return Effect.gen(function* () {
+      const { browser, phone } = yield* firstVersion
+      const laptop = new TestAgent("laptop-claude")
+      const sql = yield* SqlClient.SqlClient
+      const fence = yield* GateFence
+
+      const created = yield* laptop
+        .post(agentPaths.proposals, { edits: labelsWeb, reason: "Enforced withdraw before finish" })
+        .pipe(Effect.flatMap(decode(ProposalCreated)))
+      const begun = yield* begunOrDie(yield* beginSign(browser, created.id))
+
+      // Enable enforced mode (enforcementGeneration = 1) before withdrawal and policy.finish.
+      yield* fence.setMeta({
+        vaultId,
+        enforcementMode: "enforced",
+        enforcementGeneration: 1,
+        globalSignoutEpoch: 1,
+        lastFenceSeq: 10,
+        lastRevSeq: 0,
+      })
+
+      // Agent withdraws between policy.begin and policy.finish.
+      yield* TestClock.adjust("10 seconds")
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})).status, 200)
+
+      // Build real signed X-Scro-Device-Auth header for policy.finish.
+      const assertion = yield* tap(phone, sha256Base64Url(begun.model.signed.change))
+      const finishBody = { ceremony_id: begun.ceremony_id, confirm_loosening: true, assertion }
+      const rawBodyBytes = new TextEncoder().encode(JSON.stringify(finishBody))
+      const nowS = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+      const unsignedAuth = {
+        auth_id: authId,
+        body_sha256: sha256Hex(rawBodyBytes),
+        ceremony_id: begun.ceremony_id,
+        challenge_digest: challengeDigest,
+        device_id: deviceId,
+        device_revocation_version: "1",
+        enforcement_generation: "1",
+        expires_at_s: String(nowS + 10),
+        global_signout_epoch: "1",
+        issued_at_s: String(nowS),
+        passkey_id: assertion.id,
+        purpose: "relay.finish:policy.finish",
+        relay_name: "policy.finish",
+        ui_origin: origin,
+        v: 1 as const,
+        vault_binding_id: null,
+        vault_id: vaultId,
+        vault_origin: vaultOrigin,
+      }
+      const mac = signCanonicalMac(
+        deriveSeamSubkey(brokerSecret, subkeyLabels.relayDeviceAuth),
+        macDomains.relayDeviceAuth,
+        unsignedAuth,
+      )
+      const headerValue = Buffer.from(JSON.stringify({ ...unsignedAuth, mac }), "utf8").toString("base64url")
+
+      const finished = yield* vaultCall("policy.finish", finishBody, { "x-scro-device-auth": headerValue })
+      assert.strictEqual(finished.status, 409)
+      assert.strictEqual(Schema.decodeUnknownSync(Schema.Struct({ error: Schema.String }))(finished.body).error, "closed_proposal")
+
+      // Proxy witness commitAuthorize was NEVER called; pending_commits is empty; Gate stays enforced (not fenced).
+      assert.strictEqual(commitAuthorizeCalls, 0)
+      assert.lengthOf(yield* sql`SELECT commit_id FROM pending_commits`, 0)
+      const meta = yield* fence.meta
+      assert.strictEqual(meta.enforcementMode, "enforced")
+      assert.deepStrictEqual(yield* current, acme)
+    }).pipe(Effect.provide(enforcedLayer))
+  })
+
+  it.effect("enforced mode: refuses proposal withdraw, rebase, and reject with 409 during active policy.finish reservation or reset_pending/fenced mode", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* firstVersion
+      const laptop = new TestAgent("laptop-claude")
+      const sql = yield* SqlClient.SqlClient
+      const created = yield* laptop
+        .post(agentPaths.proposals, { edits: labelsWeb, reason: "Guard during in-flight commit" })
+        .pipe(Effect.flatMap(decode(ProposalCreated)))
+
+      // Seed a `prepared` policy.finish reservation for `policy:github:1`.
+      yield* sql`
+        INSERT INTO pending_commits (
+          commit_id, target_scope, commit_class, op_kind, auth_id, payload_json, payload_sha256,
+          passkey_id, enforcement_generation, state, created_at, expires_at
+        ) VALUES (
+          'Y210LXBvbGljeS1wcmVwMQ', 'policy:github:1', 'historic_decision', 'policy.finish',
+          'YXV0aC1wb2xpY3kx', '{}', ${sha256Hex("{}")}, 'pk_1', 1, 'prepared', 1, 9999999999999
+        )
+      `
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})).status, 409)
+      assert.strictEqual((yield* browser.post(rebaseProposal, "/api/proposals/rebase", { proposalId: created.id })).status, 409)
+      assert.strictEqual((yield* browser.post(rejectProposal, "/api/proposals/reject", { proposalId: created.id })).status, 409)
+      assert.strictEqual((yield* view(browser, created.id)).proposal.state._tag, "Open")
+
+      // Same for `staged_unpublished`.
+      yield* sql`UPDATE pending_commits SET state = 'staged_unpublished' WHERE commit_id = 'Y210LXBvbGljeS1wcmVwMQ'`
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})).status, 409)
+      assert.strictEqual((yield* view(browser, created.id)).proposal.state._tag, "Open")
+
+      // Clear reservation; now test `reset_pending` and `fenced` enforcement modes.
+      yield* sql`DELETE FROM pending_commits WHERE commit_id = 'Y210LXBvbGljeS1wcmVwMQ'`
+      const storedStatus = Effect.map(
+        sql`SELECT status FROM proposals WHERE id = ${created.id}`,
+        (rows) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ status: Schema.String })))(rows)[0]?.status,
+      )
+      for (const mode of ["reset_pending", "fenced"] as const) {
+        yield* sql`UPDATE gate_meta SET enforcement_mode = ${mode} WHERE id = 1`
+        assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})).status, 409)
+        assert.strictEqual(yield* storedStatus, "open")
+      }
+
+      // Returning to normal mode lets withdrawal succeed cleanly.
+      yield* sql`UPDATE gate_meta SET enforcement_mode = 'enforced' WHERE id = 1`
+      assert.strictEqual((yield* laptop.post(`${agentPaths.proposals}/${created.id}/withdraw`, {})).status, 200)
+      assert.strictEqual(yield* storedStatus, "withdrawn")
+    }).pipe(Effect.provide(testLayer)),
+  )
 })
 
 describe("desired policy JSON proposals (#162)", () => {
@@ -1200,6 +1356,57 @@ describe("desired policy JSON proposals (#162)", () => {
       const hiCreated = yield* decode(ProposalCreated)(singleHighImpact)
       const hiDetail = yield* view(browser, hiCreated.id)
       assert.isAbove(hiDetail.inRed.length, 0)
+
+      // Loosening a locked action or raising a grant cap above built-in limit via desired JSON -> 400.
+      const lockedAction = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: 1,
+        policy: {
+          ...shown.policy,
+          rules: [...shown.policy.rules, { action: "credential.write", repo: "*", mode: "allow" }],
+        },
+        reason: "Try loosening locked action",
+      })
+      assert.strictEqual(lockedAction.status, 400)
+
+      const raisedCap = yield* laptop.post(agentPaths.proposals, {
+        baseVersion: 1,
+        policy: {
+          ...shown.policy,
+          grantCaps: [{ action: "pr.merge", cap: { minutes: 1500, uses: 20 } }],
+        },
+        reason: "Try raising grant cap above built-in",
+      })
+      assert.strictEqual(raisedCap.status, 400)
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("lowers removing an existing deny rule via desired policy JSON through review and signing", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* firstVersion
+      const denyRule = { action: "label.manage", repo: "acme/web", mode: "deny" as const }
+      const withDeny: Policy = { ...acme, rules: [...acme.rules, denyRule] }
+      yield* signPolicy(browser, phone, { base: 1, policy: withDeny })
+
+      const laptop = new TestAgent("laptop-claude")
+      const shown = yield* laptop.get(agentPaths.policy).pipe(Effect.flatMap(decode(PolicyReply)))
+      assert.strictEqual(shown.version, 2)
+
+      const created = yield* laptop
+        .post(agentPaths.proposals, {
+          baseVersion: 2,
+          policy: {
+            ...shown.policy,
+            rules: shown.policy.rules.filter((r) => !(r.action === "label.manage" && r.repo === "acme/web" && r.mode === "deny")),
+          },
+          reason: "Remove deny rule on acme/web label.manage",
+        })
+        .pipe(Effect.flatMap(decode(ProposalCreated)))
+
+      const detail = yield* view(browser, created.id)
+      assert.deepStrictEqual(detail.proposal.edits, [{ _tag: "RemoveRule", rule: denyRule }])
+      assert.isTrue(detail.review?.loosens)
+      assert.deepStrictEqual((yield* signProposal(browser, phone, created.id, true)).body, { version: 3 })
+      assert.deepStrictEqual(yield* current, acme)
     }).pipe(Effect.provide(testLayer)),
   )
 

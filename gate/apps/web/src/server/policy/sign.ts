@@ -201,6 +201,9 @@ export const validatePolicyVersion = <T extends GateTypes, R>(
       const found = yield* (yield* gate.proposals).find(input.proposal.id)
       if (Option.isNone(found)) return yield* closedProposalError
       const proposal = found.value
+      if (proposal.state._tag === "Withdrawn") {
+        return yield* vaultError("closed_proposal", "The agent withdrew this proposal. Nothing to sign.")
+      }
       const accepted = applyEditSubsetWith(gate.policyPages.applyEdits, inForce.policy, proposal.edits, input.proposal.edits)
       if (Result.isFailure(accepted) || (yield* canonicalPolicy(accepted.success)) !== (yield* canonicalPolicy(input.policy))) {
         return yield* staleBase(input.proposal)

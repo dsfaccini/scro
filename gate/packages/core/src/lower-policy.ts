@@ -146,6 +146,12 @@ export const lowerRuleAndGrantCapPolicy = <
   ReadonlyArray<RuleGrantCapEdit<P["rules"][number], P["grantCaps"][number]["action"], P["grantCaps"][number]>>,
   string
 > => {
+  const knownKeys = new Set<string>(["rules", "grantCaps", ...unchangedFields.map((field) => field.name)])
+  for (const key of new Set([...Object.keys(base), ...Object.keys(desired)])) {
+    if (!knownKeys.has(key)) {
+      return Result.fail(`${key} changes cannot be represented by policy proposal edits`)
+    }
+  }
   for (const field of unchangedFields) {
     if (!sameCanonical(field.base, field.desired)) {
       return Result.fail(field.message ?? `${field.name} changes cannot be represented by policy proposal edits`)

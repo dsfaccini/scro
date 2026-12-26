@@ -34,9 +34,10 @@ import {
   policyChange,
   policyReview,
   storePolicyVersion,
+  validatePolicyVersion,
 } from "../policy/sign"
 import { sha256Hex } from "../device-proof"
-import { type FenceError, linearizeRelayFinish } from "../fence"
+import { FenceError, linearizeRelayFinish } from "../fence"
 import { signableChange } from "../signed-change"
 import { ceremonyGone, Id128, VaultAssertion, vaultCall, vaultError } from "./http"
 import { changeChallenge, checkedModel, verifiedUnlocker } from "./verify"
@@ -164,8 +165,16 @@ const finish = <T extends GateTypes>(
       )
     }
     const signer = yield* verifiedUnlocker(body.assertion, changeChallenge(change), "Signing a policy version")
-    const mapFenceError = (err: FenceError) =>
-      vaultError(
+    const mapFenceError = (err: FenceError) => {
+      if (
+        err.code === "closed_proposal" ||
+        err.code === "stale_proposal" ||
+        err.code === "standing_deny" ||
+        err.code === "stale_policy"
+      ) {
+        return vaultError(err.code, err.message)
+      }
+      return vaultError(
         err.status === 400
           ? "bad_request"
           : err.status === 401
@@ -177,6 +186,7 @@ const finish = <T extends GateTypes>(
                 : "passkeys_unavailable",
         `${err.code}: ${err.message}`,
       )
+    }
     const signatureText = JSON.stringify(body.assertion)
     const redoPayloadJson = Result.getOrThrow(
       canonicalJson({
@@ -194,6 +204,9 @@ const finish = <T extends GateTypes>(
         },
       }),
     )
+    const validatePrepareInTx = validatePolicyVersion(gate, { base, policy, proposal }).pipe(
+      Effect.mapError((err) => new FenceError({ status: 409, code: err.code, message: err.message })),
+    )
     const applyEffect = Effect.gen(function* () {
       const version = yield* storePolicyVersion(gate, { change, base, policy, proposal, signer, signature: signatureText })
       yield* (yield* PolicyDrafts).remove(draftId)
@@ -206,6 +219,7 @@ const finish = <T extends GateTypes>(
       signerCredentialId: signer.credentialId,
       payloadJson: redoPayloadJson,
       payloadSha256: sha256Hex(redoPayloadJson),
+      validatePrepareInTx,
       applyEffect,
       serializeResult: JSON.stringify,
       deserializeResult: (raw) =>

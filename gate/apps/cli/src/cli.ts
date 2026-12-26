@@ -402,7 +402,13 @@ const readJsonInput = (path: string) =>
                 : Effect.succeed(buf),
             ),
           )
-        : yield* readFile(path)
+        : yield* readFile(path).pipe(
+            Effect.flatMap((buf) =>
+              buf.byteLength > maxPolicyJsonBytes
+                ? Effect.fail(new UsageError({ message: `${path} exceeds the ${maxPolicyJsonBytes}-byte limit` }))
+                : Effect.succeed(buf),
+            ),
+          )
     const text = yield* Effect.try({
       try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       catch: () => new UsageError({ message: `${path === "-" ? "stdin" : path} is not valid UTF-8` }),

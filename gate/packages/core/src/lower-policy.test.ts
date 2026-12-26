@@ -108,6 +108,14 @@ describe("lowerRuleAndGrantCapPolicy", () => {
       ],
     })
     assert.isTrue(Result.isFailure(dupCap))
+
+    // Own-key exhaustiveness: an undeclared field on base or desired fails closed rather than dropping edits.
+    const undeclared = lowerRuleAndGrantCapPolicy(
+      { rules: [], grantCaps: [], extraField: "a" },
+      { rules: [], grantCaps: [], extraField: "b" },
+    )
+    assert.isTrue(Result.isFailure(undeclared))
+    if (Result.isFailure(undeclared)) assert.include(undeclared.failure, "extraField")
   })
 })
 

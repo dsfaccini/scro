@@ -21,7 +21,7 @@ import { randomBase64Url } from "../crypto"
 import { Audit } from "../audit"
 import { everyGate, Gates, type GateServices } from "../gate-registry"
 import { ApiError, respond } from "../http"
-import { protectedRead, readAuthenticatedJson } from "../sessions"
+import { protectedRead, readAuthenticatedJson, readLocalMeta } from "../sessions"
 import { refuseHeldDraft, standingDeniesAgainst } from "../approvals/standing-denies"
 import { storeDraft } from "./handlers"
 import type { StoredProposalOf } from "./proposal-store"
@@ -232,6 +232,55 @@ export const createProposalFromPolicy = <T extends GateTypes, R>(
     }
   })
 
+const policyTargetScope = (gateId: string, base: number | null) => `policy:${gateId}:${base ?? "init"}`
+
+/**
+ * Whether `pending_commits` holds an uncommitted/in-flight `policy.finish`
+ * Class 1 reservation for `gateId` at `base`. Proposal withdrawal, rebase, and
+ * reject must fail with 409 while such a reservation is active so the
+ * authorized proxy commit can finish Tx #2 / redo cleanly without fencing Gate.
+ */
+export const hasActivePolicyFinishReservation = (
+  sql: SqlClient.SqlClient,
+  gateId: string,
+  base: number | null,
+): Effect.Effect<boolean> => {
+  const scope = policyTargetScope(gateId, base)
+  return sql`
+    SELECT commit_id
+    FROM pending_commits
+    WHERE state IN ('prepared', 'staged_unpublished')
+      AND op_kind = 'policy.finish'
+      AND target_scope = ${scope}
+    LIMIT 1
+  `.pipe(
+    Effect.map((rows) => rows.length > 0),
+    Effect.orDie,
+  )
+}
+
+/**
+ * Fails with 409 inside the caller's write transaction if Gate is paused/fenced
+ * (`reset_pending` / `fenced`) or an active `policy.finish` Class 1 reservation
+ * targets `(gateId, base)`.
+ */
+const assertNoPolicyFinishConflict = (sql: SqlClient.SqlClient, gateId: string, base: number | null) =>
+  Effect.gen(function* () {
+    const latestMeta = yield* readLocalMeta
+    if (latestMeta.enforcementMode === "reset_pending" || latestMeta.enforcementMode === "fenced") {
+      return yield* new ApiError({
+        status: 409,
+        message: "Gate is paused or fenced; retry once recovery finishes.",
+      })
+    }
+    if (yield* hasActivePolicyFinishReservation(sql, gateId, base)) {
+      return yield* new ApiError({
+        status: 409,
+        message: "A policy signing commit is in flight for this policy version; retry shortly.",
+      })
+    }
+  })
+
 const notOwnedProposal = new ApiError({ status: 404, message: "No such proposal for this agent" })
 
 const proposedBy = (
@@ -269,6 +318,7 @@ export const withdrawAgentProposal = (
               const label = current.state._tag === "Applied" ? "applied" : "rejected"
               return yield* new ApiError({ status: 409, message: `Cannot withdraw proposal ${id}: it is already ${label}` })
             }
+            yield* assertNoPolicyFinishConflict(sql, gate.module.id, current.state.base)
             const now = yield* Clock.currentTimeMillis
             const next = yield* Effect.fromResult(proposalTransition(current.state, { _tag: "Withdraw", at: now })).pipe(
               Effect.mapError(() => new ApiError({ status: 409, message: `Cannot withdraw proposal ${id}: it is already closed` })),
@@ -341,6 +391,13 @@ export const transitionProposal = <T extends GateTypes, R>(
   policy: T["policy"] = proposal.policy,
 ) =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    if (proposal.state._tag === "Open") {
+      yield* assertNoPolicyFinishConflict(sql, gate.module.id, proposal.state.base)
+      if (event._tag === "Rebase" && event.base !== proposal.state.base) {
+        yield* assertNoPolicyFinishConflict(sql, gate.module.id, event.base)
+      }
+    }
     const next = yield* Effect.fromResult(proposalTransition(proposal.state, event)).pipe(
       Effect.mapError((error) => (error._tag === "StaleProposal" ? staleProposal : closedProposal)),
     )
