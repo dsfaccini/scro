@@ -201,12 +201,26 @@ export const timeChoices = (
           .filter((m) => m <= cap)
           .map((m): FormChoice => ({ text: `for ${spanWords(m)}, until ${endsAbout(m, now)}`, pick: pickWidth(options, width, pick, m), selected: m === minutes }))
   const overCapTimes = width === undefined ? times : times.filter((m) => m > cap)
+  const widerHint = (wider: ForAWhileWidth | undefined): string => {
+    if (wider === undefined || forAWhile === null) return ""
+    const widerLabel = wider.prefixDefault !== undefined ? `${wider.prefixDefault}*` : wider.chip
+    const widerCap = widthCapOf(forAWhile, wider).minutes
+    return `; pick ${widerLabel} for up to ${spanWords(widerCap)}`
+  }
+  const widerFor = (m: number): ForAWhileWidth | undefined =>
+    forAWhile?.widths.find((w) => w.key !== width?.key && widthCapOf(forAWhile, w).minutes >= m)
+  const widestOverCap =
+    forAWhile === null
+      ? undefined
+      : forAWhile.widths
+          .filter((w) => w.key !== width?.key && widthCapOf(forAWhile, w).minutes > cap)
+          .sort((a, b) => widthCapOf(forAWhile, b).minutes - widthCapOf(forAWhile, a).minutes)[0]
   const lockedTimeChoices: ReadonlyArray<FormChoice> =
     overCapTimes.length === 0
       ? []
       : cap > 0 && cap <= 15
-        ? [{ text: `longer times (the limit is ${spanWords(cap)})`, pick: null, selected: false }]
-        : overCapTimes.map((m): FormChoice => ({ text: `for ${spanWords(m)} (the limit is ${spanWords(cap)})`, pick: null, selected: false }))
+        ? [{ text: `longer times (the limit is ${spanWords(cap)}${widerHint(widestOverCap)})`, pick: null, selected: false }]
+        : overCapTimes.map((m): FormChoice => ({ text: `for ${spanWords(m)} (the limit is ${spanWords(cap)}${widerHint(widerFor(m))})`, pick: null, selected: false }))
   return {
     text,
     custom: cap > 0 && hasCustomDuration(cap),
@@ -307,6 +321,7 @@ const axisNames: ReadonlyMap<string, string> = new Map([
   ["branch", "Which branches"],
   ["does", "What it does"],
   ["event", "Which events"],
+  ["file", "Which files"],
   ["message", "Which mail"],
   ["model", "Which models"],
   ["operation", "Which operations"],
