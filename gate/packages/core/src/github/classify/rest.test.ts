@@ -513,7 +513,7 @@ const actionCases: ReadonlyArray<Case> = [
     method: "PUT",
     url: `${r}/pulls/12/reviews/5/dismissals`,
     body: { message: "stale", event: "DISMISS" },
-    expect: [a("review.dismiss", { repo, pr: 12 })],
+    expect: [a("review.dismiss", { repo, pr: 12, viewer: "octocat" })],
   },
   {
     name: "comment.create",
@@ -533,7 +533,7 @@ const actionCases: ReadonlyArray<Case> = [
     name: "comment.delete",
     method: "DELETE",
     url: `${r}/issues/comments/9`,
-    expect: [a("comment.delete", { repo })],
+    expect: [a("comment.delete", { repo, kind: "delete", viewer: "octocat" })],
   },
   {
     name: "reaction",

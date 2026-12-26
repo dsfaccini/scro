@@ -76,7 +76,7 @@ import { WebConfig } from "../config"
 import { retryKey } from "../crypto"
 import { ApiError } from "../http"
 import { PolicySource } from "../policy/source"
-import { beforeFirstPolicy, defaultBranchLookup, rerunLookup, unresolvedLookup } from "../github/answers"
+import { beforeFirstPolicy, defaultBranchLookup, rerunLookup, unresolvedLookup, viewerLookup } from "../github/answers"
 import { frozenDenial } from "../github/frozen-branches"
 import { githubLookupFallback } from "../github/read-through/fallback"
 import { ReadThrough } from "../github/read-through/resolver"
@@ -123,6 +123,17 @@ const actionReason = (policy: Policy, { action, because }: ActionDecision) =>
       if (failed !== undefined) {
         return `scro could not look up its ${because.keys.join(", ")} on GitHub${failed.why === undefined ? "" : `: ${failed.why}`}. ${failed.next}`
       }
+    }
+    if (because._tag === "Indeterminate" && because.key === "viewer") {
+      const rule = policy.rules[because.rule]
+      const text = rule === undefined ? "" : ` (${ruleText(rule)})`
+      const { why, next } = yield* viewerLookup(action)
+      return `rule ${because.rule + 1}${text} needs the vaulted GitHub account, which scro could not look up${why === undefined ? "" : `: ${why}`}. ${next}`
+    }
+    if (because._tag === "Indeterminate" && because.key === "author") {
+      const rule = policy.rules[because.rule]
+      const text = rule === undefined ? "" : ` (${ruleText(rule)})`
+      return `rule ${because.rule + 1}${text} needs its author, which scro could not look up on GitHub. ${lookupFailedNextStep}`
     }
     if (because._tag !== "Indeterminate" || because.key !== "defaultBranch") return reasonFor(policy, because)
     const rule = policy.rules[because.rule]
@@ -238,6 +249,10 @@ const classifiedAction = (query: CanAction) =>
     if (action.targets.defaultBranch === undefined && refKeys.some((key) => conditions.includes(key))) {
       const branch = yield* Effect.option(resolver.defaultBranch(repo))
       if (Option.isSome(branch)) extra.defaultBranch = branch.value
+    }
+    if (action.targets.viewer === undefined && conditions.includes("author")) {
+      const login = yield* Effect.option(resolver.viewer(repo))
+      if (Option.isSome(login)) extra.viewer = login.value
     }
     return { ...action, targets: { ...action.targets, ...extra } }
   })
@@ -501,7 +516,7 @@ const listedOwnersOnly = (
   return Resolver.of({
     node: (nodeId) => refuse("node", nodeId),
     labelNames: (ids) => refuse("labelNames", ids.join(",")),
-    viewer: () => refuse("viewer", ""),
+    viewer: (repo) => (repo !== undefined && listed(repo) ? trace(resolver.viewer(repo)) : refuse("viewer", repo ?? "")),
     pullRequest: onRepo("pullRequest", resolver.pullRequest),
     issueLabels: onRepo("issueLabels", resolver.issueLabels),
     issueText: onRepo("issueText", resolver.issueText),
@@ -516,6 +531,7 @@ const listedOwnersOnly = (
     workflowRun: onRepo("workflowRun", resolver.workflowRun),
     workflowFile: onRepo("workflowFile", resolver.workflowFile),
     reviewAuthor: onRepo("reviewAuthor", resolver.reviewAuthor),
+    commentAuthor: onRepo("commentAuthor", resolver.commentAuthor),
     // Only the person's chatops discovery reads workflow files; a dry run never does.
     workflowFiles: (repo) => refuse("workflowFiles", repo),
     ownerRepos: (owner) => refuse("ownerRepos", owner),

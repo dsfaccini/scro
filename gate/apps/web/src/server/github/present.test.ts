@@ -88,4 +88,51 @@ describe("the GitHub approval's first section", () => {
       ["Other facts", [["/agentText/2/text", "agent"]]],
     ])
   })
+
+  it("shows comment.delete kind, author and vaulted account on the approval view and separates looked-up author from request facts", () => {
+    const intent = intentOf(
+      "POST",
+      "https://api.github.com/graphql",
+      {
+        action: "comment.delete",
+        targets: { repo: "octo/hello", pr: 12, kind: "minimize", author: "alice", viewer: "octocat" },
+        unresolved: [],
+      },
+      ["minimizeComment"],
+    )
+    const sections = githubPresenter.approval({
+      ...intent,
+      facts: [
+        ...intent.facts,
+        { key: "comment-delete:kind", label: "Comment action", value: "minimize (reversible)", code: false },
+        { key: "comment-delete:author", label: "Comment author", value: "alice", code: true },
+        { key: "comment-delete:classifier", label: "Minimize reason", value: "outdated", code: true },
+      ],
+    })
+    assert.deepStrictEqual(
+      sections[0]?.items.map((i) => [i.label, i.ref]),
+      [
+        ["Action", "/actions/0/action"],
+        ["Method", "/request/method"],
+        ["GitHub operation", "/facts/0/value"],
+        ["Mode", "/actions/0/mode"],
+        ["Repository", "/actions/0/targets/repo"],
+        ["Pull request", "/actions/0/targets/pr"],
+        ["Author", "/actions/0/targets/author"],
+        ["Vaulted account", "/actions/0/targets/viewer"],
+        ["Delete or minimize", "/actions/0/targets/kind"],
+      ],
+    )
+    assert.deepStrictEqual(
+      sections.find((s) => s.title === "GitHub lookups")?.items.map((i) => [i.label, i.ref]),
+      [["Comment author", "/facts/2/value"]],
+    )
+    assert.deepStrictEqual(
+      sections.find((s) => s.title === "From the request")?.items.map((i) => [i.label, i.ref]),
+      [
+        ["Comment action", "/facts/1/value"],
+        ["Minimize reason", "/facts/3/value"],
+      ],
+    )
+  })
 })

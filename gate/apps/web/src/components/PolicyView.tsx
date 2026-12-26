@@ -443,7 +443,8 @@ export function AddRule({
         <Hint label="Patterns a rule takes">
           Patterns are <code translate="no">*</code>, <code translate="no">prefix*</code> or an exact value. A repo is <code translate="no">*</code>,{" "}
           <code translate="no">owner/*</code>, <code translate="no">owner/prefix*</code> or <code translate="no">owner/name</code>. <code translate="no">~DEFAULT_BRANCH</code> in
-          base, branch or ref is the repo's default branch; <code translate="no">~GATE_LABEL</code> in label is any gate label.
+          base, branch or ref is the repo's default branch; <code translate="no">~GATE_LABEL</code> in label is any gate label; <code translate="no">~BOT</code> and{" "}
+          <code translate="no">~SELF</code> in author match any GitHub App or the vaulted account.
         </Hint>
       </p>
       <div className="form-grid">
@@ -506,6 +507,21 @@ export function AddRule({
           )}
         </label>
         {["agent", ...shown].map((key) => {
+          if (key === "kind") {
+            return (
+              <label key={key} className="field">
+                <span className="field-label">Delete or minimize</span>
+                <select
+                  value={conditions[key] ?? ""}
+                  onChange={(e) => setConditions({ ...conditions, [key]: e.target.value })}
+                >
+                  <option value="">either (delete or minimize)</option>
+                  <option value="minimize">minimize only (reversible)</option>
+                  <option value="delete">permanent delete only</option>
+                </select>
+              </label>
+            )
+          }
           const field = (
             <label className="field">
               <span className="field-label">{key}</span>

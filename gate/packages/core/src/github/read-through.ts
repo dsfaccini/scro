@@ -27,8 +27,8 @@
  *   repo), lower-cased. `login` is `login` or `source.login`, lower-cased.
  *   `number` is `number`, `pullRequest.number`, `issue.number` or
  *   `discussion.number`. `name` is `prefix + name` for a `Ref`, else `name`.
- *   `author` is a `PullRequestReview`'s `author.login`, lower-cased, with
- *   `[bot]` after a `Bot`'s.
+ *   `author` is a `PullRequestReview` or comment node's `author.login`,
+ *   lower-cased, with `[bot]` after a `Bot`'s.
  * - `pullRequest` → `PullRequestInfo`: `baseRefName`, `headRefOid`, `title`,
  *   label names. Fails when `labels.totalCount` exceeds the names returned.
  * - `issueLabels` → label names of the issue or PR, with the same truncation check.
@@ -91,10 +91,12 @@ export const readThroughQueries = {
     ... on Issue { number }
     ... on Discussion { number }
     ... on PullRequestReview { pullRequest { number } author { __typename login } }
-    ... on PullRequestReviewComment { pullRequest { number } }
+    ... on PullRequestReviewComment { pullRequest { number } author { __typename login } }
     ... on PullRequestReviewThread { repository { nameWithOwner } pullRequest { number } }
-    ... on IssueComment { issue { number } }
-    ... on DiscussionComment { discussion { number repository { nameWithOwner } } }
+    ... on IssueComment { issue { number } author { __typename login } }
+    ... on DiscussionComment { discussion { number repository { nameWithOwner } } author { __typename login } }
+    ... on CommitComment { author { __typename login } }
+    ... on GistComment { author { __typename login } }
     ... on Label { name repository { nameWithOwner } }
     ... on Ref { prefix name repository { nameWithOwner } }
     ... on Release { repository { nameWithOwner } }
@@ -266,7 +268,7 @@ export type ReadThroughQuery = keyof typeof readThroughQueries
 
 /** Lower-case hex SHA-256 of each document's UTF-8 bytes: the proxy process's allowlist. */
 export const readThroughHashes: { readonly [Q in ReadThroughQuery]: string } = {
-  node: "95ced8c26d18f509f89a2ca2ed26bb2d7046102c40e934f24da74be444757dcf",
+  node: "1950a4d2a8b71e4b05087776c8d340d6116049ae60cafbcbf4d6a0b9a4154703",
   pullRequest: "894a689b57f501dcbb40b99dae12be2debd78dbef0d0f60da2c4b958e6e57569",
   issueLabels: "c254e05a6847622afe293e804539ee0ef1887fc2e112cb02ee7c1efd72d7ab97",
   issueText: "116e647f75d89c3b9e7c6d049bdad66c5b574027140fa9660390bdb243e5d123",

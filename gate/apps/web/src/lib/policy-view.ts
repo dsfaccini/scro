@@ -9,6 +9,7 @@ import {
   actionNames,
   actionPatternMatches,
   actions,
+  botAuthorToken,
   canonicalJson,
   type ChatopsCommand,
   type ChatopsMatch,
@@ -28,6 +29,7 @@ import {
   type RuleBlocker,
   ruleBlockers,
   ruleFixes,
+  selfAuthorToken,
   type Targets,
   targetConditionKeys,
 } from "@scro/core/github"
@@ -142,8 +144,13 @@ const plainMode = (policy: Policy, action: ActionName, owner: string | undefined
   if (conditions.includes("owner")) targets.owner = owner ?? fresh
   for (const key of targetConditionKeys) {
     if (!conditions.includes(key)) continue
+    if (key === "kind") {
+      targets.kind = "delete"
+      continue
+    }
     targets[key] = fresh
     if (refKeys.has(key)) targets.defaultBranch = key === "ref" ? fresh : `${fresh}default`
+    if (key === "author") targets.viewer = `${fresh}viewer`
   }
   return evaluateAction(policy, fresh, {
     action,
@@ -209,6 +216,8 @@ const conditionValue = (value: string): string => {
   if (value === "*") return "any"
   if (value === defaultBranchToken) return "the default branch"
   if (value === gateLabelToken) return "a gate label"
+  if (value === botAuthorToken) return "any bot"
+  if (value === selfAuthorToken) return "the vaulted account"
   return revealInvisible(value)
 }
 
@@ -278,7 +287,8 @@ const labelText = (key: string, value: string): string => {
 }
 
 const whenText = (when: Readonly<Record<string, string>>): string => {
-  const known = when["defaultBranch"] !== undefined
+  const knownDefault = when["defaultBranch"] !== undefined
+  const knownViewer = when["viewer"] !== undefined
   const parts = Object.entries(when).flatMap(([key, value]) => {
     if (key === "defaultBranch") {
       if (value === "yes") return ["on the default branch"]
@@ -286,8 +296,18 @@ const whenText = (when: Readonly<Record<string, string>>): string => {
       if (value === "unknown") return ["when scro cannot look up the default branch"]
       return ["when scro knows the default branch"]
     }
-    // The default-branch part already says the request names the branch.
-    if (value === "*" && known) return []
+    if (key === "viewer") {
+      if (value === "yes") return ["by the vaulted account"]
+      if (value === "no") return ["by another account"]
+      if (value === "unknown") return ["when scro cannot look up the vaulted account"]
+      return ["when scro knows the vaulted account"]
+    }
+    if (key === "kind") {
+      if (value === "minimize") return ["minimize"]
+      if (value === "delete") return ["permanent delete"]
+    }
+    // The default-branch or viewer part already says the request names the branch or author.
+    if (value === "*" && ((knownDefault && refKeys.has(key)) || (knownViewer && key === "author"))) return []
     return [labelText(key, value)]
   })
   return parts.length === 0 ? "" : ` (${parts.join(", ")})`

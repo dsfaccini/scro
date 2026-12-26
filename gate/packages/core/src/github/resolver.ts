@@ -67,9 +67,12 @@ export interface NodeInfo {
   readonly number?: number
   /** A `Ref`'s fully qualified name (`refs/heads/main`), or a `Label`'s or `Environment`'s name. */
   readonly name?: string
-  /** A `PullRequestReview`'s author: the login lower-cased, a GitHub App's account as `name[bot]`. */
+  /** A `PullRequestReview` or comment node's author: the login lower-cased, a GitHub App's account as `name[bot]`. */
   readonly author?: string
 }
+
+/** Which REST comment endpoint `commentAuthor` reads. */
+export type RestCommentKind = "issue" | "review" | "commit"
 
 /** A review author's login as rules match it: lower-cased, a GitHub App's account (`Bot`) as `name[bot]`. */
 export const reviewAuthorLogin = (type: string, login: string): string => {
@@ -284,8 +287,8 @@ export class Resolver extends Context.Service<
      */
     refCommit(repo: RepoName, ref: string): Effect.Effect<CommitSha, ResolverError>
     commitExists(repo: RepoName, sha: CommitSha): Effect.Effect<boolean, ResolverError>
-    /** Login of the user the vaulted token belongs to. */
-    viewer(): Effect.Effect<Owner, ResolverError>
+    /** Login of the user the vaulted token belongs to (for `repo`'s owner when named). */
+    viewer(repo?: RepoName): Effect.Effect<Owner, ResolverError>
     /** The PR's changed files and line counts at its current head. */
     pullRequestFiles(repo: RepoName, number: number): Effect.Effect<PullRequestFiles, ResolverError>
     /** CI at a commit. Fails with `not-found` when the repo has no such commit. */
@@ -298,6 +301,8 @@ export class Resolver extends Context.Service<
     workflowFile(repo: RepoName, workflowId: number): Effect.Effect<string, ResolverError>
     /** A PR review's author by its REST id: the login lower-cased, a GitHub App's account as `name[bot]`. */
     reviewAuthor(repo: RepoName, number: number, reviewId: number): Effect.Effect<string, ResolverError>
+    /** A comment's author by its REST id: the login lower-cased, a GitHub App's account as `name[bot]`. */
+    commentAuthor(repo: RepoName, kind: RestCommentKind, commentId: number): Effect.Effect<string, ResolverError>
     /**
      * The `.yml` and `.yaml` files in `.github/workflows/` on the default
      * branch, the ones GitHub runs (spar-07 H5). None when the repo has no
@@ -345,6 +350,8 @@ export interface InMemoryResolverData {
   /** Branches and tags by qualified name, e.g. `refs/tags/v1`, with the commit each points to. */
   readonly refs?: ReadonlyArray<{ readonly repo: RepoName; readonly ref: string; readonly sha: CommitSha }>
   readonly viewer?: Owner
+  /** Per-owner viewer logins for multi-credential tests; falls back to `viewer`. */
+  readonly viewers?: ReadonlyArray<{ readonly owner: Owner; readonly login: Owner }>
   /** A missing `submodules` is none. */
   readonly pullRequestFiles?: ReadonlyArray<
     Omit<PullRequestFiles, "submodules"> & {
@@ -366,6 +373,7 @@ export interface InMemoryResolverData {
   readonly workflowRuns?: ReadonlyArray<WorkflowRunInfo & { readonly repo: RepoName; readonly id: number }>
   readonly workflows?: ReadonlyArray<{ readonly repo: RepoName; readonly id: number; readonly path: string }>
   readonly reviews?: ReadonlyArray<{ readonly repo: RepoName; readonly number: number; readonly id: number; readonly author: string }>
+  readonly comments?: ReadonlyArray<{ readonly repo: RepoName; readonly kind: RestCommentKind; readonly id: number; readonly author: string }>
   readonly workflowFiles?: ReadonlyArray<WorkflowFile & { readonly repo: RepoName }>
   /** Each owner's repos, as `ownerRepos` lists them. */
   readonly ownerRepos?: ReadonlyArray<{ readonly owner: Owner; readonly repos: ReadonlyArray<RepoName> }>
@@ -457,7 +465,11 @@ export const inMemoryResolver = (data: InMemoryResolverData): Resolver["Service"
     found("refCommit", `${repo}:${ref}`, data.refs?.find((r) => r.repo === repo && r.ref === ref)?.sha),
   commitExists: (repo, sha) =>
     Effect.succeed(data.commits?.some((c) => c.repo === repo && c.sha === sha) ?? false),
-  viewer: () => found("viewer", "viewer", data.viewer),
+  viewer: (repo) => {
+    const owner = repo === undefined ? undefined : repo.slice(0, repo.indexOf("/"))
+    const scoped = owner === undefined ? undefined : data.viewers?.find((v) => v.owner === owner)?.login
+    return found("viewer", repo ?? "viewer", scoped ?? data.viewer)
+  },
   pullRequestFiles: (repo, number) => {
     const files = data.pullRequestFiles?.find((f) => f.repo === repo && f.number === number)
     return found(
@@ -531,6 +543,12 @@ export const inMemoryResolver = (data: InMemoryResolverData): Resolver["Service"
       "reviewAuthor",
       `${repo}#${number}/${reviewId}`,
       data.reviews?.find((r) => r.repo === repo && r.number === number && r.id === reviewId)?.author,
+    ),
+  commentAuthor: (repo, kind, commentId) =>
+    found(
+      "commentAuthor",
+      `${repo}/${kind}/${commentId}`,
+      data.comments?.find((c) => c.repo === repo && c.kind === kind && c.id === commentId)?.author,
     ),
   workflowFiles: (repo) =>
     Effect.succeed({

@@ -23,10 +23,10 @@ resolver lookup through the proxy process's read-through fetch.
 | `review.comment` | Submit a COMMENT review, review comments, replies | allow | 24 h, 100 uses | repo |
 | `review.request_changes` | Submit a REQUEST_CHANGES review | allow | 24 h, 100 uses | repo |
 | `review.approve` | Submit an APPROVE review; a chatops approve command (`@coderabbitai approve`) freezes the PR's head branch until the PR closes (spar-10 §1c) | ask | 1 h, 20 uses | repo, base |
-| `review.dismiss` | Dismiss a review; the gate looks up the review's author (C231) | ask | 24 h, 100 uses | repo, author |
+| `review.dismiss` | Dismiss a review; the gate looks up the review's author and the vaulted account (`~SELF`) (C231, C-comment-delete-conditions) | ask | 24 h, 100 uses | repo, author |
 | `review.resolve_thread` | Resolve or unresolve a review thread | allow | 24 h, 100 uses | repo |
 | `comment.create` / `comment.edit` | Issue, PR, commit and discussion comments | allow | 24 h, 100 uses | repo |
-| `comment.delete` | Delete a comment | ask | 24 h, 100 uses | repo |
+| `comment.delete` | Delete or minimize a comment; the gate distinguishes permanent deletion (`kind: "delete"`) from `minimizeComment` (`kind: "minimize"`) and looks up the comment's author and the vaulted account (`~SELF`) (C-comment-delete-conditions) | ask | 24 h, 100 uses | repo, author, kind |
 | `reaction` | Add or remove a reaction | allow | 24 h, 100 uses | repo |
 | `issue.create` / `issue.edit` / `issue.close` | Issues, including reopen | allow | 24 h, 100 uses | repo |
 | `issue.delete` | Delete an issue | ask | none | repo |
@@ -281,7 +281,7 @@ list, and `scro policy actions --json` marks each one `highImpact`.
   a `workflow` condition denies it wherever the rule's other parts match: a
   rule the gate cannot check denies.
 
-## Rerun and review conditions
+## Rerun, review and comment conditions
 
 A run without a workflow file, as CodeQL default setup's (`event: dynamic`),
 names its workflow by the last part of the path GitHub gives it: `codeql` for
@@ -305,12 +305,25 @@ can make this change" until the person confirms; "Stop asking" on a rerun's
 approval also drafts one. The policy editor's form has no field for an
 exclusion.
 
-`author` names who wrote the review a `review.dismiss` dismisses (C231): the
-login, matched ignoring case, with `*` for a prefix, or `~BOT` for any
-GitHub App's account (`name[bot]`). `allow review.dismiss` with
-`author: "~BOT"` lets an agent dismiss a bot's review, while a person's still
-asks. A rule naming an author denies a dismissal whose author the gate could
-not look up, as a rule on any target the action lacks does.
+`author` names who wrote the review a `review.dismiss` dismisses (C231) or the
+comment a `comment.delete` deletes or minimizes (C-comment-delete-conditions):
+the login, matched ignoring case, with `*` for a prefix, `~BOT` for any GitHub
+App's account (`name[bot]`), or `~SELF` for the vaulted GitHub account of the
+repository's owner. `allow review.dismiss` with `author: "~BOT"` lets an agent
+dismiss a bot's review while a person's still asks; `allow comment.delete` with
+`author: "~SELF"` lets an agent act on the vaulted account's own comments while
+other people's still ask. A rule naming an author denies a request whose author
+the gate could not look up, and a rule naming `~SELF` denies when the gate
+could not look up the vaulted account, while rules without an `author`
+condition are unaffected (defaulting to `ask`).
+
+`kind` on `comment.delete` distinguishes permanent comment deletion (`"delete"`,
+covering REST comment deletes and GraphQL `deleteIssueComment`,
+`deletePullRequestReviewComment` and `deleteDiscussionComment`) from reversible
+hiding (`"minimize"`, GraphQL `minimizeComment`) (C-comment-delete-conditions).
+A policy can combine `kind` and `author`, for example allowing `kind:
+"minimize"` (or `kind: "delete"` with `author: "~SELF"`) while keeping
+permanent deletion of other people's comments on `ask`.
 
 ## Grants beyond the cap
 

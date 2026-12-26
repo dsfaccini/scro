@@ -57,7 +57,7 @@ import {
   useGrant,
 } from "../grant"
 import { ActionName, actions, type ExclusionKey, exclusionKeys, highImpactPushBranches, isHighImpact } from "./actions"
-import { type ClassifiedAction, CommitSha, RepoName, type Targets } from "./classified-action"
+import { type ClassifiedAction, CommentDeleteKind, CommitSha, RepoName, type Targets } from "./classified-action"
 import { globMatches } from "../pattern"
 import type { Loophole } from "../policy"
 import { type Decision, exclusionFact, grantCapFor, isGateLabel, type Policy } from "./policy"
@@ -80,6 +80,8 @@ export const GrantTargets = Schema.Struct({
   event: Schema.optionalKey(Schema.String),
   context: Schema.optionalKey(Schema.String),
   secret: Schema.optionalKey(Schema.String),
+  author: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(CommentDeleteKind),
   /** The commit, only where `pinnedGrantTargets` asks for it (D49, D121). */
   sha: Schema.optionalKey(CommitSha),
   /** The status state, only where `pinnedGrantTargets` asks for it. */
@@ -110,6 +112,8 @@ const identifyingKeys = [
   "event",
   "context",
   "secret",
+  "author",
+  "kind",
 ] as const satisfies ReadonlyArray<keyof GrantTargets>
 
 const grantTargetKeys = [...identifyingKeys, "sha", "state"] as const satisfies ReadonlyArray<keyof GrantTargets>
@@ -143,6 +147,8 @@ const kindKeys: ReadonlyArray<GrantTargetKey> = [
   "event",
   "context",
   "secret",
+  "author",
+  "kind",
 ]
 
 const isExclusionKey = (key: string): boolean => exclusionKeys.some((exclusion) => exclusion === key)
@@ -355,10 +361,14 @@ export const grantWidthIssue = (
 export const grantTargetsOf = (action: GrantableAction): GrantTargets => {
   const out: { -readonly [K in keyof GrantTargets]: GrantTargets[K] } = {}
   for (const key of [...identifyingKeys, ...pinnedGrantTargets(action)]) {
-    const value = action.targets[key]
-    if (value === undefined) continue
-    if (key === "pr" && typeof value === "number") out.pr = value
-    else if (key !== "pr" && typeof value === "string") out[key] = value
+    if (key === "pr") {
+      if (action.targets.pr !== undefined) out.pr = action.targets.pr
+    } else if (key === "kind") {
+      if (action.targets.kind !== undefined) out.kind = action.targets.kind
+    } else {
+      const value = action.targets[key]
+      if (value !== undefined) out[key] = value
+    }
   }
   return out
 }

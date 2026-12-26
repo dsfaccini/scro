@@ -440,7 +440,7 @@ describe("agent endpoints", () => {
       )
       assert.deepStrictEqual(
         reply.conditionTokens.map((t) => t.token),
-        ["~DEFAULT_BRANCH", "~GATE_LABEL", "~BOT"],
+        ["~DEFAULT_BRANCH", "~GATE_LABEL", "~BOT", "~SELF"],
       )
     }).pipe(Effect.provide(testLayer)),
   )

@@ -28,6 +28,7 @@ import {
   RepoName,
   Resolver,
   ResolverError,
+  type RestCommentKind,
   type VariableRef,
   variableKey,
   maxOwnerRepos,
@@ -214,8 +215,19 @@ const VariableAnswer = Schema.Struct({ value: Schema.String })
 /** GitHub's REST answer for one workflow: its id and file path. */
 const WorkflowAnswer = Schema.Struct({ id: Schema.Int, path: Schema.String })
 
-/** A PR review's id and author; `user` is null for a deleted account. */
+/** A PR review's or comment's id and author; `user` is null for a deleted account. */
 const ReviewAnswer = Schema.Struct({ id: Schema.Int, user: Schema.NullOr(Schema.Struct({ login: Schema.String, type: Schema.String })) })
+
+const commentRestPath = (repo: RepoName, kind: RestCommentKind, commentId: number): string => {
+  switch (kind) {
+    case "issue":
+      return `/repos/${repo}/issues/comments/${commentId}`
+    case "review":
+      return `/repos/${repo}/pulls/comments/${commentId}`
+    case "commit":
+      return `/repos/${repo}/comments/${commentId}`
+  }
+}
 
 /** The directory GitHub runs workflows from: its files only, not subdirectories. */
 export const workflowsDirectory = ".github/workflows"
@@ -882,6 +894,23 @@ export const brokerResolver = (
           return reviewAuthorLogin(answer.user.type, answer.user.login)
         }),
       ),
+    commentAuthor: (repo, kind, commentId) =>
+      lookup(
+        "commentAuthor",
+        `${repo}/${kind}/${commentId}`,
+        Effect.gen(function* () {
+          const data = yield* eachCredential(inRepo(repo), (credential) =>
+            rest(credential)(commentRestPath(repo, kind, commentId)),
+            ownerOfRepo(repo),
+          )
+          const answer = yield* Schema.decodeUnknownEffect(ReviewAnswer)(data).pipe(
+            Effect.mapError(() => unavailable("comment answer does not match its schema")),
+          )
+          if (answer.id !== commentId) return yield* unavailable(`GitHub answered comment ${answer.id}`)
+          if (answer.user === null) return yield* unavailable("a comment without an author")
+          return reviewAuthorLogin(answer.user.type, answer.user.login)
+        }),
+      ),
     ownerRepos: (owner) =>
       lookup(
         "ownerRepos",
@@ -995,7 +1024,17 @@ export const brokerResolver = (
         present(a.repository, "no such repo").pipe(Effect.map((r) => r.object?.__typename === "Commit")),
         ownerOfRepo(repo),
       ),
-    viewer: () => ask("viewer", "viewer", credentials.unrouted, "viewer", {}, ViewerAnswer, (a) => Effect.succeed(a.viewer.login)),
+    viewer: (repo) =>
+      ask(
+        "viewer",
+        repo ?? "viewer",
+        repo === undefined ? credentials.unrouted : inRepo(repo),
+        "viewer",
+        {},
+        ViewerAnswer,
+        (a) => Effect.succeed(a.viewer.login),
+        repo === undefined ? undefined : ownerOfRepo(repo),
+      ),
     pullRequestFiles: (repo, number) =>
       lookup(
         "pullRequestFiles",
@@ -1202,13 +1241,14 @@ export const unavailableResolver: Resolver["Service"] = Resolver.of({
   diff: (repo, base, head) => unconfigured("diff", `${repo}:${base}...${head}`),
   variable: (ref) => unconfigured("variable", variableKey(ref)),
   commitExists: (repo, sha) => unconfigured("commitExists", `${repo}@${sha}`),
-  viewer: () => unconfigured("viewer", "viewer"),
+  viewer: (repo) => unconfigured("viewer", repo ?? "viewer"),
   pullRequestFiles: (repo, number) => unconfigured("pullRequestFiles", `${repo}#${number}`),
   commitChecks: (repo, sha) => unconfigured("commitChecks", `${repo}@${sha}`),
   compareBranch: (repo, branch, sha) => unconfigured("compareBranch", `${repo}:${branch}...${sha}`),
   workflowRun: (repo, runId) => unconfigured("workflowRun", `${repo}/${runId}`),
   workflowFile: (repo, workflowId) => unconfigured("workflowFile", `${repo}/${workflowId}`),
   reviewAuthor: (repo, number, reviewId) => unconfigured("reviewAuthor", `${repo}#${number}/${reviewId}`),
+  commentAuthor: (repo, kind, commentId) => unconfigured("commentAuthor", `${repo}/${kind}/${commentId}`),
   workflowFiles: (repo) => unconfigured("workflowFiles", repo),
   ownerRepos: (owner) => unconfigured("ownerRepos", owner),
   pullRequestAutoMerge: (repo, number) => unconfigured("pullRequestAutoMerge", `${repo}#${number}`),

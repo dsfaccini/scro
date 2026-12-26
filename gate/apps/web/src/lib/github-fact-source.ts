@@ -15,6 +15,7 @@ const lookupFactNames = new Map(Object.entries({
   "workflow-approve": runLookupFactNames,
   "environment-approve": runLookupFactNames,
   variable: ["value-now"],
+  "comment-delete": ["author"],
 }))
 const requestFactGroups = new Set([
   "repo-fork", "gist", "access-remove", "credential-remove", "deployment", "advisory", "comment-delete", "pr-create",
