@@ -129,6 +129,18 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
       ["for 8 h (the limit is 1 h)", false],
       ["for 24 h (the limit is 1 h)", false],
     ])
+    const quarter = detail(mergeOf("pull request 12"), { once: "", forAWhile: grants([width("exact", mergeOf("pull request 12"))], { durations: [15], uses: 5 }), stopAsking: null })
+    assert.deepStrictEqual(timeChoices(quarter, once).choices.map((c) => [c.text.replace(/,.*/, ""), c.pick !== null]), [
+      ["just once", true],
+      ["for 15 min", true],
+      ["longer times (the limit is 15 min)", false],
+    ])
+    const tenMin = detail(mergeOf("pull request 12"), { once: "", forAWhile: grants([width("exact", mergeOf("pull request 12"))], { durations: [10], uses: 5 }), stopAsking: null })
+    assert.deepStrictEqual(timeChoices(tenMin, once).choices.map((c) => [c.text.replace(/,.*/, ""), c.pick !== null]), [
+      ["just once", true],
+      ["for 10 min", true],
+      ["longer times (the limit is 10 min)", false],
+    ])
     assert.isTrue(timeChoices(merge, once).custom)
   })
 
@@ -141,17 +153,22 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
     const exact: ApprovalPick = { _tag: "ForAWhile", key: "exact", minutes: 1440, uses: 20 }
     assert.deepStrictEqual(choosing(rerun, exact, "workflow", "any workflow"), { _tag: "ForAWhile", key: "anyWorkflow", minutes: 60, uses: 5 })
     assert.deepStrictEqual(choosing(rerun, { _tag: "ForAWhile", key: "anyRef", minutes: 60 }, "workflow", "any workflow"), { _tag: "ForAWhile", key: "wholeRepo", minutes: 60 })
-    // Only a rule for any branch exists, so only that width leads to one.
+    // Only a rule for any branch exists, so only that width leads to one while a timed grant is picked.
     const always = (key: string) => timeChoices(rerun, { _tag: "ForAWhile", key, minutes: 60 }).choices.at(-1)
     assert.deepStrictEqual([always("exact")?.text, always("exact")?.pick], ["from now on (a rule covers any branch)", null])
-    assert.isNull(always("anyWorkflow")?.pick)
+    assert.deepStrictEqual([always("anyWorkflow")?.text, always("anyWorkflow")?.pick], ["from now on (a rule names its workflow)", null])
     assert.deepStrictEqual([always("wholeRepo")?.text, always("wholeRepo")?.pick], ["from now on (a rule names its workflow)", null])
     assert.isNotNull(always("anyRef")?.pick)
+    // In Once mode, from now on jumps to the offered rule directly.
+    assert.deepStrictEqual(timeChoices(rerun, once).choices.at(-1)?.pick, { _tag: "StopAsking", reach: "repo" })
   })
 
-  it("never offers a rule for one Slack thread", () => {
+  it("offers from now on in Once mode for a Slack threaded reply, and never offers a rule for one thread while timed", () => {
+    const onceAlways = timeChoices(slack, once).choices.at(-1)
+    assert.strictEqual(onceAlways?.text, "from now on (changes your policy)")
+    assert.deepStrictEqual(onceAlways?.pick, { _tag: "StopAsking", reach: "conversation" })
     const always = (key: string) => timeChoices(slack, { _tag: "ForAWhile", key, minutes: 60 }).choices.at(-1)
-    assert.isNull(always("thread")?.pick)
+    assert.deepStrictEqual([always("thread")?.text, always("thread")?.pick], ["from now on (a rule cannot name one thread)", null])
     assert.deepStrictEqual(always("conversation")?.pick, { _tag: "StopAsking", reach: "conversation" })
   })
 
@@ -175,13 +192,23 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
     assert.isFalse(isPairedDeleteWidth(hetzner.options?.forAWhile?.widths[0]))
   })
 
-  it("offers counts up to the cap, at the cap until the person picks one", () => {
+  it("offers counts up to the cap, including intermediate high-use steps with commas", () => {
     const pick: ApprovalPick = { _tag: "ForAWhile", key: "anyPr", minutes: 60 }
     const counts = countChoices(merge.options, pick)
     assert.strictEqual(counts.count, 100)
     assert.deepStrictEqual(counts.choices.map((c) => c.text), ["1", "5", "10", "20", "50", "100"])
     assert.deepStrictEqual(counts.choices[3]?.pick, { ...pick, uses: 20 })
     assert.deepStrictEqual(countChoices(merge.options, once).choices, [])
+    const highUse: ApprovalOptions = {
+      once: "",
+      forAWhile: grants([width("anyOperation", mergeOf("any pull request"), { cap: { minutes: 480, uses: 50_000 } })]),
+      stopAsking: null,
+    }
+    const highPick: ApprovalPick = { _tag: "ForAWhile", key: "anyOperation", minutes: 60 }
+    const highCounts = countChoices(highUse, highPick)
+    assert.strictEqual(highCounts.count, 50_000)
+    assert.deepStrictEqual(highCounts.choices.map((c) => c.text), ["1", "5", "10", "20", "50", "100", "200", "500", "1,000", "5,000", "10,000", "50,000"])
+    assert.deepStrictEqual(highCounts.choices[8]?.pick, { ...highPick, uses: 1000 })
   })
 
   it("covers this session of a machine, or all of it, and says when a grant covers every instance", () => {

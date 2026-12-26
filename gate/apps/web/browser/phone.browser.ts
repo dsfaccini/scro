@@ -1826,7 +1826,7 @@ describe("phone layout", () => {
         await page.goto(`${origin}/approvals/apr_bedrock_model`)
         await word(page, "Which models").waitFor()
         await pickWord(page, "How long", /^for 1 h/)
-        assert.match(await says(page), /^Let laptop-claude run Converse on global\.amazon\.ergo-1\.0 in us-east-1/)
+        assert.match(await says(page), /^Let laptop-claude converse on global\.amazon\.ergo-1\.0 in us-east-1/)
         await fitsWidth("Bedrock narrow exact at 390px")
         await checkTargets("Bedrock narrow exact at 390px")
         await runAxe("Bedrock narrow exact light")

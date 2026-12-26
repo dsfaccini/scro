@@ -1,7 +1,7 @@
 // The vault page writes the signing sentence from the signed values, with its
 // own copy of the words a title may open with. This test fails when the two differ.
 import { assert, describe, it } from "@effect/vitest"
-import { sentenceVerbs } from "@scro/core"
+import { anyOperation, sentenceVerbs } from "@scro/core"
 import { awsReachWords } from "@scro/core/aws"
 import { azureReachWords } from "@scro/core/azure"
 import { cloudflareReachWords } from "@scro/core/cloudflare"
@@ -40,6 +40,9 @@ describe("the words of what a grant or a rule covers", () => {
       for (const [action, phrase] of Object.entries(phrases)) {
         const [named = ""] = typeof phrase === "string" ? [phrase] : (phrase ?? [])
         assert.isAtMost(named.length, 160, `${gate} ${action}: a grant's label has room for its target after these words`)
+        const { operation, joins } = anyOperation(action, phrase)
+        assert.isFalse(operation.endsWith(","), `${gate} ${action}: operation has trailing comma`)
+        assert.isFalse(joins.endsWith(","), `${gate} ${action}: joins has trailing comma`)
         for (const text of typeof phrase === "string" ? [phrase] : (phrase ?? [])) assert.isTrue(sentenceVerbs.has(text.split(/[\s,]/, 1)[0] ?? ""), `${gate} ${action}: ${text}`)
       }
     }
