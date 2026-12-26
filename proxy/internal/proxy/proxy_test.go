@@ -2170,7 +2170,7 @@ func TestSkillProxyMessages(t *testing.T) {
 		t.Fatal(`SKILL.md has no section "Act on every proxy message"`)
 	}
 	section, _, _ = strings.Cut(section, "\n## ")
-	texts := []string{tokenRefusal, addressRefusal, firstUseRefusal, keyProofRefusal, expiredMessage(time.Now()), upgradeNoticeMessage("v0.10.1")}
+	texts := []string{tokenRefusal, addressRefusal, firstUseRefusal, keyProofRefusal, tunnelRateLimitRefusal, expiredMessage(time.Now()), upgradeNoticeMessage("v0.10.1")}
 	for _, spec := range refusals {
 		texts = append(texts, spec.reason)
 	}

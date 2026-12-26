@@ -85,7 +85,7 @@ func (p *Proxy) serveTerminated(client net.Conn, s *session) {
 		}
 		// An exchange or enroll connection serves one request under a short deadline.
 		if s.route == routeExchange || s.route == routeEnroll {
-			tconn.SetReadDeadline(time.Now().Add(exchangeReadTimeout))
+			tconn.SetReadDeadline(time.Now().Add(p.exchangeReadTimeout))
 		} else {
 			tconn.SetReadDeadline(time.Now().Add(idleTimeout))
 		}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"strconv"
@@ -17,6 +18,119 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
+
+const (
+	// DefaultTunnelRatePerMin is the steady-state per-token blind-tunnel
+	// CONNECT rate limit (C-blind-tunnel-connect-limit).
+	DefaultTunnelRatePerMin = 120
+	// DefaultTunnelBurst is the per-token burst of blind-tunnel CONNECT
+	// attempts allowed before rate limiting applies
+	// (C-blind-tunnel-connect-limit).
+	DefaultTunnelBurst = 40
+
+	tunnelLimitMaxTokens = 4096
+	tunnelLimitIdleEvict = 5 * time.Minute
+)
+
+type tunnelBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// tunnelRateLimiter enforces a bounded per-token token bucket on blind-tunnel
+// CONNECT attempts, including while the vault is locked.
+type tunnelRateLimiter struct {
+	mu         sync.Mutex
+	now        func() time.Time
+	ratePerSec float64
+	burst      float64
+	maxTokens  int
+	buckets    map[string]*tunnelBucket
+}
+
+func newTunnelRateLimiter(now func() time.Time, ratePerMin, burst int) *tunnelRateLimiter {
+	if now == nil {
+		now = time.Now
+	}
+	if ratePerMin <= 0 {
+		ratePerMin = DefaultTunnelRatePerMin
+	}
+	if burst <= 0 {
+		burst = DefaultTunnelBurst
+	}
+	return &tunnelRateLimiter{
+		now:        now,
+		ratePerSec: float64(ratePerMin) / 60.0,
+		burst:      float64(burst),
+		maxTokens:  tunnelLimitMaxTokens,
+		buckets:    map[string]*tunnelBucket{},
+	}
+}
+
+// allow reports whether tokenID may open another blind-tunnel CONNECT. When
+// refused, retryAfter is the integer Retry-After delay in seconds (>= 1).
+func (l *tunnelRateLimiter) allow(tokenID string) (allowed bool, retryAfter int) {
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.buckets[tokenID]
+	if !ok {
+		if len(l.buckets) >= l.maxTokens {
+			l.evictLocked(now)
+		}
+		b = &tunnelBucket{tokens: l.burst, last: now}
+		l.buckets[tokenID] = b
+	} else {
+		elapsed := now.Sub(b.last).Seconds()
+		if elapsed > 0 {
+			b.tokens += elapsed * l.ratePerSec
+			if b.tokens > l.burst {
+				b.tokens = l.burst
+			}
+			b.last = now
+		}
+	}
+	if b.tokens < 1.0 {
+		return false, tunnelRetryAfterSeconds(b.tokens, l.ratePerSec)
+	}
+	b.tokens -= 1.0
+	return true, 0
+}
+
+func (l *tunnelRateLimiter) evictLocked(now time.Time) {
+	for k, existing := range l.buckets {
+		if now.Sub(existing.last) > tunnelLimitIdleEvict {
+			delete(l.buckets, k)
+		}
+	}
+	if len(l.buckets) < l.maxTokens {
+		return
+	}
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, existing := range l.buckets {
+		if first || existing.last.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = existing.last
+			first = false
+		}
+	}
+	if !first {
+		delete(l.buckets, oldestKey)
+	}
+}
+
+func tunnelRetryAfterSeconds(tokens, ratePerSec float64) int {
+	if tokens >= 1.0 || ratePerSec <= 0 {
+		return 1
+	}
+	secs := int(math.Ceil((1.0 - tokens) / ratePerSec))
+	if secs < 1 {
+		return 1
+	}
+	return secs
+}
 
 // errRefused marks a blind tunnel the network guard refuses.
 var errRefused = errors.New("network guard refused the tunnel")
@@ -137,20 +251,47 @@ func (p *Proxy) resolve(ctx context.Context, name string) ([]netip.Addr, error) 
 	return addrs, nil
 }
 
-// dialTunnel resolves name once, checks every address and dials only addresses
-// that passed. It never reaches a non-public address, an address of this
-// machine (an interface address or a self address) on any port, or the gate
-// process's address and port.
-func (p *Proxy) dialTunnel(ctx context.Context, name, hostport string) (net.Conn, error) {
+func parsePort(hostport string) (uint16, error) {
 	_, portStr, err := net.SplitHostPort(hostport)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	port64, err := strconv.ParseUint(portStr, 10, 16)
 	if err != nil {
+		return 0, err
+	}
+	return uint16(port64), nil
+}
+
+// dialTunnel enforces any pre-dial blind-tunnel host check
+// (Config.CheckTunnelHost) before resolving name, so refused hostnames emit
+// zero DNS queries (C-blind-tunnel-connect-limit), then delegates to
+// dialGuarded to resolve once, check every address and dial only public
+// addresses.
+func (p *Proxy) dialTunnel(ctx context.Context, name, hostport string) (net.Conn, error) {
+	port, err := parsePort(hostport)
+	if err != nil {
 		return nil, err
 	}
-	port := uint16(port64)
+	// Ordering invariant: pre-dial host checks (such as a future opt-in
+	// blind-tunnel hostname allowlist) must run before dialGuarded calls
+	// resolve(), so refused hostnames emit zero DNS queries.
+	if p.cfg.CheckTunnelHost != nil {
+		if err := p.cfg.CheckTunnelHost(name, hostport); err != nil {
+			if errors.Is(err, errRefused) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %w", errRefused, err)
+		}
+	}
+	return p.dialGuarded(ctx, name, port)
+}
+
+// dialGuarded resolves name once, checks every address and dials only addresses
+// that passed. It never reaches a non-public address, an address of this
+// machine (an interface address or a self address) on any port, or the gate
+// process's address and port.
+func (p *Proxy) dialGuarded(ctx context.Context, name string, port uint16) (net.Conn, error) {
 	addrs, err := p.resolve(ctx, name)
 	if err != nil {
 		return nil, err
@@ -240,14 +381,18 @@ func contains(addrs []netip.Addr, a netip.Addr) bool {
 // a validated IP. Under proxytest only, explicitly mapped test upstream hosts
 // in Config.OAuthAllowHost are allowed to reach their local test fixture.
 func (p *Proxy) dialPublic(ctx context.Context, network, address string) (net.Conn, error) {
-	name, portStr, err := net.SplitHostPort(address)
+	name, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
 	}
 	if p.cfg.OAuthAllowHost != nil && p.cfg.OAuthAllowHost(name) {
 		return p.dialUpstream(ctx, network, address)
 	}
-	c, err := p.dialTunnel(ctx, name, net.JoinHostPort(name, portStr))
+	port, err := parsePort(address)
+	if err != nil {
+		return nil, err
+	}
+	c, err := p.dialGuarded(ctx, name, port)
 	if err != nil {
 		return nil, err
 	}

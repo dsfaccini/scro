@@ -117,8 +117,8 @@ For each `CONNECT host:port` on the proxy listener:
    credential every `*.vault.azure.net` host is terminated, named or not: a
    scro placeholder sent to a vault no credential names is refused with the way
    to add it, and any other request goes on as the client sent it. Any other host, a credentialed host for any other token among
-   them, gets a **blind tunnel** if the network guard allows it, otherwise
-   `403`.
+   them, gets a **blind tunnel** if the per-token rate limit and network guard allow it, otherwise
+   `429` (with `Retry-After`) or `403` (C-blind-tunnel-connect-limit).
    **Other names of a host.** When a `CONNECT` uses another name for a
    host the proxy terminates for the token, the proxy looks for the host's
    own name (C567). It drops the dot that ends a fully qualified name, in
@@ -943,6 +943,15 @@ machine.
   is not an interface address, so the person names it. `serve` warns at start
   when `SCRO_PROXY_SELF_ADDRS` is empty. The vault origin host is not resolved: behind
   a CDN its addresses are the CDN's, not the VM's.
+- Each machine token has a per-token rate limit on blind-tunnel `CONNECT`
+  attempts (`DefaultTunnelRatePerMin` = 120/min sustained, `DefaultTunnelBurst`
+  = 40 burst, enforced while the vault is locked too) that returns
+  `429 Too Many Requests` with `Retry-After` before any DNS lookup
+  (C-blind-tunnel-connect-limit). Terminated routes (credentialed hosts, the
+  agent host, `pg.scro.agent`, and pending MCP OAuth enrollment hosts) do not
+  share this budget. Any pre-dial blind-tunnel host check
+  (`Config.CheckTunnelHost`) also runs before DNS resolution, so refused
+  hostnames emit zero DNS queries.
 
 ## Vault
 
