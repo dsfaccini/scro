@@ -4,6 +4,7 @@ import { azureReachWords } from "./azure/reach-words"
 import { cloudflareReachPhrase, cloudflareReachWords } from "./cloudflare/reach-words"
 import { flyReachWords } from "./fly/reach-words"
 import { gcpReachWords } from "./gcp/reach-words"
+import { workspaceReachWords } from "./googleworkspace/reach-words"
 import { llmReachWords } from "./llm/reach-words"
 import { railwayReachWords } from "./railway/reach-words"
 import { anyOperation, anySentence, modelSentence, operationSentence, sentenceText, sentenceVerbs, titleWords } from "./sentence"
@@ -16,6 +17,7 @@ describe("sentence helpers", () => {
       cloudflare: cloudflareReachWords,
       fly: flyReachWords,
       gcp: gcpReachWords,
+      googleworkspace: workspaceReachWords,
       llm: llmReachWords,
       railway: railwayReachWords,
     }
@@ -66,7 +68,7 @@ describe("sentence helpers", () => {
       joins: " of",
     })
     assert.deepStrictEqual(anyOperation("deployment.control", railwayReachWords["deployment.control"]), {
-      operation: "restart, stop, cancel or remove any deployment, or run any cron",
+      operation: "restart, stop, sleep, cancel or remove any deployment, or run any cron",
       joins: " of",
     })
   })

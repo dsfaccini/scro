@@ -141,6 +141,22 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
       ["for 10 min", true],
       ["longer times (the limit is 10 min)", false],
     ])
+    const quarterWithWider = detail(mergeOf("pull request 12"), {
+      once: "",
+      forAWhile: grants(
+        [
+          width("exact", mergeOf("pull request 12"), { cap: { minutes: 15, uses: 5 }, durations: [15] }),
+          width("namePrefix", mergeOf("any pull request"), { cap: { minutes: 1440, uses: 100 }, durations: [15, 60, 240, 1440], prefixDefault: "bltest-" }),
+        ],
+        { durations: [15, 60, 240, 1440], uses: 100 },
+      ),
+      stopAsking: null,
+    })
+    assert.deepStrictEqual(timeChoices(quarterWithWider, once).choices.map((c) => [c.text.replace(/,.*/, ""), c.pick !== null]), [
+      ["just once", true],
+      ["for 15 min", true],
+      ["longer times (the limit is 15 min; pick bltest-* for up to 24 h)", false],
+    ])
     assert.isTrue(timeChoices(merge, once).custom)
   })
 
