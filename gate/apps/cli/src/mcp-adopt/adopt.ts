@@ -188,7 +188,9 @@ const stdioEnvPresets: ReadonlyMap<string, string> = new Map([
   ["POLAR_ACCESS_TOKEN", "polar"],
   ["FAL_KEY", "fal"],
   ["VERCEL_TOKEN", "vercel"],
-  ["PLANETSCALE_SERVICE_TOKEN", "planetscale"],
+  // PLANETSCALE_SERVICE_TOKEN is omitted here because standard PlanetScale
+  // configs pair PLANETSCALE_SERVICE_TOKEN_ID + PLANETSCALE_SERVICE_TOKEN into
+  // <id>:<token>; adopting a single bare variable would seal an unusable token.
   ["SCRAPECREATORS_API_KEY", "scrapecreators"],
   ["AGENT37_API_KEY", "agent37"],
   ["HCLOUD_TOKEN", "hetzner-cloud"],
@@ -218,7 +220,8 @@ const looksLikeSecretHeader = (name: string): boolean => {
   return lower === "authorization" || lower === "x-api-key" || lower === "api-key" || lower.includes("token") || lower.includes("secret")
 }
 
-const looksLikeSecretEnvKey = (name: string): boolean => /(?:API_KEY|ACCESS_KEY|TOKEN|SECRET|PASSWORD|BEARER|CREDENTIAL)/i.test(name)
+const looksLikeSecretEnvKey = (name: string): boolean =>
+  stdioEnvPresets.has(name) || /(?:API_KEY|ACCESS_KEY|TOKEN|SECRET|PASSWORD|BEARER|CREDENTIAL)/i.test(name)
 
 /** Discovers all four harnesses' user-scope and repo-scope MCP config targets. */
 export const mcpConfigTargets = (

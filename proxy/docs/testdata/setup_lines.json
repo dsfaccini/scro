@@ -4820,13 +4820,6 @@
           "methods": [
             "GET"
           ],
-          "path": "/v1/models"
-        },
-        {
-          "host": "api.fal.ai",
-          "methods": [
-            "GET"
-          ],
           "path": "/v1/models/**"
         },
         {
@@ -5258,7 +5251,7 @@
           "methods": [
             "POST"
           ],
-          "path": "/v1/organizations/*/databases/*/branches/*/passwords"
+          "path": "/v1/organizations/*/databases/*/branches/*/passwords/**"
         },
         {
           "host": "api.planetscale.com",

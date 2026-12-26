@@ -272,7 +272,7 @@ func TestDenyNotes(t *testing.T) {
 			"DELETE api.vercel.com/*/domains/*",
 		},
 		"planetscale": {
-			"POST api.planetscale.com/v1/organizations/*/databases/*/branches/*/passwords",
+			"POST api.planetscale.com/v1/organizations/*/databases/*/branches/*/passwords/**",
 			"POST api.planetscale.com/v1/organizations/*/databases/*/branches/*/roles/**",
 			"* api.planetscale.com/v1/organizations/*/service-tokens/**",
 			"* api.planetscale.com/v1/organizations/*/oauth-applications/**",

@@ -840,6 +840,7 @@ func TestPlanetScalePreset(t *testing.T) {
 		{"DELETE", "/v1/organizations/acme/databases/app/branches/dev", ask},
 		{"DELETE", "/v1/organizations/acme/databases/app/branches/main/backups/bk_1", ask},
 		{"POST", "/v1/organizations/acme/databases/app/branches/main/passwords", deny},
+		{"POST", "/v1/organizations/acme/databases/app/branches/main/passwords/pw_1", deny},
 		{"POST", "/v1/organizations/acme/databases/app/branches/main/roles", deny},
 		{"POST", "/v1/organizations/acme/databases/app/branches/main/roles/r1/reset", deny},
 		{"GET", "/v1/organizations/acme/service-tokens", deny},

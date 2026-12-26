@@ -277,9 +277,10 @@ const PRESET_BY_ENV = new Map([
   ["FAL_KEY", "fal"],
   // Vercel CLI and REST API clients read VERCEL_TOKEN.
   ["VERCEL_TOKEN", "vercel"],
-  // PlanetScale service tokens: store <SERVICE_TOKEN_ID>:<SERVICE_TOKEN>;
-  // PLANETSCALE_SERVICE_TOKEN_ID is a non-secret ID excluded by _TOKEN_ID.
+  // PlanetScale service tokens: paired from PLANETSCALE_SERVICE_TOKEN_ID and
+  // PLANETSCALE_SERVICE_TOKEN into <id>:<token> (pairPlanetScale).
   ["PLANETSCALE_SERVICE_TOKEN", "planetscale"],
+  ["PLANETSCALE_SERVICE_TOKEN_ID", "planetscale"],
   // ScrapeCreators clients read SCRAPECREATORS_API_KEY.
   ["SCRAPECREATORS_API_KEY", "scrapecreators"],
   // Agent37 workspace API keys read AGENT37_API_KEY across control and exec hosts.
@@ -338,7 +339,7 @@ const PATH_SUFFIXES = ["_PATH", "_FILE"];
 function pairedName(map, name) {
   let base = "";
   for (const [k, preset] of map) {
-    if (preset !== AWS_PRESET && k.length > base.length && name.startsWith(k) && SUFFIX.test(name.slice(k.length))) base = k;
+    if (preset !== AWS_PRESET && preset !== PLANETSCALE_PRESET && k.length > base.length && name.startsWith(k) && SUFFIX.test(name.slice(k.length))) base = k;
   }
   return base;
 }
@@ -382,9 +383,8 @@ const SETTING_SUFFIXES = [
   "_REGION", "_REGION_NAME", "_LOCATION", "_ZONE", "_PROJECT", "_PROJECT_ID", "_PROFILE",
   "_BUCKET", "_BUCKET_NAME", "_ENDPOINT", "_BASE_URL", "_URL", "_HOST", "_PORT",
   "_MODEL", "_ENV", "_ENVIRONMENT", "_DEBUG", "_LOG_LEVEL", "_TIMEOUT", "_VERSION", "_DIR",
-  // An account or service token id names which account or token a tool uses,
-  // e.g. CLOUDFLARE_ACCOUNT_ID, PLANETSCALE_SERVICE_TOKEN_ID.
-  "_ACCOUNT_ID", "_TOKEN_ID",
+  // An account id names whose account a tool calls, e.g. CLOUDFLARE_ACCOUNT_ID.
+  "_ACCOUNT_ID",
 ];
 const SETTING_NAMES = new Set([
   "AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
@@ -587,8 +587,10 @@ export function planImport(entries) {
   const settings = [];
   const hosts = [];
   const aws = pairAws(entries);
+  const pscale = pairPlanetScale(aws.rest);
   for (const l of aws.listed) unmapped.push({ name: l.entry.name, line: l.entry.line, reason: l.reason });
-  for (const e of aws.rest) {
+  for (const l of pscale.listed) unmapped.push({ name: l.entry.name, line: l.entry.line, reason: l.reason });
+  for (const e of pscale.rest) {
     const m = classifyEnv(e.name, e.value);
     if (m.kind === "refuse") refused.push({ name: e.name, line: e.line, reason: m.reason });
     else if (m.kind === "unmapped") unmapped.push({ name: e.name, line: e.line });
@@ -603,6 +605,9 @@ export function planImport(entries) {
   for (const pair of aws.pairs) {
     const regions = [...new Set(["AWS_REGION", "AWS_DEFAULT_REGION"].map((n) => entries.find((e) => e.name === n)).filter(Boolean).map((e) => new TextDecoder().decode(e.value)))];
     credentials.push({ id: AWS_PRESET, preset: AWS_PRESET, names: pair.entries.map((e) => e.name), lines: pair.entries.map((e) => e.line), value: pair.value, regions });
+  }
+  for (const pair of pscale.pairs) {
+    credentials.push({ id: PLANETSCALE_PRESET, preset: PLANETSCALE_PRESET, names: pair.entries.map((e) => e.name), lines: pair.entries.map((e) => e.line), value: pair.value });
   }
   const ids = new Set(credentials.map((c) => c.id));
   const own = [...PRESET_BY_ENV.keys()];
@@ -715,6 +720,69 @@ export function profileRegions(p, entries) {
     if (!regions.includes(region)) out.set(m[1], [...regions, region]);
   }
   return out;
+}
+
+// ---- the preset planetscale: its service token pair ----
+
+const PLANETSCALE_PRESET = "planetscale";
+export const PLANETSCALE_ENV = { id: "PLANETSCALE_SERVICE_TOKEN_ID", secret: "PLANETSCALE_SERVICE_TOKEN" };
+
+// hasColonPair reports whether bytes holds a single ':' with non-empty halves,
+// as a combined PlanetScale <SERVICE_TOKEN_ID>:<SERVICE_TOKEN> header value.
+function hasColonPair(bytes) {
+  const first = bytes.indexOf(COLON);
+  return first > 0 && first < bytes.length - 1 && first === bytes.lastIndexOf(COLON);
+}
+
+// pairPlanetScale joins PLANETSCALE_SERVICE_TOKEN_ID and
+// PLANETSCALE_SERVICE_TOKEN from each source into <id>:<token> (new bytes the
+// caller zeroes), or accepts a lone PLANETSCALE_SERVICE_TOKEN that already
+// holds <id>:<token>. A bare PLANETSCALE_SERVICE_TOKEN without ':' and no ID,
+// a lone PLANETSCALE_SERVICE_TOKEN_ID, or a pair whose halves contain ':' are
+// listed with a reason instead of sealing an unusable credential.
+export function pairPlanetScale(entries) {
+  const groups = new Map();
+  const rest = [];
+  for (const e of entries) {
+    const part = e.name === PLANETSCALE_ENV.id ? "id" : e.name === PLANETSCALE_ENV.secret ? "secret" : null;
+    if (!part) {
+      rest.push(e);
+      continue;
+    }
+    const key = e.source ?? "";
+    if (!groups.has(key)) groups.set(key, { source: key, parts: {} });
+    groups.get(key).parts[part] = e;
+  }
+  const pairs = [];
+  const listed = [];
+  for (const g of groups.values()) {
+    const { id, secret } = g.parts;
+    if (id && secret) {
+      if (id.value.length === 0 || secret.value.length === 0 || id.value.includes(COLON) || secret.value.includes(COLON)) {
+        const reason = "PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN must be non-empty without ':' when paired";
+        listed.push({ entry: secret, reason }, { entry: id, reason });
+        continue;
+      }
+      const value = new Uint8Array(id.value.length + 1 + secret.value.length);
+      value.set(id.value);
+      value[id.value.length] = COLON;
+      value.set(secret.value, id.value.length + 1);
+      pairs.push({ source: g.source, entries: [secret, id], value });
+      continue;
+    }
+    if (secret) {
+      if (hasColonPair(secret.value)) {
+        pairs.push({ source: g.source, entries: [secret], value: Uint8Array.from(secret.value) });
+      } else {
+        listed.push({ entry: secret, reason: "the source has no PLANETSCALE_SERVICE_TOKEN_ID, and PLANETSCALE_SERVICE_TOKEN is not in <id>:<token> form" });
+      }
+      continue;
+    }
+    if (id) {
+      listed.push({ entry: id, reason: "the source has no PLANETSCALE_SERVICE_TOKEN, so there is no service token pair to store" });
+    }
+  }
+  return { pairs, listed, rest };
 }
 
 // ---- host templates: a preset's host_params ----

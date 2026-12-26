@@ -8,7 +8,7 @@ import * as rm from "./render-model.js";
 import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
   AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup,
-  gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv,
+  gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
@@ -5024,10 +5024,12 @@ function planIntake(entries) {
   const r = { single: [], refused: [], unmapped: [], settings: [] };
   const place = (e) => ({ index: e.index, source: e.source, name: e.name, length: e.value.length });
   const aws = pairAws(entries);
+  const pscale = pairPlanetScale(aws.rest);
   const regions = servedPreset("aws") ? profileRegions(servedPreset("aws"), entries) : new Map();
   try {
     for (const l of aws.listed) r.unmapped.push({ ...place(l.entry), reason: l.reason });
-    for (const e of aws.rest) {
+    for (const l of pscale.listed) r.unmapped.push({ ...place(l.entry), reason: l.reason });
+    for (const e of pscale.rest) {
       const m = classifyEnv(e.name, e.value);
       const keyHost = m.kind === "bulk" && m.preset === GATEWAY_PRESET ? gatewayKeyHost(e.value) : null;
       if (keyHost && servedPreset(m.preset) && !servedPreset(m.preset).allow.some((x) => x.host === keyHost)) {
@@ -5048,6 +5050,14 @@ function planIntake(entries) {
       const id = pair.profile ? `aws-${pair.profile}`.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 64) : "aws";
       credentials.push({ key: `aws-${n}`, preset: "aws", id, groups: [keys], regions: regions.get(pair.profile) || [] });
     });
+    pscale.pairs.forEach((pair, n) => {
+      const keys = pair.entries.map((e) => ({ ...place(e), env: e.name }));
+      if (!servedPreset("planetscale")) {
+        r.unmapped.push(...keys.map((k) => ({ ...k, reason: "this proxy process serves no preset for it" })));
+        return;
+      }
+      credentials.push({ key: `planetscale-${n}`, preset: "planetscale", id: "planetscale", groups: [keys] });
+    });
     for (const preset of [...byPreset.keys()].sort()) {
       const groups = [];
       for (const e of byPreset.get(preset)) {
@@ -5062,6 +5072,7 @@ function planIntake(entries) {
     return { credentials, ...r, count: entries.length };
   } finally {
     wipe(aws.pairs);
+    wipe(pscale.pairs);
   }
 }
 
@@ -5198,7 +5209,7 @@ function intakeRow(c) {
           h("span", { class: "choice-text" }, placeList(g)))))];
   return h("li", { class: "import-item", "data-preset": c.preset, "data-key": c.key },
     h("label", { class: "check", for: box.id }, box, h("span", { class: "item-title" }, presetTitle(servedPreset(c.preset)))),
-    h("p", { class: "meta" }, keyPairPreset(servedPreset(c.preset)) ? "One key pair, joined from these two entries. Values hidden; only their lengths show." : "Values hidden; only their lengths show."),
+    h("p", { class: "meta" }, (keyPairPreset(servedPreset(c.preset)) || (c.preset === "planetscale" && c.groups[0]?.length === 2)) ? "One key pair, joined from these two entries. Values hidden; only their lengths show." : "Values hidden; only their lengths show."),
     ...groups,
     storeAs,
     hasTemplates(servedPreset(c.preset)) ? regionsField(row, key, updateIntake) : null,
@@ -5276,14 +5287,16 @@ async function sealIntake() {
       const opened = group.map((g) => entries.find((e) => e.index === g.index));
       const p = servedPreset(c.preset);
       const pair = keyPairPreset(p);
-      if (opened.some((e, i) => !e || e.name !== group[i].name || e.source !== group[i].source || !pair && !sameBytes(e.value, opened[0].value))) {
+      const pscalePair = p && p.name === "planetscale";
+      if (opened.some((e, i) => !e || e.name !== group[i].name || e.source !== group[i].source || (!pair && !pscalePair && !sameBytes(e.value, opened[0].value)))) {
         throw new PageError("intake_changed", "the upload no longer matches the review; review it again");
       }
       // An AWS key pair's two entries join into one secret, which the
       // credential holds with the preset's hosts filled for the row's
-      // regions and the preset's gate (C31).
-      const joined = pair ? pairAws(opened).pairs[0] : null;
-      if (pair && !joined) throw new PageError("intake_changed", "the upload no longer holds that key pair; review it again");
+      // regions and the preset's gate (C31). PlanetScale's service token id
+      // and token join into <id>:<token> the same way.
+      const joined = pair ? pairAws(opened).pairs[0] : pscalePair ? pairPlanetScale(opened).pairs[0] : null;
+      if ((pair || pscalePair) && !joined) throw new PageError("intake_changed", "the upload no longer holds that key pair; review it again");
       const rules = hasTemplates(p) ? fillPreset(p, { [REGION]: words(row.regions) }) : p;
       if (importRefuses(rules.allow)) throw new PageError("bad_request", `${row.id}: a host of a preset with a gate is never sealed through the intake`);
       const stored = credentials.find((x) => x.id === row.id);

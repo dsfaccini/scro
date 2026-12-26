@@ -1112,7 +1112,6 @@ func Fal() Preset {
 			rule(falRun, anyMethod, "/**"),
 			rule(falQueue, anyMethod, "/**"),
 			rule(falStorage, []string{"POST", "GET"}, "/storage/upload/**"),
-			rule(falAPI, get, "/v1/models"),
 			rule(falAPI, get, "/v1/models/**"),
 			rule(falAPI, get, "/v1/openapi.json"),
 			rule(falAPI, get, "/v1/meta"),
@@ -1247,7 +1246,7 @@ func PlanetScale() Preset {
 	del := []string{"DELETE"}
 	writes := []string{"POST", "PUT", "PATCH", "DELETE"}
 	denyNotes := []DenyNote{
-		{at(post, "/v1/organizations/*/databases/*/branches/*/passwords"), "it mints a branch password", "use the dashboard"},
+		{at(post, "/v1/organizations/*/databases/*/branches/*/passwords/**"), "it mints a branch password", "use dashboard"},
 		{at(post, "/v1/organizations/*/databases/*/branches/*/roles/**"), "it mints or resets a Postgres role password", ""},
 		{at(anyMethod, "/v1/organizations/*/service-tokens/**"), "it manages PlanetScale API service tokens", "manage tokens in PlanetScale"},
 		{at(anyMethod, "/v1/organizations/*/oauth-applications/**"), "it manages PlanetScale OAuth applications", "manage OAuth apps in PlanetScale"},
