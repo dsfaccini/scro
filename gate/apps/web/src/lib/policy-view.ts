@@ -1,14 +1,12 @@
 // Read-only views of a policy for the policy, proposal and onboarding pages.
 // Pure functions over core's policy model; the browser and the tests share them.
 import type { ActionMeta } from "@scro/core"
-import { hetznerPolicyRules, type HetznerRule } from "@scro/core/hetzner"
-import { llmPolicyRules, type LlmRule } from "@scro/core/llm"
-import { mcpPolicyRules, type McpRule } from "@scro/core/mcp"
 import {
   type ActionName,
   actionNames,
   actionPatternMatches,
   actions,
+  botAuthorToken,
   canonicalJson,
   type ChatopsCommand,
   type ChatopsMatch,
@@ -28,16 +26,10 @@ import {
   type RuleBlocker,
   ruleBlockers,
   ruleFixes,
+  selfAuthorToken,
   type Targets,
   targetConditionKeys,
 } from "@scro/core/github"
-import { awsPolicyRules, type AwsRule, secretSuffixWarning } from "@scro/core/aws"
-import { cloudflarePolicyRules, type CloudflareRule } from "@scro/core/cloudflare"
-import { azurePolicyRules, type AzureRule } from "@scro/core/azure"
-import { gcpPolicyRules, type GcpRule } from "@scro/core/gcp"
-import { workspacePolicyRules, type WorkspaceRule } from "@scro/core/googleworkspace"
-import { flyPolicyRules, type FlyRule } from "@scro/core/fly"
-import { railwayPolicyRules, type RailwayRule } from "@scro/core/railway"
 import { Result } from "effect"
 import type { GateReview, PolicyDiff } from "./api"
 
@@ -142,8 +134,13 @@ const plainMode = (policy: Policy, action: ActionName, owner: string | undefined
   if (conditions.includes("owner")) targets.owner = owner ?? fresh
   for (const key of targetConditionKeys) {
     if (!conditions.includes(key)) continue
+    if (key === "kind") {
+      targets.kind = "delete"
+      continue
+    }
     targets[key] = fresh
     if (refKeys.has(key)) targets.defaultBranch = key === "ref" ? fresh : `${fresh}default`
+    if (key === "author") targets.viewer = `${fresh}viewer`
   }
   return evaluateAction(policy, fresh, {
     action,
@@ -209,6 +206,8 @@ const conditionValue = (value: string): string => {
   if (value === "*") return "any"
   if (value === defaultBranchToken) return "the default branch"
   if (value === gateLabelToken) return "a gate label"
+  if (value === botAuthorToken) return "any bot"
+  if (value === selfAuthorToken) return "the vaulted account"
   return revealInvisible(value)
 }
 
@@ -278,7 +277,8 @@ const labelText = (key: string, value: string): string => {
 }
 
 const whenText = (when: Readonly<Record<string, string>>): string => {
-  const known = when["defaultBranch"] !== undefined
+  const knownDefault = when["defaultBranch"] !== undefined
+  const knownViewer = when["viewer"] !== undefined
   const parts = Object.entries(when).flatMap(([key, value]) => {
     if (key === "defaultBranch") {
       if (value === "yes") return ["on the default branch"]
@@ -286,8 +286,18 @@ const whenText = (when: Readonly<Record<string, string>>): string => {
       if (value === "unknown") return ["when scro cannot look up the default branch"]
       return ["when scro knows the default branch"]
     }
-    // The default-branch part already says the request names the branch.
-    if (value === "*" && known) return []
+    if (key === "viewer") {
+      if (value === "yes") return ["by the vaulted account"]
+      if (value === "no") return ["by another account"]
+      if (value === "unknown") return ["when scro cannot look up the vaulted account"]
+      return ["when scro knows the vaulted account"]
+    }
+    if (key === "kind") {
+      if (value === "minimize") return ["minimize"]
+      if (value === "delete") return ["permanent delete"]
+    }
+    // The default-branch or viewer part already says the request names the branch or author.
+    if (value === "*" && ((knownDefault && refKeys.has(key)) || (knownViewer && key === "author"))) return []
     return [labelText(key, value)]
   })
   return parts.length === 0 ? "" : ` (${parts.join(", ")})`
@@ -328,27 +338,6 @@ export const actionLoopholeWith = <A extends string>(table: ActionTable<A>, acti
 
 /** The loophole warnings a GitHub rule needs. */
 export const ruleLoopholes = (rule: Pick<Rule, "action" | "mode">): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(githubPolicyRules, rule)
-
-/** An AWS rule's loophole warnings: an `allow`'s, per action, and an `ask`'s or `deny`'s on a secret named with AWS's suffix. */
-export const awsRuleLoopholes = (rule: AwsRule): ReadonlyArray<ActionLoophole> => {
-  const suffix = secretSuffixWarning(rule)
-  return [...ruleLoopholesWith(awsPolicyRules, rule), ...(suffix === undefined ? [] : [{ action: rule.action, loophole: suffix }])]
-}
-
-/** A Google Cloud rule's loophole warnings: an `allow`'s, per action. */
-export const gcpRuleLoopholes = (rule: GcpRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(gcpPolicyRules, rule)
-
-/** A Cloudflare rule's loophole warnings: an `allow`'s, per action. */
-export const cloudflareRuleLoopholes = (rule: CloudflareRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(cloudflarePolicyRules, rule)
-
-/** An Azure rule's loophole warnings: an `allow`'s, per action. */
-export const azureRuleLoopholes = (rule: AzureRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(azurePolicyRules, rule)
-
-/** A Railway rule's loophole warnings: an `allow`'s, per action. */
-export const railwayRuleLoopholes = (rule: RailwayRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(railwayPolicyRules, rule)
-
-/** A Google Workspace rule's loophole warnings: an `allow`'s, per action. */
-export const workspaceRuleLoopholes = (rule: WorkspaceRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(workspacePolicyRules, rule)
 
 /** The loophole warning a grant of a GitHub `action` needs, if any. */
 export const actionLoophole = (action: ActionName): ReadonlyArray<ActionLoophole> => actionLoopholeWith(githubPolicyRules, action)
@@ -546,15 +535,3 @@ export const adoptionSummary = (policy: Policy): Readonly<Record<Mode | "locked"
   }
   return out
 }
-
-/** A Fly rule's loophole warnings: an `allow`'s, per action. */
-export const flyRuleLoopholes = (rule: FlyRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(flyPolicyRules, rule)
-
-/** A Hetzner Cloud rule's loophole warnings: an `allow`'s, per action. */
-export const hetznerRuleLoopholes = (rule: HetznerRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(hetznerPolicyRules, rule)
-
-/** A direct LLM rule's loophole warnings: an `allow`'s, per action. */
-export const llmRuleLoopholes = (rule: LlmRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(llmPolicyRules, rule)
-
-/** An MCP rule's loophole warnings: an `allow`'s, per action. */
-export const mcpRuleLoopholes = (rule: McpRule): ReadonlyArray<ActionLoophole> => ruleLoopholesWith(mcpPolicyRules, rule)

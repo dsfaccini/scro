@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { grantScopeText } from "./grant-words"
+import { grantReach, grantScopeText, stillAsksWords } from "./grant-words"
 
 const limit = { minutes: 15, uses: 5 }
 
@@ -30,5 +30,19 @@ describe("grant words", () => {
       grantScopeText({ ...scope, action: "git.push", wholeRepo: false, targets: { branch: "fix‮" } }),
       "git.push in octo/hello: branch fix⟨U+202E⟩",
     )
+    assert.strictEqual(
+      grantReach({ ...scope, action: "review.dismiss", wholeRepo: false, targets: { pr: 12, author: "coderabbitai[bot]" } }),
+      "dismiss or delete any review by coderabbitai[bot] of pull request 12 in octo/hello",
+    )
+    assert.strictEqual(
+      grantReach({ ...scope, action: "review.dismiss", wholeRepo: false, targets: { author: "coderabbitai[bot]" } }),
+      "dismiss or delete any review by coderabbitai[bot] of any pull request in octo/hello",
+    )
+    assert.strictEqual(
+      grantReach({ ...scope, action: "review.dismiss", wholeRepo: true, targets: {} }),
+      "dismiss or delete any review of any pull request in octo/hello",
+    )
+    assert.strictEqual(stillAsksWords("comment.delete", "otherAuthors"), "comments by other people")
+    assert.strictEqual(stillAsksWords("review.dismiss", "otherAuthors"), "reviews by other people")
   })
 })

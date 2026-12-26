@@ -190,11 +190,14 @@ func TestKeyRoutes(t *testing.T) {
 	intakeRefused(t, "an unknown offer's result", h.intakePost("POST", "/v1/credential-offers/result", `{"offer_id":"`+b64u(bytes.Repeat([]byte{9}, 16))+`"}`), http.StatusNotFound, "not_found")
 
 	// The token's setup lines as stored: its credentials have no env.
+	// Without X-Scro-No-Proxy-Hosts: 1, release-assets.githubusercontent.com is
+	// omitted for compatibility with already-released CLIs.
 	r = h.intakePost("GET", "/v1/setup-lines", "")
 	var lines struct {
 		Lines []string `json:"lines"`
 	}
-	want := presets.SetupLines(presets.TokenCredentials(h.state.tokens[h.tokenID], h.state.creds), "a1b2c3d4", NoProxy())
+	legacyNoProxy := slices.DeleteFunc(slices.Clone(NoProxy()), func(e string) bool { return e == presets.ReleaseAssetsHost })
+	want := presets.SetupLines(presets.TokenCredentials(h.state.tokens[h.tokenID], h.state.creds), "a1b2c3d4", legacyNoProxy)
 	// Released CLIs admit this exact line when refreshing, including through scro run.
 	want[1] = `cat "$roots" "$HOME/.config/scro/ca.pem" > "$HOME/.config/scro/ca-bundle.pem.$$"; mv -f "$HOME/.config/scro/ca-bundle.pem.$$" "$HOME/.config/scro/ca-bundle.pem"`
 	if err := json.Unmarshal([]byte(r.body), &lines); r.status != http.StatusOK || err != nil || !slices.Equal(lines.Lines, want) {

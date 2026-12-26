@@ -116,9 +116,11 @@ For each `CONNECT host:port` on the proxy listener:
    a credential naming them. For a token that may use an `azure`
    credential every `*.vault.azure.net` host is terminated, named or not: a
    scro placeholder sent to a vault no credential names is refused with the way
-   to add it, and any other request goes on as the client sent it. Any other host, a credentialed host for any other token among
-   them, gets a **blind tunnel** if the network guard allows it, otherwise
-   `403`.
+   to add it, and any other request goes on as the client sent it; unnamed
+   Key Vault hosts share the per-caller blind-tunnel rate limit and run
+   `Config.CheckTunnelHost` before TLS termination or DNS resolution. Any other host, a credentialed host for any other token among
+   them, gets a **blind tunnel** if the per-caller rate limit and network guard allow it, otherwise
+   `429` (with `Retry-After`) or `403` (C-blind-tunnel-connect-limit).
    **Other names of a host.** When a `CONNECT` uses another name for a
    host the proxy terminates for the token, the proxy looks for the host's
    own name (C567). It drops the dot that ends a fully qualified name, in
@@ -495,6 +497,8 @@ log adds the internal detail without header values.
 | 403 | Google refused the stored Google root: it may be revoked or need a new sign-in; ask the person to store a new root |
 | 502 | the proxy process could not get a Google access token; try again in a minute |
 | 403 | the matching credential does not fit this host: a host of the Google host table takes only a credential with the gate gcp and google_oauth injections; ask the person to store the credential again |
+| 403 | {host} is not in scro's Google Cloud host table, so scro cannot attach a Google Cloud credential there; hand this step to the person |
+| 403 | the credential {credential} does not name {host}; ask the person to add it on the vault page, under Credentials, {credential}, Edit rules: the allow rule * {host}/** and, under How the secret is sent, {host} google_oauth |
 | 401 | this Google Workspace host takes only the placeholder of a Google Workspace credential this token may use, as the bearer token; send the value of GOOGLE_WORKSPACE_CLI_TOKEN or GOG_ACCESS_TOKEN, or use the credentials file scro setup google-workspace writes |
 | 403 | a Google Workspace credential attaches only on /gmail/v1/ and /upload/gmail/v1/ of gmail.googleapis.com and on /drive/v3/, /upload/drive/v3/ and /calendar/v3/ of www.googleapis.com, with no empty path segment; call one of those APIs |
 | 400 | Google Workspace hosts take no batch request through the proxy process, since each call in it needs its own decision; send each call on its own |
@@ -536,6 +540,8 @@ log adds the internal detail without header values.
 | 403 | {route} asks for a phone call over SIP, which no rule allows; send transport.type "webrtc", or hand the step to the person (a route of the SIP call table; the request's other faults there, `docs/design/websocket.md` §8.4, each take a reason of `sipCallReasons`, `sipCallQuery` or `sipCallType` in `refusal.go` with this status) |
 | 403 | {route} sets workload identity, egress credential transforms or an egress proxy, which scro refuses; omit iam, network.rules and network.egressProxy, or hand the step to the person (a route of the E2B sandbox-create table, `internal/e2b`; each fault takes a reason of `e2bCreateReasons`, `e2bCreateQuery` or `e2bCreateType` in `refusal.go` with this status) |
 | 403 | GitHub refused the vaulted token {credential} on {route} (needs {permissions}); ask the person to add that permission to the token at https://github.com/settings/personal-access-tokens (and check repository access), then send the request again (when a GitHub-gated request gets HTTP 403 with at least one validated `name=level` pair in `X-Accepted-GitHub-Permissions`, a token-permission error body, `X-RateLimit-Remaining` not `0`, and no `Retry-After`) |
+| 400 | anonymous GitHub release asset download must not carry a request body; send GET without a body (C-public-github-release-assets) |
+| 403 | anonymous GitHub release asset download requires an HTTPS 302 or 307 redirect to release-assets.githubusercontent.com; check that the repository, release tag and asset are public, or use the GitHub API for private releases (C-public-github-release-assets) |
 
 A carried socket that the proxy process ends gets a close frame whose reason
 is `scro: ` and one of the reasons of `docs/design/websocket.md` §7, at most
@@ -949,6 +955,21 @@ machine.
   is not an interface address, so the person names it. `serve` warns at start
   when `SCRO_PROXY_SELF_ADDRS` is empty. The vault origin host is not resolved: behind
   a CDN its addresses are the CDN's, not the VM's.
+- Each machine token has a per-caller rate limit on blind-tunnel `CONNECT`
+  attempts (`DefaultTunnelRatePerMin` = 120/min sustained, `DefaultTunnelBurst`
+  = 40 burst, enforced while the vault is locked too) that returns
+  `429 Too Many Requests` with `Retry-After` before any DNS lookup
+  (C-blind-tunnel-connect-limit). Persistent machine tokens and their forwarder
+  sessions and subsessions key on token ID (`tok:<token_id>`); ephemeral tokens
+  minted via JWT exchange key on verified `InstanceID` (`eph:<instance_id>`,
+  falling back to `eph-trust:<trust_id>` or `tok:<token_id>`), so re-exchanging
+  a JWT does not reset the budget. Wildcard unnamed Azure Key Vault hosts
+  (`*.vault.azure.net` not named by any credential the token may use) and
+  pending MCP OAuth enrollment hosts share this budget; named credentialed
+  hosts, the agent host, and `pg.scro.agent` do not. Any pre-dial blind-tunnel
+  host check (`Config.CheckTunnelHost`) also runs before TLS termination or DNS
+  resolution on blind tunnels and unnamed Azure Key Vault hosts, so refused
+  hostnames emit zero DNS queries.
 
 ## Vault
 
@@ -1287,7 +1308,7 @@ credential offers and credential requests in memory only.
 - An offer is `{offer_id, preset, label, folder, for, regions, allow,
   drop_deny, enc, ciphertext}`: 16 random bytes, a preset, a label and folder
   by the store's rules, the machine names it proposes, regions only for `aws`,
-  which needs one, `gcp`, its Vertex AI locations, and `azure`, its Key Vault
+  which needs one, `gcp`, its Google Cloud locations, and `azure`, its Key Vault
   names, allow rules on the preset's hosts and the preset's deny
   rules it proposes to drop (`scro key add --allow` and `--drop-deny`), and
   the sealed key. A replace offer (`scro key replace <credential id>`)
@@ -1689,20 +1710,26 @@ credential offers and credential requests in memory only.
   plus the proxy CA. Each load uses `mktemp` in the bundle's directory and
   renames the completed file into place with mode 0644 (C-atomic-ca-bundle).
   A failed write leaves the existing bundle in place. `GET /v1/setup-lines`
-  keeps the bundle line released CLIs accept. The updated CLI uses the atomic
-  form when loading an older env file, even offline, and saves it when a refresh
-  succeeds. The lines also set
-  `SSL_CERT_FILE`, which gh and httpx read; `SSL_CERT_DIR`, the link
+  keeps the bundle line released CLIs accept and omits
+  `release-assets.githubusercontent.com` from `NO_PROXY` unless the client sends
+  `X-Scro-No-Proxy-Hosts: 1` (C-public-github-release-assets). The updated CLI
+  uses the atomic form when loading an older env file, even offline, sends
+  `X-Scro-No-Proxy-Hosts: 1`, and saves it when a refresh succeeds. The lines
+  also set `SSL_CERT_FILE`, which gh and httpx read; `SSL_CERT_DIR`, the link
   `~/.config/scro/certs`, which curl checks the proxy listener against, with
   `GET /v1/status`'s `ca_hash` (C202); `REQUESTS_CA_BUNDLE`, which
   Python `requests` and botocore read; `NODE_EXTRA_CA_CERTS`; and
   `NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}"`, so Node's `fetch` and
   `https` module use `HTTPS_PROXY` unless a value is already set (C203),
   always; `NO_PROXY` and `no_proxy` from
-  `GET /v1/status`'s `no_proxy`, less a prefix that holds an IPv4 allow host
-  of one of the credentials, and `127.0.0.1` after `::1` while `127.0.0.0/8`
-  stays, since Node matches no prefix (`noProxyEntries` in
-  `assets/vault.js`); the `setup`
+  `GET /v1/status`'s `no_proxy` (`localhost`, `::1`, IPv4 prefixes, and
+  `release-assets.githubusercontent.com` unless any stored credential overlaps
+  it under curl's `NO_PROXY` suffix rules), less a prefix that holds an IPv4
+  host of one of the token's credentials, less
+  `release-assets.githubusercontent.com` when any host of one of the token's
+  credentials overlaps it, and `127.0.0.1` after `::1` while `127.0.0.0/8`
+  stays, since Node matches no prefix (`noProxyEntries` in `assets/vault.js`);
+  the `setup`
   lines of each preset that names the credential (`presetsNaming`: one of
   its allow hosts, and for a preset without a gate its injection there; GitHub's
   git lines, Hugging Face's `HF_HUB_DISABLE_XET=1`); then `export NAME=VALUE`
@@ -2046,7 +2073,7 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 
 | Route | Body | Response |
 |---|---|---|
-| `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, breach_canaries_enabled, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `build` and `started_at`: binary build id and UTC start time; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `breach_canaries_enabled`: `true` with `SCRO_PROXY_BREACH_CANARIES=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1` and every IPv4 address the network guard refuses, as prefixes, which the setup lines put in `NO_PROXY`, C137) |
+| `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, breach_canaries_enabled, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `build` and `started_at`: binary build id and UTC start time; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `breach_canaries_enabled`: `true` with `SCRO_PROXY_BREACH_CANARIES=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1`, every IPv4 address the network guard refuses as prefixes, and `release-assets.githubusercontent.com` (omitted when any stored credential overlaps it under curl's `NO_PROXY` suffix rules), which the setup lines put in `NO_PROXY`, C137, C-public-github-release-assets) |
 | `GET /v1/wrapped-vault-keys` | — | `{wrapped_vault_keys: [{credential_id, prf_salt, unwrap_key, wrapped_vault_key}]}`, one per passkey that unlocks; `prf_salt` for a PRF passkey, `unwrap_key` for a scro app passkey, whose `wrapped_vault_key` is the sealed vault key |
 | `GET /v1/credentials` | — | read cookie; `{credentials: [{id, allow, deny, inject, gate, group, env, placeholder, folder, label, hint, azure, updated_at}], retired_credential_ids: [...]}` (`gate`, `placeholder`, `folder` and `label` are `""` and `env` and `retired_credential_ids` are `[]` for none; `hint` is the key hint, `{last4, provider_id}`, each absent for none, C472; `azure` is `{tenant_id, client_id}`, which the setup lines print, or `null`) |
 | `GET /v1/tokens` | — | read cookie; `{tokens: [{id, agent_id, label, credentials, source_cidrs, bind_first_use, bound_at, alerts_s, created_at, expires_at, stamp}]}` (`stamp` is the token stamp, which `credential.set_tokens` names the token with; `label` is `""` for none; `bound_at` only once a first use bound the token, C159; `alerts_s` `[]` for none, C179) |
@@ -2613,11 +2640,12 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   budget, writes no audit record, and logs only a refused read, since the
   gate process polls it every minute for lock alerts.
 - `GET /v1/credentials` on the fetch listener authenticates the same way and
-  serves the id, gate, credential group and display label of each stored
-  credential with a gate, only while unlocked (`503` otherwise), so the gate
-  process reads GitHub with the one GitHub credential when no id is
-  configured (C149). It spends no fetch budget, writes no audit record, and
-  logs only a refused read.
+  serves the id, gate, credential group, display label, and (for `aws`
+  credentials) permitted regional `sts_regions` of each stored credential with
+  a gate, only while unlocked (`503` otherwise), so the gate process reads
+  GitHub with the one GitHub credential when no id is configured (C149) and
+  prefills AWS STS account-check regions. It spends no fetch budget, writes no
+  audit record, and logs only a refused read.
 - `GET /v1/token-expiries` on the fetch listener authenticates the same way
   and serves the id, machine name, label, expiry and expiry alerts of each stored
   token with an alert, only while unlocked (`503` otherwise), for the gate's

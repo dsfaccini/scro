@@ -114,6 +114,7 @@ export const conditionKeys = [
   "bot",
   "command",
   "author",
+  "kind",
   "forced",
   "sensitive",
   "fork",
@@ -279,8 +280,8 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     "Routine comment edits stay usable across a workday, capped at 24 h and 100 uses (chatops commands still ask separately).",
   ),
   "comment.delete": withCapReason(
-    ask("Delete a comment", day100, ["repo"]),
-    "Deleting comments is routine cleanup, capped at 24 h and 100 uses.",
+    ask("Delete or minimize a comment", day100, ["repo", "author", "kind"]),
+    "Deleting or minimizing comments is routine cleanup, capped at 24 h and 100 uses.",
   ),
   reaction: allow(
     "Add or remove a reaction",

@@ -523,6 +523,34 @@
           "path": "/**"
         },
         {
+          "host": "speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "us-speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "eu-speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "{l}-speech.googleapis.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/**"
+        },
+        {
           "host": "storage.googleapis.com",
           "methods": [
             "*"
@@ -567,6 +595,22 @@
         },
         {
           "host": "aiplatform.eu.rep.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "speech.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "us-speech.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "eu-speech.googleapis.com",
+          "scheme": "google_oauth"
+        },
+        {
+          "host": "{l}-speech.googleapis.com",
           "scheme": "google_oauth"
         },
         {
@@ -5563,7 +5607,8 @@
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/4",
-        "240.0.0.0/4"
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
       ],
       "credentials": [
         {
@@ -6067,7 +6112,7 @@
         "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
         "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
-        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
         "export no_proxy=\"$NO_PROXY\"",
         "export GIT_SSL_CAINFO=\"$SSL_CERT_FILE\"",
         "export GIT_PROXY_SSL_CAINFO=\"$SSL_CERT_FILE\"",
@@ -6099,7 +6144,8 @@
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/4",
-        "240.0.0.0/4"
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
       ],
       "credentials": [
         {
@@ -6143,7 +6189,7 @@
         "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
         "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
-        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
         "export no_proxy=\"$NO_PROXY\"",
         "export TYPESAFE_API_KEY=scro-typesafe-k3n9x2ab"
       ]
@@ -6171,7 +6217,8 @@
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/4",
-        "240.0.0.0/4"
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
       ],
       "credentials": [
         {
@@ -6460,7 +6507,7 @@
         "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
         "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
-        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
         "export no_proxy=\"$NO_PROXY\"",
         "export AWS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export AWS_REQUEST_CHECKSUM_CALCULATION=when_required",
@@ -6494,7 +6541,8 @@
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/4",
-        "240.0.0.0/4"
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
       ],
       "credentials": [
         {
@@ -6553,7 +6601,7 @@
         "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
         "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
-        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
         "export no_proxy=\"$NO_PROXY\"",
         "export AWS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export AWS_DEFAULT_REGION=eu-west-1",
@@ -6587,7 +6635,8 @@
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/4",
-        "240.0.0.0/4"
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
       ],
       "credentials": [
         {
@@ -6746,7 +6795,7 @@
         "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
         "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
-        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
         "export no_proxy=\"$NO_PROXY\"",
         "export HF_HUB_DISABLE_XET=1",
         "# nas has no placeholder names: add them with Edit placeholders under Credentials",
@@ -6777,7 +6826,8 @@
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/4",
-        "240.0.0.0/4"
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
       ],
       "credentials": [
         {
@@ -7120,7 +7170,7 @@
         "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
         "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
-        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
         "export no_proxy=\"$NO_PROXY\"",
         "export OPENAI_API_KEY=scro-openai-x8k2m4pq"
       ]
@@ -7148,7 +7198,8 @@
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/4",
-        "240.0.0.0/4"
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
       ],
       "credentials": [
         {
@@ -7195,7 +7246,7 @@
         "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
         "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
-        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
         "export no_proxy=\"$NO_PROXY\"",
         "export RAILWAY_NO_TELEMETRY=1",
         "export RAILWAY_HTTP_TIMEOUT=300",
@@ -7225,7 +7276,8 @@
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/4",
-        "240.0.0.0/4"
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
       ],
       "credentials": [
         {
@@ -7290,7 +7342,7 @@
         "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
         "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
-        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
         "export no_proxy=\"$NO_PROXY\"",
         "export AZURE_TENANT_ID=11111111-2222-3333-4444-555555555555",
         "export AZURE_CLIENT_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
@@ -7321,7 +7373,8 @@
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/4",
-        "240.0.0.0/4"
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
       ],
       "credentials": [
         {
@@ -7428,7 +7481,7 @@
         "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
         "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
-        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
         "export no_proxy=\"$NO_PROXY\"",
         "export AZURE_TENANT_ID=11111111-2222-3333-4444-555555555555",
         "export AZURE_STORAGE_AUTH_MODE=login",
@@ -7459,7 +7512,8 @@
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/4",
-        "240.0.0.0/4"
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
       ],
       "credentials": [],
       "lines": [
@@ -7470,7 +7524,7 @@
         "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
         "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
         "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
-        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
         "export no_proxy=\"$NO_PROXY\""
       ]
     }

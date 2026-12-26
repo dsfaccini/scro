@@ -328,9 +328,8 @@ func TestOIDCExchangeAndTwoTierAttribution(t *testing.T) {
 // closed at the exchange read deadline, before any JWT is checked.
 func TestExchangeBodyDeadline(t *testing.T) {
 	t.Parallel()
-	defer func(d time.Duration) { exchangeReadTimeout = d }(exchangeReadTimeout)
-	exchangeReadTimeout = 300 * time.Millisecond
 	h := newHarness(t, func(cfg *Config) { cfg.JWTExchanger = &testExchanger{} })
+	h.proxy.exchangeReadTimeout = 300 * time.Millisecond
 	conn, resp := h.connect(agentHostName+":443", basicAuth("x", "oidc:x"))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT = %d", resp.StatusCode)

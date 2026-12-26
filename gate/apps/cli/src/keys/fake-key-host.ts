@@ -64,6 +64,8 @@ export interface FakeKeyWorld {
   release: Record<string, unknown> | undefined
   /** The key as the vault page opens it. */
   opened: string | undefined
+  /** Headers received on the last `GET /v1/setup-lines` call. */
+  setupLinesHeaders: Record<string, string | ReadonlyArray<string> | undefined> | undefined
 }
 
 export const expiresAt = "2026-11-26T12:14:00Z"
@@ -98,7 +100,7 @@ export const serveFakeKeyHost = (options: FakeKeyHostOptions = {}) =>
     const pair = yield* Effect.promise(() => deriveKeyPair(bytes(sealIkm)))
     const recipient = yield* Effect.promise(() => importKeyPair(pair))
     const pqRecipient = yield* Effect.promise(() => generateMlkem768X25519Recipient())
-    const world: FakeKeyWorld = { calls: [], offer: undefined, check: undefined, request: undefined, release: undefined, opened: undefined }
+    const world: FakeKeyWorld = { calls: [], offer: undefined, check: undefined, request: undefined, release: undefined, opened: undefined, setupLinesHeaders: undefined }
     let sends = 0
     let offerReads = 0
     let requestReads = 0
@@ -120,6 +122,7 @@ export const serveFakeKeyHost = (options: FakeKeyHostOptions = {}) =>
         return send(res, { status: 200, body })
       }
       if (path === "/v1/setup-lines") {
+        world.setupLinesHeaders = { ...req.headers }
         const lines = options.setupLines ?? []
         return send(res, "status" in lines ? lines : { status: 200, body: { lines } })
       }

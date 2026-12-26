@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
-import { AzurePolicy, type AzureRule, azureRuleText } from "@scro/core/azure"
-import { azureRuleLoopholes } from "../lib/policy-view"
+import { AzurePolicy, azurePolicyRules, type AzureRule, azureRuleText } from "@scro/core/azure"
+import { ruleLoopholesWith } from "../lib/policy-view"
 import { type JsonPolicyGate, JsonPolicyPanel } from "./JsonPolicyPanel"
 
 const azure: JsonPolicyGate<AzureRule, AzurePolicy> = {
@@ -8,7 +8,7 @@ const azure: JsonPolicyGate<AzureRule, AzurePolicy> = {
   name: "Azure",
   policy: AzurePolicy,
   ruleText: azureRuleText,
-  ruleLoopholes: azureRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(azurePolicyRules, rule),
 }
 
 /** The Azure gate's policy on the policy page (C74), edited as its JSON. */

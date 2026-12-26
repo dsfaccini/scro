@@ -1,4 +1,4 @@
-import { actionNames, defaultBranchToken, defaultPolicy, type Policy, policyDiff, type Rule } from "@scro/core/github"
+import { actionNames, defaultBranchToken, defaultPolicy, type Policy, policyDiff, type Rule, selfAuthorToken } from "@scro/core/github"
 import { assert, describe, it } from "@effect/vitest"
 import {
   actionCategories,
@@ -292,5 +292,26 @@ describe("persona-02 §5: the policy editor", () => {
     assert.isTrue(summary.locked.length > 0)
     const prsAllowed = (policy: Policy) => adoptionSummary(policy).allow.find((s) => s.title === "Pull requests")?.count ?? 0
     assert.isAbove(prsAllowed(acme), prsAllowed(defaultPolicy([])))
+  })
+
+  it("formats comment.delete kind and ~SELF rules and diff lines clearly", () => {
+    const rule: Rule = {
+      action: "comment.delete",
+      repo: "acme/web",
+      when: { kind: "minimize", author: selfAuthorToken },
+      mode: "allow",
+    }
+    assert.strictEqual(ruleScope(rule), "repo acme/web, author the vaulted account, kind minimize")
+    const draft: Policy = { ...acme, rules: [...acme.rules, rule] }
+    assert.deepStrictEqual(actionModes(draft, "comment.delete"), {
+      _tag: "ByOwner",
+      listed: [{ owner: "acme", mode: "ask" }],
+      other: "ask",
+    })
+    const loosening = changeLines(policyDiff(acme, draft)).filter((l) => l.loosens)
+    assert.deepStrictEqual(
+      loosening.map((l) => l.text),
+      ["comment.delete on acme/web (by the vaulted account, minimize): ask → allow"],
+    )
   })
 })

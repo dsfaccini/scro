@@ -227,6 +227,7 @@ func TestGates(t *testing.T) {
 		"aiplatform.googleapis.com:443": "gcp", "storage.googleapis.com:443": "gcp", "iam.googleapis.com:443": "gcp",
 		"cloudresourcemanager.googleapis.com:443": "gcp", "oauth2.googleapis.com:443": "gcp",
 		"aiplatform.us.rep.googleapis.com:443": "gcp", "aiplatform.eu.rep.googleapis.com:443": "gcp",
+		"speech.googleapis.com:443": "gcp", "us-speech.googleapis.com:443": "gcp", "eu-speech.googleapis.com:443": "gcp",
 		"management.azure.com:443": "azure", "login.microsoftonline.com:443": "azure",
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",
 		"api.fly.io:443": "fly", "api.machines.dev:443": "fly", "registry.fly.io:443": "fly", "fly.io:443": "fly",
@@ -237,8 +238,8 @@ func TestGates(t *testing.T) {
 			t.Errorf("GatedHosts()[%s] = %q, want %s", h, hosts[h], want)
 		}
 	}
-	if len(hosts) != 25 {
-		t.Errorf("GatedHosts() = %v, want 25 gated hosts", hosts)
+	if len(hosts) != 28 {
+		t.Errorf("GatedHosts() = %v, want 28 gated hosts", hosts)
 	}
 }
 

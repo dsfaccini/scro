@@ -17,7 +17,7 @@ import type { ActionName } from "../actions"
 import type { BotText, ClassifiedAction, CommitSha, RepoName, Targets } from "../classified-action"
 import { sha256, utf8 } from "../../digest"
 import { canonicalJson } from "../../intent"
-import { type ReleaseAsset, Resolver } from "../resolver"
+import { type ReleaseAsset, Resolver, type RestCommentKind } from "../resolver"
 import {
   accountActions,
   botTargets,
@@ -311,18 +311,58 @@ const review =
 
 /**
  * Dismissing a review names its author (`author`), looked up by the review's
- * id. A failed lookup leaves the author unknown, so only a rule that names
- * one is affected: it denies, as a rule on any target the action lacks does.
+ * id, and the vaulted token's login (`viewer`) for `~SELF`. A failed lookup
+ * leaves the author unknown, so only a rule that names one is affected: it
+ * denies, as a rule on any target the action lacks does.
  */
 const dismissReview: Handler = (ctx) =>
   Effect.gen(function* () {
     const repo = yield* needRepo(ctx)
+    const resolver = yield* Resolver
     const reviewId = Number(ctx.params.get("review_id"))
     const { pr } = ctx.targets
-    if (pr === undefined || !Number.isSafeInteger(reviewId) || reviewId < 1) return one(act("review.dismiss", ctx.targets))
-    const author = yield* Effect.result((yield* Resolver).reviewAuthor(repo, pr, reviewId))
-    return one(act("review.dismiss", Result.isSuccess(author) ? { ...ctx.targets, author: author.success } : ctx.targets))
+    const author =
+      pr !== undefined && Number.isSafeInteger(reviewId) && reviewId >= 1
+        ? yield* Effect.option(resolver.reviewAuthor(repo, pr, reviewId))
+        : Option.none<string>()
+    const viewer = yield* Effect.option(resolver.viewer(repo))
+    return one(
+      act("review.dismiss", {
+        ...ctx.targets,
+        ...(Option.isSome(author) ? { author: author.value } : {}),
+        ...(Option.isSome(viewer) ? { viewer: viewer.value } : {}),
+      }),
+    )
   })
+
+/**
+ * Deleting a comment via REST permanently removes it (`kind: "delete"`) and
+ * looks up its author and the vaulted token's login (`viewer`). A failed
+ * lookup leaves `author` or `viewer` absent so only rules conditioning on them
+ * fail closed (indeterminate → deny), while policies without an author rule
+ * stay on `ask`.
+ */
+const deleteComment =
+  (commentKind: RestCommentKind): Handler =>
+  (ctx) =>
+    Effect.gen(function* () {
+      const repo = yield* needRepo(ctx)
+      const resolver = yield* Resolver
+      const commentId = Number(ctx.params.get("comment_id"))
+      const author =
+        Number.isSafeInteger(commentId) && commentId >= 1
+          ? yield* Effect.option(resolver.commentAuthor(repo, commentKind, commentId))
+          : Option.none<string>()
+      const viewer = yield* Effect.option(resolver.viewer(repo))
+      return one(
+        act("comment.delete", {
+          ...ctx.targets,
+          kind: "delete",
+          ...(Option.isSome(author) ? { author: author.value } : {}),
+          ...(Option.isSome(viewer) ? { viewer: viewer.value } : {}),
+        }),
+      )
+    })
 
 // ------------------------------------------------------ comments and chatops
 
@@ -915,12 +955,15 @@ const handlers: { readonly [operationId: string]: Handler } = {
   "pulls/create-review-comment": comment("review.comment"),
   "pulls/create-reply-for-review-comment": comment("review.comment"),
   "pulls/update-review-comment": comment("comment.edit"),
+  "pulls/delete-review-comment": deleteComment("review"),
   "pulls/request-reviewers": requestReviewers,
   "pulls/dismiss-review": dismissReview,
   "pulls/rerequest-reviewers": requestReviewers,
 
   "issues/create": createIssue,
   "issues/update": updateIssue,
+  "issues/delete-comment": deleteComment("issue"),
+  "repos/delete-commit-comment": deleteComment("commit"),
   "issues/add-assignees": addAssignees,
   "issues/add-labels": addLabels,
   "issues/set-labels": setLabels,
@@ -1142,11 +1185,6 @@ const fixedActions: ReadonlyArray<[string, ActionName]> = [
   ...fixed("git.create_object", ["git/create-blob", "git/create-tree", "git/create-commit", "git/create-tag"]),
   ...fixed("review.comment", ["pulls/delete-pending-review"]),
   ...fixed("comment.edit", ["issues/pin-comment", "issues/unpin-comment"]),
-  ...fixed("comment.delete", [
-    "issues/delete-comment",
-    "pulls/delete-review-comment",
-    "repos/delete-commit-comment",
-  ]),
   ...fixed("reaction", [
     "reactions/create-for-commit-comment",
     "reactions/delete-for-commit-comment",

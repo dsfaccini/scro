@@ -28,8 +28,8 @@ const (
 )
 
 // exchangeReadTimeout bounds reading an exchange request's head and body,
-// which arrive before the JWT is verified. A variable so tests can shorten it.
-var exchangeReadTimeout = 10 * time.Second
+// which arrive before the JWT is verified.
+const exchangeReadTimeout = 10 * time.Second
 
 // ExchangeAnswer is the outcome of a verified POST /v1/oidc/exchange call.
 type ExchangeAnswer struct {
@@ -293,7 +293,7 @@ func (p *Proxy) serveExchange(ctx context.Context, bw *bufio.Writer, req *http.R
 	if p.cfg.CAHashFunc != nil {
 		caHash = p.cfg.CAHashFunc()
 	}
-	setupLines := presets.SetupLines(tokCreds, caHash, NoProxy())
+	setupLines := presets.SetupLines(tokCreds, caHash, p.noProxy())
 	p.logRequest(l, "allow", http.StatusOK, "jwt exchange "+ans.TrustID)
 	writeIntakeJSON(bw, req, http.StatusOK, map[string]any{
 		"token":        ans.RawToken,

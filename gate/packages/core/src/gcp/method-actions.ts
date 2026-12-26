@@ -50,6 +50,14 @@ export const methodRows: ReadonlyArray<readonly [GcpActionName, ReadonlyArray<Re
     ],
   ],
   ["vertex.token_mint", [/^aiplatform\..*\.(generateAccessToken|generateFetchAccessToken)$/]],
+  ["speech.recognize", [/^speech\.projects\.locations\.recognizers\.(recognize|batchRecognize)$/]],
+  [
+    "speech.write",
+    [
+      /^speech\.projects\.locations\.config\.update$/,
+      /^speech\.projects\.locations\.(recognizers|customClasses|phraseSets)\.(create|patch|delete|undelete)$/,
+    ],
+  ],
   ["resource.policy_write", [/^aiplatform\..*\.setIamPolicy$/]],
   ["object.read", [/^aiplatform\..*\.(download|downloadArtifact)$/]],
   ["object.write", [/^storage\.objects\.(insert|patch|update|restore|copy|rewrite|compose|move|bulkRestore)$/]],

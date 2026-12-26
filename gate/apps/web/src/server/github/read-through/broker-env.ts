@@ -43,6 +43,9 @@ import { railwayLookupHashes } from "@scro/core/railway"
  * - A PR review by its REST id, for its author (C231): GraphQL finds no
  *   review by its REST id. The answer is the review: its author, state and
  *   text.
+ * - An issue, PR review or commit comment by its REST id, for its author:
+ *   GraphQL finds no comment by its REST id. The answer is the comment: its
+ *   id, author and text.
  */
 export const readThroughPaths: ReadonlyArray<string> = [
   "/repos/*/*",
@@ -51,6 +54,9 @@ export const readThroughPaths: ReadonlyArray<string> = [
   "/repos/*/*/compare/*",
   "/repos/*/*/actions/workflows/*",
   "/repos/*/*/pulls/*/reviews/*",
+  "/repos/*/*/issues/comments/*",
+  "/repos/*/*/pulls/comments/*",
+  "/repos/*/*/comments/*",
   "/repos/*/*/contents/.github/workflows",
   "/repos/*/*/contents/.github/workflows/*",
   "/repos/*/*/actions/variables/*",

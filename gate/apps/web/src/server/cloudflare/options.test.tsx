@@ -4,9 +4,12 @@
 // picked there lets the next query through; "from now on" signs a version
 // that settles the waiting query.
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Fiber, Schema } from "effect"
+import { canonicalJson } from "@scro/core"
+import { CloudflareGrantScope } from "@scro/core/cloudflare"
+import { Effect, Fiber, Option, Result, Schema } from "effect"
+import { SqlClient } from "effect/sql"
 import { renderToStaticMarkup } from "react-dom/server"
-import { A } from "../../../../../packages/core/src/cloudflare/requests.fixture"
+import { A, Z, zone } from "../../../../../packages/core/src/cloudflare/requests.fixture"
 import { cloudflareCall, withCloudflareGate, testCloudflareGate } from "../../../test/cloudflare-gate"
 import { approvalDetail, approve, newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
 import { GateApprovalDeciding } from "../../components/GateApprovalView"
@@ -14,6 +17,7 @@ import { pickOnce } from "../../ui-flows/approval"
 import { StopAskingReply } from "../../lib/approval-api"
 import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
+import { cloudflareStateJson, cloudflareStores } from "./pages"
 
 const flow = handlerFor(testCloudflareGate)
 const layer = () => worldLayer(new TestWorld(), undefined, withCloudflareGate)
@@ -104,6 +108,147 @@ describe("a Cloudflare approval's options", () => {
       // Another database still asks.
       yield* Effect.forkChild(decide("SELECT 1", "zzzz-db"))
       assert.strictEqual((yield* pendingApprovals(browser)).length, 1)
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("#223: exposes ruleset_phase resource chips and grant options on approval detail", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const rulesetCall = cloudflareCall({ method: "PUT", url: `${Z}/rulesets/phases/http_request_firewall_custom/entrypoint`, body: { rules: [] } })
+      yield* Effect.forkChild(flow.decide(rulesetCall, new AbortController().signal))
+      const [rulesetId = ""] = yield* pendingApprovals(browser)
+      const rulesetDetail = yield* approvalDetail(browser, rulesetId)
+      assert.isTrue((rulesetDetail.targetChips ?? []).some((c) => c.label === "Resource" && c.text === "ruleset-phase/http_request_firewall_custom"))
+      assert.isTrue((rulesetDetail.targetChips ?? []).some((c) => c.label === "Zone" && c.text === "example.com"))
+      assert.deepStrictEqual(
+        rulesetDetail.options?.forAWhile?.widths.map((w) => w.key),
+        ["exact", "anyOperation"],
+      )
+      assert.strictEqual(
+        rulesetDetail.options?.forAWhile?.widths.find((w) => w.key === "exact")?.reach,
+        "do security.write (updateZoneEntrypointRuleset) on ruleset-phase/http_request_firewall_custom (example.com)",
+      )
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("#223: omits verified zone chips and stopAsking drafts on unverified zone_name workers/domains calls", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const domainCall = cloudflareCall({
+        method: "PUT",
+        url: `${A}/workers/domains`,
+        body: { zone_name: "example.com", hostname: "api.example.com", service: "api-worker" },
+      })
+      yield* Effect.forkChild(flow.decide(domainCall, new AbortController().signal))
+      const [domainId = ""] = yield* pendingApprovals(browser)
+      const domainDetail = yield* approvalDetail(browser, domainId)
+      assert.isFalse((domainDetail.targetChips ?? []).some((c) => c.label === "Zone"))
+      assert.isNull(domainDetail.options)
+      assert.include(domainDetail.summary, "unverified zone example.com")
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("#223: includes recordType in DNS record_write anyOperation options and sentence parts", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const dnsCall = cloudflareCall({
+        method: "POST",
+        url: `${Z}/dns_records`,
+        body: { name: "preview.example.com", type: "A", content: "198.51.100.4", proxied: true },
+      })
+      yield* Effect.forkChild(flow.decide(dnsCall, new AbortController().signal))
+      const [dnsId = ""] = yield* pendingApprovals(browser)
+      const dnsDetail = yield* approvalDetail(browser, dnsId)
+      const dnsAny = dnsDetail.options?.forAWhile?.widths.find((w) => w.key === "anyOperation")
+      assert.strictEqual(dnsAny?.reach, "do dns.record_write (any operation) on record/preview.example.com (example.com) of type A")
+      assert.include((dnsAny?.parts ?? []).map((p) => p.text).join(""), "of type A")
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("#223: omits unverified zone text from account-level Worker route grant sentence parts", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const routeCall = cloudflareCall({
+        method: "PUT",
+        url: `${A}/workers/scripts/api/routes`,
+        body: [{ pattern: "api.example.com/*", zone_name: "staging.example.com" }],
+      })
+      yield* Effect.forkChild(flow.decide(routeCall, new AbortController().signal))
+      const [id = ""] = yield* pendingApprovals(browser)
+      const detail = yield* approvalDetail(browser, id)
+      const anyWidth = detail.options?.forAWhile?.widths.find((w) => w.key === "anyOperation")
+      const sentence = (anyWidth?.parts ?? []).map((p) => p.text).join("")
+      assert.include(sentence, "the Worker api")
+      assert.notInclude(sentence, "staging.example.com")
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("#223: decodes pre-PR DNS anyOperation approval rows lacking targets.recordType without crashing makeApprovalStore", () =>
+    Effect.gen(function* () {
+      const legacyGrant = {
+        agentId: "laptop",
+        action: "dns.record_write",
+        width: "anyOperation",
+        targets: { account, zoneId: zone, zone: "example.com", resource: "record/preview.example.com" },
+        limit: { minutes: 60, uses: 20 },
+      }
+      // Live grant schema stays strictly fail-closed on legacy DNS anyOperation grants without recordType.
+      assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(CloudflareGrantScope)(legacyGrant)))
+
+      const consumedJson = JSON.stringify({ _tag: "Consumed", createdAt: 1000, approvedAt: 2000, consumedAt: 3000, grant: legacyGrant })
+      const approvedJson = JSON.stringify({ _tag: "Approved", createdAt: 1000, approvedAt: 2000, grant: legacyGrant })
+      const decodedConsumed = Schema.decodeUnknownSync(cloudflareStateJson)(consumedJson)
+      const decodedApproved = Schema.decodeUnknownSync(cloudflareStateJson)(approvedJson)
+      assert.deepStrictEqual(decodedConsumed, { _tag: "Consumed", createdAt: 1000, approvedAt: 2000, consumedAt: 3000, grant: null })
+      assert.deepStrictEqual(decodedApproved, { _tag: "Approved", createdAt: 1000, approvedAt: 2000, grant: null })
+
+      // Verify SQLite queries on makeApprovalStore (listByAgent, lastApproved, listApproved) survive pre-PR rows.
+      const sql = yield* SqlClient.SqlClient
+      const store = yield* cloudflareStores.approvals
+      const intentResult = canonicalJson({
+        version: 3,
+        agentId: "laptop",
+        credential: { id: "cloudflare-main" },
+        request: {
+          method: "POST",
+          url: `${Z}/dns_records`,
+          sentUrl: `${Z}/dns_records`,
+          bodyHmac: "1".repeat(64),
+          bodyTruncated: false,
+          operationId: "dns-records-for-a-zone-create-dns-record",
+        },
+        actions: [
+          {
+            action: "dns.record_write",
+            mode: "ask",
+            operationId: "dns-records-for-a-zone-create-dns-record",
+            account,
+            zoneId: zone,
+            zone: "example.com",
+            resource: "record/preview.example.com",
+            record: { name: "preview.example.com", type: "A", content: "198.51.100.4", proxied: true },
+            unknown: [],
+          },
+        ],
+        facts: [],
+        agentText: [],
+      })
+      if (Result.isFailure(intentResult)) return assert.fail(intentResult.failure.message)
+      const intent = intentResult.success
+      yield* sql`INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, deadline, created_at, approved_at)
+        VALUES ('apr_legacy_consumed', 'cloudflare', 'laptop', 'fp_legacy_1', 'subj_dns', ${intent}, 'req_1', 'consumed', ${consumedJson}, NULL, 1000, 2000)`
+      yield* sql`INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, deadline, created_at, approved_at)
+        VALUES ('apr_legacy_approved', 'cloudflare', 'laptop', 'fp_legacy_2', 'subj_dns', ${intent}, 'req_2', 'approved', ${approvedJson}, 902000, 1500, 2500)`
+
+      const byAgent = yield* store.listByAgent("laptop", null)
+      assert.strictEqual(byAgent.length, 2)
+      for (const row of byAgent) {
+        if (row.state._tag === "Consumed" || row.state._tag === "Approved") assert.isNull(row.state.grant)
+      }
+      const last = yield* store.lastApproved("laptop", "subj_dns", "apr_other")
+      assert.isTrue(Option.isSome(last))
+      const liveApproved = yield* store.listApproved(3000)
+      assert.deepStrictEqual(liveApproved.map((r) => r.id), ["apr_legacy_approved"])
     }).pipe(Effect.provide(layer())),
   )
 })

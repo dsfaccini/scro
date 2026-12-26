@@ -82,6 +82,8 @@ export const policyInForceOf = <P extends Schema.Top>(policy: P) =>
     needsResign: Schema.Boolean,
     /** Values the page may suggest for this gate's policy, on a gate that has some. */
     suggestions: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** By credential id, the STS regions an AWS credential's allowlist permits for account checks. */
+    credentialRegions: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   })
 
 export const PolicyInForce = policyInForceOf(Policy)

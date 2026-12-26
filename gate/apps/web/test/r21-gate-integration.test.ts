@@ -8006,7 +8006,7 @@ describe("R21 Gate integration preparation against real Go scro-proxy (7a39bf4c 
               { agent: optBAgentGrant, request: makeOptBGrantReq("req_optb_grant_denied_0001") },
             ]) {
               const denialId = `apr_standing_${agent}`
-              const denyKey = githubGate.module.standingDenyKey(agent, [{ action: "comment.delete", targets: { repo: "o/r" }, unresolved: [] }])
+              const denyKey = githubGate.module.standingDenyKey(agent, [{ action: "comment.delete", targets: { repo: "o/r", kind: "delete" }, unresolved: [] }])
               const commitDenial = Effect.gen(function* () {
                 const at = yield* Effect.sync(Date.now)
                 const store = yield* ApprovalStore

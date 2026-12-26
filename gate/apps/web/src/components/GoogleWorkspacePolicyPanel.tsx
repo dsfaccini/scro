@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react"
-import { WorkspacePolicy, type WorkspaceRule, workspaceRuleText } from "@scro/core/googleworkspace"
-import { workspaceRuleLoopholes } from "../lib/policy-view"
+import { WorkspacePolicy, workspacePolicyRules, type WorkspaceRule, workspaceRuleText } from "@scro/core/googleworkspace"
+import { ruleLoopholesWith } from "../lib/policy-view"
 import { InternalDomainsCard } from "./InternalDomainsCard"
 import { type JsonPolicyGate, JsonPolicyPanel } from "./JsonPolicyPanel"
 
@@ -9,7 +9,7 @@ const workspace: JsonPolicyGate<WorkspaceRule, WorkspacePolicy> = {
   name: "Google Workspace",
   policy: WorkspacePolicy,
   ruleText: workspaceRuleText,
-  ruleLoopholes: workspaceRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(workspacePolicyRules, rule),
 }
 
 /** The Google Workspace gate's policy on the policy page (C74), edited as its JSON plus its internal domains. */

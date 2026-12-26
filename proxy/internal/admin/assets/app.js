@@ -3134,6 +3134,7 @@ const SERVICE_TITLES = {
   s3: "S3",
   // The preset gcp's: the Google host table, and its token host, which is no service.
   aiplatform: "Vertex AI",
+  speech: "Speech-to-Text",
   storage: "Cloud Storage",
   cloudresourcemanager: "Resource Manager",
   oauth2: "",
@@ -8325,7 +8326,8 @@ function rowMenu(name, items) {
   const coverPage = () => {
     const mr = menu.getBoundingClientRect();
     const doc = document.documentElement;
-    Object.assign(backdrop.style, { left: `${-mr.left - scrollX}px`, top: `${-mr.top - scrollY}px`, width: `${doc.clientWidth}px`, height: `${Math.max(doc.offsetHeight, innerHeight)}px` });
+    const width = Math.min(doc.clientWidth, doc.getBoundingClientRect().width);
+    Object.assign(backdrop.style, { left: `${-mr.left - scrollX}px`, top: `${-mr.top - scrollY}px`, width: `${width}px`, height: `${Math.max(doc.offsetHeight, innerHeight)}px` });
   };
   const pageResize = new ResizeObserver(coverPage);
   new MutationObserver(() => {

@@ -67,7 +67,7 @@ const caLines: ReadonlySet<string> = new Set([
 ])
 
 /** `NO_PROXY` holds names and IPv4 or IPv6 addresses and prefixes, comma-separated. */
-const noProxyLine = /^export NO_PROXY=[0-9a-z.:/]+(?:,[0-9a-z.:/]+)*$/
+const noProxyLine = /^export NO_PROXY=[0-9a-z.:][0-9a-z.:/-]*(?:,[0-9a-z.:][0-9a-z.:/-]*)*$/
 const noProxyCopy = 'export no_proxy="$NO_PROXY"'
 /** A comment the person reads in the file: nothing a terminal acts on. */
 const commentLine = /^# [^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]*$/u
@@ -103,7 +103,9 @@ const setsName = /^export ([A-Za-z_][A-Za-z0-9_]*)=/
 export const isSetupLine = (line: string): boolean => {
   if (caLines.has(normalizeSetupLine(line)) || line === noProxyCopy || noProxyLine.test(line) || commentLine.test(line)) return true
   const name = assignmentLine.exec(line)?.[1]
-  return name !== undefined && name.toUpperCase() !== "HTTPS_PROXY"
+  if (name === undefined) return false
+  const upper = name.toUpperCase()
+  return upper !== "HTTPS_PROXY" && upper !== "NO_PROXY"
 }
 
 /** The names `lines` export, but `HTTPS_PROXY`, in order, once each. */

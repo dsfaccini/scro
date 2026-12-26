@@ -67,6 +67,7 @@ import {
   exclusionFact,
   gateLabelToken,
   botAuthorToken,
+  selfAuthorToken,
   grantCapFor,
   matchRule,
   type Policy,
@@ -84,7 +85,7 @@ const unknownDefault = "unknown"
 const anyValue = "*"
 const anyRepo = "*/*"
 
-export type DiffDimension = "agent" | (typeof targetConditionKeys)[number] | "defaultBranch" | ExclusionKey
+export type DiffDimension = "agent" | (typeof targetConditionKeys)[number] | "defaultBranch" | "viewer" | ExclusionKey
 type DimensionKey = DiffDimension | "repo"
 
 export interface ModeChange {
@@ -150,7 +151,8 @@ interface Dimension {
 
 const strictness: Record<Mode, number> = { allow: 0, ask: 1, deny: 2 }
 
-const isToken = (p: string) => p === defaultBranchToken || p === gateLabelToken || p === botAuthorToken
+const isToken = (p: string) =>
+  p === defaultBranchToken || p === gateLabelToken || p === botAuthorToken || p === selfAuthorToken
 
 const noop = () => undefined
 
@@ -362,6 +364,53 @@ const defaultBranchDimension = (key: "base" | "branch" | "ref", usesDefault: boo
   },
 })
 
+/**
+ * Whether `author` is the vaulted GitHub account (`~SELF`). Applies only to a
+ * request that names an author; `unknown` is a viewer the lookup did not give,
+ * which a `~SELF` rule cannot decide.
+ */
+const viewerDimension = (usesSelf: boolean): Dimension => ({
+  key: "viewer",
+  samplesAt: (point) => {
+    const value = point.targets.author
+    if (value === undefined) return [{ label: undefined, absent: false, apply: noop }]
+    return [
+      { label: "no", absent: false, apply: (p) => (p.targets.viewer = `${fold(value)}-other`) },
+      ...(usesSelf
+        ? [
+            { label: "yes", absent: false, apply: (p: Point) => (p.targets.viewer = fold(value)) },
+            { label: unknownDefault, absent: true, apply: noop },
+          ]
+        : []),
+    ]
+  },
+  valueLabels: usesSelf ? ["no", "yes"] : ["no"],
+  absentLabel: usesSelf ? unknownDefault : undefined,
+  classOf: (point) => {
+    const value = point.targets.author
+    if (value === undefined) return undefined
+    const viewer = point.targets.viewer
+    if (!usesSelf) return { label: "no", absent: false }
+    if (viewer === undefined) return { label: unknownDefault, absent: true }
+    return { label: fold(viewer) === fold(value) ? "yes" : "no", absent: false }
+  },
+})
+
+/** Closed 2-value dimension for `comment.delete` (`delete` vs `minimize`); every classified `comment.delete` sets `kind`. */
+const kindDimension = (): Dimension => {
+  const values: ReadonlyArray<Sample> = [
+    { label: "delete", absent: false, apply: (p) => (p.targets.kind = "delete") },
+    { label: "minimize", absent: false, apply: (p) => (p.targets.kind = "minimize") },
+  ]
+  return {
+    key: "kind",
+    samplesAt: () => values,
+    valueLabels: ["delete", "minimize"],
+    absentLabel: undefined,
+    classOf: (point) => ({ label: point.targets.kind ?? "delete", absent: false }),
+  }
+}
+
 /** Sets an exclusion's fact on a sample: a PR's head in the repo or in another one for `fork`. */
 const setFact = (point: Point, key: ExclusionKey, value: boolean) => {
   if (key === "fork") {
@@ -406,6 +455,10 @@ const dimensionsFor = (
     if (!actions[name].conditions.includes(key)) continue
     const patterns = rules.flatMap((r) => r.when?.[key] ?? [])
     const absentLabel = patterns.length > 0 ? none : undefined
+    if (key === "kind") {
+      dims.push(kindDimension())
+      continue
+    }
     const access = {
       set: (p: Point, v: string) => (p.targets[key] = v),
       get: (p: Point) => p.targets[key],
@@ -422,6 +475,7 @@ const dimensionsFor = (
     }
     if (key === "author") {
       dims.push(authorDimension(patterns, access, absentLabel))
+      dims.push(viewerDimension(patterns.includes(selfAuthorToken)))
       continue
     }
     if (key === "bot" || key === "command") {

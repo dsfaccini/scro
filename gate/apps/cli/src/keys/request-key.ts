@@ -11,7 +11,7 @@ import type { CloudflarePermission } from "../setup/cloudflare-token"
 import { UsageError } from "../operations"
 import { escapeTerminal as e } from "../terminal"
 import { setupEnv } from "./setup-env"
-import { clockTime, keyPaths, pollMillis, RequestReply, RequestResult, SetupLinesReply, transient } from "./wire"
+import { clockTime, keyPaths, pollMillis, RequestReply, RequestResult, setupLinesHeaders, SetupLinesReply, transient } from "./wire"
 
 /** A request stays open 1 h, so waiting longer cannot help. */
 export const maxRequestWaitMillis = 60 * 60_000
@@ -87,7 +87,7 @@ export const requestKey = (preset: string, timeoutMillis: number, ask: RequestAs
       if (asked.failure.error !== "has_credential") return yield* asked.failure
       const name = railwayNames.get(preset)
       if (name !== undefined && asked.failure.message.includes(oneRailway)) {
-        const setup = yield* client.call("GET", keyPaths.setupLines, SetupLinesReply, { noNonce: true })
+        const setup = yield* client.call("GET", keyPaths.setupLines, SetupLinesReply, { noNonce: true, headers: setupLinesHeaders })
         if (!setup.lines.some((line) => line.startsWith(`export ${name}=`))) return yield* new UsageError({ message: olderRailway(preset) })
       }
       yield* say(e(sentence(asked.failure.message)))

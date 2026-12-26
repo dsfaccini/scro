@@ -259,6 +259,7 @@ const fakeResolver = Resolver.of({
   workflowRun: () => Effect.die("no GraphQL mutation names a workflow run by id"),
   workflowFile: () => Effect.die("no GraphQL mutation dispatches a workflow"),
   reviewAuthor: () => Effect.die("a GraphQL dismissal reads its author from the node"),
+  commentAuthor: () => Effect.die("a GraphQL comment delete reads its author from the node"),
   workflowFiles: () => Effect.die("the classifier never reads workflow files"),
   ownerRepos: () => Effect.die("the classifier never lists repos"),
   diff: () => Effect.die("the classifier never reads a diff"),

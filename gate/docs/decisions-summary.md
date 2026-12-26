@@ -96,8 +96,12 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   by the last part of its path, `codeql` (C247). Its `tagRun` exclusion tells
   a tag's run, by the run's ref and a tag of a branch run's name; unknown
   asks (C230).
-- `review.dismiss` names the review's author (`author`: a login pattern or
-  `~BOT`); a rule naming an author denies when the lookup fails (C231).
+- `review.dismiss` and `comment.delete` name the review's or comment's author
+  (`author`: a login pattern, `~BOT`, or `~SELF` for the vaulted account);
+  `comment.delete` also distinguishes permanent deletion (`kind: "delete"`)
+  from `minimizeComment` (`kind: "minimize"`). A rule naming an author denies
+  when the author lookup fails, and `~SELF` denies when the vaulted account
+  lookup fails (C231, C-comment-delete-conditions).
 - `variable.write` targets one upper-cased variable and its store, shows old
   and new value, and gets no grant (D178→D205).
 - A default-branch push or tag push of a commit GitHub does not have is

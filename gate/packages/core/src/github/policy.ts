@@ -67,7 +67,7 @@ import {
   specificityWith,
 } from "../policy"
 import { ActionName, actionNames, actions, type ConditionKey, type ExclusionKey, exclusionKeys } from "./actions"
-import { type ClassifiedAction, Owner, ownerOf, type TargetKey } from "./classified-action"
+import { type ClassifiedAction, CommentDeleteKind, Owner, ownerOf, type TargetKey } from "./classified-action"
 import { CredentialId, CredentialOwner, credentialMapIssue } from "./credentials"
 
 export { capWithin, fitsCap, moreSpecific, tighterCap }
@@ -83,6 +83,8 @@ export const defaultBranchToken = "~DEFAULT_BRANCH"
 export const gateLabelToken = "~GATE_LABEL"
 /** Matches an author that is a GitHub App's account, `name[bot]`. */
 export const botAuthorToken = "~BOT"
+/** Matches an author that is the vaulted GitHub token's account. */
+export const selfAuthorToken = "~SELF"
 
 const RefPattern = Schema.Union([Glob, Schema.Literal(defaultBranchToken)])
 /** A variable name pattern in GitHub's stored spelling: upper-case letters, digits and `_`. */
@@ -90,7 +92,7 @@ const VariablePattern = Glob.check(
   Schema.isPattern(/^(?:\*|[A-Z0-9_]+\*?)$/, { message: "expected an upper-case variable name, a prefix of one with `*`, or `*`" }),
 )
 const LabelPattern = Schema.Union([Glob, Schema.Literal(gateLabelToken)])
-const AuthorPattern = Schema.Union([Glob, Schema.Literal(botAuthorToken)])
+const AuthorPattern = Schema.Union([Glob, Schema.Literal(botAuthorToken), Schema.Literal(selfAuthorToken)])
 /**
  * A bot command is matched exactly, never by prefix or `*` (persona-03 §4):
  * an AI bot reads the whole text, so `review*` would let `review, then
@@ -131,8 +133,10 @@ export const Conditions = Schema.Struct({
   bot: Schema.optionalKey(Glob),
   /** What a `bot.invoke` tells the bot, exactly: `review`. Never matches a text that says more. */
   command: Schema.optionalKey(BotCommandPattern),
-  /** The login of a dismissed review's author, matched ignoring case, or `~BOT` for any GitHub App's account. */
+  /** The login of a dismissed review's or deleted comment's author, matched ignoring case, `~BOT` for any GitHub App's account, or `~SELF` for the vaulted token's account. */
   author: Schema.optionalKey(AuthorPattern),
+  /** For `comment.delete`: `"delete"` for permanent deletion or `"minimize"` for reversible hiding (`minimizeComment`). */
+  kind: Schema.optionalKey(CommentDeleteKind),
   /** `false` matches repos and owners the person did not list (D25). */
   ownerListed: Schema.optionalKey(Schema.Boolean),
   /** Whether a `git.push` drops commits, as a force push does. */
@@ -162,6 +166,7 @@ export const targetConditionKeys = [
   "bot",
   "command",
   "author",
+  "kind",
 ] as const satisfies ReadonlyArray<ConditionKey & keyof Conditions>
 type TargetConditionKey = (typeof targetConditionKeys)[number]
 
@@ -284,7 +289,7 @@ export const actionPatternMatches = (pattern: string, action: ActionName, operat
 const conditionRank = (pattern: string | boolean | undefined): number => {
   if (pattern === undefined) return -1
   if (typeof pattern === "boolean" || pattern === gateLabelToken || pattern === botAuthorToken) return 0
-  if (pattern === defaultBranchToken) return Number.POSITIVE_INFINITY
+  if (pattern === defaultBranchToken || pattern === selfAuthorToken) return Number.POSITIVE_INFINITY
   return globRank(pattern)
 }
 
@@ -317,6 +322,11 @@ const matchTargetCondition = (
     return fromBoolean(pattern === gateLabelToken ? isGateLabel(policy, value) : globMatchesFolded(pattern, value))
   }
   if (key === "author" && pattern === botAuthorToken) return fromBoolean(fold(value).endsWith("[bot]"))
+  if (key === "author" && pattern === selfAuthorToken) {
+    const viewer = action.targets.viewer
+    return viewer === undefined ? indeterminate("viewer") : fromBoolean(fold(value) === fold(viewer))
+  }
+  if (key === "kind") return fromBoolean(value === pattern)
   if (key === "bot" || key === "command" || key === "author") return fromBoolean(globMatchesFolded(pattern, value))
   return fromBoolean(globMatches(pattern, value))
 }

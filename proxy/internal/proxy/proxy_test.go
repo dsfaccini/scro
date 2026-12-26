@@ -2144,15 +2144,15 @@ func TestGitRefusalIsPlainText(t *testing.T) {
 // what to do.
 func TestRefusalTable(t *testing.T) {
 	t.Parallel()
-	for kind := refHeaderTooLarge; kind <= refGitHubTokenPermission; kind++ {
+	for kind := refHeaderTooLarge; kind <= refGitHubReleaseRedirect; kind++ {
 		spec, ok := refusals[kind]
 		hasNextStep := strings.Contains(spec.reason, "; ") || strings.Contains(spec.reason, ". ")
 		if !ok || spec.status < 400 || !hasNextStep || spec.logAs == "" {
 			t.Errorf("refusal %d: %+v", kind, spec)
 		}
 	}
-	if len(refusals) != int(refGitHubTokenPermission)+1 {
-		t.Errorf("table has %d kinds, constants %d", len(refusals), refGitHubTokenPermission+1)
+	if len(refusals) != int(refGitHubReleaseRedirect)+1 {
+		t.Errorf("table has %d kinds, constants %d", len(refusals), refGitHubReleaseRedirect+1)
 	}
 }
 
@@ -2172,7 +2172,7 @@ func TestSkillProxyMessages(t *testing.T) {
 		t.Fatal(`SKILL.md has no section "Act on every proxy message"`)
 	}
 	section, _, _ = strings.Cut(section, "\n## ")
-	texts := []string{tokenRefusal, addressRefusal, firstUseRefusal, keyProofRefusal, expiredMessage(time.Now()), upgradeNoticeMessage("v0.10.1")}
+	texts := []string{tokenRefusal, addressRefusal, firstUseRefusal, keyProofRefusal, tunnelRateLimitRefusal, expiredMessage(time.Now()), upgradeNoticeMessage("v0.10.1")}
 	for _, spec := range refusals {
 		texts = append(texts, spec.reason)
 	}

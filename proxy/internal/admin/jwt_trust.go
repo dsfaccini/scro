@@ -340,6 +340,9 @@ func (h *Handler) jwtTrustPut(a parsedAction, body *jwtTrustPutAction, req *acti
 			return nil, badRequest("unknown credential " + cid)
 		}
 	}
+	if err := checkCredentialsNoProxy(st.Credentials, body.Credentials); err != nil {
+		return nil, err
+	}
 	now := h.o.Now().UTC()
 	createdAt := now
 	if i := slices.IndexFunc(st.JWTTrusts, func(t store.JWTTrust) bool { return t.ID == body.ID }); i >= 0 {

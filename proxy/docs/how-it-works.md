@@ -202,7 +202,9 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
    and `REQUESTS_CA_BUNDLE`, the copy in `SSL_CERT_DIR`,
    `NODE_USE_ENV_PROXY=1` unless set already, so Node uses the proxy too,
    `NO_PROXY` for the
-   addresses the proxy process never tunnels to, the lines a preset needs
+   addresses the proxy process never tunnels to and
+   `release-assets.githubusercontent.com` (omitted when a stored credential
+   overlaps it), the lines a preset needs
    (GitHub's git lines), and each placeholder, e.g.
    `export GH_TOKEN=scro-github-k3n9x2ab`. Then remove every other real
    secret from the machine: a keychain entry for GitHub, git's credential

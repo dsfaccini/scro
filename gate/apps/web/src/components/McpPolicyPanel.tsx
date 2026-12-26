@@ -3,6 +3,7 @@ import { Glob, Sha256Hex } from "@scro/core"
 import {
   mcpActionNames,
   McpPolicy,
+  mcpPolicyRules,
   type McpRule,
   mcpRuleText,
 } from "@scro/core/mcp"
@@ -11,13 +12,14 @@ import { Result, Schema } from "effect"
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { capText, filterMatches, gateChangeLines, gateRuleWarnings, mcpRuleLoopholes } from "../lib/policy-view"
+import { capText, filterMatches, gateChangeLines, gateRuleWarnings, ruleLoopholesWith } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
+import { CopyPolicyButton } from "./CopyPolicyButton"
 import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFailure"
 import { Icon } from "./icons"
 import { LoopholeWarnings } from "./LoopholeWarnings"
@@ -26,6 +28,8 @@ import { Banner, Button, Card, ErrorBanner, Field, Hint, Loading, ModeBadge, Out
 
 const stripLeadingMode = (text: string, mode: Mode): string =>
   text.startsWith(`${mode} `) ? text.slice(mode.length + 1) : text
+
+const mcpRuleLoopholes = (rule: McpRule) => ruleLoopholesWith(mcpPolicyRules, rule)
 
 const actionChoices: ReadonlyArray<{ readonly value: string; readonly label: string }> = [
   ...mcpActionNames.map((a) => ({ value: a, label: a })),
@@ -495,6 +499,7 @@ export function McpPolicyPanel({ gatePick }: { readonly gatePick?: ReactNode }) 
         <Hint label={`About ${name} policy`}>
           What every agent may do with your remote MCP server credentials. {signed}
         </Hint>
+        <CopyPolicyButton inForce={inForce} />
       </div>
       {step._tag === "Signed" && (
         <OutcomeBanner>

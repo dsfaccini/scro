@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { anyOperation, approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, modelSentence, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis } from "@scro/core"
+import { anyOperation, approvalSchemas, type ApprovalStateOf, ruleSentence, entityChipsFromAxes, type GrantError, GrantLimit, lowerRuleAndGrantCapPolicy, modelSentence, namedTarget, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis } from "@scro/core"
 import {
   cloudflareActions,
   applyCloudflareEdits,
@@ -42,6 +42,7 @@ import {
   cloudflareScopeAxes,
   cloudflareScopeAxesForAction,
   cloudflareStopAskingDrafts,
+  CloudflareTargetsSchema,
   isCloudflareHighImpact,
   isCloudflareModelAction,
   parseCloudflareIntent,
@@ -49,13 +50,14 @@ import {
   cloudflarePresenter,
   cloudflareReachPhrase,
   cloudflareReachWords,
+  cloudflarePolicyRules,
   cloudflareTargetNames,
 } from "@scro/core/cloudflare"
-import { Effect, Result, Schema } from "effect"
+import { Effect, Result, Schema, SchemaTransformation } from "effect"
 import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
-import { cloudflareRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { makeProposalStore } from "../policy/proposal-store"
@@ -65,7 +67,48 @@ import { checkedGrantWith } from "../vault/grant-offer"
 /** The Cloudflare gate's id (C4), as presets name it. */
 export const cloudflareGateId = "cloudflare"
 
-const stateJson = Schema.fromJsonString(approvalSchemas(CloudflareGrantScope).ApprovalState)
+/**
+ * Pre-PR Cloudflare DNS `anyOperation` scopes omitted `targets.recordType`.
+ * Live grant enforcement (`makeGrantStore`, `checkedCloudflareGrant`,
+ * `grantScopeJson`) stays strictly on `CloudflareGrantScope`, while
+ * `stateJson` tolerates pre-PR `Approved`/`Consumed` rows in SQLite by
+ * decoding their legacy `grant` as `null` so upgrades never crash
+ * `makeApprovalStore`.
+ */
+const LegacyDnsAnyOpGrantScope = Schema.Struct({
+  agentId: Schema.NonEmptyString,
+  groupId: Schema.optionalKey(Schema.NonEmptyString),
+  action: Schema.Literals(["dns.record_write", "dns.record_delete"]),
+  width: Schema.Literal("anyOperation"),
+  targets: CloudflareTargetsSchema,
+  limit: GrantLimit,
+}).check(Schema.makeFilter((scope) => (scope.targets.recordType === undefined ? undefined : "modern DNS anyOperation grant")))
+
+const StoredCloudflareGrantScope = Schema.Union([CloudflareGrantScope, LegacyDnsAnyOpGrantScope])
+const storedStateSchema = approvalSchemas(StoredCloudflareGrantScope).ApprovalState
+const liveStateSchema = approvalSchemas(CloudflareGrantScope).ApprovalState
+const isLiveCloudflareGrantScope = Schema.is(CloudflareGrantScope)
+
+const stripLegacyGrant = (state: typeof storedStateSchema.Type): ApprovalStateOf<CloudflareGrantScope> => {
+  if (state._tag === "Approved" || state._tag === "Consumed") {
+    return { ...state, grant: state.grant !== null && isLiveCloudflareGrantScope(state.grant) ? state.grant : null }
+  }
+  return state
+}
+
+export const cloudflareStateJson: Schema.Codec<ApprovalStateOf<CloudflareGrantScope>, string> = Schema.fromJsonString(
+  storedStateSchema.pipe(
+    Schema.decodeTo(
+      liveStateSchema,
+      SchemaTransformation.transform({
+        decode: stripLegacyGrant,
+        encode: (state) => state,
+      }),
+    ),
+  ),
+)
+
+const stateJson = cloudflareStateJson
 const policyJson = Schema.fromJsonString(CloudflarePolicy)
 const editsJson = Schema.fromJsonString(CloudflareProposalChange)
 
@@ -100,7 +143,8 @@ export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
         ? `account ${shownAccount}`
         : ""
   const how = scope.width === "anyOperation" ? "any operation" : (scope.operationId ?? "this operation")
-  return `${scope.action} (${how})${where === "" ? "" : ` on ${where}`}`
+  const ofType = isShown(scope.targets.recordType) ? ` of type ${scope.targets.recordType}` : ""
+  return `${scope.action} (${how})${where === "" ? "" : ` on ${where}`}${ofType}`
 }
 
 const isWidth = Schema.is(CloudflareGrantWidth)
@@ -131,6 +175,14 @@ const widthWords = (policy: CloudflarePolicy, agentId: string, action: Cloudflar
         : width === "anyOperation"
           ? "Any operation"
           : "This operation"
+  const baseTarget =
+    operation !== undefined && action.unknown.includes("zone") && isShown(action.resource)
+      ? namedTarget(cloudflareTargetNames, action.resource)
+      : operation?.target
+  const sentenceTarget =
+    baseTarget !== undefined && width === "anyOperation" && isShown(scope.targets.recordType)
+      ? `${baseTarget} of type ${scope.targets.recordType}`
+      : baseTarget
   return {
     chip,
     reach: `do ${cloudflareGrantText(scope)}`,
@@ -142,7 +194,10 @@ const widthWords = (policy: CloudflarePolicy, agentId: string, action: Cloudflar
                 ...(width === "exact" ? { operation: operation.operation } : anyOperation(action.action, cloudflareReachWords[action.action])),
                 model: width === "anyModel" ? "any model" : stripCloudflareModelPrefix(scope.targets.resource ?? operation.target),
               })
-            : operationSentence(operation, { any: width === "anyOperation" }),
+            : operationSentence(operation, {
+                any: width === "anyOperation",
+                ...(sentenceTarget === undefined ? {} : { target: sentenceTarget }),
+              }),
         }),
     ...(cap === "none" ? {} : { cap }),
     ...(width === "modelFamily" || width === "anyModel" ? { tone: "warning" as const } : {}),
@@ -218,7 +273,7 @@ export const cloudflareTargetChips = (intent: CloudflareIntent) => {
   }
   return entityChipsFromAxes(cloudflareScopeAxes, {
     resource: action.resource,
-    zone: action.zone,
+    zone: action.unknown.includes("zone") ? undefined : action.zone,
     operation: action.operationId,
   })
 }
@@ -257,7 +312,7 @@ const cloudflareRuntimeAxes = (policy: CloudflarePolicy, intent: CloudflareInten
   return cloudflareScopeAxes.filter((axis) => {
     if (axis.id === "model") return false
     if (axis.targetSlot === "resource") return isShown(action.resource)
-    if (axis.targetSlot === "zone") return isShown(action.zone)
+    if (axis.targetSlot === "zone") return !action.unknown.includes("zone") && isShown(action.zone)
     return action.operationId !== ""
   })
 }
@@ -313,7 +368,7 @@ export const cloudflarePolicyPages: PolicyPages<CloudflareGateTypes> = {
   applyEdits: applyCloudflareEdits,
   lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: cloudflareEditText,
-  ruleLoopholes: cloudflareRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(cloudflarePolicyRules, rule),
   changeNamesGate: true,
   // A Cloudflare policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => cloudflareDefaultPolicy,

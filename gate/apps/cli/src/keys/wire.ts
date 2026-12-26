@@ -19,6 +19,9 @@ export const keyPaths = {
   releases: "/v1/credential-releases",
 } as const
 
+/** Opts `GET /v1/setup-lines` into public hostname `NO_PROXY` entries (such as `release-assets.githubusercontent.com`). */
+export const setupLinesHeaders = { "x-scro-no-proxy-hosts": "1" } as const
+
 const base64UrlOf = (bytes: number) =>
   Schema.String.check(Schema.isPattern(new RegExp(`^[A-Za-z0-9_-]{${Math.ceil((bytes * 4) / 3)}}$`)))
 

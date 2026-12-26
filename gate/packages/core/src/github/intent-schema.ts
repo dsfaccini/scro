@@ -109,7 +109,9 @@ export const targetLabels: { readonly [K in keyof Targets]-?: string } = {
   bot: "Bot",
   renamedFrom: "Renamed from",
   tagRun: "Run on a tag",
-  author: "Review author",
+  author: "Author",
+  viewer: "Vaulted account",
+  kind: "Delete or minimize",
 }
 
 const describedTargets = [
@@ -128,6 +130,7 @@ const describedTargets = [
   "variable",
   "bot",
   "command",
+  "kind",
   "author",
 ] as const satisfies ReadonlyArray<keyof Targets>
 
@@ -352,6 +355,7 @@ const identifyingTargets = [
   "variableStore",
   "command",
   "renamedFrom",
+  "kind",
 ] as const satisfies ReadonlyArray<keyof Targets>
 
 /**

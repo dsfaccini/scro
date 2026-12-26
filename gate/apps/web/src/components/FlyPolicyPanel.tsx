@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
-import { FlyPolicy, type FlyRule, flyRuleText } from "@scro/core/fly"
-import { flyRuleLoopholes } from "../lib/policy-view"
+import { FlyPolicy, flyPolicyRules, type FlyRule, flyRuleText } from "@scro/core/fly"
+import { ruleLoopholesWith } from "../lib/policy-view"
 import { type JsonPolicyGate, JsonPolicyPanel } from "./JsonPolicyPanel"
 
 const fly: JsonPolicyGate<FlyRule, FlyPolicy> = {
@@ -8,7 +8,7 @@ const fly: JsonPolicyGate<FlyRule, FlyPolicy> = {
   name: "Fly.io",
   policy: FlyPolicy,
   ruleText: flyRuleText,
-  ruleLoopholes: flyRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(flyPolicyRules, rule),
 }
 
 /** The Fly gate's policy on the policy page (C74), edited as its JSON (`docs/design/fly.md` §6.5, C353). */
