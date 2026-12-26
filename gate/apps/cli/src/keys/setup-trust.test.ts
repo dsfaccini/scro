@@ -60,7 +60,7 @@ afterEach(() => {
 
 describe("setup-trust group database parsing and UPG verification", () => {
   it("parses valid passwd and group lines and rejects malformed lines", () => {
-    assert.deepStrictEqual(parsePasswdLine("alice:x:1001:1001:Alice:/home/alice:/bin/bash"), {
+    assert.deepStrictEqual(parsePasswdLine("alice:x:1001:1001:Alice:/var/empty:/bin/bash"), {
       name: "alice",
       uid: 1001,
       gid: 1001,
@@ -72,8 +72,8 @@ describe("setup-trust group database parsing and UPG verification", () => {
       members: ["alice", "bob"],
     })
     assert.isUndefined(parsePasswdLine("broken:line"))
-    assert.isUndefined(parsePasswdLine(":x:1001:1001::/home/x:/bin/sh"))
-    assert.isUndefined(parsePasswdLine("alice:x:abc:1001::/home/alice:/bin/sh"))
+    assert.isUndefined(parsePasswdLine(":x:1001:1001::/var/empty:/bin/sh"))
+    assert.isUndefined(parsePasswdLine("alice:x:abc:1001::/var/empty:/bin/sh"))
     assert.isUndefined(parseGroupLine("broken:line"))
     assert.isUndefined(parseGroupLine("alice:x:notnum:"))
     assert.isUndefined(parseGroupLine(":x:1001:"))
