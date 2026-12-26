@@ -1973,7 +1973,7 @@ railway backup.delete
   mutation volumeInstanceBackupDelete
 
 railway bucket.write
-  says: create or change any bucket of
+  says: create or change any bucket, or set prefix expiry rules that delete its files, of
   mutation bucketCreate
   mutation bucketUpdate
 
@@ -2018,7 +2018,7 @@ railway credential.revoke
   mutation workspaceApiTokenDelete
 
 railway data.read
-  says: read any log, trace or output of
+  says: read any log, trace, metric, usage or output of
   mutation cloudAgentTaskRecover
 
 railway database.write

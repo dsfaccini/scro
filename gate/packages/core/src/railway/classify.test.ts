@@ -272,7 +272,7 @@ describe("splits (§8.5)", () => {
     assert.deepStrictEqual(actionsOf(op(doc, { s: service, e: environment, input: { healthcheckType: "HTTP", healthcheckPort: 8080 } })), ["service.settings_write"])
   })
 
-  it("classifies RailQL queries as data.read and validation/schema/changelog/signalRollout as read", () => {
+  it("classifies RailQL queries as data.read with service=* for environmentId, workspace-only for workspaceId, and refuses both or neither", () => {
     const byEnv = the(
       op("query($e: String, $q: String!, $s: DateTime!) { railqlQuery(environmentId: $e, query: $q, startDate: $s) { __typename } }", {
         e: environment,
@@ -281,7 +281,8 @@ describe("splits (§8.5)", () => {
       }),
       "data.read",
     )
-    assert.deepStrictEqual([byEnv.environment, byEnv.service], [environment, ""])
+    assert.deepStrictEqual([byEnv.environment, byEnv.service], [environment, "*"])
+    assert.deepInclude(byEnv.lookups, { kind: "environment", environmentId: environment })
     const byWs = the(
       op("query($w: String, $q: String!, $s: DateTime!) { railqlQuery(workspaceId: $w, query: $q, startDate: $s) { __typename } }", {
         w: workspace,
@@ -291,10 +292,59 @@ describe("splits (§8.5)", () => {
       "data.read",
     )
     assert.deepStrictEqual([byWs.workspace, byWs.project, byWs.environment, byWs.service], [workspace, "", "", ""])
+    const both = classifyRailwayCall(
+      call(
+        op("query($e: String, $w: String, $q: String!, $s: DateTime!) { railqlQuery(environmentId: $e, workspaceId: $w, query: $q, startDate: $s) { __typename } }", {
+          e: environment,
+          w: workspace,
+          q: "logs",
+          s: "2026-12-26T00:00:00Z",
+        }),
+      ),
+    )
+    assert.isTrue(Result.isFailure(both) && both.failure.code === "bad-value")
+    const neither = classifyRailwayCall(
+      call(
+        op("query($q: String!, $s: DateTime!) { railqlQuery(query: $q, startDate: $s) { __typename } }", {
+          q: "logs",
+          s: "2026-12-26T00:00:00Z",
+        }),
+      ),
+    )
+    assert.isTrue(Result.isFailure(neither) && neither.failure.code === "bad-value")
     assert.deepStrictEqual(actionsOf(op("query($w: String) { railqlSchema(workspaceId: $w) { __typename } }", { w: workspace })), ["read"])
     assert.deepStrictEqual(actionsOf(op("query($w: String, $q: String!) { railqlValidate(workspaceId: $w, query: $q) { valid keys } }", { w: workspace, q: "logs" })), ["read"])
     assert.deepStrictEqual(actionsOf(op("query($p: String!, $r: String!) { signalRollout(projectId: $p, rolloutId: $r) }", { p: project, r: "roll-1" })), ["read"])
     assert.deepStrictEqual(actionsOf(op("query { changelogEntries(limit: 1) { url previewImageUrl } }")), ["read"])
+  })
+
+  it("emits volume.write, volume-instance lookup, and a finding when sandboxCreate forks a durable volume", () => {
+    const doc = "mutation($input: SandboxCreateInput!) { sandboxCreate(input: $input) { id } }"
+    const withFork = classified(
+      op(doc, {
+        input: {
+          environmentId: environment,
+          tempVolumes: [{ mountPath: "/mnt/db", forkOfVolumeId: volumeInstance }],
+        },
+      }),
+    )
+    assert.deepStrictEqual(
+      withFork.actions.map((a) => a.action),
+      ["sandbox.write", "volume.write"],
+    )
+    const vol = withFork.actions[1]
+    assert.strictEqual(vol?.environment, environment)
+    assert.includeMembers([...(vol?.unresolved ?? [])], ["project", "service"])
+    assert.deepInclude(vol?.lookups ?? [], { kind: "volume-instance", volumeInstanceId: volumeInstance })
+    assert.deepInclude(withFork.findings, { kind: "sandbox-volume-fork", volumeInstance, mountPath: "/mnt/db" })
+
+    // A blank temp volume with no forkOfVolumeId stays sandbox.write alone.
+    const blank = classified(op(doc, { input: { environmentId: environment, tempVolumes: [{ mountPath: "/tmp/work", sizeMb: 512 }] } }))
+    assert.deepStrictEqual(
+      blank.actions.map((a) => a.action),
+      ["sandbox.write"],
+    )
+    assert.deepStrictEqual(blank.findings, [])
   })
 
   it("classifies newly added mutations with their expected actions and targets", () => {

@@ -38,8 +38,12 @@ export type PatchRow =
   | { readonly kind: "service" }
   /** A volume entry: `null`, `isDeleted: true` destroy; `forkFromBaseEnvironment: true` copies the base's data; else `volume.write`. */
   | { readonly kind: "volume" }
-  /** A bucket entry: `null`, `isDeleted: true` destroy; else `bucket.write`. */
+  /** A bucket entry: `null` destroys; else its members' rows. */
   | { readonly kind: "bucket" }
+  /** `buckets.*.isDeleted: true`: destroys the bucket; refused in a template. */
+  | { readonly kind: "bucket-deleted" }
+  /** `buckets.*.expiryRules`: empty prefix destroys the bucket; scoped prefixes ask with a finding; refused in a template. */
+  | { readonly kind: "bucket-expiry" }
   /** A domain or TCP proxy entry: `null` is `domain.write`; else `network.expose`. */
   | { readonly kind: "domain" }
   /** `healthcheckType`: `EXEC` runs a command in the container, `service.source_write`; else `service.settings_write`. */
@@ -142,6 +146,11 @@ export const patchRows: Readonly<Record<string, PatchRow>> = {
   "volumes.*": { kind: "volume" },
   buckets: entries,
   "buckets.*": { kind: "bucket" },
+  "buckets.*.region": act("bucket.write"),
+  "buckets.*.isCreated": act("bucket.write"),
+  "buckets.*.isDeleted": { kind: "bucket-deleted" },
+  "buckets.*.corsRules": act("bucket.write"),
+  "buckets.*.expiryRules": { kind: "bucket-expiry" },
   groups: database,
   privateNetworkDisabled: act("network.write"),
   stopServices: { kind: "stop" },
@@ -299,6 +308,41 @@ const walk = (w: Walk, value: JsonValue, path: string, sent: string, at: At): vo
       if (flagOf(value, sent) !== true) return
       if (w.template) return refuse("unknown-member", `a template deletes nothing: ${sent}`)
       return add(w, "service.delete", sent, at, { stores: true })
+    case "bucket-deleted":
+      checkMembers(value, path, sent)
+      if (flagOf(value, sent) !== true) return
+      if (w.template) return refuse("unknown-member", `a template deletes nothing: ${sent}`)
+      return add(w, "store.destroy", sent, at)
+    case "bucket-expiry": {
+      checkMembers(value, path, sent)
+      if (value === null) return add(w, "bucket.write", sent, at)
+      if (!Array.isArray(value)) return refuse("bad-value", `the patch member ${sent} is not an array`)
+      if (value.length === 0) return add(w, "bucket.write", sent, at)
+      if (w.template) return refuse("unknown-member", `a template deletes nothing: ${sent}`)
+      const rules: Array<{ readonly prefix: string; readonly days: number }> = []
+      let destroysWholeBucket = false
+      for (const item of value) {
+        if (!isJsonObject(item)) return refuse("bad-value", `the patch member ${sent} holds a rule that is not an object`)
+        const rawPrefix = item["prefix"]
+        let prefix: string
+        if (rawPrefix === undefined || rawPrefix === null) {
+          prefix = ""
+          destroysWholeBucket = true
+        } else if (typeof rawPrefix === "string") {
+          prefix = rawPrefix
+          if (prefix === "") destroysWholeBucket = true
+        } else {
+          return refuse("bad-value", `the patch member ${sent}[].prefix is not a string`)
+        }
+        const days = item["days"]
+        if (typeof days !== "number" || !Number.isInteger(days) || days < 1) {
+          return refuse("bad-value", `the patch member ${sent}[].days is not a positive integer`)
+        }
+        rules.push({ prefix, days })
+      }
+      w.findings.push({ kind: "bucket-expiry", bucket: at.resource, rules })
+      return add(w, destroysWholeBucket ? "store.destroy" : "bucket.write", sent, at)
+    }
     case "stop": {
       checkMembers(value, path, sent)
       if (value === null) return
@@ -370,13 +414,10 @@ const walk = (w: Walk, value: JsonValue, path: string, sent: string, at: At): vo
       return
     }
     case "bucket": {
-      checkMembers(value, path, sent)
-      const deleted = flagOf(value["isDeleted"] ?? null, `${sent}.isDeleted`)
-      if (deleted === true) {
-        if (w.template) return refuse("unknown-member", `a template deletes nothing: ${sent}`)
-        return add(w, "store.destroy", sent, at)
-      }
-      return add(w, "bucket.write", sent, at)
+      const entriesOfBucket = Object.entries(value)
+      if (entriesOfBucket.length === 0) return add(w, "bucket.write", sent, at)
+      for (const [k, v] of entriesOfBucket) walk(w, v, memberOf(path, k), memberOf(sent, k), at)
+      return
     }
   }
 }

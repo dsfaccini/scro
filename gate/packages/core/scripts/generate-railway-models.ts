@@ -437,7 +437,7 @@ const reachingRoots = (schema: GraphQLSchema): ReadonlyMap<string, ReadonlySet<s
 }
 
 /** Row kinds that read every member under them themselves. */
-const wholeRows: ReadonlySet<PatchRow["kind"]> = new Set(["action", "denied", "domain", "volume", "bucket", "stop", "healthcheck", "created", "deleted"])
+const wholeRows: ReadonlySet<PatchRow["kind"]> = new Set(["action", "denied", "domain", "volume", "bucket-deleted", "bucket-expiry", "stop", "healthcheck", "created", "deleted"])
 
 /** The row a patch member sits under: its own, or the nearest above it that reads every member under it. */
 const patchRowOf = (path: string): { readonly at: string; readonly row: PatchRow } | undefined => {

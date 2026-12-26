@@ -6,7 +6,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import type { JsonObject } from "../github/classify/json"
 import { RailwayRefusal, refuse } from "./classified"
-import { type PatchAction, railwayChangeSetActions, railwayPatchActions, referencesIn } from "./patch"
+import { type PatchAction, railwayChangeSetActions, railwayPatchActions, railwayTemplateActions, referencesIn } from "./patch"
 import { ids } from "./requests.fixture"
 
 const { service, database, volume, bucket } = ids
@@ -92,7 +92,7 @@ describe("the member table", () => {
         ["variable.write", "sharedVariables.API_KEY.value", ""],
         ["variable.write", "sharedVariables.OLD", ""],
         ["volume.write", `volumes.${volume}`, `volume/${volume}`],
-        ["bucket.write", `buckets.${bucket}`, `bucket/${bucket}`],
+        ["bucket.write", `buckets.${bucket}.region`, `bucket/${bucket}`],
         ["database.write", "groups", ""],
         ["network.write", "privateNetworkDisabled", ""],
         ["deployment.control", "stopServices", database],
@@ -139,6 +139,35 @@ describe("the member table", () => {
 
   it("is refused when it is not an object", () => {
     for (const value of ["{}", [], 1, null]) assert.strictEqual(refusal(() => railwayPatchActions(value)), "bad-value")
+  })
+
+  it("guards buckets.*.expiryRules (empty prefix -> store.destroy, scoped prefix -> bucket.write + finding, refused in templates) and names corsRules", () => {
+    const wholeBucket = railwayPatchActions({ buckets: { [bucket]: { expiryRules: [{ id: "r1", prefix: "", days: 1 }] } } })
+    assert.deepStrictEqual(
+      wholeBucket.actions.map((a) => [a.action, a.member, a.resource]),
+      [["store.destroy", `buckets.${bucket}.expiryRules`, `bucket/${bucket}`]],
+    )
+    assert.deepStrictEqual(wholeBucket.findings, [{ kind: "bucket-expiry", bucket: `bucket/${bucket}`, rules: [{ prefix: "", days: 1 }] }])
+
+    const scoped = railwayPatchActions({ buckets: { [bucket]: { expiryRules: [{ id: "r2", prefix: "tmp/", days: 7 }], corsRules: [{ id: "c1", methods: ["GET"], origins: ["https://example.com"] }] } } })
+    assert.deepStrictEqual(
+      scoped.actions.map((a) => [a.action, a.member, a.resource]),
+      [
+        ["bucket.write", `buckets.${bucket}.expiryRules`, `bucket/${bucket}`],
+        ["bucket.write", `buckets.${bucket}.corsRules`, `bucket/${bucket}`],
+      ],
+    )
+    assert.deepStrictEqual(scoped.findings, [{ kind: "bucket-expiry", bucket: `bucket/${bucket}`, rules: [{ prefix: "tmp/", days: 7 }] }])
+
+    assert.deepStrictEqual(
+      railwayPatchActions({ buckets: { [bucket]: { expiryRules: [] } } }).actions.map((a) => [a.action, a.member]),
+      [["bucket.write", `buckets.${bucket}.expiryRules`]],
+    )
+    assert.deepStrictEqual(
+      railwayPatchActions({ buckets: { [bucket]: { expiryRules: null } } }).actions.map((a) => [a.action, a.member]),
+      [["bucket.write", `buckets.${bucket}.expiryRules`]],
+    )
+    assert.strictEqual(refusal(() => railwayTemplateActions({ buckets: { [bucket]: { expiryRules: [{ id: "r1", prefix: "tmp/", days: 1 }] } } })), "unknown-member")
   })
 })
 
