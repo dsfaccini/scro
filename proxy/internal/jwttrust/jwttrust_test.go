@@ -837,4 +837,26 @@ func TestEphemeralStoreRecentRuns(t *testing.T) {
 	if got := es.Runs(trust.ID); len(got) != 0 {
 		t.Fatalf("after RevokeTrust got %+v, want empty", got)
 	}
+
+	// Minting more than MaxRecentRunsPerTrust distinct runs evicts oldest first.
+	const overflow = 5
+	for i := 0; i < MaxRecentRunsPerTrust+overflow; i++ {
+		now = now.Add(time.Second)
+		inst := fmt.Sprintf("jwt:web-deploy:run:%04d", i)
+		_, et, err := es.Mint(trust, "sub", inst, "octo/web@main", 15*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		es.RevokeToken(et.Token.ID)
+	}
+	got := es.Runs(trust.ID)
+	if len(got) != MaxRecentRunsPerTrust {
+		t.Fatalf("got %d recent runs, want cap %d", len(got), MaxRecentRunsPerTrust)
+	}
+	if got[0].InstanceID != fmt.Sprintf("jwt:web-deploy:run:%04d", MaxRecentRunsPerTrust+overflow-1) {
+		t.Fatalf("newest run = %q", got[0].InstanceID)
+	}
+	if got[len(got)-1].InstanceID != fmt.Sprintf("jwt:web-deploy:run:%04d", overflow) {
+		t.Fatalf("oldest kept run = %q, want run:%04d", got[len(got)-1].InstanceID, overflow)
+	}
 }

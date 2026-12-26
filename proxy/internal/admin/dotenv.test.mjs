@@ -1004,6 +1004,8 @@ test("presetAskUpdateRules removes allow rules shadowed by preset ask rules and 
   assert.equal(askRuleShadowsAllow({ methods: ["*"], host: "api.tailscale.com", path: "/api/v2/device/*/expire" }, { methods: ["POST"], host: "api.tailscale.com", path: "/api/v2/device/*/expire" }), true);
   assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: ["*"], host: "api.vultr.com", path: "/v2/**" }), false);
   assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" }, { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: [], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: ["WEBSOCKET"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: [], host: "api.vultr.com", path: "/v2/instances/*" }), false);
 });
 
 // ---- the routes rules open (docs/design/websocket.md §3, §8.3) ----

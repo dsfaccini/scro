@@ -1111,7 +1111,7 @@ export function askRuleShadowsAllow(a, r) {
   if (ruleHost(a.host) !== ruleHost(r.host)) return false;
   const askMethods = new Set((a.methods || []).map((m) => String(m).toUpperCase()));
   const allowMethods = (r.methods || []).map((m) => String(m).toUpperCase());
-  if (!allowMethods.length) return false;
+  if (!askMethods.size || !allowMethods.length) return false;
   const methodsCovered = allowMethods.every((m) => {
     if (m === SOCKET_METHOD) return true;
     if (m === "*") return askMethods.has("*");

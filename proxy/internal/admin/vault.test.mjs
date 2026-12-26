@@ -309,6 +309,106 @@ test("rejected CLI-sealed offer switches to manual entry instead of looping pass
   const pastedButtons = findButtons(nodes);
   assert.ok(pastedButtons.some((b) => b.children.includes("Start again")));
   assert.equal(restartCalls, 0);
+
+  // Rejected non-OAuth MCP add offer must NOT offer manual entry (which would strip gate "mcp") or Start again.
+  const cliMcpAdd = {
+    source: { offerId: "offer2" },
+    offer: { offer_id: "offer2", preset: "mcp", gate: "mcp" },
+    replaces: null,
+    preset: { name: "mcp", title: "MCP Server", gate: "mcp" },
+    error: new PageError("bad_request", "invalid MCP secret"),
+  };
+  assert.equal(ctx.isRejectedSealedOffer(cliMcpAdd), true);
+  ctx.failed(cliMcpAdd);
+  const mcpAddButtons = findButtons(nodes);
+  assert.ok(!mcpAddButtons.some((b) => b.children.includes("Start again")), "MCP add must not render Start again loop");
+  assert.ok(!mcpAddButtons.some((b) => b.attrs.id === "key-enter-manual"), "non-OAuth MCP add must not fall back to manual custom form");
+
+  // Replacing an existing MCP credential keeps its stored gate via openCredentialDialog(k.replaces).
+  const cliMcpReplace = { ...cliMcpAdd, replaces: { id: "mcp-1", gate: "mcp" } };
+  ctx.failed(cliMcpReplace);
+  assert.ok(findButtons(nodes).some((b) => b.attrs.id === "key-enter-manual"), "MCP replace keeps manual entry");
+});
+
+test("openManualKeyEntry prefills template fields (aws, gcp, azure) and refuses new MCP adds (#165)", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const openManualFn = app.match(/^function openManualKeyEntry\([^)]*\) \{[\s\S]*?^\}/m);
+  assert.ok(openManualFn, "expected openManualKeyEntry");
+
+  const awsPreset = { name: "aws", allow: [{ host: "s3.{r}.amazonaws.com", methods: ["GET"], path: "/**" }], deny: [], inject: [] };
+  const gcpPreset = { name: "gcp", allow: [{ host: "{l}-aiplatform.googleapis.com", methods: ["POST"], path: "/**" }], deny: [], inject: [] };
+  const azurePreset = { name: "azure", allow: [{ host: "{v}.vault.azure.net", methods: ["GET"], path: "/**" }], deny: [], inject: [] };
+  const paramByName = { aws: "r", gcp: "l", azure: "v" };
+  const fieldByParam = { r: "regions", l: "locations", v: "vaults" };
+
+  for (const [preset, regions] of [[awsPreset, ["us-east-1", "eu-west-1"]], [gcpPreset, ["us-central1"]], [azurePreset, ["prod-kv"]]]) {
+    const form = {
+      credential_id: { value: "" },
+      label: { value: "" },
+      env: { value: "" },
+      regions: { value: "" },
+      locations: { value: "" },
+      vaults: { value: "" },
+    };
+    const rulesDetails = { open: false };
+    let closedKeyView = 0;
+    let shownDialog = 0;
+    let templateCall = null;
+    const ctx = runInNewContext(
+      `${openManualFn[0]}\nopenManualKeyEntry`,
+      {
+        CUSTOM_PRESET: "custom",
+        LLM_GATE: "llm",
+        presetCache: [awsPreset, gcpPreset, azurePreset],
+        credentialChoice: preset.name,
+        closeKeyView: () => { closedKeyView++; },
+        openCredentialDialog: () => { throw new Error("unexpected replace path"); },
+        fillCredentialDialog: () => {},
+        chooseCredential: () => {},
+        $: (id) => (id === "credential-form" ? form : id === "rules-details" ? rulesDetails : {}),
+        assignedIdOf: (id) => id,
+        hasTemplates: () => true,
+        offerParam: (p) => paramByName[p.name],
+        showTemplateFields: (p, values) => {
+          templateCall = { name: p.name, values };
+          for (const [param, field] of Object.entries(fieldByParam)) {
+            if (values[param]) form[field].value = values[param].join(" ");
+          }
+        },
+        writeRules: () => {},
+        keyRules: () => ({ allow: [], deny: [], inject: [] }),
+        keyEnv: () => ["TEST_ENV"],
+        widenings: () => [],
+        showAgents: () => {},
+        updateRulesSummary: () => {},
+        saveCredentialDraft: () => {},
+        showDialog: () => { shownDialog++; },
+        focusCredentialDialog: () => {},
+      },
+    );
+    ctx({
+      id: `${preset.name}-abcd1234`,
+      label: "Team key",
+      preset,
+      replaces: null,
+      picked: new Set(["tok_1"]),
+      offer: { preset: preset.name, regions, allow: [], drop_deny: [], env: ["TEST_ENV"] },
+    });
+    assert.equal(closedKeyView, 1);
+    assert.equal(shownDialog, 1);
+    assert.equal(templateCall.name, preset.name);
+    assert.deepEqual([...templateCall.values[paramByName[preset.name]]], regions);
+    assert.equal(form[fieldByParam[paramByName[preset.name]]].value, regions.join(" "));
+    assert.equal(form.label.value, "Team key");
+  }
+
+  // Direct call with a new non-OAuth MCP offer must be a no-op (never opens custom form).
+  let mcpOpened = 0;
+  const mcpCtx = runInNewContext(`${openManualFn[0]}\nopenManualKeyEntry`, {
+    closeKeyView: () => { mcpOpened++; },
+  });
+  mcpCtx({ preset: { name: "mcp" }, replaces: null, offer: { preset: "mcp", gate: "mcp" } });
+  assert.equal(mcpOpened, 0);
 });
 
 test("cloud-job block dialog retains disconnected/linked runs, preselects linked run, and shows run id + hint (#160)", () => {
@@ -369,6 +469,11 @@ test("cloud-job block dialog retains disconnected/linked runs, preselects linked
   const hints = rendered.map((label) => label.children[1].children[1].children.join(""));
   assert.equal(hints[1], "Connected 12:00");
   assert.equal(hints[2], "Not connected · last seen 12:00");
+
+  // Bare forwarder group link fw:<tok>:g_<group> preselects active fw:<tok>:g_<group>/* choice.
+  const fwRuns = [{ id: "fw:tok12345678:g_work/*", hint: "work-session", at: "2026-12-26T12:01:00Z", connected: true, block: null }];
+  ctx.openBlockDialog("laptop", null, fwRuns, true, "fw:tok12345678:g_work");
+  assert.deepEqual({ ...ctx.getPick().target }, { agent_id: "laptop", instance_id: "fw:tok12345678:g_work/*" });
 });
 
 test("setup validates the vault's input format before prompting for a passkey", async () => {

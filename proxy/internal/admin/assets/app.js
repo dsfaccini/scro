@@ -6276,9 +6276,9 @@ function openBlockDialog(agentId, whole, runs, isMachine = false, preferredInsta
     if (!preferredInstance) return null;
     const exact = choices.find((c) => c.target.instance_id === preferredInstance);
     if (exact) return exact;
-    if (isMachine && preferredInstance.startsWith("fw:") && preferredInstance.includes("/")) {
-      const groupSel = `${preferredInstance.slice(0, preferredInstance.indexOf("/"))}/*`;
-      return choices.find((c) => c.target.instance_id === groupSel) || null;
+    if (isMachine && preferredInstance.startsWith("fw:")) {
+      const group = preferredInstance.includes("/") ? preferredInstance.slice(0, preferredInstance.indexOf("/")) : preferredInstance;
+      return choices.find((c) => c.target.instance_id === `${group}/*`) || null;
     }
     return null;
   };
@@ -9521,7 +9521,10 @@ function isRejectedSealedOffer(k) {
 
 // openManualKeyEntry closes the rejected CLI offer view and opens the manual
 // replace or add credential form with the offer's target/preset metadata.
+// New MCP adds (OAuth or non-OAuth) cannot be entered via the manual custom
+// form because that would strip gate "mcp".
 function openManualKeyEntry(k) {
+  if (!k.replaces && ((k.offer && k.offer.mcp_oauth) || (k.preset && k.preset.name === "mcp"))) return;
   closeKeyView({ dismiss: false });
   if (k.replaces) {
     openCredentialDialog(k.replaces);
@@ -9536,8 +9539,7 @@ function openManualKeyEntry(k) {
   form.credential_id.value = assignedIdOf(k.id, credentialChoice);
   if (k.label) form.label.value = k.label;
   if (preset && hasTemplates(preset) && (k.offer.regions || []).length) {
-    const param = offerParam(preset);
-    if (form[param]) form[param].value = k.offer.regions.join(" ");
+    showTemplateFields(preset, { [offerParam(preset)]: k.offer.regions });
   }
   writeRules(form, keyRules(k));
   form.env.value = keyEnv(k).join(" ");
@@ -9623,8 +9625,8 @@ const ADD_KEY_VIEWS = {
     const text = err instanceof PageError ? err.message : String(err);
     const box = $("key-failed");
     if (isRejectedSealedOffer(k)) {
-      const cliCmd = k.replaces ? `scro key replace ${k.replaces.id}` : `scro key add ${k.preset.name}`;
-      if (k.offer.mcp_oauth) {
+      const cliCmd = k.replaces ? `scro key replace ${k.replaces.id}` : `scro key add ${(k.preset && k.preset.name) || "custom"}`;
+      if (k.offer.mcp_oauth || (!k.replaces && k.preset && k.preset.name === "mcp")) {
         fill(box,
           h("p", { class: "danger-text" }, `Not stored: ${text}`),
           h("p", { class: "hint" }, "This offer's sealed secret cannot be changed. Run ", h("code", { translate: "no" }, cliCmd), " again."),
