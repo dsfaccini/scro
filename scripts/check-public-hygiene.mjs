@@ -10,12 +10,25 @@ import { fileURLToPath } from "node:url"
 
 const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
-const sha256 = (value) => createHash("sha256").update(value).digest("hex")
+const sha256Cache = new Map()
+const sha256 = (value) => {
+  let digest = sha256Cache.get(value)
+  if (digest === undefined) {
+    digest = createHash("sha256").update(value).digest("hex")
+    if (sha256Cache.size < 20000) sha256Cache.set(value, digest)
+  }
+  return digest
+}
 
 // SHA-256 digests (lowercase) so this guard embeds zero private literals.
 const FORBIDDEN_COMPANION_REPO_HASHES = new Set([
   "3779e92de1d7e549e038c45f51e224c465238a3d5ce954769eaa0d07680def86",
   "866316c71f54f3e8fbc09814709ae5231b5b9b7c1ed562f76a5df08bc3a972c8",
+])
+
+const FORBIDDEN_REF_TOKEN_HASHES = new Set([
+  "30f69150dbf95d834990f0bc5c87b5300b56d3a3d576172dfe5bbe35154afec4",
+  "287780ba7a818545640572e53ee36a5fcdc931688f7eb9260c57af295e037fbd",
 ])
 
 const FORBIDDEN_TOP_DIR_HASHES = new Set([
@@ -96,17 +109,17 @@ const BINARY_EXTENSIONS = new Set([
 
 // Structural patterns written without private literals.
 const COMPANION_REPO_CANDIDATE_RE = /\b[a-z][a-z0-9]{1,15}\x2dprivate\b/gi
+const REF_TOKEN_CANDIDATE_RE = /\b([a-z]{3,16})[\x2d_]([a-z]{3,16})\b/gi
 const SESSION_TRAILER_RE =
-  /(?<=^|[\s(["'`])(?:claude|codex|antigravity|aica|cursor|opencode|agent)\x2dsession\s*:/gi
+  /(?<=^|[\s(["'`])(?:claude|codex|antigravity|aica|cursor|opencode|agent)\x2dsession(?:\x2did)?\s*:/gi
 const UUID_SESSION_TRAILER_RE =
   /(?<=^|[\s(["'`])session\x2did\s*:\s*[0-9a-f]{8}\x2d[0-9a-f]{4}\x2d[0-9a-f]{4}\x2d[0-9a-f]{4}\x2d[0-9a-f]{12}\b/gi
-const PRIVATE_REFS_FORMAT_RE =
-  /\bprivate[\x2d_]refs(?:\.md|[:#/(]|\b)|\bprivate[\x2d_]ref(?:[:#/([\s]|$)|\bprivate\x2dref\b/gi
 const MACOS_HOME_PATH_RE = /(?<![A-Za-z0-9_.-])\/Users\/([A-Za-z0-9._-]+)(?:\/|$|(?=["'`)\s,;:]))/g
 const LINUX_HOME_PATH_RE = /(?<![A-Za-z0-9_.-])\/home\/([A-Za-z0-9._-]+)(?:\/|$|(?=["'`)\s,;:]))/g
 
 export const DEFAULT_HASH_RULES = {
   companionRepoHashes: FORBIDDEN_COMPANION_REPO_HASHES,
+  refTokenHashes: FORBIDDEN_REF_TOKEN_HASHES,
   topDirHashes: FORBIDDEN_TOP_DIR_HASHES,
   twoSegDirHashes: FORBIDDEN_TWO_SEG_DIR_HASHES,
   basenameHashes: FORBIDDEN_BASENAME_HASHES,
@@ -155,12 +168,20 @@ function listTrackedFiles(root) {
   return results
 }
 
-function lineNumberAt(text, index) {
+function makeLineCounter(text) {
+  let cursor = 0
   let line = 1
-  for (let i = 0; i < index; i++) {
-    if (text.charCodeAt(i) === 10) line++
+  return (index) => {
+    if (index < cursor) {
+      cursor = 0
+      line = 1
+    }
+    for (let i = cursor; i < index; i++) {
+      if (text.charCodeAt(i) === 10) line++
+    }
+    cursor = index
+    return line
   }
-  return line
 }
 
 /**
@@ -219,6 +240,7 @@ export function scanBoundaryContent(
 ) {
   const norm = toPosix(relPath)
   const failures = []
+  const lineAt = makeLineCounter(text)
 
   // 1. Companion private repo references (matched via SHA-256 hash of candidate tokens).
   const companionHits = []
@@ -227,7 +249,7 @@ export function scanBoundaryContent(
     COMPANION_REPO_CANDIDATE_RE.lastIndex = 0
     while ((m = COMPANION_REPO_CANDIDATE_RE.exec(text)) !== null) {
       if (hashRules.companionRepoHashes.has(sha256(m[0].toLowerCase()))) {
-        companionHits.push(lineNumberAt(text, m.index))
+        companionHits.push(lineAt(m.index))
       }
     }
   }
@@ -238,8 +260,7 @@ export function scanBoundaryContent(
         file: norm,
         line,
         rule: "no-private-repo-ref",
-        detail:
-          "reference to a private companion repository is forbidden in the public repo; remove it or cite only an opaque X<n> code",
+        detail: "reference to a forbidden non-public repository must not be committed here",
       })
     }
   }
@@ -250,7 +271,7 @@ export function scanBoundaryContent(
     while ((m = SESSION_TRAILER_RE.exec(text)) !== null) {
       failures.push({
         file: norm,
-        line: lineNumberAt(text, m.index),
+        line: lineAt(m.index),
         rule: "no-session-trailer",
         detail:
           "agent session trailer is forbidden in the public repo; remove session metadata before committing",
@@ -260,7 +281,7 @@ export function scanBoundaryContent(
     while ((m = UUID_SESSION_TRAILER_RE.exec(text)) !== null) {
       failures.push({
         file: norm,
-        line: lineNumberAt(text, m.index),
+        line: lineAt(m.index),
         rule: "no-session-trailer",
         detail:
           "session-id UUID trailer is forbidden in the public repo; remove agent session identifiers before committing",
@@ -268,17 +289,19 @@ export function scanBoundaryContent(
     }
   }
 
-  // 3. Unapproved reference-table or inline pointer formats (cite opaque X<n> only).
-  if (/private[\x2d_]ref/i.test(text)) {
-    PRIVATE_REFS_FORMAT_RE.lastIndex = 0
-    while ((m = PRIVATE_REFS_FORMAT_RE.exec(text)) !== null) {
-      failures.push({
-        file: norm,
-        line: lineNumberAt(text, m.index),
-        rule: "no-unapproved-ref-format",
-        detail:
-          "unapproved private reference table or inline pointer format; cite only an opaque X<n> code when a pointer is needed",
-      })
+  // 3. Unapproved internal reference tokens (matched via SHA-256 hash of normalized word pairs).
+  if (hashRules.refTokenHashes && hashRules.refTokenHashes.size > 0) {
+    REF_TOKEN_CANDIDATE_RE.lastIndex = 0
+    while ((m = REF_TOKEN_CANDIDATE_RE.exec(text)) !== null) {
+      const normalized = `${m[1].toLowerCase()}-${m[2].toLowerCase()}`
+      if (hashRules.refTokenHashes.has(sha256(normalized))) {
+        failures.push({
+          file: norm,
+          line: lineAt(m.index),
+          rule: "no-unapproved-ref-format",
+          detail: "forbidden internal reference format must not be committed to this public repository",
+        })
+      }
     }
   }
 
@@ -289,7 +312,7 @@ export function scanBoundaryContent(
     while ((m = MACOS_HOME_PATH_RE.exec(text)) !== null) {
       const user = m[1].toLowerCase()
       if (!ALLOWED_MACOS_HOME_USERS.has(user)) {
-        homeHits.push({ line: lineNumberAt(text, m.index), match: m[0] })
+        homeHits.push({ line: lineAt(m.index), match: m[0] })
       }
     }
   }
@@ -298,7 +321,7 @@ export function scanBoundaryContent(
     while ((m = LINUX_HOME_PATH_RE.exec(text)) !== null) {
       const user = m[1].toLowerCase()
       if (!ALLOWED_LINUX_HOME_USERS.has(user)) {
-        homeHits.push({ line: lineNumberAt(text, m.index), match: m[0] })
+        homeHits.push({ line: lineAt(m.index), match: m[0] })
       }
     }
   }
@@ -655,7 +678,8 @@ export function tokenizeTypeScript(src, { isTsx = false } = {}) {
       if (ch === "$" && src[i + 1] === "{") {
         i += 2
         tokens.push({ type: "template_head", value: "${", line })
-        embedStack.push({ kind: "template", depth: 0 })
+        embedStack.push({ kind: "template", depth: 0, savedJsxDepth: jsxElementDepth })
+        jsxElementDepth = 0
         return
       }
       if (ch === "\n") line++
@@ -708,7 +732,8 @@ export function tokenizeTypeScript(src, { isTsx = false } = {}) {
       } else if (ch === "{") {
         i++
         tokens.push({ type: "punct", value: "{", line })
-        embedStack.push({ kind: "jsx_attr", depth: 0 })
+        embedStack.push({ kind: "jsx_attr", depth: 0, savedJsxDepth: jsxElementDepth })
+        jsxElementDepth = 0
         inJsxChildren = false
         return
       } else if (ch === "/" && src[i + 1] === "/") {
@@ -759,7 +784,8 @@ export function tokenizeTypeScript(src, { isTsx = false } = {}) {
       if (ch === "{") {
         i++
         tokens.push({ type: "punct", value: "{", line })
-        embedStack.push({ kind: "jsx_child", depth: 0 })
+        embedStack.push({ kind: "jsx_child", depth: 0, savedJsxDepth: jsxElementDepth })
+        jsxElementDepth = 0
         inJsxChildren = false
         continue
       }
@@ -837,6 +863,7 @@ export function tokenizeTypeScript(src, { isTsx = false } = {}) {
       let inClass = false
       while (i < n && src[i] !== "\n") {
         if (src[i] === "\\") {
+          if (i + 1 < n && src[i + 1] === "\n") line++
           i += 2
           continue
         }
@@ -872,6 +899,7 @@ export function tokenizeTypeScript(src, { isTsx = false } = {}) {
         const top = embedStack[embedStack.length - 1]
         if (top.depth === 0) {
           embedStack.pop()
+          jsxElementDepth = top.savedJsxDepth
           if (top.kind === "template") {
             tokens.push({ type: "punct", value: "}", line })
             scanTemplateBody()
@@ -955,7 +983,8 @@ export function tokenizeTypeScript(src, { isTsx = false } = {}) {
 }
 
 function isInImportOrExportClause(tokens, asIdx) {
-  // Walk backwards across the current import/export statement (bounded by `;` or statement start).
+  // Walk backwards to the enclosing `{` of a named import/export clause.
+  // Namespace `import * as ns` / `export * as ns` are already excluded by `canEndExpressionBeforeAs`.
   let braceDepth = 0
   for (let j = asIdx - 1; j >= 0; j--) {
     const t = tokens[j]
@@ -964,9 +993,11 @@ function isInImportOrExportClause(tokens, asIdx) {
     else if (t.type === "punct" && t.value === "{") {
       if (braceDepth > 0) braceDepth--
       else {
-        // Check token right before `{` (handles `import { ... }`, `import type { ... }`, `export { ... }`, `export type { ... }`).
+        // Handles `import { ... }`, `import type { ... }`, `export { ... }`,
+        // `export type { ... }`, and `import Default, { ... }`.
         const b1 = tokens[j - 1]
         const b2 = tokens[j - 2]
+        const b3 = tokens[j - 3]
         if (b1?.type === "ident" && (b1.value === "import" || b1.value === "export")) return true
         if (
           b1?.type === "ident" &&
@@ -976,17 +1007,17 @@ function isInImportOrExportClause(tokens, asIdx) {
         ) {
           return true
         }
+        if (
+          b1?.type === "punct" &&
+          b1.value === "," &&
+          b2?.type === "ident" &&
+          b3?.type === "ident" &&
+          b3.value === "import"
+        ) {
+          return true
+        }
         return false
       }
-    } else if (
-      braceDepth === 0 &&
-      t.type === "punct" &&
-      t.value === "*" &&
-      j > 0 &&
-      tokens[j - 1]?.type === "ident" &&
-      (tokens[j - 1].value === "import" || tokens[j - 1].value === "export")
-    ) {
-      return true
     } else if (
       braceDepth === 0 &&
       t.type === "ident" &&
@@ -1150,6 +1181,7 @@ export function scanTsCodeQuality(relPath, text) {
         prev?.type === "punct" &&
         prev.value === "=>" &&
         (!next ||
+          next.line > tok.line ||
           (next.type === "punct" &&
             (next.value === ";" ||
               next.value === ")" ||
@@ -1161,8 +1193,12 @@ export function scanTsCodeQuality(relPath, text) {
       const inTypeAliasOrDefault =
         prev?.type === "punct" &&
         prev.value === "=" &&
-        ((next?.type === "punct" && (next.value === ">" || next.value === ",")) ||
+        ((next?.type === "punct" &&
+          (next.value === ">" || next.value === "," || next.value === "|" || next.value === "&")) ||
           isTypeAliasEquals(tokens, idx - 1))
+      const afterTypeKeyword =
+        prev?.type === "ident" &&
+        (prev.value === "is" || prev.value === "extends" || prev.value === "keyof")
       const isAnyArray =
         next?.type === "punct" &&
         next.value === "[" &&
@@ -1180,6 +1216,7 @@ export function scanTsCodeQuality(relPath, text) {
         afterColon ||
         afterArrowReturnType ||
         inTypeAliasOrDefault ||
+        afterTypeKeyword ||
         isAnyArray ||
         inGenericTypeArg ||
         inUnionOrIntersection
@@ -1239,9 +1276,10 @@ export async function runHygieneCheck({
 
       if (BINARY_EXTENSIONS.has(ext)) {
         try {
-          await fs.promises.access(full)
-        } catch {
-          continue
+          await fs.promises.lstat(full)
+        } catch (err) {
+          if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") continue
+          throw err
         }
         existingFiles.push(rel)
         const pathFailure = checkForbiddenPath(rel)
@@ -1251,6 +1289,13 @@ export async function runHygieneCheck({
 
       let buf
       try {
+        const stat = await fs.promises.lstat(full)
+        if (!stat.isFile()) {
+          existingFiles.push(rel)
+          const pathFailure = checkForbiddenPath(rel)
+          if (pathFailure) failures.push(pathFailure)
+          continue
+        }
         buf = await fs.promises.readFile(full)
       } catch (err) {
         if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") continue

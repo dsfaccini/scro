@@ -27,6 +27,7 @@ const sha256 = (value) => createHash("sha256").update(value).digest("hex")
 // Synthetic hash rules so tests verify matching logic without embedding any real private names.
 const SYNTHETIC_HASH_RULES = {
   companionRepoHashes: new Set([sha256("acme-private"), sha256("legacy-private")]),
+  refTokenHashes: new Set([sha256("internal-refs"), sha256("internal-ref")]),
   topDirHashes: new Set([sha256("private-web")]),
   twoSegDirHashes: new Set([sha256("docs/internal-only"), sha256("docs/restricted")]),
   basenameHashes: new Set([sha256("internal-notes.md"), sha256("local-only.md")]),
@@ -100,8 +101,13 @@ describe("scanBoundaryContent", () => {
       EMPTY_BASELINES,
       SYNTHETIC_HASH_RULES,
     )
-    assert.equal(hits.length, 2)
-    assert.ok(hits.every((h) => h.rule === "no-private-repo-ref"))
+    assert.deepEqual(
+      hits.map((h) => [h.line, h.rule]),
+      [
+        [1, "no-private-repo-ref"],
+        [1, "no-private-repo-ref"],
+      ],
+    )
 
     // Baseline of 1 allows 1 hit, rejects 2.
     const baseline = { ...EMPTY_BASELINES, companionRepo: new Map([["docs/note.md", 1]]) }
@@ -111,15 +117,17 @@ describe("scanBoundaryContent", () => {
       baseline,
       SYNTHETIC_HASH_RULES,
     )
-    assert.equal(allowedOne.length, 0)
+    assert.deepEqual(allowedOne, [])
     const growthHits = scanBoundaryContent(
       "docs/note.md",
       "acme-private\nacme-private\n",
       baseline,
       SYNTHETIC_HASH_RULES,
     )
-    assert.equal(growthHits.length, 1)
-    assert.equal(growthHits[0].line, 2)
+    assert.deepEqual(
+      growthHits.map((h) => [h.line, h.rule]),
+      [[2, "no-private-repo-ref"]],
+    )
 
     // Unrelated `-private` compounds stay allowed.
     const clean = scanBoundaryContent(
@@ -128,7 +136,7 @@ describe("scanBoundaryContent", () => {
       EMPTY_BASELINES,
       SYNTHETIC_HASH_RULES,
     )
-    assert.equal(clean.length, 0)
+    assert.deepEqual(clean, [])
   })
 
   it("rejects agent session trailers with accurate line numbers while allowing UI Session text", () => {
@@ -136,42 +144,46 @@ describe("scanBoundaryContent", () => {
     const trailers = [
       `ok\nClaude${sep}Session: abcdef-1234\n`,
       `ok\nCodex${sep}Session: thread-99\n`,
-      `ok\nAgent${sep}Session: xyz\n`,
+      `ok\nAgent${sep}Session${sep}Id: xyz\n`,
       `ok\nSession${sep}Id: 12345678-1234-1234-1234-1234567890ab\n`,
     ]
     for (const sample of trailers) {
       const hits = scanBoundaryContent("docs/note.md", sample, EMPTY_BASELINES)
-      assert.equal(hits.length, 1, `expected trailer to fail: ${sample}`)
-      assert.equal(hits[0].rule, "no-session-trailer")
-      assert.equal(hits[0].line, 2)
+      assert.deepEqual(
+        hits.map((h) => [h.line, h.rule]),
+        [[2, "no-session-trailer"]],
+      )
     }
 
     const benign = "Session: <code>{item.instanceId}</code>\nconst activeSession: string = 'ok'\n"
-    assert.equal(scanBoundaryContent("gate/apps/web/src/Now.tsx", benign, EMPTY_BASELINES).length, 0)
+    assert.deepEqual(scanBoundaryContent("gate/apps/web/src/Now.tsx", benign, EMPTY_BASELINES), [])
   })
 
-  it("rejects unapproved reference-table formats while allowing opaque X<n> codes", () => {
-    const dash = "-"
-    const under = "_"
+  it("rejects hashed internal reference tokens while allowing multi-segment identifiers", () => {
     const badSamples = [
-      `See PRIVATE${dash}REFS.md for details.`,
-      `Pointer: PRIVATE${dash}REFS#X12`,
-      `Target PRIVATE${dash}REF: internal-doc`,
-      `Target private${under}ref: internal-doc`,
-      `Lookup PRIVATE${under}REFS`,
+      "See INTERNAL-REFS.md for details.",
+      "Pointer: INTERNAL-REFS#12",
+      "Target INTERNAL-REF: doc",
+      "Target internal_ref: doc",
+      "Lookup INTERNAL_REFS",
     ]
     for (const sample of badSamples) {
-      const hits = scanBoundaryContent("docs/note.md", `${sample}\n`, EMPTY_BASELINES)
-      assert.ok(hits.length >= 1, `expected failure for: ${sample}`)
-      assert.equal(hits[0].rule, "no-unapproved-ref-format")
+      const hits = scanBoundaryContent("docs/note.md", `${sample}\n`, EMPTY_BASELINES, SYNTHETIC_HASH_RULES)
+      assert.deepEqual(
+        hits.map((h) => [h.line, h.rule]),
+        [[1, "no-unapproved-ref-format"]],
+      )
     }
 
     const okSamples = [
-      "Tracked under opaque ref X14.",
-      "PRIVATE_REF_RE = re.compile(r'example')",
+      "Tracked under opaque ref 14.",
+      "INTERNAL_REF_RE = re.compile(r'example')",
     ]
     for (const sample of okSamples) {
-      assert.equal(scanBoundaryContent("docs/note.md", `${sample}\n`, EMPTY_BASELINES).length, 0)
+      assert.deepEqual(
+        scanBoundaryContent("docs/note.md", `${sample}\n`, EMPTY_BASELINES, SYNTHETIC_HASH_RULES),
+        [],
+      )
     }
   })
 
@@ -184,8 +196,10 @@ describe("scanBoundaryContent", () => {
     ]
     for (const line of badLines) {
       const hits = scanBoundaryContent("docs/note.md", `${line}\n`, EMPTY_BASELINES)
-      assert.equal(hits.length, 1, `expected home path failure for ${line}`)
-      assert.equal(hits[0].rule, "no-local-home-path")
+      assert.deepEqual(
+        hits.map((h) => [h.line, h.rule]),
+        [[1, "no-local-home-path"]],
+      )
     }
 
     const allowed = [
@@ -195,7 +209,7 @@ describe("scanBoundaryContent", () => {
       'const macSvc = "/Users/_scro"',
       'const portable = "~/.config/scro/env"',
     ].join("\n")
-    assert.equal(scanBoundaryContent("docs/note.md", allowed, EMPTY_BASELINES).length, 0)
+    assert.deepEqual(scanBoundaryContent("docs/note.md", allowed, EMPTY_BASELINES), [])
   })
 
   it("guard script and test suite contain zero boundary violations themselves", () => {
@@ -273,7 +287,7 @@ describe("checkDecisions", () => {
 })
 
 describe("scanTsCodeQuality", () => {
-  it("rejects as any, explicit any, non-null casts, generic alias any, and as <Type> casts", () => {
+  it("rejects as any, explicit any, semicolon-less arrow any, non-null casts, and as <Type> casts", () => {
     const sample = [
       "const a = value as any",
       "const b: any = 1",
@@ -287,27 +301,71 @@ describe("scanTsCodeQuality", () => {
       "const g = value! as any",
       "const h = value! as string",
       "export default value as { readonly id: string }",
+      "type DefaultUnion<T = any | null> = T",
+      "function guard(x: unknown): x is any { return Boolean(x) }",
     ].join("\n")
 
     const hits = scanTsCodeQuality("gate/packages/core/src/sample.ts", sample)
-    const rules = hits.map((h) => h.rule)
-    assert.ok(rules.includes("no-ts-as-any"))
-    assert.ok(rules.includes("no-ts-explicit-any"))
-    assert.ok(rules.includes("no-ts-type-assertion"))
-    assert.equal(hits.length, 14)
+    assert.deepEqual(
+      hits.map((h) => [h.line, h.rule]),
+      [
+        [1, "no-ts-as-any"],
+        [2, "no-ts-explicit-any"],
+        [3, "no-ts-explicit-any"],
+        [3, "no-ts-explicit-any"],
+        [3, "no-ts-explicit-any"],
+        [4, "no-ts-explicit-any"],
+        [5, "no-ts-explicit-any"],
+        [6, "no-ts-explicit-any"],
+        [7, "no-ts-type-assertion"],
+        [8, "no-ts-type-assertion"],
+        [8, "no-ts-type-assertion"],
+        [9, "no-ts-type-assertion"],
+        [10, "no-ts-as-any"],
+        [11, "no-ts-type-assertion"],
+        [12, "no-ts-type-assertion"],
+        [13, "no-ts-explicit-any"],
+        [14, "no-ts-explicit-any"],
+      ],
+    )
     for (const hit of hits) {
       assert.match(hit.detail, /unknown|Effect Schema|satisfies/i)
     }
   })
 
-  it("handles TSX elements and attribute comments without losing track of code", () => {
+  it("catches top-level casts after semicolon-less namespace imports", () => {
+    const sample = [
+      'import * as S from "effect/Schema"',
+      'import * as fs from "node:fs"',
+      "console.log(fs as any)",
+      "globalThis.x = S as unknown",
+      "export default helper({ a: 1 }) as any",
+    ].join("\n")
+
+    const hits = scanTsCodeQuality("gate/packages/core/src/after-ns.ts", sample)
+    assert.deepEqual(
+      hits.map((h) => [h.line, h.rule]),
+      [
+        [3, "no-ts-as-any"],
+        [4, "no-ts-type-assertion"],
+        [5, "no-ts-as-any"],
+      ],
+    )
+  })
+
+  it("handles nested JSX expressions, attribute JSX, attribute comments, and prose without desync", () => {
     const tsx = [
-      "export function Card(props: { readonly v: unknown }) {",
+      "export function Card(props: { readonly v: unknown; readonly ok: boolean }) {",
       "  return (",
-      "    <section title={props.v as string} /* a > b */ data-ok={1}>",
-      "      <p>Applied as version 1 for any user.</p>",
-      "      <span>{props.v as any}</span>",
-      "    </section>",
+      "    <div>",
+      "      {props.ok ? <span>ok</span> : (props.v as any)}",
+      "      <Dialog icon={props.ok ? <Icon /> : (props.v as any)}>hi</Dialog>",
+      "      <section title={props.v as string} /* a > b */ icon={<Icon />} label={props.v as number}>",
+      "        <p>Applied as version 1 for any user.</p>",
+      "        <span>{props.v as any}</span>",
+      "      </section>",
+      "      <p>some prose as foo</p>",
+      "    </div>",
       "  )",
       "}",
       "export const after = ({}) as any",
@@ -317,19 +375,39 @@ describe("scanTsCodeQuality", () => {
     assert.deepEqual(
       hits.map((h) => [h.line, h.rule]),
       [
-        [3, "no-ts-type-assertion"],
+        [4, "no-ts-as-any"],
         [5, "no-ts-as-any"],
-        [9, "no-ts-as-any"],
+        [6, "no-ts-type-assertion"],
+        [6, "no-ts-type-assertion"],
+        [8, "no-ts-as-any"],
+        [14, "no-ts-as-any"],
       ],
     )
   })
 
-  it("allows valid TypeScript constructs without false positives", () => {
+  it("stays in sync through real gate TSX components so EOF casts are caught", () => {
+    const components = [
+      "gate/apps/web/src/components/ApprovalView.tsx",
+      "gate/apps/web/src/components/CloudflareStoreChoice.tsx",
+      "gate/apps/web/src/components/GateApprovalView.tsx",
+      "gate/apps/web/src/components/McpStoreChoice.tsx",
+    ]
+    for (const rel of components) {
+      const text = fs.readFileSync(path.join(repoRoot, rel), "utf8")
+      const appended = `${text}\nexport const leakedAtEof = ({}) as any\n`
+      const hits = scanTsCodeQuality(rel, appended)
+      assert.equal(hits.length, 1, `expected EOF cast in ${rel} to be caught`)
+      assert.equal(hits[0].rule, "no-ts-as-any")
+    }
+  })
+
+  it("allows valid TypeScript constructs including default+named alias imports without false positives", () => {
     const valid = [
       'import * as fs from "node:fs"',
       'import { readFileSync as read, type PathLike as P } from "node:fs"',
+      'import React, { useState as useS, type FC as FnComp } from "react"',
       'export * as util from "./util"',
-      'export { read as readText }',
+      "export { read as readText }",
       'const modes = ["allow", "ask", "deny"] as const',
       "type Remap<T> = { [K in keyof T as `on_${string & K}`]: T[K] }",
       "const obj = { as: 1, any: 2 }",
@@ -354,9 +432,10 @@ describe("runHygieneCheck end-to-end", () => {
 
       const result = await runHygieneCheck({ root: dir, baselines: EMPTY_BASELINES })
       assert.equal(result.tsFilesChecked, 1)
-      assert.equal(result.failures.length, 1)
-      assert.equal(result.failures[0].file, "gate/packages/core/src/bad.ts")
-      assert.equal(result.failures[0].rule, "no-ts-type-assertion")
+      assert.deepEqual(
+        result.failures.map((f) => [f.file, f.line, f.rule]),
+        [["gate/packages/core/src/bad.ts", 1, "no-ts-type-assertion"]],
+      )
     })
   })
 
