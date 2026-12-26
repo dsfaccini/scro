@@ -136,7 +136,7 @@ func (s *segmentReader) Read(p []byte) (int, error) {
 func TestScrubReaderEveryReadBoundary(t *testing.T) {
 	t.Parallel()
 	secret := []byte("sk-proj-abc123")
-	for _, scheme := range []store.Scheme{store.SchemeBearer, store.SchemeToken, store.SchemeBasic, store.SchemeHeader} {
+	for _, scheme := range []store.Scheme{store.SchemeBearer, store.SchemeToken, store.SchemeKey, store.SchemeBasic, store.SchemeHeader} {
 		forms := WireForms(store.Injection{Scheme: scheme, Name: "x-access-token"}, secret, "")
 		for _, in := range []string{
 			`data: {"a":"` + string(forms[0]) + `"}` + "\n\ndata: " + string(secret) + "\n\n",

@@ -227,7 +227,7 @@ func stripAuthSchemePrefix(v string) (string, bool) {
 	if !ok {
 		return v, false
 	}
-	if strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token") || strings.EqualFold(scheme, "flyv1") {
+	if strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token") || strings.EqualFold(scheme, "key") || strings.EqualFold(scheme, "flyv1") {
 		trimmed := strings.TrimSpace(rest)
 		if trimmed != "" {
 			return trimmed, true

@@ -273,6 +273,17 @@ const PRESET_BY_ENV = new Map([
   ["VULTR_API_KEY", "vultr"],
   // e2b-dev/E2B connectionConfig.ts, connection_config.py and cli/src/api.ts read E2B_API_KEY.
   ["E2B_API_KEY", "e2b"],
+  // fal-client and @fal-ai/client read FAL_KEY.
+  ["FAL_KEY", "fal"],
+  // Vercel CLI and REST API clients read VERCEL_TOKEN.
+  ["VERCEL_TOKEN", "vercel"],
+  // PlanetScale service tokens: store <SERVICE_TOKEN_ID>:<SERVICE_TOKEN>;
+  // PLANETSCALE_SERVICE_TOKEN_ID is a non-secret ID excluded by _TOKEN_ID.
+  ["PLANETSCALE_SERVICE_TOKEN", "planetscale"],
+  // ScrapeCreators clients read SCRAPECREATORS_API_KEY.
+  ["SCRAPECREATORS_API_KEY", "scrapecreators"],
+  // Agent37 workspace API keys read AGENT37_API_KEY across control and exec hosts.
+  ["AGENT37_API_KEY", "agent37"],
   ["GH_TOKEN", "github"],
   ["GITHUB_TOKEN", "github"],
   // The name GitHub's MCP server reads (github-mcp-server
@@ -371,8 +382,9 @@ const SETTING_SUFFIXES = [
   "_REGION", "_REGION_NAME", "_LOCATION", "_ZONE", "_PROJECT", "_PROJECT_ID", "_PROFILE",
   "_BUCKET", "_BUCKET_NAME", "_ENDPOINT", "_BASE_URL", "_URL", "_HOST", "_PORT",
   "_MODEL", "_ENV", "_ENVIRONMENT", "_DEBUG", "_LOG_LEVEL", "_TIMEOUT", "_VERSION", "_DIR",
-  // An account id names whose account a tool calls, e.g. CLOUDFLARE_ACCOUNT_ID.
-  "_ACCOUNT_ID",
+  // An account or service token id names which account or token a tool uses,
+  // e.g. CLOUDFLARE_ACCOUNT_ID, PLANETSCALE_SERVICE_TOKEN_ID.
+  "_ACCOUNT_ID", "_TOKEN_ID",
 ];
 const SETTING_NAMES = new Set([
   "AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",

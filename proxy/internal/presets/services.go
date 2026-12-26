@@ -18,19 +18,28 @@ import (
 // no gate, but Cloudflare's, Railway's, Fly.io's, Hetzner Cloud's and Slack's.
 
 const (
-	logfireUS    = "logfire-us.pydantic.dev"
-	logfireEU    = "logfire-eu.pydantic.dev"
-	tavilyAPI    = "api.tavily.com"
-	tinifyAPI    = "api.tinify.com"
-	pineconeAPI  = "api.pinecone.io"
-	elevenAPI    = "api.elevenlabs.io"
-	cfAPI        = "api.cloudflare.com"
-	hetznerAPI   = "api.hetzner.cloud"
-	tsAPI        = "api.tailscale.com"
-	vultrAPI     = "api.vultr.com"
-	e2bAPI       = "api.e2b.app"
-	polarAPI     = "api.polar.sh"
-	polarSandAPI = "sandbox-api.polar.sh"
+	logfireUS      = "logfire-us.pydantic.dev"
+	logfireEU      = "logfire-eu.pydantic.dev"
+	tavilyAPI      = "api.tavily.com"
+	tinifyAPI      = "api.tinify.com"
+	pineconeAPI    = "api.pinecone.io"
+	elevenAPI      = "api.elevenlabs.io"
+	cfAPI          = "api.cloudflare.com"
+	hetznerAPI     = "api.hetzner.cloud"
+	tsAPI          = "api.tailscale.com"
+	vultrAPI       = "api.vultr.com"
+	e2bAPI         = "api.e2b.app"
+	polarAPI       = "api.polar.sh"
+	polarSandAPI   = "sandbox-api.polar.sh"
+	falRun         = "fal.run"
+	falQueue       = "queue.fal.run"
+	falStorage     = "rest.alpha.fal.ai"
+	falAPI         = "api.fal.ai"
+	vercelAPI      = "api.vercel.com"
+	planetscaleAPI = "api.planetscale.com"
+	scrapecreators = "api.scrapecreators.com"
+	agent37API     = "api.agent37.com"
+	agent37Sandbox = "sandbox.agent37.app"
 )
 
 // logfireInject sends a Logfire token as the whole Authorization value, as the
@@ -1071,6 +1080,280 @@ func PolarSandbox() Preset {
 			// https://polar.sh/docs/api-reference/customer-sessions/create
 			{"POST", polarSandAPI, "/v1/customer-sessions", MintFixed, 60 * 60},
 		},
+	}
+}
+
+// Fal returns the fal.ai preset: synchronous model calls on fal.run, queued
+// inference on queue.fal.run, file upload initiation under /storage/upload/**
+// on rest.alpha.fal.ai, and read-only model/platform metadata on api.fal.ai,
+// all authenticated with Authorization: Key {secret} (SchemeKey). Key, auth,
+// secret, admin, account and billing routes on api.fal.ai are denied with
+// deny notes, and unlisted routes on rest.alpha.fal.ai and api.fal.ai are
+// refused by default. Each call returns fresh slices.
+// https://docs.fal.ai/model-endpoints
+func Fal() Preset {
+	deny := func(path string) allowlist.Rule { return rule(falAPI, anyMethod, path) }
+	denyNotes := []DenyNote{
+		{deny("/v1/keys/**"), "it creates, lists or revokes fal API keys", "manage keys at fal.ai/dashboard/keys"},
+		{deny("/v1/auth/**"), "it manages fal auth or mints tokens usable without scro", "manage keys at fal.ai/dashboard/keys"},
+		{deny("/v1/secrets/**"), "it reads or writes fal serverless secrets", "manage secrets in the fal dashboard"},
+		{deny("/v1/admin/**"), "it calls fal workspace administration routes", "make workspace changes in the fal dashboard"},
+		{deny("/v1/account/**"), "it reads or changes fal account and billing settings", "manage the account in the fal dashboard"},
+		{deny("/v1/billing/**"), "it changes fal billing or payment settings", "manage billing in the fal dashboard"},
+	}
+	denyRules := make([]allowlist.Rule, len(denyNotes))
+	for i, n := range denyNotes {
+		denyRules[i] = n.Rule
+	}
+	return Preset{
+		Name:  "fal",
+		Title: "fal.ai",
+		Allow: []allowlist.Rule{
+			rule(falRun, anyMethod, "/**"),
+			rule(falQueue, anyMethod, "/**"),
+			rule(falStorage, []string{"POST", "GET"}, "/storage/upload/**"),
+			rule(falAPI, get, "/v1/models"),
+			rule(falAPI, get, "/v1/models/**"),
+			rule(falAPI, get, "/v1/openapi.json"),
+			rule(falAPI, get, "/v1/meta"),
+		},
+		Deny:      denyRules,
+		DenyNotes: denyNotes,
+		Inject: []store.Injection{
+			{Host: falRun, Scheme: store.SchemeKey},
+			{Host: falQueue, Scheme: store.SchemeKey},
+			{Host: falStorage, Scheme: store.SchemeKey},
+			{Host: falAPI, Scheme: store.SchemeKey},
+		},
+		// fal-client and @fal-ai/client read FAL_KEY.
+		Env: []string{"FAL_KEY"},
+	}
+}
+
+// Vercel returns the Vercel phase 1 preset on api.vercel.com with a Bearer
+// access token (Project-Scoped, Team or Account token). Safe read routes
+// (including masked project env lists on v9/v10 where decrypt=true is ignored)
+// run alone; production promotes, alias reassignments, env var writes/deletes,
+// DNS record mutations, webhook writes and deployment creates/deletes/cancels
+// ask through the generic gate. Token minting/revocation, OAuth routes,
+// single-env secret decryption across every API version, team member/invite
+// and RBAC access-group grants, domain purchases/transfers/auth-codes, and
+// project/domain/team deletes are denied with deny notes. Each call returns
+// fresh slices.
+// https://vercel.com/docs/rest-api
+// https://vercel.com/docs/accounts/access-tokens
+func Vercel() Preset {
+	at := func(methods []string, path string) allowlist.Rule { return rule(vercelAPI, methods, path) }
+	del, patch := []string{"DELETE"}, []string{"PATCH"}
+	writes := []string{"POST", "PUT", "PATCH", "DELETE"}
+	denyNotes := []DenyNote{
+		{at(writes, "/*/user/tokens/**"), "it mints, changes or revokes Vercel tokens", "manage tokens in Vercel settings"},
+		{at(anyMethod, "/*/oauth/**"), "it manages Vercel OAuth tokens or apps", "use the token vaulted in scro"},
+		{at(get, "/*/projects/*/env/*"), "it returns a decrypted project env value", "use GET /v10/projects/<id>/env"},
+		{at(get, "/*/env/*"), "it returns a decrypted shared env var value", "inspect shared secrets in Vercel"},
+		{at(writes, "/*/teams/*/members/**"), "it invites members or changes Vercel team roles", "manage members in Vercel"},
+		{at(writes, "/*/teams/*/invites/**"), "it creates or changes Vercel team invite codes", "manage invites in Vercel"},
+		{at(writes, "/*/access-groups/**"), "it changes Vercel RBAC access groups", "manage access groups in Vercel"},
+		{at(del, "/*/teams/*"), "it deletes a Vercel team and its projects", "manage teams in Vercel"},
+		{at(post, "/*/registrar/domains/*/buy"), "it buys a domain and charges the Vercel account", "buy domains in Vercel"},
+		{at(post, "/*/registrar/domains/*/transfer"), "it transfers a domain and charges the account", "transfer domains in Vercel"},
+		{at(get, "/*/registrar/domains/*/auth-code"), "it returns the domain EPP transfer auth code", "export transfer codes in Vercel"},
+		{at(del, "/*/projects/*"), "it permanently deletes a Vercel project", "delete projects in Vercel"},
+		{at(del, "/*/domains/*"), "it removes a domain from the Vercel account", "remove domains in Vercel"},
+	}
+	denyRules := make([]allowlist.Rule, len(denyNotes))
+	for i, n := range denyNotes {
+		denyRules[i] = n.Rule
+	}
+	return Preset{
+		Name:  "vercel",
+		Title: "Vercel",
+		Allow: []allowlist.Rule{
+			// User and team metadata reads.
+			at(get, "/v2/user"),
+			at(get, "/v2/teams"),
+			at(get, "/v2/teams/*"),
+			// Projects and masked env lists (v9/v10 ignore ?decrypt=true;
+			// older versions are omitted so query decryption cannot bypass).
+			at(get, "/v9/projects"),
+			at(get, "/v9/projects/*"),
+			at(get, "/v9/projects/*/domains"),
+			at(get, "/v9/projects/*/domains/*"),
+			at(get, "/v9/projects/*/env"),
+			at(get, "/v10/projects"),
+			at(get, "/v10/projects/*"),
+			at(get, "/v10/projects/*/domains"),
+			at(get, "/v10/projects/*/domains/*"),
+			at(get, "/v10/projects/*/env"),
+			at(get, "/v1/projects/*/promote/aliases"),
+			// Deployments, aliases, events and files reads.
+			at(get, "/v6/deployments"),
+			at(get, "/v7/deployments"),
+			at(get, "/v13/deployments/*"),
+			at(get, "/v2/deployments/*/aliases"),
+			at(get, "/v3/deployments/*/events"),
+			at(get, "/v6/deployments/*/files"),
+			at(get, "/v4/aliases"),
+			at(get, "/v4/aliases/*"),
+			// Domains, DNS records and webhooks reads.
+			at(get, "/v5/domains"),
+			at(get, "/v5/domains/*"),
+			at(get, "/v6/domains/*/config"),
+			at(get, "/v4/domains/*/records"),
+			at(get, "/v5/domains/*/records"),
+			at(get, "/v1/webhooks"),
+			at(get, "/v1/webhooks/*"),
+		},
+		Ask: []allowlist.Rule{
+			// Production promotion and alias reassignment/removal.
+			at(post, "/*/projects/*/promote/*"),
+			at(post, "/*/deployments/*/aliases"),
+			at(del, "/*/aliases/*"),
+			// Environment variable writes and deletes (GET by id is denied).
+			at(post, "/*/projects/*/env"),
+			at([]string{"PATCH", "DELETE"}, "/*/projects/*/env/*"),
+			// DNS record mutations.
+			at(post, "/*/domains/*/records"),
+			at(patch, "/*/domains/records/*"),
+			at(del, "/*/domains/*/records/*"),
+			// Webhook create/delete.
+			at(post, "/*/webhooks"),
+			at(del, "/*/webhooks/*"),
+			// Deployment creates, cancels and deletes.
+			at(post, "/*/deployments"),
+			at(patch, "/*/deployments/*/cancel"),
+			at(del, "/*/deployments/*"),
+		},
+		Deny:      denyRules,
+		DenyNotes: denyNotes,
+		Inject:    []store.Injection{{Host: vercelAPI, Scheme: store.SchemeBearer}},
+		Env:       []string{"VERCEL_TOKEN"},
+	}
+}
+
+// PlanetScale returns the PlanetScale preset on api.planetscale.com using the
+// raw Authorization header for a service token pair (<SERVICE_TOKEN_ID>:<SERVICE_TOKEN>),
+// as PlanetScale's API docs, planetscale-go and pscale CLI send it without a
+// Bearer scheme word. Exports both PLANETSCALE_SERVICE_TOKEN and
+// PLANETSCALE_SERVICE_TOKEN_ID placeholders for pscale CLI and direct REST
+// calls. Allows read-only organization/database/branch metadata routes under
+// GET /v1/organizations/**, asks on branch and backup deletes, and denies
+// SQL password/role minting, service-token and OAuth management, membership
+// changes, webhooks and database deletion with deny notes. Each call returns
+// fresh slices.
+// https://api-docs.planetscale.com/reference/getting-started-with-planetscale-api
+func PlanetScale() Preset {
+	at := func(methods []string, path string) allowlist.Rule { return rule(planetscaleAPI, methods, path) }
+	del := []string{"DELETE"}
+	writes := []string{"POST", "PUT", "PATCH", "DELETE"}
+	denyNotes := []DenyNote{
+		{at(post, "/v1/organizations/*/databases/*/branches/*/passwords"), "it mints a branch password", "use the dashboard"},
+		{at(post, "/v1/organizations/*/databases/*/branches/*/roles/**"), "it mints or resets a Postgres role password", ""},
+		{at(anyMethod, "/v1/organizations/*/service-tokens/**"), "it manages PlanetScale API service tokens", "manage tokens in PlanetScale"},
+		{at(anyMethod, "/v1/organizations/*/oauth-applications/**"), "it manages PlanetScale OAuth applications", "manage OAuth apps in PlanetScale"},
+		{at(anyMethod, "/v1/oauth/**"), "it exchanges or manages PlanetScale OAuth tokens", "use the vaulted service token"},
+		{at(writes, "/v1/organizations/*/members/**"), "it changes PlanetScale organization members", "manage members in PlanetScale"},
+		{at(writes, "/v1/organizations/*/invitations/**"), "it invites users to the PlanetScale organization", "manage invites in PlanetScale"},
+		{at(writes, "/v1/organizations/*/teams/**"), "it changes PlanetScale team permissions", "manage teams in PlanetScale"},
+		{at(writes, "/v1/organizations/*/databases/*/webhooks/**"), "it creates or changes database webhooks", "use the dashboard"},
+		{at(del, "/v1/organizations/*/databases/*"), "it permanently deletes a PlanetScale database", "delete it in PlanetScale"},
+	}
+	denyRules := make([]allowlist.Rule, len(denyNotes))
+	for i, n := range denyNotes {
+		denyRules[i] = n.Rule
+	}
+	return Preset{
+		Name:  "planetscale",
+		Title: "PlanetScale",
+		Allow: []allowlist.Rule{
+			at(get, "/v1/organizations/**"),
+			at(get, "/v1/user"),
+		},
+		Ask: []allowlist.Rule{
+			at(del, "/v1/organizations/*/databases/*/branches/*"),
+			at(del, "/v1/organizations/*/databases/*/branches/*/backups/*"),
+		},
+		Deny:      denyRules,
+		DenyNotes: denyNotes,
+		Inject:    []store.Injection{{Host: planetscaleAPI, Scheme: store.SchemeHeader, Name: "Authorization"}},
+		// pscale CLI reads both PLANETSCALE_SERVICE_TOKEN and PLANETSCALE_SERVICE_TOKEN_ID.
+		Env: []string{"PLANETSCALE_SERVICE_TOKEN", "PLANETSCALE_SERVICE_TOKEN_ID"},
+	}
+}
+
+// ScrapeCreators returns the ScrapeCreators preset on api.scrapecreators.com
+// with x-api-key header injection and SCRAPECREATORS_API_KEY. Allows GET and
+// POST routes (Meta Ad Library uses both GET and POST; Google/LinkedIn Ad
+// Library, YouTube, TikTok, social endpoints and credit-balance use GET).
+// Each call returns fresh slices.
+// https://docs.scrapecreators.com/
+func ScrapeCreators() Preset {
+	return Preset{
+		Name:   "scrapecreators",
+		Title:  "ScrapeCreators",
+		Allow:  []allowlist.Rule{rule(scrapecreators, []string{"GET", "POST"}, "/**")},
+		Deny:   []allowlist.Rule{},
+		Inject: []store.Injection{{Host: scrapecreators, Scheme: store.SchemeHeader, Name: "x-api-key"}},
+		Env:    []string{"SCRAPECREATORS_API_KEY"},
+	}
+}
+
+// Agent37 returns the Agent37 sandbox preset using one workspace key
+// (AGENT37_API_KEY) across two hosts: Bearer auth on the control API
+// (api.agent37.com) for instance lifecycle and templates, and X-Agent37-Key on
+// the execution plane (sandbox.agent37.app) for command execution. Permissions
+// apply across the entire Agent37 workspace because Agent37 API keys are
+// workspace-scoped. Instance deletion asks through the generic gate; key,
+// workspace, billing, public-port exposure and signed-URL minting routes are
+// denied with deny notes. Each call returns fresh slices.
+// https://www.agent37.com/docs/agents-api/concepts
+// https://www.agent37.com/docs/agents-api/exec
+func Agent37() Preset {
+	api := func(methods []string, path string) allowlist.Rule { return rule(agent37API, methods, path) }
+	del := []string{"DELETE"}
+	postGet := []string{"POST", "GET"}
+	denyNotes := []DenyNote{
+		{api(anyMethod, "/v1/keys/**"), "it creates, lists or revokes Agent37 workspace keys", "manage keys in Agent37"},
+		{api(anyMethod, "/v1/api-keys/**"), "it creates, lists or revokes Agent37 workspace keys", "manage keys in Agent37"},
+		{api(anyMethod, "/v1/workspace/**"), "it changes Agent37 workspace settings or members", "manage workspace in Agent37"},
+		{api(anyMethod, "/v1/billing/**"), "it reads or changes Agent37 workspace billing", "manage billing in Agent37"},
+		{api(post, "/v1/instances/*/public-ports/**"), "it exposes a sandbox port on a public URL", "expose ports in Agent37"},
+		{api(post, "/v1/instances/*/signed-urls/**"), "it mints a signed URL usable without scro", "use sandbox.agent37.app exec"},
+	}
+	denyRules := make([]allowlist.Rule, len(denyNotes))
+	for i, n := range denyNotes {
+		denyRules[i] = n.Rule
+	}
+	return Preset{
+		Name:  "agent37",
+		Title: "Agent37",
+		Allow: []allowlist.Rule{
+			// Control plane: instance lifecycle and template reads across the workspace.
+			api(postGet, "/v1/instances"),
+			api(get, "/v1/instances/*"),
+			api(post, "/v1/instances/*/start"),
+			api(post, "/v1/instances/*/stop"),
+			api(post, "/v1/instances/*/sleep"),
+			api(post, "/v1/instances/*/wake"),
+			api(post, "/v1/instances/*/update"),
+			api(post, "/v1/instances/*/fork"),
+			api(get, "/v1/instances/*/logs"),
+			api(get, "/v1/instances/*/status"),
+			api(get, "/v1/templates"),
+			api(get, "/v1/templates/*"),
+			// Execution plane: remote command execution inside workspace instances.
+			rule(agent37Sandbox, post, "/v1/instances/*/exec"),
+		},
+		Ask: []allowlist.Rule{
+			api(del, "/v1/instances/*"),
+		},
+		Deny:      denyRules,
+		DenyNotes: denyNotes,
+		Inject: []store.Injection{
+			{Host: agent37API, Scheme: store.SchemeBearer},
+			{Host: agent37Sandbox, Scheme: store.SchemeHeader, Name: "X-Agent37-Key"},
+		},
+		Env: []string{"AGENT37_API_KEY"},
 	}
 }
 

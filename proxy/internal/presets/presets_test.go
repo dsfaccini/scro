@@ -298,8 +298,13 @@ func TestPresetEnv(t *testing.T) {
 		"e2b": "E2B_API_KEY",
 		"mcp": "MCP_API_KEY",
 
-		"polar":         "POLAR_ACCESS_TOKEN",
-		"polar-sandbox": "POLAR_ACCESS_TOKEN",
+		"polar":          "POLAR_ACCESS_TOKEN",
+		"polar-sandbox":  "POLAR_ACCESS_TOKEN",
+		"fal":            "FAL_KEY",
+		"vercel":         "VERCEL_TOKEN",
+		"planetscale":    "PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID",
+		"scrapecreators": "SCRAPECREATORS_API_KEY",
+		"agent37":        "AGENT37_API_KEY",
 
 		"pydantic-ai-gateway": "PYDANTIC_AI_GATEWAY_API_KEY",
 		"refuseless":          "REFUSELESS_API_KEY",
@@ -496,7 +501,7 @@ func TestPresetsReturnFreshSlices(t *testing.T) {
 	a := All()
 	for _, p := range a {
 		if len(p.Allow) > 0 {
-			p.Allow[0].Methods[0] = "GET"
+			p.Allow[0].Methods[0] = "MUTATED"
 		}
 		if len(p.Deny) > 0 {
 			p.Deny[0].Path = "/x"
@@ -510,7 +515,7 @@ func TestPresetsReturnFreshSlices(t *testing.T) {
 		}
 	}
 	for _, p := range All() {
-		if len(p.Allow) > 0 && p.Allow[0].Methods[0] == "GET" || len(p.Deny) > 0 && p.Deny[0].Path == "/x" || len(p.Inject) > 0 && p.Inject[0].Host == "x" || p.Env[0] == "X" || p.HostParams[RegionParam] == "x" {
+		if len(p.Allow) > 0 && p.Allow[0].Methods[0] == "MUTATED" || len(p.Deny) > 0 && p.Deny[0].Path == "/x" || len(p.Inject) > 0 && p.Inject[0].Host == "x" || p.Env[0] == "X" || p.HostParams[RegionParam] == "x" {
 			t.Fatalf("%s shares state between calls", p.Name)
 		}
 	}

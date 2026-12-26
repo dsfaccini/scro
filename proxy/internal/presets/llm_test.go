@@ -67,7 +67,20 @@ func TestLLMInjections(t *testing.T) {
 		"e2b":           {{Host: "api.e2b.app", Scheme: store.SchemeHeader, Name: "X-API-Key"}},
 		"polar":         {bearer("api.polar.sh")},
 		"polar-sandbox": {bearer("sandbox-api.polar.sh")},
-		"mcp":           {},
+		"fal": {
+			{Host: "fal.run", Scheme: store.SchemeKey},
+			{Host: "queue.fal.run", Scheme: store.SchemeKey},
+			{Host: "rest.alpha.fal.ai", Scheme: store.SchemeKey},
+			{Host: "api.fal.ai", Scheme: store.SchemeKey},
+		},
+		"vercel":         {bearer("api.vercel.com")},
+		"planetscale":    {{Host: "api.planetscale.com", Scheme: store.SchemeHeader, Name: "Authorization"}},
+		"scrapecreators": {{Host: "api.scrapecreators.com", Scheme: store.SchemeHeader, Name: "x-api-key"}},
+		"agent37": {
+			bearer("api.agent37.com"),
+			{Host: "sandbox.agent37.app", Scheme: store.SchemeHeader, Name: "X-Agent37-Key"},
+		},
+		"mcp": {},
 	}
 	for _, p := range All() {
 		if p.Gate != "" {

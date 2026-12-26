@@ -23,6 +23,7 @@ type Scheme string
 const (
 	SchemeBearer Scheme = "bearer" // Authorization: Bearer {secret}
 	SchemeToken  Scheme = "token"  // Authorization: token {secret}
+	SchemeKey    Scheme = "key"    // Authorization: Key {secret}
 	SchemeBasic  Scheme = "basic"  // Authorization: Basic base64({name}:{secret})
 	SchemeHeader Scheme = "header" // {name}: {secret}
 	// SchemeSigV4 signs the request with AWS Signature Version 4 under the

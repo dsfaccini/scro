@@ -639,6 +639,7 @@ Each credential has one injection per credentialed host:
 |---|---|
 | `bearer` | `Authorization: Bearer {secret}` |
 | `token` | `Authorization: token {secret}` |
+| `key` | `Authorization: Key {secret}` |
 | `basic` | `Authorization: Basic base64({name}:{secret})` |
 | `flyv1` | `Authorization: FlyV1 {secret}`: a Fly.io token, whose secret is its macaroons without the scheme word. A credential with a `flyv1` injection stores only such a secret (`fly.CheckToken`): its `basic` injection on `registry.fly.io` sends it as it is, as flyctl does. The placeholder is read after `FlyV1` or `Bearer`, since flyctl sends a token that is no macaroon as a bearer token (`docs/design/fly.md` §5.1). The scrub also takes each macaroon of the comma-separated secret. |
 | `header` | `{name}: {secret}` |
@@ -698,6 +699,11 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `e2b` | `api.e2b.app` | `header` `X-API-Key` | Verified `ApiKeyAuth` routes under `/sandboxes`, `/v2/sandboxes`, `/snapshots`, `/templates`, `/default-templates`, `/v2/templates`, `/v3/templates`, `/volumes`, `/events/sandboxes`, `/teams/*/metrics`, `/unstable/templates/search`, `/unstable/builds` | `/api-keys/**`, `/secrets/**`, `/events/webhooks/**`, `PATCH` `/templates/*`, `PATCH` `/v2/templates/*`, `PUT` `/sandboxes/*/network`, `/admin/**`, `/nodes/**`, `/clusters/**`, `/unstable/admin/**`, `/unstable/management/**` |
 | `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; the writes that add without moving money, such as `POST` `/v1/products`, `/v1/checkouts`, `/v1/customers`, `/v1/events/ingest` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`, `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`, `refunds/**`; `PATCH` `subscriptions/*`; `POST` `PUT` `PATCH` `DELETE` `payouts/**`, `payout-accounts/**` |
 | `polar-sandbox` | `sandbox-api.polar.sh` | `bearer` | `/v1/**` | none |
+| `fal` | `fal.run`, `queue.fal.run`, `rest.alpha.fal.ai`, `api.fal.ai` | `key` | `fal.run/**`, `queue.fal.run/**`, `POST` `GET` `rest.alpha.fal.ai/storage/upload/**`, `GET` `api.fal.ai/v1/models`, `GET` `api.fal.ai/v1/models/**`, `GET` `api.fal.ai/v1/openapi.json`, `GET` `api.fal.ai/v1/meta` | `api.fal.ai/v1/` + `keys/**`, `auth/**`, `secrets/**`, `admin/**`, `account/**`, `billing/**` |
+| `vercel` | `api.vercel.com` | `bearer` | `GET` reads across user, teams, projects (masked `v9`/`v10` env lists only), deployments, aliases, domains, DNS records, and webhooks; ask rules cover promotes, alias mutations, env var writes/deletes, DNS record mutations, webhook writes, and deployment creates/cancels/deletes | `POST` `PUT` `PATCH` `DELETE` `/*/user/tokens/**`, `/*/teams/*/members/**`, `/*/teams/*/invites/**`, `/*/access-groups/**`; `/*/oauth/**`; `GET` `/*/projects/*/env/*`, `/*/env/*`, `/*/registrar/domains/*/auth-code`; `POST` `/*/registrar/domains/*/buy`, `/*/registrar/domains/*/transfer`; `DELETE` `/*/teams/*`, `/*/projects/*`, `/*/domains/*` |
+| `planetscale` | `api.planetscale.com` | `header` `Authorization` | `GET` `/v1/organizations/**`, `GET` `/v1/user`; ask rules cover branch and backup deletes | `POST` `/v1/organizations/*/databases/*/branches/*/passwords`, `/v1/organizations/*/databases/*/branches/*/roles/**`; `/v1/organizations/*/service-tokens/**`, `/v1/organizations/*/oauth-applications/**`, `/v1/oauth/**`; `POST` `PUT` `PATCH` `DELETE` `/v1/organizations/*/members/**`, `/v1/organizations/*/invitations/**`, `/v1/organizations/*/teams/**`, `/v1/organizations/*/databases/*/webhooks/**`; `DELETE` `/v1/organizations/*/databases/*` |
+| `scrapecreators` | `api.scrapecreators.com` | `header` `x-api-key` | `GET` `POST` `/**` | none |
+| `agent37` | `api.agent37.com`, `sandbox.agent37.app` | `bearer` on `api.agent37.com`; `header` `X-Agent37-Key` on `sandbox.agent37.app` | `api.agent37.com` instance lifecycle and template reads (ask on `DELETE` `/v1/instances/*`); `POST` `sandbox.agent37.app/v1/instances/*/exec` (workspace-wide key scope) | `api.agent37.com/v1/` + `keys/**`, `api-keys/**`, `workspace/**`, `billing/**`; `POST` `api.agent37.com/v1/instances/*/public-ports/**`, `api.agent37.com/v1/instances/*/signed-urls/**` |
 
 Every rule takes any method unless the table says otherwise; a `WEBSOCKET`
 rule names a socket route, whose socket protocol mints nothing
@@ -825,7 +831,7 @@ one drops that deny rule with Edit rules (C205).
 The `.env` import refuses `XAI_MANAGEMENT_KEY`: the xAI Management API creates
 and rotates API keys and manages billing. It refuses `CLOUDFLARE_API_KEY`, the
 global API key, which holds every permission of its user, and takes a name
-ending `_ACCOUNT_ID` for a local setting. A preset may carry `host_env`,
+ending `_ACCOUNT_ID` or `_TOKEN_ID` for a local setting. A preset may carry `host_env`,
 environment variable names, first one wins, whose base URL the SDK sends to:
 `pydantic-ai-gateway` has `PYDANTIC_AI_GATEWAY_BASE_URL` and `PAIG_BASE_URL`,
 `typesafe` `TYPESAFE_BASE_URL`, `orcarouter` `ORCAROUTER_BASE_URL`. When the file sets one to an `https` URL whose host is a DNS name on port 443,

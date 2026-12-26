@@ -4182,6 +4182,39 @@ const ROTATION = {
     label: "Polar sandbox access tokens",
     how: "create a token with the same scopes, store it here with Edit secret, then revoke the old one.",
   },
+  // API keys are created and revoked in the fal dashboard (fal.ai/dashboard/keys).
+  fal: {
+    href: "https://fal.ai/dashboard/keys",
+    label: "fal.ai API keys",
+    how: "create a new API-scoped key, store it here with Edit secret, then delete the old one.",
+  },
+  // Personal/team/project access tokens live in Vercel account settings
+  // (vercel.com/account/settings/tokens).
+  vercel: {
+    href: "https://vercel.com/account/settings/tokens",
+    label: "Vercel access tokens",
+    how: "create a new token with the narrowest scope needed, store it here with Edit secret, then revoke the old one.",
+  },
+  // Service tokens are created per organization in the PlanetScale dashboard
+  // (app.planetscale.com); store the combined <id>:<token> string.
+  planetscale: {
+    href: "https://app.planetscale.com",
+    label: "PlanetScale service tokens",
+    how: "create a new service token in your organization settings, store <id>:<token> here with Edit secret, then delete the old one.",
+  },
+  // API keys live in the ScrapeCreators dashboard (app.scrapecreators.com).
+  scrapecreators: {
+    href: "https://app.scrapecreators.com",
+    label: "ScrapeCreators API keys",
+    how: "rotate or generate a new API key in your account dashboard, then store it here with Edit secret.",
+  },
+  // Workspace API keys live in the Agent37 dashboard
+  // (www.agent37.com/dashboard/cloud/api-keys) and apply across the workspace.
+  agent37: {
+    href: "https://www.agent37.com/dashboard/cloud/api-keys",
+    label: "Agent37 workspace API keys",
+    how: "create a new workspace key (permissions apply across the whole workspace), store it here with Edit secret, then revoke the old one.",
+  },
 };
 
 function externalLink(href, text) {

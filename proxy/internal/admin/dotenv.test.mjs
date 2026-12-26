@@ -379,6 +379,11 @@ test("presetForEnv maps the phase-3 names", () => {
     VULTR_API_KEY: "vultr",
     E2B_API_KEY: "e2b",
     POLAR_ACCESS_TOKEN: "polar",
+    FAL_KEY: "fal",
+    VERCEL_TOKEN: "vercel",
+    PLANETSCALE_SERVICE_TOKEN: "planetscale",
+    SCRAPECREATORS_API_KEY: "scrapecreators",
+    AGENT37_API_KEY: "agent37",
   };
   for (const [name, preset] of Object.entries(bulk)) assert.deepEqual(presetForEnv(name), { kind: "bulk", preset }, name);
   assert.deepEqual(presetForEnv("GITHUB_PERSONAL_ACCESS_TOKEN"), { kind: "single", preset: "github" });
@@ -411,6 +416,9 @@ test("presetForEnv maps the phase-3 names", () => {
   }
   assert.equal(classifyEnv("ZAI_CODING_PLAN_BASE_URL", new TextEncoder().encode("https://api.z.ai/api/coding/paas/v4")).kind, "setting");
   assert.equal(classifyEnv("ZAI_CODING_PLAN_ADMIN_KEY", new TextEncoder().encode("z")).kind, "refuse");
+  // PLANETSCALE_SERVICE_TOKEN_ID is a non-secret token id, not a second credential.
+  assert.deepEqual(presetForEnv("PLANETSCALE_SERVICE_TOKEN_ID"), { kind: "unmapped" });
+  assert.equal(classifyEnv("PLANETSCALE_SERVICE_TOKEN_ID", new TextEncoder().encode("abc123")).kind, "setting");
 });
 
 test("baseUrlHost", () => {

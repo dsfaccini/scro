@@ -70,7 +70,7 @@ func longestFirst(secrets [][]byte) [][]byte {
 
 // WireForms returns what a response is scrubbed of for this injection (D84),
 // longest first: the value Inject sends when it differs from the secret —
-// "Bearer {secret}", "token {secret}", "FlyV1 {secret}" or
+// "Bearer {secret}", "token {secret}", "Key {secret}", "FlyV1 {secret}" or
 // base64("{name}:{secret}") — then the secret. For flyv1 it also returns each
 // macaroon of the comma-separated secret, any of which a holder can attenuate
 // offline (docs/design/fly.md §2.2). For sigv4 it is the signature Inject
@@ -87,6 +87,8 @@ func WireForms(inj store.Injection, secret []byte, signature string) [][]byte {
 		out = append(out, append([]byte("Bearer "), secret...))
 	case store.SchemeToken:
 		out = append(out, append([]byte("token "), secret...))
+	case store.SchemeKey:
+		out = append(out, append([]byte("Key "), secret...))
 	case store.SchemeFlyV1:
 		out = append(out, append([]byte("FlyV1 "), secret...))
 		if parts := bytes.Split(secret, []byte(",")); len(parts) > 1 {

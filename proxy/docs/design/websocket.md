@@ -106,7 +106,7 @@ each refusal names its reason (§7). All but item 10's dial nothing.
 5. **No gate, no ask rule.** A candidate credential with a gate, or a
    matching ask rule, refuses the upgrade.
 6. **Injection.** The credential's injection on the host must put the secret
-   in a header: `bearer`, `token`, `basic` or `header`. `sigv4` signs one
+   in a header: `bearer`, `token`, `key`, `basic` or `header`. `sigv4` signs one
    request and `google_oauth`, `azure_oauth` and `flyv1` attach what only a gated host takes,
    so each gets the existing no-injection refusal.
 7. **Key position.** The placeholder of a credential the token may use,

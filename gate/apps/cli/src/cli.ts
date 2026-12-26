@@ -1546,7 +1546,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       ),
       inject: Flag.String("inject").pipe(
         Flag.withDescription(
-          "For custom: how the key is sent, as the vault page writes injections: host scheme [name], such as \"api.example.com header x-api-key\", or scheme [name] for every --host. Schemes: bearer, token, basic, header.",
+          "For custom: how the key is sent, as the vault page writes injections: host scheme [name], such as \"api.example.com header x-api-key\", or scheme [name] for every --host. Schemes: bearer, token, key, basic, header.",
         ),
         Flag.atLeast(0),
         askedWith("custom", "required"),

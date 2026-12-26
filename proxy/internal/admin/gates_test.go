@@ -227,3 +227,13 @@ func TestCheckMCPGateAndSchemes(t *testing.T) {
 		t.Fatal("expected refusal for flyv1 scheme with gate mcp")
 	}
 }
+
+func TestCheckInjectionNameKeyScheme(t *testing.T) {
+	t.Parallel()
+	if err := checkInjectionName(store.Injection{Host: "fal.run", Scheme: store.SchemeKey}); err != nil {
+		t.Fatalf("empty name for key scheme refused: %v", err)
+	}
+	if err := checkInjectionName(store.Injection{Host: "fal.run", Scheme: store.SchemeKey, Name: "extra"}); err == nil {
+		t.Fatal("non-empty name for key scheme accepted")
+	}
+}
