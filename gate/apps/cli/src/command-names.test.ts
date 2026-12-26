@@ -13,7 +13,7 @@ const scanRoots = [
 const oldCommand =
   /\bscro (?:mint-request|request-names|request-key|add-key|release-key|request-unfreeze|import|wait|approvals|withdraw|actions|propose|proposals)\b/
 const oldCan = /\bscro can (?:--|[a-z]+\.[a-z]+)/
-const barePolicy = /\bscro policy\b(?! (?:show|actions|check|propose|proposals|page)\b)/
+const barePolicy = /\bscro policy\b(?! (?:show|actions|check|propose|proposals|withdraw|page)\b)/
 
 const regexPrevChars = new Set(["(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~", "+", "-", "*", "%", "<", ">", "\n"])
 

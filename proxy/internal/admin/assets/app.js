@@ -8,7 +8,7 @@ import * as rm from "./render-model.js";
 import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
   AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup,
-  gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, paramError, paramValues, parseDotenv,
+  gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
@@ -2847,7 +2847,7 @@ function storeChoiceField(gate, name, onPick) {
     option("ask", "Ask me before changes"),
     h("div", { class: "choice-about" }, option("allow", "Let agents do what this token allows"), aboutHint("About what agents may do",
       h("p", null, "Let agents do what this token allows: once the key is stored, scro opens the policy version that allows every Cloudflare action on the token's account, and you sign it there with one more tap. Agents' requests on that account then stop asking."),
-      h("p", null, "Locked actions stay denied, and so do deleting an Access app, billing and the user profile. A GraphQL analytics query, and any call outside the account, still asks."))));
+      h("p", null, "Locked actions stay denied, and so do deleting an Access app, billing and the user profile. A GraphQL analytics query without a single readable target, and any call outside the account, still asks."))));
 }
 
 // showStoreChoice puts the choice for gate on the credential form, or hides
@@ -4182,6 +4182,39 @@ const ROTATION = {
     label: "Polar sandbox access tokens",
     how: "create a token with the same scopes, store it here with Edit secret, then revoke the old one.",
   },
+  // API keys are created and revoked in the fal dashboard (fal.ai/dashboard/keys).
+  fal: {
+    href: "https://fal.ai/dashboard/keys",
+    label: "fal.ai API keys",
+    how: "create a new API-scoped key, store it here with Edit secret, then delete the old one.",
+  },
+  // Personal/team/project access tokens live in Vercel account settings
+  // (vercel.com/account/settings/tokens).
+  vercel: {
+    href: "https://vercel.com/account/settings/tokens",
+    label: "Vercel access tokens",
+    how: "create a new token with the narrowest scope needed, store it here with Edit secret, then revoke the old one.",
+  },
+  // Service tokens are created per organization in the PlanetScale dashboard
+  // (app.planetscale.com); store the combined <id>:<token> string.
+  planetscale: {
+    href: "https://app.planetscale.com",
+    label: "PlanetScale service tokens",
+    how: "create a new service token in your organization settings, store <id>:<token> here with Edit secret, then delete the old one.",
+  },
+  // API keys live in the ScrapeCreators dashboard (app.scrapecreators.com).
+  scrapecreators: {
+    href: "https://app.scrapecreators.com",
+    label: "ScrapeCreators API keys",
+    how: "rotate or generate a new API key in your account dashboard, then store it here with Edit secret.",
+  },
+  // Workspace API keys live in the Agent37 dashboard
+  // (www.agent37.com/dashboard/cloud/api-keys) and apply across the workspace.
+  agent37: {
+    href: "https://www.agent37.com/dashboard/cloud/api-keys",
+    label: "Agent37 workspace API keys",
+    how: "create a new workspace key (permissions apply across the whole workspace), store it here with Edit secret, then revoke the old one.",
+  },
 };
 
 function externalLink(href, text) {
@@ -4991,10 +5024,12 @@ function planIntake(entries) {
   const r = { single: [], refused: [], unmapped: [], settings: [] };
   const place = (e) => ({ index: e.index, source: e.source, name: e.name, length: e.value.length });
   const aws = pairAws(entries);
+  const pscale = pairPlanetScale(aws.rest);
   const regions = servedPreset("aws") ? profileRegions(servedPreset("aws"), entries) : new Map();
   try {
     for (const l of aws.listed) r.unmapped.push({ ...place(l.entry), reason: l.reason });
-    for (const e of aws.rest) {
+    for (const l of pscale.listed) r.unmapped.push({ ...place(l.entry), reason: l.reason });
+    for (const e of pscale.rest) {
       const m = classifyEnv(e.name, e.value);
       const keyHost = m.kind === "bulk" && m.preset === GATEWAY_PRESET ? gatewayKeyHost(e.value) : null;
       if (keyHost && servedPreset(m.preset) && !servedPreset(m.preset).allow.some((x) => x.host === keyHost)) {
@@ -5015,6 +5050,14 @@ function planIntake(entries) {
       const id = pair.profile ? `aws-${pair.profile}`.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 64) : "aws";
       credentials.push({ key: `aws-${n}`, preset: "aws", id, groups: [keys], regions: regions.get(pair.profile) || [] });
     });
+    pscale.pairs.forEach((pair, n) => {
+      const keys = pair.entries.map((e) => ({ ...place(e), env: e.name }));
+      if (!servedPreset("planetscale")) {
+        r.unmapped.push(...keys.map((k) => ({ ...k, reason: "this proxy process serves no preset for it" })));
+        return;
+      }
+      credentials.push({ key: `planetscale-${n}`, preset: "planetscale", id: "planetscale", groups: [keys] });
+    });
     for (const preset of [...byPreset.keys()].sort()) {
       const groups = [];
       for (const e of byPreset.get(preset)) {
@@ -5029,6 +5072,7 @@ function planIntake(entries) {
     return { credentials, ...r, count: entries.length };
   } finally {
     wipe(aws.pairs);
+    wipe(pscale.pairs);
   }
 }
 
@@ -5165,7 +5209,7 @@ function intakeRow(c) {
           h("span", { class: "choice-text" }, placeList(g)))))];
   return h("li", { class: "import-item", "data-preset": c.preset, "data-key": c.key },
     h("label", { class: "check", for: box.id }, box, h("span", { class: "item-title" }, presetTitle(servedPreset(c.preset)))),
-    h("p", { class: "meta" }, keyPairPreset(servedPreset(c.preset)) ? "One key pair, joined from these two entries. Values hidden; only their lengths show." : "Values hidden; only their lengths show."),
+    h("p", { class: "meta" }, (keyPairPreset(servedPreset(c.preset)) || (c.preset === "planetscale" && c.groups[0]?.length === 2)) ? "One key pair, joined from these two entries. Values hidden; only their lengths show." : "Values hidden; only their lengths show."),
     ...groups,
     storeAs,
     hasTemplates(servedPreset(c.preset)) ? regionsField(row, key, updateIntake) : null,
@@ -5243,14 +5287,16 @@ async function sealIntake() {
       const opened = group.map((g) => entries.find((e) => e.index === g.index));
       const p = servedPreset(c.preset);
       const pair = keyPairPreset(p);
-      if (opened.some((e, i) => !e || e.name !== group[i].name || e.source !== group[i].source || !pair && !sameBytes(e.value, opened[0].value))) {
+      const pscalePair = p && p.name === "planetscale";
+      if (opened.some((e, i) => !e || e.name !== group[i].name || e.source !== group[i].source || (!pair && !pscalePair && !sameBytes(e.value, opened[0].value)))) {
         throw new PageError("intake_changed", "the upload no longer matches the review; review it again");
       }
       // An AWS key pair's two entries join into one secret, which the
       // credential holds with the preset's hosts filled for the row's
-      // regions and the preset's gate (C31).
-      const joined = pair ? pairAws(opened).pairs[0] : null;
-      if (pair && !joined) throw new PageError("intake_changed", "the upload no longer holds that key pair; review it again");
+      // regions and the preset's gate (C31). PlanetScale's service token id
+      // and token join into <id>:<token> the same way.
+      const joined = pair ? pairAws(opened).pairs[0] : pscalePair ? pairPlanetScale(opened).pairs[0] : null;
+      if ((pair || pscalePair) && !joined) throw new PageError("intake_changed", "the upload no longer holds that key pair; review it again");
       const rules = hasTemplates(p) ? fillPreset(p, { [REGION]: words(row.regions) }) : p;
       if (importRefuses(rules.allow)) throw new PageError("bad_request", `${row.id}: a host of a preset with a gate is never sealed through the intake`);
       const stored = credentials.find((x) => x.id === row.id);
@@ -11859,14 +11905,17 @@ function requestReview(c, rows) {
 // same list as the gate app's (gate/packages/core/src/sentence.ts); a gate
 // test compares the two.
 const SENTENCE_VERBS = new Set((
-  "abort accept activate add allocate approve archive assign associate attach begin buy cancel change clear close comment commit complete " +
-  "configure confirm convert copy create deactivate delete deploy deregister destroy detach disable disassociate dismiss download " +
-  "edit enable encrypt execute export extend fetch finish fork generate get give import insert install invalidate invite invoke " +
-  "issue join kick leave list lock make mark merge mint modify move open pass patch pause pin post publish purge push put query re-run " +
-  "read rebuild register reject release remove rename renew reopen replace request rerun reset resize resolve restart restore resume " +
-  "retry revoke roll rotate run scale schedule search send set share sign start stop submit subscribe suspend swap sync tag take " +
-  "terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlink unlock unmerge unpin unpublish unshare " +
-  "unsubscribe update upgrade upload use validate verify watch withdraw write"
+  "abort accept activate add advertise allocate apply approve archive assign associate attach authorize backup batch begin bulk " +
+  "bundle buy cancel change charge clear close comment commit complete configure confirm converse convert copy count create " +
+  "deactivate deallocate decode decrypt delete deploy deprovision deregister describe destroy detach disable disassociate " +
+  "dismiss download edit embed enable encrypt execute expire export extend fetch finish fork generate get give import insert " +
+  "install invalidate invite invoke issue join kick label leave list lock make mark merge mint modify monitor move open pass " +
+  "patch pause pin post predict provision publish purchase purge push put query re-run read reboot rebuild register reject " +
+  "release remove rename renew reopen replace replicate report request rerun reset resize resolve restart restore resume retry " +
+  "revoke roll rotate run scale schedule search select send set share sign start stop stream submit subscribe suspend swap sync " +
+  "tag take terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlabel unlink unlock unmerge " +
+  "unmonitor unpin unpublish unshare unsubscribe untag unwrap update upgrade upload use validate verify watch withdraw wrap " +
+  "write"
 ).split(" "));
 
 const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);

@@ -554,7 +554,7 @@
             <div class="field">
               <label for="cred-inject">How the secret is sent</label>
               <textarea id="cred-inject" name="inject" rows="2" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="api.example.com bearer" aria-describedby="cred-inject-hint cred-inject-error"></textarea>
-              <p class="hint" id="cred-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name, e.g. <code>api.anthropic.com header x-api-key</code>.</p>
+              <p class="hint" id="cred-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>key</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name, e.g. <code>api.anthropic.com header x-api-key</code>.</p>
               <p class="field-error" id="cred-inject-error" aria-live="polite"></p>
             </div>
           </div>
@@ -963,7 +963,7 @@
       <div class="field">
         <label for="rules-inject">How the secret is sent</label>
         <textarea id="rules-inject" name="inject" rows="2" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="rules-inject-hint rules-inject-error"></textarea>
-        <p class="hint" id="rules-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name.</p>
+        <p class="hint" id="rules-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>key</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name.</p>
         <p class="field-error" id="rules-inject-error" aria-live="polite"></p>
       </div>
       <p class="hint needs-unlock">Changing a credential needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>

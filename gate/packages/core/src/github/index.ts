@@ -309,6 +309,7 @@ export {
   EditConflict,
   EditGuide,
   editGuide,
+  lowerGitHubDesiredPolicy,
   maxRejectReasonLength,
   nextVersion,
   PolicyEdit,
@@ -318,6 +319,7 @@ export {
   ProposalOpen,
   ProposalRejected,
   ProposalState,
+  ProposalWithdrawn,
   proposalTransition,
   StaleProposal,
 } from "./proposal"

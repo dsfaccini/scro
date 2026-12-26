@@ -25,7 +25,7 @@ func TestMintGuardFile(t *testing.T) {
 	if err := json.Unmarshal(raw, &file); err != nil {
 		t.Fatal(err)
 	}
-	if file.Botocore != "1.44.15" || !slices.Equal(MintGuardServiceModels, file.MintGuard.ServiceModels) || !slices.Equal(MintMarkers, file.MintGuard.Markers) {
+	if file.Botocore != "1.45.8" || !slices.Equal(MintGuardServiceModels, file.MintGuard.ServiceModels) || !slices.Equal(MintMarkers, file.MintGuard.Markers) {
 		t.Fatalf("aws_floor.json at botocore %s: service models %q, markers %q; Go: %q, %q",
 			file.Botocore, file.MintGuard.ServiceModels, file.MintGuard.Markers, MintGuardServiceModels, MintMarkers)
 	}

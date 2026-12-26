@@ -102,6 +102,7 @@ const prefixes: ReadonlyArray<readonly [string, string]> = [
   ["ya29.", "a Google access token"],
   ["polar_oat_", "a Polar token"],
   ["polar_pat_", "a Polar token"],
+  ["pscale_tkn_", "a PlanetScale service token"],
 ]
 
 /** A Slack address that posts, or starts a workflow, with no token. */
@@ -204,7 +205,7 @@ const urlSecret = (raw: string): string | undefined => {
 }
 
 /** HTTP auth schemes, stripped before a value is checked. */
-const authScheme = /^(?:bearer|token|basic)\s+(.+)$/i
+const authScheme = /^(?:bearer|token|key|basic)\s+(.+)$/i
 /** Headers that carry a credential by their name. */
 const credentialHeaders = new Set(["authorization", "proxy-authorization"])
 

@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside GitHub's and AWS's.
  */
-import { approvalSchemas, entityChipsFromAxes, type GrantError, operationSentence, revealInvisible } from "@scro/core"
+import { approvalSchemas, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, revealInvisible } from "@scro/core"
 import {
   azureActions,
   applyAzureEdits,
@@ -201,6 +201,7 @@ export const azurePolicyPages: PolicyPages<AzureGateTypes> = {
   editsSchema: AzureProposalChange,
   editsJson,
   applyEdits: applyAzureEdits,
+  lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: azureEditText,
   ruleLoopholes: azureRuleLoopholes,
   changeNamesGate: true,
