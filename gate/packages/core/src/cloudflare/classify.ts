@@ -856,13 +856,14 @@ const purge = (b: Builder, base: CloudflareActionName): void => {
 
 const parseDocument = (query: string): DocumentNode => {
   try {
-    return parse(query)
+    return parse(query, { noLocation: true, maxTokens: 15_000 })
   } catch {
     return refuse("graphql", "the GraphQL document does not parse")
   }
 }
 
-const zoneIdPattern = /^[A-Za-z0-9_-]{1,255}$/
+/** Canonical lowercase 32-hex Cloudflare account/zone tag (matching `cloudflareAccountId` in `store-choice.ts`). */
+const graphqlTagPattern = /^[0-9a-f]{32}$/
 const maxGraphqlDepth = 64
 
 type GraphqlValue =
@@ -948,12 +949,12 @@ const readGraphqlTagFilter = (filter: GraphqlValue | undefined, field: "accounts
   const tags = new Set<string>()
   for (const [k, v] of filter.entries()) {
     if (k === exactKey) {
-      if (typeof v !== "string" || !zoneIdPattern.test(v)) return undefined
+      if (typeof v !== "string" || !graphqlTagPattern.test(v)) return undefined
       tags.add(v)
     } else if (k === inKey) {
       if (!Array.isArray(v) || v.length === 0) return undefined
       for (const item of v) {
-        if (typeof item !== "string" || !zoneIdPattern.test(item)) return undefined
+        if (typeof item !== "string" || !graphqlTagPattern.test(item)) return undefined
         tags.add(item)
       }
     } else {
@@ -980,13 +981,11 @@ const operationVariablesOf = (
       const v = provided[name]
       if (v !== undefined) {
         const converted = jsonToGraphqlValue(v)
-        if (converted === undefined) return undefined
-        out.set(name, converted)
+        if (converted !== undefined) out.set(name, converted)
       }
     } else if (def.defaultValue !== undefined) {
       const resolved = resolveGraphqlValue(def.defaultValue, empty)
-      if (resolved === undefined) return undefined
-      out.set(name, resolved)
+      if (resolved !== undefined) out.set(name, resolved)
     }
   }
   return out
@@ -1016,6 +1015,7 @@ const extractGraphqlTargets = (
       return undefined
     }
   }
+  if (operations.length > 1 && operations.some((o) => o.name === undefined)) return undefined
   const executed =
     operationName === undefined
       ? operations.length === 1
@@ -1152,6 +1152,7 @@ const zoneRoutes = /^\/zones\/\{zone_id\}\/workers\/routes(\/\{route_id\})?$/
 const accountDomainUpdate = /^\/accounts\/\{account_id\}\/workers\/domains$/
 const accountDomainsBody = /^\/accounts\/\{account_id\}\/workers\/scripts\/\{script_name\}\/domains\/(changeset|records)$/
 const accountScriptRoutes = /^\/accounts\/\{account_id\}\/workers\/scripts\/\{script_name\}\/routes$/
+const zoneIdPattern = /^[A-Za-z0-9_-]{1,255}$/
 const maxDnsName = 253
 const maxRoutePattern = 1024
 

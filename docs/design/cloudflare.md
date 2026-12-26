@@ -1014,10 +1014,10 @@ report.
   accounts with `GET /accounts`, has the person pick one when it lists
   several, and hands off the version that adds one `allow` rule per action
   on that account, never `*`, which would tie with each default; the
-   `deny` rows stay denied, and GraphQL analytics queries whose target scro
-   cannot read, user routes and other accounts keep their defaults (C369 to
-   C372, C-cloudflare-graphql-targets, `docs/design/service-onboarding.md`
-   §6.7). A Cloudflare
+  `deny` rows stay denied, and GraphQL analytics queries whose target scro
+  cannot read, user routes and other accounts keep their defaults (C369 to
+  C372, C-cloudflare-graphql-targets, `docs/design/service-onboarding.md`
+  §6.7). A Cloudflare
   credential with no gate gets a notice: it skips the gate, and Edit rules
   or Replace stores it with the gate and the preset's current rules (C315,
   C366). The `.env` import and the intake store a Cloudflare token on its

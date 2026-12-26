@@ -346,6 +346,31 @@ describe("grants", () => {
       if (failedZoneAction === undefined) return assert.fail("no failed zone action")
       assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: failedZoneAction, width: "exact", limit: { minutes: 1, uses: 1 } })))
       assert.strictEqual(evaluateCloudflare(scopedAllow, { agentId: "laptop", actions: failedLookup.actions }).mode, "ask")
+
+      // Non-canonical uppercase-hex accountTag stays unknown and cannot bypass a lowercase per-account deny or ask rule.
+      const upperAcct = acctQuery(account.toUpperCase())
+      const [upperAction] = yield* actionsOf(upperAcct)
+      if (upperAction === undefined) return assert.fail("no upper action")
+      assert.deepStrictEqual(upperAction.unknown, ["account", "zone"])
+      assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: upperAction, width: "exact", limit: { minutes: 1, uses: 1 } })))
+      const allowWithAcctDeny: CloudflarePolicy = {
+        rules: [
+          { action: "analytics.query", mode: "allow" },
+          { action: "analytics.query", account, mode: "deny" },
+        ],
+        grantCaps: [],
+      }
+      assert.strictEqual((yield* decide(allowWithAcctDeny, acctQuery(account))).mode, "deny")
+      assert.strictEqual((yield* decide(allowWithAcctDeny, upperAcct)).mode, "deny")
+      assert.strictEqual((yield* decide(allowWithAcctDeny, acctQuery(otherAccount))).mode, "allow")
+      const allowWithAcctAsk: CloudflarePolicy = {
+        rules: [
+          { action: "analytics.query", mode: "allow" },
+          { action: "analytics.query", account, mode: "ask" },
+        ],
+        grantCaps: [],
+      }
+      assert.strictEqual((yield* decide(allowWithAcctAsk, upperAcct)).mode, "ask")
     }),
   )
 })
