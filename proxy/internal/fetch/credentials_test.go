@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -21,15 +23,31 @@ func (hs *harness) readCredentials(t *testing.T, method, secret string) *httptes
 	return w
 }
 
-// GET /v1/credentials serves, while unlocked, the id, gate, group and display
-// label of every credential that carries a gate, in state order, and nothing
-// else a record holds (docs/seam.md §8, C149).
+// GET /v1/credentials serves, while unlocked, the id, gate, group, display
+// label, and for AWS credentials allowed regional STS regions, in state order,
+// and nothing else a record holds (docs/seam.md §8, C149).
 func TestCredentialsRead(t *testing.T) {
 	hs := newHarness(t)
 	hs.vaultState.set(VaultState{Vault: "unlocked", Since: t0, WindowEndsAt: t0.Add(1)})
 	hs.state.mu.Lock()
 	hs.state.creds = append(hs.state.creds,
 		store.Credential{ID: "github-k3n9x2ab", Gate: "github", Group: "github", Label: "acme org", Placeholder: "scro-github-k3n9x2ab", Env: []string{"GH_TOKEN"}, Ciphertext: []byte("sealed")},
+		store.Credential{
+			ID:    "aws-eu",
+			Gate:  "aws",
+			Label: "eu workloads",
+			Allow: []allowlist.Rule{
+				{Host: "sts.us-east-2.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
+				{Host: "sts.eu-west-1.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
+				{Host: "sts.eu-west-1.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
+				{Host: "sts.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
+				{Host: "sts.ap-south-1.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
+				{Host: "s3.eu-central-1.amazonaws.com", Methods: []string{"GET"}, Path: "/**"},
+			},
+			Deny: []allowlist.Rule{
+				{Host: "sts.ap-south-1.amazonaws.com", Methods: []string{"POST"}, Path: "/"},
+			},
+		},
 		store.Credential{ID: "openai-x8k2m4pq", Label: "no gate", Placeholder: "scro-openai-x8k2m4pq"})
 	hs.state.mu.Unlock()
 	w := hs.readCredentials(t, http.MethodGet, seamSecret)
@@ -37,7 +55,7 @@ func TestCredentialsRead(t *testing.T) {
 		t.Fatalf("read = %d %v %s", w.Code, w.Header(), w.Body.String())
 	}
 	var got struct {
-		Credentials []map[string]string `json:"credentials"`
+		Credentials []map[string]any `json:"credentials"`
 	}
 	dec := json.NewDecoder(strings.NewReader(w.Body.String()))
 	dec.DisallowUnknownFields()
@@ -46,19 +64,46 @@ func TestCredentialsRead(t *testing.T) {
 	}
 	var ids []string
 	for _, c := range got.Credentials {
-		if len(c) != 4 || c["gate"] == "" {
-			t.Fatalf("credential %v: want exactly id, gate, group and label, with a gate", c)
+		gate, _ := c["gate"].(string)
+		if gate == "" {
+			t.Fatalf("credential %v: want non-empty gate", c)
 		}
-		ids = append(ids, c["id"])
+		allowedKeys := len(c) == 4
+		if gate == "aws" && len(c) == 5 {
+			_, allowedKeys = c["sts_regions"]
+		}
+		if !allowedKeys {
+			t.Fatalf("credential %v: unexpected keys", c)
+		}
+		id, _ := c["id"].(string)
+		ids = append(ids, id)
 	}
-	want := "github-ro github-other github-stray other-sigv4 aws-main aws-github aws-off-table aws-mixed github-k3n9x2ab"
+	want := "github-ro github-other github-stray other-sigv4 aws-main aws-github aws-off-table aws-mixed github-k3n9x2ab aws-eu"
 	if strings.Join(ids, " ") != want {
 		t.Fatalf("ids = %v, want %s", ids, want)
 	}
-	if last := got.Credentials[len(got.Credentials)-1]; last["group"] != "github" || last["label"] != "acme org" {
-		t.Fatalf("last = %v", last)
+	gh := got.Credentials[len(got.Credentials)-2]
+	if gh["group"] != "github" || gh["label"] != "acme org" {
+		t.Fatalf("github = %v", gh)
 	}
-	for _, leak := range []string{"scro-github", "GH_TOKEN", "sealed", "openai", "api.example.com"} {
+	if _, has := gh["sts_regions"]; has {
+		t.Fatalf("non-aws credential should omit sts_regions: %v", gh)
+	}
+	awsEU := got.Credentials[len(got.Credentials)-1]
+	rawRegions, ok := awsEU["sts_regions"].([]any)
+	if !ok {
+		t.Fatalf("aws-eu sts_regions = %#v", awsEU["sts_regions"])
+	}
+	var regions []string
+	for _, r := range rawRegions {
+		if s, ok := r.(string); ok {
+			regions = append(regions, s)
+		}
+	}
+	if !slices.Equal(regions, []string{"us-east-2", "eu-west-1"}) {
+		t.Fatalf("aws-eu sts_regions = %v, want [us-east-2 eu-west-1]", regions)
+	}
+	for _, leak := range []string{"scro-github", "GH_TOKEN", "sealed", "openai", "api.example.com", "eu-central-1", "ap-south-1"} {
 		if strings.Contains(w.Body.String(), leak) {
 			t.Fatalf("the read serves %q: %s", leak, w.Body.String())
 		}

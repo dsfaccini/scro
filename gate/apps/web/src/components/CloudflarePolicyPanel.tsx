@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
-import { CloudflarePolicy, type CloudflareRule, cloudflareRuleText } from "@scro/core/cloudflare"
-import { cloudflareRuleLoopholes } from "../lib/policy-view"
+import { CloudflarePolicy, cloudflarePolicyRules, type CloudflareRule, cloudflareRuleText } from "@scro/core/cloudflare"
+import { ruleLoopholesWith } from "../lib/policy-view"
 import { type JsonPolicyGate, JsonPolicyPanel } from "./JsonPolicyPanel"
 
 const cloudflare: JsonPolicyGate<CloudflareRule, CloudflarePolicy> = {
@@ -8,7 +8,7 @@ const cloudflare: JsonPolicyGate<CloudflareRule, CloudflarePolicy> = {
   name: "Cloudflare",
   policy: CloudflarePolicy,
   ruleText: cloudflareRuleText,
-  ruleLoopholes: cloudflareRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(cloudflarePolicyRules, rule),
 }
 
 /** The Cloudflare gate's policy on the policy page (C74), edited as its JSON (`docs/design/cloudflare.md` §8.7). */

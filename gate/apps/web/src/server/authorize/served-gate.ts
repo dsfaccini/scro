@@ -392,6 +392,12 @@ export interface PolicyPages<T extends GateTypes> {
    * nothing until the person signs a policy that holds them.
    */
   readonly suggestions?: Effect.Effect<ReadonlyArray<string>, never, SqlClient.SqlClient>
+  /**
+   * By credential id, the STS regions an AWS credential's allowlist permits for
+   * account checks (`proxy/docs/seam.md` §8), read from the proxy process when
+   * the vault is unlocked. Empty when unavailable.
+   */
+  readonly credentialRegions?: Effect.Effect<Readonly<Record<string, ReadonlyArray<string>>>, never, ProxyCredentials>
   /** Unsigned context lines the vault page shows before signing `policy`, e.g. a credential not in the vault. */
   readonly signingContext?: (policy: T["policy"]) => Effect.Effect<ReadonlyArray<ContextLine>, never, ProxyCredentials>
   /**

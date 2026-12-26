@@ -41,13 +41,14 @@ import {
   parseFlyIntent,
   flyPresenter,
   flyReachWords,
+  flyPolicyRules,
   flyTargetNames,
 } from "@scro/core/fly"
 import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
-import { flyRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { makeProposalStore } from "../policy/proposal-store"
@@ -220,7 +221,7 @@ export const flyPolicyPages: PolicyPages<FlyGateTypes> = {
   editsJson,
   applyEdits: applyFlyEdits,
   editText: flyEditText,
-  ruleLoopholes: flyRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(flyPolicyRules, rule),
   changeNamesGate: true,
   // A Fly policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => flyDefaultPolicy,

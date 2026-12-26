@@ -7,20 +7,9 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { Result } from "effect"
-import { useCallback, useEffect, useRef, useState } from "react"
-import { AwsPolicyPanel } from "../components/AwsPolicyPanel"
+import { startTransition, Suspense, useCallback, useDeferredValue, useEffect, useRef, useState } from "react"
 import { ChatopsDiscovery } from "../components/ChatopsDiscovery"
-import { CloudflarePolicyPanel } from "../components/CloudflarePolicyPanel"
-import { FlyPolicyPanel } from "../components/FlyPolicyPanel"
-import { HetznerPolicyPanel } from "../components/HetznerPolicyPanel"
-import { LlmPolicyPanel } from "../components/LlmPolicyPanel"
-import { McpPolicyPanel } from "../components/McpPolicyPanel"
-import { AzurePolicyPanel } from "../components/AzurePolicyPanel"
-import { PgPolicyPanel } from "../components/PgPolicyPanel"
-import { RailwayPolicyPanel } from "../components/RailwayPolicyPanel"
-import { GcpPolicyPanel } from "../components/GcpPolicyPanel"
-import { GoogleWorkspacePolicyPanel } from "../components/GoogleWorkspacePolicyPanel"
-import { SlackPolicyPanel } from "../components/SlackPolicyPanel"
+import { CopyPolicyButton } from "../components/CopyPolicyButton"
 import type { CheckState } from "../components/Onboarding"
 import { Page } from "../components/Page"
 import { Icon } from "../components/icons"
@@ -32,6 +21,7 @@ import { CredentialCheck, type KnownCredentials, PolicyReview } from "../lib/api
 import { errorMessage, postJson, signOnVault } from "../lib/client"
 import { botCommandFromSearch, botCommandRule, type DraftResult, editDraft } from "../lib/draft"
 import { gateName } from "../lib/gate-name"
+import { isLazyGateId, lazyGatePanels, preloadGatePanel, preloadServedGatePanels } from "../lib/policy-panels"
 import { ruleLine, ruleNotes } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
@@ -69,7 +59,13 @@ function PolicyPage() {
   const { section, gate: searchedGate } = Route.useSearch()
   const tab: PolicyTab = section ?? "actions"
   const gate = searchedGate ?? "github"
+  // Defer switching to a lazy gate panel so React keeps the previous panel visible until the new chunk resolves (zero blank flash).
+  const renderedGate = useDeferredValue(gate)
   const navigate = useNavigate({ from: Route.fullPath })
+
+  useEffect(() => {
+    preloadGatePanel(gate)
+  }, [gate])
   const queries = useQueryClient()
   const policyRead = useQuery(reads.policy)
   const credentialsRead = useQuery(reads.credentials)
@@ -193,17 +189,24 @@ function PolicyPage() {
   /**
    * The served gates, when scro serves more than GitHub's (C241, C506): the
    * pick in small type over the real select, which keeps 16 px so a phone
-   * does not zoom in when it opens (C508). A pick opens that gate's policy.
+   * does not zoom in when it opens (C508). Hovering or focusing the select
+   * preloads inactive gate policy chunks so switching never flashes blank.
    */
+  const preloadOthers = () => preloadServedGatePanels(inForce.gates, gate)
   const gatePick = inForce.gates.length > 1 && (
-    <span className="small-select gate-pick">
+    <span className="small-select gate-pick" onPointerEnter={preloadOthers}>
       <span aria-hidden="true">{gateName(gate)}</span>
       <select
         aria-label="Gate"
         value={gate}
+        onFocus={preloadOthers}
+        onPointerDown={preloadOthers}
         onChange={(event) => {
           const id = event.currentTarget.value
-          void navigate({ search: id === "github" ? {} : { gate: id } })
+          preloadGatePanel(id)
+          startTransition(() => {
+            void navigate({ search: id === "github" ? {} : { gate: id } })
+          })
         }}
       >
         {inForce.gates.map((id) => (
@@ -215,39 +218,26 @@ function PolicyPage() {
     </span>
   )
 
-  if (gate !== "github") {
+  if (renderedGate !== "github") {
+    const LazyPanel = isLazyGateId(renderedGate) && inForce.gates.includes(renderedGate) ? lazyGatePanels[renderedGate] : null
+    const pendingFallback = (
+      <div className="stack policy-panel-pending">
+        {gatePick && <div className="policy-bar">{gatePick}</div>}
+        <Loading />
+      </div>
+    )
     return (
       <Page width="wide">
         {title}
         <div className="stack">
-          {gate === "aws" && inForce.gates.includes("aws") ? (
-            <AwsPolicyPanel gatePick={gatePick} vaultUrl={vaultUrl} />
-          ) : gate === "gcp" && inForce.gates.includes("gcp") ? (
-            <GcpPolicyPanel gatePick={gatePick} />
-          ) : gate === "googleworkspace" && inForce.gates.includes("googleworkspace") ? (
-            <GoogleWorkspacePolicyPanel gatePick={gatePick} />
-          ) : gate === "azure" && inForce.gates.includes("azure") ? (
-            <AzurePolicyPanel gatePick={gatePick} />
-          ) : gate === "cloudflare" && inForce.gates.includes("cloudflare") ? (
-            <CloudflarePolicyPanel gatePick={gatePick} />
-          ) : gate === "railway" && inForce.gates.includes("railway") ? (
-            <RailwayPolicyPanel gatePick={gatePick} />
-          ) : gate === "fly" && inForce.gates.includes("fly") ? (
-            <FlyPolicyPanel gatePick={gatePick} />
-          ) : gate === "hetzner" && inForce.gates.includes("hetzner") ? (
-            <HetznerPolicyPanel gatePick={gatePick} />
-          ) : gate === "slack" && inForce.gates.includes("slack") ? (
-            <SlackPolicyPanel gatePick={gatePick} />
-          ) : gate === "llm" && inForce.gates.includes("llm") ? (
-            <LlmPolicyPanel gatePick={gatePick} />
-          ) : gate === "mcp" && inForce.gates.includes("mcp") ? (
-            <McpPolicyPanel gatePick={gatePick} />
-          ) : gate === "pg" && inForce.gates.includes("pg") ? (
-            <PgPolicyPanel gatePick={gatePick} />
+          {LazyPanel !== null ? (
+            <Suspense fallback={pendingFallback}>
+              <LazyPanel gatePick={gatePick} vaultUrl={vaultUrl} />
+            </Suspense>
           ) : (
             <>
               {gatePick && <div className="policy-bar">{gatePick}</div>}
-              <ErrorBanner>scro serves no gate {gate} with a policy page.</ErrorBanner>
+              <ErrorBanner>scro serves no gate {renderedGate} with a policy page.</ErrorBanner>
             </>
           )}
         </div>
@@ -347,6 +337,7 @@ function PolicyPage() {
           )}
           {gatePick}
           <Hint label="About Policy">What every agent may do with your GitHub tokens. {signed}</Hint>
+          <CopyPolicyButton inForce={inForce} />
         </div>
         {searching && (
           <p className="visually-hidden" role="status" aria-live="polite">

@@ -41,11 +41,12 @@ import {
   llmScopeAxes,
   llmStopAskingDrafts,
   parseLlmIntent,
+  llmPolicyRules,
   llmPresenter,
   llmReachWords,
 } from "@scro/core/llm"
 import { Effect, Result, Schema } from "effect"
-import { llmRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import { gateApprovalOptions } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
@@ -251,7 +252,7 @@ export const llmPolicyPages: PolicyPages<LlmGateTypes> = {
   editsJson,
   applyEdits: applyLlmEdits,
   editText: llmEditText,
-  ruleLoopholes: llmRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(llmPolicyRules, rule),
   changeNamesGate: true,
   firstBaseline: () => llmDefaultPolicy,
   comparer: () => ({

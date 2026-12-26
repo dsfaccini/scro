@@ -50,16 +50,17 @@ import {
   type AwsRule,
   awsReachWords,
 } from "@scro/core/aws"
-import { Effect, Result, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { gateApprovalOptions } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
-import { awsRuleLoopholes } from "../../lib/policy-view"
+import { awsRuleLoopholes } from "../../lib/aws-policy-view"
 import type { EntityChip } from "../../lib/approval-api"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { makeProposalStore } from "../policy/proposal-store"
 import { makePolicyStore } from "../policy/store"
+import { ProxyCredentials } from "../proxy-credentials"
 import { checkedGrantWith } from "../vault/grant-offer"
 import { awsCheckDraft, awsCredentialMoved } from "./account-checks"
 import { withAwsLookups } from "./read-through"
@@ -394,6 +395,16 @@ export const awsPolicyPages: PolicyPages<AwsGateTypes> = {
   ruleLoopholes: awsRuleLoopholes,
   changeNamesGate: true,
   checkDraft: (inForce, next, regions) => withAwsLookups(awsCheckDraft(inForce, next, regions)),
+  credentialRegions: Effect.gen(function* () {
+    const list = yield* Effect.option((yield* ProxyCredentials).list)
+    const regions: Record<string, ReadonlyArray<string>> = {}
+    for (const credential of Option.getOrElse(list, () => [])) {
+      if (credential.gate === awsGateId && credential.sts_regions !== undefined && credential.sts_regions.length > 0) {
+        regions[credential.id] = credential.sts_regions
+      }
+    }
+    return regions
+  }),
   // An AWS policy lists no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => awsDefaultPolicy,
   comparer: () => ({

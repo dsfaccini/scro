@@ -37,10 +37,11 @@ import {
   mcpScopeAxes,
   mcpStopAskingDrafts,
   isMcpHighImpact,
+  mcpPolicyRules,
   parseMcpIntent,
 } from "@scro/core/mcp"
 import { Effect, Result, Schema } from "effect"
-import { mcpRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import { durationsUnder, gateApprovalOptions } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
@@ -202,7 +203,7 @@ export const mcpPolicyPages: PolicyPages<McpGateTypes> = {
   editsJson,
   applyEdits: applyMcpEdits,
   editText: mcpEditText,
-  ruleLoopholes: mcpRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(mcpPolicyRules, rule),
   changeNamesGate: true,
   firstBaseline: () => mcpDefaultPolicy,
   comparer: () => ({

@@ -49,13 +49,14 @@ import {
   cloudflarePresenter,
   cloudflareReachPhrase,
   cloudflareReachWords,
+  cloudflarePolicyRules,
   cloudflareTargetNames,
 } from "@scro/core/cloudflare"
 import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
-import { cloudflareRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { makeProposalStore } from "../policy/proposal-store"
@@ -312,7 +313,7 @@ export const cloudflarePolicyPages: PolicyPages<CloudflareGateTypes> = {
   editsJson,
   applyEdits: applyCloudflareEdits,
   editText: cloudflareEditText,
-  ruleLoopholes: cloudflareRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(cloudflarePolicyRules, rule),
   changeNamesGate: true,
   // A Cloudflare policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => cloudflareDefaultPolicy,

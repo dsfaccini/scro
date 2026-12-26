@@ -948,15 +948,101 @@ describe("phone layout", () => {
     await pick.waitFor()
     // C506: a pick opens that gate's policy.
     assert.includeMembers(await pick.locator("option").allTextContents(), ["GitHub", "AWS", "Google Cloud", "Cloudflare", "Railway"])
+    // Header stability: scrollbar-gutter: stable keeps nav width constant between short and tall views.
+    assert.strictEqual(await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter), "stable")
+    // #173: Copy policy button copies the in-force policy JSON and shows immediate feedback.
+    await page.evaluate(() => {
+      let copied = ""
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copied = text
+            Reflect.set(window, "__scroCopiedPolicy", text)
+          },
+          readText: async () => copied,
+        },
+      })
+    })
+    await page.getByRole("button", { name: "Copy policy" }).click()
+    await page.getByRole("button", { name: "Copied policy" }).waitFor()
+    const copiedGithub = await page.evaluate(() => String(Reflect.get(window, "__scroCopiedPolicy") ?? ""))
+    const parsedGithub = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          gate: Schema.Literal("github"),
+          version: Schema.NullOr(Schema.Int),
+          signedAt: Schema.NullOr(Schema.Number),
+          policy: Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) }),
+        }),
+      ),
+    )(copiedGithub)
+    assert.strictEqual(parsedGithub.gate, "github")
     await fitsWidth("the gate select")
     await pick.selectOption("aws")
     await page.waitForURL(/\/policy\?gate=aws$/)
     assert.strictEqual(await page.getByRole("combobox", { name: "Gate" }).inputValue(), "aws")
+    // #173 on non-GitHub gate policy panel too.
+    await page.getByRole("button", { name: "Copy policy" }).click()
+    await page.getByRole("button", { name: "Copied policy" }).waitFor()
+    const copiedAws = await page.evaluate(() => String(Reflect.get(window, "__scroCopiedPolicy") ?? ""))
+    const parsedAws = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          gate: Schema.Literal("aws"),
+          version: Schema.NullOr(Schema.Int),
+          signedAt: Schema.NullOr(Schema.Number),
+          policy: Schema.Struct({ rules: Schema.Array(Schema.Unknown), grantCaps: Schema.Array(Schema.Unknown) }),
+        }),
+      ),
+    )(copiedAws)
+    assert.strictEqual(parsedAws.gate, "aws")
     await page.getByRole("button", { name: "Edit the AWS policy" }).click()
     const json = await page.locator("textarea.policy-json").boundingBox()
     assert.isNotNull(json)
     assert.isAtMost((json?.x ?? Infinity) + (json?.width ?? 0), phone.width)
     await fitsWidth("the AWS policy editor")
+
+    // #188: AWS STS check region prefills from credentialRegions and restricts multi-region credentials to a <select>.
+    const awsPolicyRoute = /\/api\/policy\?gate=aws$/
+    const JsonRecord = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
+    await page.route(awsPolicyRoute, async (route) => {
+      const response = await route.fetch()
+      const data = Schema.decodeUnknownSync(JsonRecord)(await response.text())
+      await route.fulfill({
+        response,
+        body: JSON.stringify({ ...data, credentialRegions: { "aws-eu": ["us-east-2", "eu-west-1"] } }),
+      })
+    })
+    try {
+      await page.goto(`${origin}/policy?gate=aws`)
+      await page.getByRole("button", { name: "Edit the AWS policy" }).click()
+      const editor = page.locator("textarea.policy-json")
+      const current = Schema.decodeUnknownSync(JsonRecord)(await editor.inputValue())
+      await editor.fill(
+        JSON.stringify(
+          {
+            ...current,
+            credentials: [
+              { credential: "aws-eu", account: "222222222222" },
+              { credential: "aws-manual", account: "333333333333" },
+            ],
+          },
+          null,
+          2,
+        ),
+      )
+      await page.getByRole("button", { name: "Review changes" }).click()
+      const euRegion = page.getByLabel("Region to check aws-eu in")
+      assert.strictEqual(await euRegion.evaluate((el) => el.tagName), "SELECT")
+      assert.strictEqual(await euRegion.inputValue(), "us-east-2")
+      assert.deepStrictEqual(await euRegion.locator("option").allTextContents(), ["us-east-2", "eu-west-1"])
+      const manualRegion = page.getByLabel("Region to check aws-manual in")
+      assert.strictEqual(await manualRegion.evaluate((el) => el.tagName), "INPUT")
+      assert.notStrictEqual(await manualRegion.getAttribute("placeholder"), "us-east-1")
+    } finally {
+      await page.unroute(awsPolicyRoute)
+    }
 
     await mapAwsCredential(page, origin, vault)
     const id = await awsAsk(origin, awsAuthorizeCall("laptop-claude", "secretsmanager GetSecretValue"))

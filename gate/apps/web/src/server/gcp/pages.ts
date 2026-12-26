@@ -43,6 +43,7 @@ import {
   parseGcpIntent,
   vertexInvokeGrantSentence,
   vertexMethodShort,
+  gcpPolicyRules,
   gcpPresenter,
   gcpReachWords,
 } from "@scro/core/gcp"
@@ -50,7 +51,7 @@ import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
-import { gcpRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { makeProposalStore } from "../policy/proposal-store"
@@ -301,7 +302,7 @@ export const gcpPolicyPages: PolicyPages<GcpGateTypes> = {
   editsJson,
   applyEdits: applyGcpEdits,
   editText: gcpEditText,
-  ruleLoopholes: gcpRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(gcpPolicyRules, rule),
   changeNamesGate: true,
   // A Google Cloud policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => gcpDefaultPolicy,

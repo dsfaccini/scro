@@ -11,6 +11,7 @@ import { useUnsavedGuard } from "../lib/unsaved"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
+import { CopyPolicyButton } from "./CopyPolicyButton"
 import { Icon } from "./icons"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFailure"
@@ -210,6 +211,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
         <Hint label={`About ${name} policy`}>
           What every agent may do with your {name} credentials. {signed}
         </Hint>
+        <CopyPolicyButton inForce={inForce} />
       </div>
       {step._tag === "Signed" && (
         <OutcomeBanner>

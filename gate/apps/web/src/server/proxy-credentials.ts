@@ -14,16 +14,21 @@ import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type Schema
 import { WebConfig } from "./config"
 import { fetchListenerUrl } from "./fetch-listener"
 
+const AwsRegion = Schema.String.check(Schema.isPattern(/^(us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-[0-9]+$/))
+
 /**
  * One credential with a gate, as the proxy process serves it. `group` and
  * `label` are `""` for none; a label is at most 100 characters, so at most 200
- * UTF-16 code units.
+ * UTF-16 code units. `sts_regions` is present only on AWS credentials whose
+ * allowlist permits `POST /` to one or more regional `sts.<region>.amazonaws.com`
+ * endpoints.
  */
 export const ProxyCredential = Schema.Struct({
   id: CredentialId,
   gate: GateId,
   group: Schema.Union([Schema.Literal(""), CredentialId]),
   label: Schema.String.check(Schema.isMaxLength(200)),
+  sts_regions: Schema.optionalKey(Schema.Array(AwsRegion)),
 })
 export type ProxyCredential = typeof ProxyCredential.Type
 

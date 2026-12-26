@@ -37,6 +37,7 @@ import {
   azureRuleChip,
   azureRuleReach,
   azureScopeAxesFor,
+  azurePolicyRules,
   azureStopAskingDrafts,
   parseAzureIntent,
   azurePresenter,
@@ -46,7 +47,7 @@ import { Effect, Result, Schema } from "effect"
 import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
-import { azureRuleLoopholes } from "../../lib/policy-view"
+import { ruleLoopholesWith } from "../../lib/policy-view"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { makeProposalStore } from "../policy/proposal-store"
@@ -202,7 +203,7 @@ export const azurePolicyPages: PolicyPages<AzureGateTypes> = {
   editsJson,
   applyEdits: applyAzureEdits,
   editText: azureEditText,
-  ruleLoopholes: azureRuleLoopholes,
+  ruleLoopholes: (rule) => ruleLoopholesWith(azurePolicyRules, rule),
   changeNamesGate: true,
   // An Azure policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => azureDefaultPolicy,
