@@ -286,8 +286,14 @@ const proposalState = (p: AgentProposal): string => {
         : `applied as version ${p.state.version}, edits ${p.state.edits.map((i) => i + 1).join(", ")} only; the person left the others out`
     case "Rejected":
       return p.state.reason === undefined ? "rejected" : `rejected; the person says: ${e(p.state.reason)}`
+    case "Withdrawn":
+      return "withdrawn"
   }
 }
+
+export const formatProposalWithdrawn = (proposal: AgentProposal): ReadonlyArray<string> => [
+  `withdrawn proposal ${e(proposal.id)} (${e(proposal.gate)})`,
+]
 
 export const formatProposals = (reply: AgentProposals): ReadonlyArray<string> =>
   reply.proposals.length === 0

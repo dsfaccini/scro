@@ -81,7 +81,11 @@ const begin = <T extends GateTypes>(
     const inForce = yield* checkBase(gate, base, proposal)
     if (proposal !== null) {
       const stored = yield* (yield* gate.proposals).find(proposal.id)
-      if (Option.isNone(stored) || stored.value.state._tag !== "Open") return yield* closedProposalError
+      if (Option.isNone(stored)) return yield* closedProposalError
+      if (stored.value.state._tag === "Withdrawn") {
+        return yield* vaultError("closed_proposal", "The agent withdrew this proposal. Nothing to sign.")
+      }
+      if (stored.value.state._tag !== "Open") return yield* closedProposalError
     }
     yield* refuseHeldVersion(gate, policy)
     const { change, nonce } = yield* signableChange((nonce) => policyChange(gate, { base, policy, proposal, nonce }))

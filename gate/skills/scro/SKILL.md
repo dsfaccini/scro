@@ -702,10 +702,15 @@ that unblocks it:
 2. Run `scro policy actions --gate <gate> --json`. It lists each action's
    conditions and `builtInGrantCap`, and one example of each edit kind of
    that policy.
-3. Write the edits to a JSON file: an array of 1 to 50 edits, applied in order.
-4. Run `scro policy propose edits.json --gate <gate> --reason "<why the person should accept it>"`.
-   It prints the page where the person reviews and signs the change.
-5. Give the person that link and say what the change allows.
+3. Write either a JSON array of 1 to 50 edits, or edit the desired policy JSON
+   returned by `scro policy show --gate <gate> --json`.
+4. Run `scro policy propose edits.json --gate <gate> --reason "<why the person should accept it>"`
+   (or `scro policy propose --gate <gate> --json-file policy.json --reason "<why>"`,
+   passing `-` for stdin). It prints the page where the person reviews and signs
+   the change.
+5. Give the person that link and say what the change allows. When you supersede
+   or no longer need an open proposal you filed, run `scro policy withdraw <id>`
+   so it leaves the person's pending queue and frees its open slot.
 
 Nothing changes until the person signs the proposal with their passkey. When a
 proposal can express a policy change, propose it instead of asking the person
@@ -766,10 +771,13 @@ Every policy:
 - When `scro policy propose` warns that an edit changes nothing, the policy decides
   every request the same without that edit. Tell the person, and propose a
   narrower edit if the work still needs one.
-- `scro policy proposals` shows whether the person applied or rejected a proposal.
+- `scro policy proposals` shows whether the person applied or rejected a proposal,
+  or whether you withdrew it.
   A rejected proposal can carry the person's reason. Read the reason before
   you propose again. The person may apply only some edits; the state then
   names them. Do not propose the edits they left out again unless they ask.
+  Use `scro policy withdraw <proposal-id>` to withdraw an open (or stale)
+  proposal you filed.
 
 GitHub's policy:
 
@@ -1084,8 +1092,9 @@ names and seals what they keep with their passkey.
 | `scro policy show [--gate GATE]` | A service's policy in force, GitHub's without `--gate`, read-only, with its rules' loophole warnings: see "Explain and narrow loophole warnings". |
 | `scro policy actions [--gate GATE]` | A service's actions, GitHub's without `--gate`. For GitHub it shows each action's mode under the policy in force; for another service it shows no mode, since that service's rules set the mode per target. |
 | `scro policy check …` | Dry run for a GitHub action or a raw GitHub request. |
-| `scro policy propose <edits.json> --reason … [--gate GATE]` | Propose a policy change, to GitHub's policy without `--gate`. `--help` shows each GitHub edit kind; `scro policy actions --gate GATE --json` each of another service. |
+| `scro policy propose (<edits.json> \| --json-file <path\|-> [--base-version V]) --reason … [--gate GATE]` | Propose a policy change, to GitHub's policy without `--gate`, as an edit array or a desired policy JSON document (edited from `scro policy show --json`). `--help` shows each GitHub edit kind; `scro policy actions --gate GATE --json` each of another service. |
 | `scro policy proposals` | Your proposals, their state, and the person's reason when they rejected one. |
+| `scro policy withdraw <proposal-id>` | Withdraw an open policy proposal you filed (including a stale one), removing it from the person's pending queue and freeing its open slot. |
 | `scro branch unfreeze OWNER/REPO#PR` | Asks the person to unfreeze the branch scro froze for that PR's merge; the first ask notifies them. It does not wait. |
 | `scro token request --agent NAME --vault-host HOST` | Prints a QR code and the URL that open the vault page's mint form for this machine, filled with the machine name, the proxy host and, over a tailnet, this machine's address. Give them to the person when they mint a machine token for this machine. The link holds no secret; the person ticks the credentials and approves with their passkey. |
 | `scro setup env` | Rewrites your env file with the setup lines of its token as the vault stores them, keeping its proxy line, and makes the directory its `SSL_CERT_DIR` line names. `scro run` does it first. With `--connect` (and optional `--every-shell` or `--stdin`), it connects this machine from the vault page's setup line read at a hidden prompt (never in argv): it keeps the proxy CA only when its SHA-256 is the line's, then writes it and an env file with that proxy line: `~/.config/scro/env`, or `~/.config/scro/env.AGENT` when that holds another machine's token. |
@@ -1113,9 +1122,9 @@ go through the proxy: tell the person that `HTTPS_PROXY` or the proxy CA is not 
 
 `scro mcp` serves the same operations as MCP tools: `whoami`, `actions`,
 `policy`, `can`, `can_request`, `propose_policy_change`, `proposals`,
-`approvals`, `wait_for_approval`, `withdraw_approval`, `request_audit_export`,
-`collect_audit_export` and `withdraw_audit_export`. Use the tools when your harness has them
-and the CLI otherwise.
+`withdraw_proposal`, `approvals`, `wait_for_approval`, `withdraw_approval`,
+`request_audit_export`, `collect_audit_export` and `withdraw_audit_export`. Use
+the tools when your harness has them and the CLI otherwise.
 
 Never probe unknown credentials discovered outside your assigned environment, and treat
 `vault locked` or block refusals as stop signals until the person responds.

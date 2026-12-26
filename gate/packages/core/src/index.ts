@@ -366,6 +366,14 @@ export {
   specificityWith,
 } from "./policy"
 export {
+  diffCanonicalRules,
+  diffGrantCaps,
+  lowerRuleAndGrantCapPolicy,
+  type RuleGrantCapEdit,
+  sameCanonical,
+  type UnchangedFieldCheck,
+} from "./lower-policy"
+export {
   type ApplicableEditsOf,
   type ApplyEdits,
   applicableEditsWith,
@@ -378,6 +386,7 @@ export {
   ProposalOpen,
   ProposalRejected,
   ProposalState,
+  ProposalWithdrawn,
   proposalTransition,
   StaleProposal,
 } from "./proposal"

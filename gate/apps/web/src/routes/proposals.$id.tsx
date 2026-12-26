@@ -220,6 +220,7 @@ function ProposalFlow({ id }: { readonly id: string }) {
               {state._tag === "Open" && <> · against {state.base === null ? "the default policy" : `version ${state.base}`}</>}
               {state._tag === "Applied" && <> · applied {formatTime(state.appliedAt)}</>}
               {state._tag === "Rejected" && <> · rejected {formatTime(state.rejectedAt)}</>}
+              {state._tag === "Withdrawn" && <> · withdrawn {formatTime(state.withdrawnAt)}</>}
             </span>
           </div>
           {appliedEdits !== undefined && (
@@ -232,6 +233,7 @@ function ProposalFlow({ id }: { readonly id: string }) {
               <span className="muted">You told the agent:</span> {revealInvisible(state.reason)}
             </p>
           )}
+          {state._tag === "Withdrawn" && <p className="small muted">Withdrawn by the agent.</p>}
         </Card>
         {error && <ErrorBanner>{error}</ErrorBanner>}
 

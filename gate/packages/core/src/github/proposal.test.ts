@@ -8,6 +8,7 @@ import {
   applyEditSubset,
   conditionTokens,
   editGuide,
+  lowerGitHubDesiredPolicy,
   PolicyEdit,
   ProposalChange,
   type ProposalEvent,
@@ -145,15 +146,22 @@ describe("proposalTransition", () => {
     assert.deepStrictEqual(Result.getOrThrow(first), { _tag: "Applied", createdAt: 0, appliedAt: 1, version: 1 })
   })
 
-  it("rejects every event once applied or rejected", () => {
+  it("withdraws an open proposal and rejects every event once applied, rejected, or withdrawn", () => {
+    assert.deepStrictEqual(Result.getOrThrow(proposalTransition(open, { _tag: "Withdraw", at: 7 })), {
+      _tag: "Withdrawn",
+      createdAt: 0,
+      withdrawnAt: 7,
+    })
     const events: ReadonlyArray<ProposalEvent> = [
       { _tag: "Rebase", base: 3 },
       { _tag: "Apply", at: 1, current: 3 },
       { _tag: "Reject", at: 1 },
+      { _tag: "Withdraw", at: 2 },
     ]
     const finals: ReadonlyArray<ProposalState> = [
       { _tag: "Applied", createdAt: 0, appliedAt: 1, version: 4 },
       { _tag: "Rejected", createdAt: 0, rejectedAt: 1 },
+      { _tag: "Withdrawn", createdAt: 0, withdrawnAt: 1 },
     ]
     for (const state of finals) {
       for (const event of events) {
@@ -252,5 +260,59 @@ describe("SetReadCredential", () => {
 
     const already = applyEdits(after, [edit])
     assert.isTrue(Result.isFailure(already) && already.failure.edit === 0)
+  })
+})
+
+describe("lowerGitHubDesiredPolicy", () => {
+  it("lowers rules, owners, labels, chatops match changes, grantCaps, and readCredential into typed edits", () => {
+    const start = {
+      ...base,
+      credentials: [{ credential: "github-acme", owner: "acme" }],
+      readCredential: "github-old",
+    }
+    const desired = {
+      ...start,
+      rules: [...start.rules, { action: "label.manage", repo: "acme/web", mode: "allow" as const }],
+      owners: [...start.owners, "acme-labs"],
+      gateLabels: [...start.gateLabels, "deploy-*"],
+      mergeLabels: ["ship-it"],
+      chatops: start.chatops.map((c) => (c.command === "/lgtm" ? { ...c, match: "word" as const } : c)),
+      grantCaps: [{ action: "pr.merge" as const, cap: { minutes: 10, uses: 1 } }],
+      readCredential: "github-new",
+    }
+    const edits = Result.getOrThrow(lowerGitHubDesiredPolicy(start, desired))
+    assert.deepStrictEqual(edits, [
+      { _tag: "AddRule", rule: { action: "label.manage", repo: "acme/web", mode: "allow" } },
+      { _tag: "AddOwner", owner: "acme-labs" },
+      { _tag: "AddGateLabel", label: "deploy-*" },
+      { _tag: "AddMergeLabel", label: "ship-it" },
+      { _tag: "SetChatopsMatch", command: "/lgtm", match: "word" },
+      { _tag: "SetGrantCap", override: { action: "pr.merge", cap: { minutes: 10, uses: 1 } } },
+      { _tag: "SetReadCredential", credential: "github-new" },
+    ])
+    const applied = Result.getOrThrow(applyEdits(start, edits))
+    assert.deepStrictEqual(applied, desired)
+  })
+
+  it("refuses credential-map changes, unsetting readCredential, duplicates, and no-op policies", () => {
+    const start = {
+      ...base,
+      credentials: [{ credential: "github-acme", owner: "acme" }],
+      readCredential: "github-read",
+    }
+    assert.isTrue(
+      Result.isFailure(
+        lowerGitHubDesiredPolicy(start, {
+          ...start,
+          credentials: [{ credential: "github-other", owner: "acme" }],
+        }),
+      ),
+    )
+    const { readCredential: _dropped, ...withoutRead } = start
+    assert.isTrue(Result.isFailure(lowerGitHubDesiredPolicy(start, withoutRead)))
+    assert.isTrue(Result.isFailure(lowerGitHubDesiredPolicy(start, { ...start })))
+    assert.isTrue(
+      Result.isFailure(lowerGitHubDesiredPolicy(start, { ...start, owners: [...start.owners, "acme"] })),
+    )
   })
 })

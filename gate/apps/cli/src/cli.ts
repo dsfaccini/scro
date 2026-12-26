@@ -40,6 +40,7 @@ import {
   formatKeyListTable,
   formatPolicy,
   formatProposalCreated,
+  formatProposalWithdrawn,
   formatProposals,
   formatProposalsTable,
   formatUnfreezeRequested,
@@ -90,10 +91,13 @@ import {
   listGateActions,
   listKeys,
   listProposals,
+  parseBaseVersion,
+  parseDesiredPolicyInput,
   parseDuration,
   parseExportKinds,
   parseTimeBound,
   propose,
+  proposePolicy,
   proposeToGate,
   requestAuditExport,
   requestUnfreeze,
@@ -106,6 +110,7 @@ import {
   whoamiWithToken,
   withdrawApproval,
   withdrawAuditExport,
+  withdrawProposal,
 } from "./operations"
 import { escapeLines, escapeTerminal, shellArg, terminalJson } from "./terminal"
 import { askCommand, pickCommand, Question } from "./wizard"
@@ -384,26 +389,80 @@ const makeCheckCommand = <const Name extends string>(name: Name) =>
 const policyCheckCommand = makeCheckCommand("check")
 const canCommand = makeCheckCommand("can").pipe(Command.unlisted)
 
+const maxPolicyJsonBytes = 256 * 1024
+
+const readJsonInput = (path: string) =>
+  Effect.gen(function* () {
+    const bytes =
+      path === "-"
+        ? yield* KeyInput.use((k) => k.all(maxPolicyJsonBytes)).pipe(
+            Effect.flatMap((buf) =>
+              buf.byteLength > maxPolicyJsonBytes
+                ? Effect.fail(new UsageError({ message: `stdin exceeds the ${maxPolicyJsonBytes}-byte limit` }))
+                : Effect.succeed(buf),
+            ),
+          )
+        : yield* readFile(path)
+    const text = yield* Effect.try({
+      try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      catch: () => new UsageError({ message: `${path === "-" ? "stdin" : path} is not valid UTF-8` }),
+    })
+    return yield* Effect.try({
+      try: (): unknown => JSON.parse(text),
+      catch: () => new UsageError({ message: `${path === "-" ? "stdin" : path} is not JSON` }),
+    })
+  })
+
 const makeProposeCommand = <const Name extends string>(name: Name) =>
   Command.make(
     name,
     {
       edits: Argument.String("edits.json").pipe(
         Argument.withDescription(
-          "A JSON file holding an array of 1 to 50 edits, applied in order to the policy in force. Each example below is one edit.",
+          "A JSON file holding an array of 1 to 50 edits, applied in order to the policy in force. Omit when using --json-file.",
         ),
+        Argument.optional,
+      ),
+      jsonFile: Flag.String("json-file").pipe(
+        Flag.withDescription(
+          "Desired policy JSON file (or - for stdin): edited output from scro policy show --json, {gate?, baseVersion, policy}, or a raw policy body with --base-version",
+        ),
+        Flag.optional,
+      ),
+      baseVersion: Flag.String("base-version").pipe(
+        Flag.withDescription("With --json-file: exact base policy version (positive integer or null) when submitting a raw policy body"),
+        Flag.optional,
       ),
       reason: Flag.String("reason").pipe(Flag.withDescription("Why the person should accept the change")),
       gate: gateFlag,
     },
-    ({ edits, reason, gate }) =>
+    ({ edits, jsonFile, baseVersion, reason, gate }) =>
       reported(
         Effect.gen(function* () {
-          const text = new TextDecoder().decode(yield* readFile(edits))
-          const parsed = yield* Effect.try({
-            try: (): unknown => JSON.parse(text),
-            catch: () => new UsageError({ message: `${edits} is not JSON` }),
-          })
+          if (Option.isSome(edits) && Option.isSome(jsonFile)) {
+            return yield* new UsageError({ message: "Pass either edits.json or --json-file, not both" })
+          }
+          if (Option.isNone(edits) && Option.isNone(jsonFile)) {
+            return yield* new UsageError({ message: "Pass an edits.json file or --json-file <path|->" })
+          }
+          if (Option.isSome(jsonFile)) {
+            const parsed = yield* readJsonInput(jsonFile.value)
+            const parsedBase = Option.isSome(baseVersion) ? yield* parseBaseVersion(baseVersion.value) : undefined
+            const resolved = yield* parseDesiredPolicyInput(parsed, {
+              gate: Option.getOrUndefined(gate),
+              baseVersion: parsedBase,
+            })
+            const created = yield* proposePolicy({ ...resolved, reason })
+            return yield* output(created, formatProposalCreated)
+          }
+          if (Option.isNone(edits)) {
+            return yield* new UsageError({ message: "Pass an edits.json file or --json-file <path|->" })
+          }
+          if (Option.isSome(baseVersion)) {
+            return yield* new UsageError({ message: "--base-version applies only with --json-file" })
+          }
+          const editsPath = edits.value
+          const parsed = yield* readJsonInput(editsPath)
           const created = yield* Option.match(Option.filter(gate, (g) => !isGitHubGate(g)), {
             onNone: () => propose(parsed, reason),
             onSome: (g) => proposeToGate(g, parsed, reason),
@@ -415,6 +474,7 @@ const makeProposeCommand = <const Name extends string>(name: Name) =>
     Command.withDescription(
       [
         "Propose a change to a gate's policy, GitHub's without --gate. Nothing changes until the person reviews and signs it on their approver device.",
+        "Pass either an edits.json array or --json-file <path|-> with a desired policy JSON (from scro policy show --json) and exact base version.",
         "Read the policy first (scro policy show --json, with the same --gate): RemoveRule and RemoveChatopsCommand name an entry exactly as it prints.",
         "scro policy actions --json lists each action's conditions and built-in grant cap; with --gate, one example of each edit kind of that gate. The examples below are GitHub's.",
         `Condition values that are not patterns: ${conditionTokens.map((t) => `${t.token} (${t.conditions.join(", ")}: ${t.meaning})`).join("; ")}.`,
@@ -427,6 +487,10 @@ const makeProposeCommand = <const Name extends string>(name: Name) =>
       {
         command: 'scro policy propose edits.json --reason "Let laptop-claude manage the labels on acme/web"',
         description: "Propose the edits in edits.json; it prints the page where the person reviews and signs them",
+      },
+      {
+        command: 'scro policy propose --gate aws --json-file policy.json --reason "Allow read-only S3 access for web-assets"',
+        description: "Propose a desired policy JSON edited from scro policy show --gate aws --json",
       },
     ]),
   )
@@ -442,11 +506,26 @@ const makeProposalsCommand = <const Name extends string>(name: Name) =>
 const policyProposalsCommand = makeProposalsCommand("proposals")
 const proposalsCommand = makeProposalsCommand("proposals").pipe(Command.unlisted)
 
+const policyWithdrawCommand = Command.make(
+  "withdraw",
+  {
+    id: Argument.String("proposal-id").pipe(Argument.withDescription("The proposal id from scro policy proposals")),
+  },
+  ({ id }) => reported(Effect.flatMap(withdrawProposal(id), (proposal) => output(proposal, formatProposalWithdrawn))),
+).pipe(
+  Command.withDescription(
+    "Withdraw an open policy proposal you filed (including a stale one), removing it from the person's pending queue and freeing its open slot",
+  ),
+  Command.withExamples([
+    { command: "scro policy withdraw <proposal-id>", description: "Withdraw an open policy proposal you filed" },
+  ]),
+)
+
 const policyCommand = Command.make("policy", {}, () =>
   reported(Effect.flatMap(getPolicy, (reply) => output(reply, formatPolicy))),
 ).pipe(
   Command.withDescription(
-    "Inspect and propose policy changes: show prints the policy in force, actions lists the actions, check runs a dry run, propose proposes edits, proposals lists your proposals to every policy. show, actions and propose take --gate, GitHub's without it; check asks about GitHub only.",
+    "Inspect and propose policy changes: show prints the policy in force, actions lists the actions, check runs a dry run, propose proposes edits or desired policy JSON, proposals lists your proposals to every policy, withdraw withdraws an open proposal you filed. show, actions and propose take --gate, GitHub's without it; check asks about GitHub only.",
   ),
   Command.withSubcommands([
     policyShowCommand,
@@ -454,6 +533,7 @@ const policyCommand = Command.make("policy", {}, () =>
     policyCheckCommand,
     policyProposeCommand,
     policyProposalsCommand,
+    policyWithdrawCommand,
   ]),
 )
 

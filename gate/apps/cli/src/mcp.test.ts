@@ -151,6 +151,7 @@ describe("scro mcp", () => {
           "whoami",
           "withdraw_approval",
           "withdraw_audit_export",
+          "withdraw_proposal",
         ],
       )
       for (const tool of listed.tools) assert.isAbove(tool.description.length, 40, tool.name)
@@ -210,6 +211,78 @@ describe("scro mcp", () => {
       assert.isFalse(proposed.isError, text(proposed))
       assert.include(text(proposed), "http://localhost:3000/proposals/")
       assert.include(text(yield* callTool(request, "proposals")), '"gate":"hetzner"')
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+
+  it.effect("propose_policy_change accepts desired policy JSON and withdraw_proposal withdraws own open proposals", () =>
+    Effect.gen(function* () {
+      const { request } = yield* mcpSession(yield* serveAgentApi("laptop-claude"))
+      const text = (result: typeof ToolResult.Type) => result.content.map((c) => c.text).join("\n")
+
+      const currentPolicy = yield* callTool(request, "policy", { gate: "aws" })
+      const parsedPolicy = Schema.decodeUnknownSync(
+        Schema.fromJsonString(
+          Schema.Struct({
+            version: Schema.NullOr(Schema.Int),
+            policy: Schema.Struct({
+              rules: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+              grantCaps: Schema.Array(Schema.Unknown),
+            }),
+          }),
+        ),
+      )(text(currentPolicy))
+
+      const desired = {
+        ...parsedPolicy.policy,
+        rules: [
+          ...parsedPolicy.policy.rules,
+          { action: "object.read", resource: "arn:aws:s3:::mcp-bucket/*", mode: "allow" },
+        ],
+      }
+      const proposed = yield* callTool(request, "propose_policy_change", {
+        gate: "aws",
+        base_version: parsedPolicy.version,
+        policy: desired,
+        reason: "Read mcp-bucket via desired policy JSON",
+      })
+      assert.isFalse(proposed.isError, text(proposed))
+      const created = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ id: Schema.String })))(text(proposed))
+
+      // Missing base_version or supplying both edits and policy fails cleanly.
+      const missingBase = yield* callTool(request, "propose_policy_change", {
+        gate: "aws",
+        policy: desired,
+        reason: "missing base",
+      })
+      assert.isTrue(missingBase.isError)
+      assert.include(text(missingBase), "base_version")
+
+      const staleBase = yield* callTool(request, "propose_policy_change", {
+        gate: "aws",
+        base_version: 99,
+        policy: desired,
+        reason: "stale base",
+      })
+      assert.isTrue(staleBase.isError)
+      assert.include(text(staleBase), "Stale baseVersion")
+
+      const both = yield* callTool(request, "propose_policy_change", {
+        gate: "aws",
+        edits: [],
+        policy: desired,
+        base_version: null,
+        reason: "both",
+      })
+      assert.isTrue(both.isError)
+
+      const withdrawn = yield* callTool(request, "withdraw_proposal", { id: created.id })
+      assert.isFalse(withdrawn.isError, text(withdrawn))
+      assert.include(text(withdrawn), '"_tag":"Withdrawn"')
+
+      const listed = text(yield* callTool(request, "proposals"))
+      assert.include(listed, created.id)
+      assert.include(listed, '"_tag":"Withdrawn"')
+      assert.strictEqual(asToolWords(`Run scro policy withdraw ${created.id}.`), `Run withdraw_proposal with id ${created.id}.`)
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   )
 
