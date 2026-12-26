@@ -69,6 +69,7 @@ export const secretMembers: Readonly<Record<ServiceModelName, Readonly<Record<st
     AssumeRoleWithSAML: { input: ["SAMLAssertion"], ...stsCredentials },
     AssumeRoleWithWebIdentity: { input: ["WebIdentityToken"], ...stsCredentials },
     AssumeRoot: stsCredentials,
+    GetCertificate: { output: ["Certificate"] },
     GetDelegatedAccessToken: { input: ["TradeInToken"], ...stsCredentials },
     GetFederationToken: stsCredentials,
     GetScopedCredentials: stsCredentials,

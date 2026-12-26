@@ -10,6 +10,7 @@
     "markers": [
       "ActivationCode",
       "Base32StringSeed",
+      "Certificate",
       "ContextAssertion",
       "QRCodePNG",
       "SecretAccessKey",

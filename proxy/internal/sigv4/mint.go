@@ -19,6 +19,7 @@ var (
 	MintMarkers = []string{
 		"ActivationCode",
 		"Base32StringSeed",
+		"Certificate",
 		"ContextAssertion",
 		"QRCodePNG",
 		"SecretAccessKey",

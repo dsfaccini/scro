@@ -10,7 +10,7 @@
  */
 import type { ServiceModelName } from "../model"
 import { reservedBucketSuffixes } from "../read/s3"
-import { type Arn, parseArn } from "./arn"
+import { type Arn, isAccountId, parseArn } from "./arn"
 import { ClassifyRefusal } from "./refusal"
 
 export type AwsTargetKind =
@@ -90,6 +90,8 @@ export const serviceTargets: Readonly<Record<ServiceModelName, ReadonlyArray<Tar
     m("PolicyName", "policy"),
     m("OpenIDConnectProviderArn", "provider"),
     m("SAMLProviderArn", "provider"),
+    m("WorkloadIdentityProviderArn", "provider"),
+    m("WorkloadIdentityTemplateArn", "provider"),
   ],
   sts: [m("RoleArn", "role")],
   bedrock: [
@@ -140,8 +142,10 @@ export const operationTargets: Readonly<Record<ServiceModelName, Readonly<Record
   iam: {
     CreateOpenIDConnectProvider: [m("Url", "provider")],
     CreateSAMLProvider: [m("Name", "provider")],
+    CreateWorkloadIdentityProvider: [m("ProviderName", "provider")],
   },
   sts: {
+    GetTrustBundles: [m("ProviderArn", "provider")],
     IssueWorkloadIdentityContext: [m("TargetRoleArn", "role")],
   },
   // The S3 URIs a job reads and writes name its buckets (spar-12 §3.4).
@@ -270,6 +274,8 @@ const arnFits: Readonly<Record<AwsTargetKind, ReadonlyArray<readonly [service: s
   provider: [
     ["iam", "oidc-provider"],
     ["iam", "saml-provider"],
+    ["iam", "workload-identity-provider"],
+    ["iam", "workload-identity-template"],
   ],
   role: [["iam", "role"]],
   secret: [["secretsmanager", "secret"]],
@@ -370,7 +376,12 @@ export const toTarget = (
     name,
     arn: value,
     ...(path === undefined ? {} : { path }),
-    account: arn.account === "" ? { _tag: "Unknown" } : { _tag: "Named", id: arn.account },
+    account:
+      arn.account === ""
+        ? { _tag: "Unknown" }
+        : isAccountId(arn.account) || arn.account === "aws"
+          ? { _tag: "Named", id: arn.account }
+          : { _tag: "Unknown" },
     region: arn.region === "" ? region : arn.region,
     where,
   }

@@ -168,6 +168,7 @@ describe("AWS model data", () => {
       assert.deepStrictEqual(floorFile.mint_guard.markers, [
         "ActivationCode",
         "Base32StringSeed",
+        "Certificate",
         "ContextAssertion",
         "QRCodePNG",
         "SecretAccessKey",

@@ -33,7 +33,7 @@ import { passedRoles } from "../passed-roles"
 import { AwsDocument, type AwsList, type AwsReadCall, type AwsStruct, type AwsValue, type ReadableCall, readAwsCall } from "../read"
 import { reservedBucketSuffixes } from "../read/s3"
 import { secretMembers } from "../secret-members"
-import { isAccountId, parseArn } from "./arn"
+import { isAccountId, isOrganizationId, parseArn } from "./arn"
 import { ClassifyRefusal } from "./refusal"
 import { type AwsTarget, type AwsTargetKind, type TargetAccount, type TargetMember, parseS3Uri, targetMembers, toTarget } from "./targets"
 
@@ -415,7 +415,14 @@ const accountMembers = new Set([
 ])
 
 /** Top-level members that hold an IAM policy document. */
-export const policyDocumentMembers: ReadonlySet<string> = new Set(["AssumeRolePolicyDocument", "Policy", "PolicyDocument", "ResourcePolicy", "resourcePolicy"])
+export const policyDocumentMembers: ReadonlySet<string> = new Set([
+  "AssumeRolePolicyDocument",
+  "AttestationPolicy",
+  "Policy",
+  "PolicyDocument",
+  "ResourcePolicy",
+  "resourcePolicy",
+])
 
 /** S3 grant headers, `x-amz-grant-*`: `uri=`, `id=` or `emailAddress=` items, comma-separated. */
 const grantMembers = ["GrantFullControl", "GrantRead", "GrantReadACP", "GrantWrite", "GrantWriteACP"]
@@ -821,7 +828,7 @@ const classify = (
       findings.push({ kind: "other-account", account: v, where: node.where })
     }
     const arn = parseArn(v)
-    if (arn !== undefined && isAccountId(arn.account) && other(arn.account)) {
+    if (arn !== undefined && ((isAccountId(arn.account) && other(arn.account)) || isOrganizationId(arn.account))) {
       findings.push({ kind: "other-account", account: arn.account, where: node.where })
     }
     for (const [grantee, uri] of publicGroups) {

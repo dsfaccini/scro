@@ -24,3 +24,6 @@ export const parseArn = (text: string): Arn | undefined => {
 
 /** A twelve-digit AWS account id. */
 export const isAccountId = (text: string): boolean => /^[0-9]{12}$/.test(text)
+
+/** An AWS Organizations id (`o-…`) in an ARN's account segment. */
+export const isOrganizationId = (text: string): boolean => /^o-[a-z0-9]+$/.test(text)

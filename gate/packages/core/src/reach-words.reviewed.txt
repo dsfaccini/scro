@@ -180,8 +180,8 @@ aws ec2.policy_write
   ec2 ResetSnapshotAttribute
 
 aws ec2.storage_write
-  says: attach any volume to, detach any volume from, or reboot and create any machine image of
-  says: create, attach, detach, change, copy, import, export to S3, archive, restore or delete any volume, snapshot or machine image, or create any instance from an imported disk
+  says: attach any volume to, detach any volume from, fail over volumes on, or reboot and create any machine image of
+  says: create, attach, detach, fail over, change, copy, import, export to S3, archive, restore or delete any volume, snapshot or machine image, or create any instance from an imported disk
   ec2 AttachVolume
   ec2 CopyImage
   ec2 CopySnapshot

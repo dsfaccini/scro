@@ -32,8 +32,8 @@ export const awsReachWords: Partial<Readonly<Record<AwsActionName, ReachPhrase>>
     "open any port to the internet, create, change or delete any VPC, subnet, security group, network ACL, route, internet or NAT gateway, network interface, Elastic IP, flow log or Verified Access trust provider, create or change any VPN connection, and read the keys these return",
   ],
   "ec2.storage_write": [
-    "attach any volume to, detach any volume from, or reboot and create any machine image of",
-    "create, attach, detach, change, copy, import, export to S3, archive, restore or delete any volume, snapshot or machine image, or create any instance from an imported disk",
+    "attach any volume to, detach any volume from, fail over volumes on, or reboot and create any machine image of",
+    "create, attach, detach, fail over, change, copy, import, export to S3, archive, restore or delete any volume, snapshot or machine image, or create any instance from an imported disk",
   ],
   "ec2.key_pair_write": ["import or delete", "import or delete any SSH key pair"],
   "ec2.key_pair_mint": ["create and read the private key of", "create any SSH key pair and read its private key"],
