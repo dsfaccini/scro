@@ -17,6 +17,7 @@ const item = { id: Schema.String, agentId: Schema.NullOr(Schema.String), at: Sch
 export const WaitingLock = Schema.Literals(["window", "start", "upgrade", "error"])
 
 export const WaitingItem = Schema.Union([
+  /** The kind name `approval` must not change: released apps read it to know which waiting rows name approvals. */
   Schema.Struct({ kind: Schema.Literal("approval"), ...item, approval: ApprovalSummary }),
   Schema.Struct({ kind: Schema.Literal("proposal"), ...item, proposalId: Schema.String, gate: Schema.String }),
   /** A credential offer from `scro add-key`; `sender` is its token label, else its agent id. */
