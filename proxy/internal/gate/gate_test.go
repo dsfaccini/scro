@@ -336,6 +336,62 @@ func TestConfigurablePreviewLimitAuthorize(t *testing.T) {
 	wg.Wait()
 }
 
+// TestSnapshottedRequestBodyPreviewLimit verifies that Request.BodyPreviewLimit
+// stays consistent when a concurrent SIGHUP reload lowers Client's preview cap
+// between MCP preview preparation and Authorize, and rejects out-of-range caps.
+func TestSnapshottedRequestBodyPreviewLimit(t *testing.T) {
+	srv, calls := fakeGateProcess(t, allowWithHash)
+	c := New(testGateProcess(t, srv.URL), time.Minute, nil, nil)
+	const initialCap = 256 << 10
+	if err := c.SetPreviewLimits(PreviewLimits{PerGate: map[string]int{"mcp": initialCap}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Caller snapshots mcpLimit = 256 KiB before a concurrent SIGHUP lowers mcp to 64 KiB.
+	snapshotted := c.PreviewLimit("mcp")
+	if err := c.SetPreviewLimits(PreviewLimits{PerGate: map[string]int{"mcp": BodyPreviewLimit}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Untrimmed 150 KiB body prepared under the 256 KiB snapshot must still pass whole with body_preview_limit=262144.
+	r1 := sampleRequest(bytes.Repeat([]byte("m"), 150<<10))
+	r1.Gate = "mcp"
+	r1.BodyPreviewLimit = snapshotted
+	if _, err := c.Authorize(context.Background(), r1); err != nil {
+		t.Fatalf("snapshotted untrimmed MCP Authorize failed after lower reload: %v", err)
+	}
+	got1 := (*calls)[0].body
+	p1, err := base64.RawURLEncoding.DecodeString(got1.BodyB64)
+	if err != nil || len(p1) != 150<<10 || got1.BodyTruncated || got1.BodyPreviewLimit != initialCap {
+		t.Fatalf("untrimmed snapshotted: preview=%d truncated=%v limit=%d err=%v", len(p1), got1.BodyTruncated, got1.BodyPreviewLimit, err)
+	}
+
+	// Structurally trimmed BodyPreview of 128 KiB prepared under the 256 KiB snapshot must not spuriously fail.
+	*calls = nil
+	r2 := sampleRequest(bytes.Repeat([]byte("n"), 300<<10))
+	r2.Gate = "mcp"
+	r2.BodyPreview = bytes.Repeat([]byte("p"), 128<<10)
+	r2.BodyPreviewLimit = snapshotted
+	if _, err := c.Authorize(context.Background(), r2); err != nil {
+		t.Fatalf("snapshotted trimmed MCP Authorize failed after lower reload: %v", err)
+	}
+	got2 := (*calls)[0].body
+	p2, err := base64.RawURLEncoding.DecodeString(got2.BodyB64)
+	if err != nil || len(p2) != 128<<10 || got2.BodyPreviewLimit != initialCap {
+		t.Fatalf("trimmed snapshotted: preview=%d limit=%d err=%v", len(p2), got2.BodyPreviewLimit, err)
+	}
+
+	// Out-of-range snapshotted Request.BodyPreviewLimit fails closed.
+	for _, bad := range []int{-1, MinBodyPreviewLimit - 1, MaxBodyPreviewLimit + 1} {
+		rBad := sampleRequest([]byte("{}"))
+		rBad.Gate = "mcp"
+		rBad.BodyPreviewLimit = bad
+		if _, err := c.Authorize(context.Background(), rBad); err == nil {
+			t.Errorf("BodyPreviewLimit=%d unexpectedly succeeded", bad)
+		}
+	}
+}
+
 // The request record holds every member of the call but the body and the
 // credential stamps, held
 // while the call waits; an allowed call leaves the table once it returns, and

@@ -480,6 +480,7 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 		URL:              "https://stdio.scro.local/" + url.PathEscape(serverName) + "/mcp",
 		Headers:          map[string]string{"content-type": "application/json"},
 		Body:             rawBytes,
+		BodyPreviewLimit: mcpLimit,
 		MCPSchemaSHA256:  schemaSHA,
 	})
 	cancelGate()

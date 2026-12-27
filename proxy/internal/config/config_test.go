@@ -153,7 +153,7 @@ func TestSlackFetchLists(t *testing.T) {
 	}
 }
 
-// ProxyPort is the port of SCRO_PROXY_PROXY_ADDR, which GET /v1/status reports.
+// TestBodyPreviewLimits checks global and per-gate body preview cap parsing.
 func TestBodyPreviewLimits(t *testing.T) {
 	c, err := Parse(base(
 		"SCRO_PROXY_BODY_PREVIEW_LIMIT=256KiB",

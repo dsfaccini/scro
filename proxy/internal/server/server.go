@@ -744,6 +744,10 @@ loop:
 				logger.Error("fetch lists reload failed; keeping previous lists", "file", cfg.GatesFile, "err", err)
 				continue
 			}
+			if err := gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, next).Validate(); err != nil {
+				logger.Error("gate preview limits reload failed; keeping previous settings", "file", cfg.GatesFile, "err", err)
+				continue
+			}
 			if err := fetchHandler.ReloadGates(next); err != nil {
 				logger.Error("fetch lists reload failed; keeping previous lists", "file", cfg.GatesFile, "err", err)
 				continue

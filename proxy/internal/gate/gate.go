@@ -195,8 +195,13 @@ type Request struct {
 	// Body is the full buffered request body; nil on a stream route.
 	Body []byte
 	// BodyPreview replaces the leading-byte preview when non-nil (used by
-	// Gate: "mcp" for structurally trimmed JSON-RPC previews <= BodyPreviewLimit).
+	// Gate: "mcp" for structurally trimmed JSON-RPC previews <= limit).
 	BodyPreview []byte
+	// BodyPreviewLimit pins the preview cap in bytes snapshotted by the caller
+	// (e.g. MCP preview preparation and stdio framing) so a concurrent SIGHUP
+	// reload cannot change the limit between preparation and Authorize. Zero
+	// uses Client.PreviewLimit(Gate).
+	BodyPreviewLimit int
 	// BodyStreamed marks a call on a stream route (internal/streamroute): the
 	// proxy process asks before it reads the body and streams it upstream on
 	// allow, so the call carries no body and no body SHA-256, and the
@@ -390,7 +395,15 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		r.Headers = map[string]string{}
 	}
 	bodySHA := BodySHA256(r.Body)
-	limit := c.PreviewLimit(r.Gate)
+	var limit int
+	if r.BodyPreviewLimit != 0 {
+		if err := ValidatePreviewLimit(r.BodyPreviewLimit); err != nil {
+			return Decision{}, fmt.Errorf("authorize call: %w", err)
+		}
+		limit = r.BodyPreviewLimit
+	} else {
+		limit = c.PreviewLimit(r.Gate)
+	}
 	var wireLimit int
 	if limit != PreviewLimit(r.Gate) {
 		wireLimit = limit
