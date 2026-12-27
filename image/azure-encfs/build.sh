@@ -41,7 +41,7 @@ if [ -n "$PLATFORM" ]; then
 fi
 
 exec docker build \
-  "${platform_args[@]}" \
+  ${platform_args[@]+"${platform_args[@]}"} \
   --build-arg "BUILDER_IMAGE=${BUILDER_IMAGE}" \
   --build-arg "RUNTIME_IMAGE=${RUNTIME_IMAGE}" \
   --build-arg "CSC_TARBALL_URL=${CSC_TARBALL_URL}" \

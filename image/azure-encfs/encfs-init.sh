@@ -9,6 +9,9 @@ share="${ENCFS_SHARE:-/mnt/remote/share}"
 mount_dir="${ENCFS_MOUNT:-/mnt/remote/.filesystem-0}"
 remotefs_bin="${REMOTEFS_BIN:-/bin/remotefs}"
 azmount_bin="${AZMOUNT_BIN:-/bin/azmount}"
+# On usr-merged systems (including Azure Linux 3.0), /bin is a symlink to
+# usr/bin, so /proc/<pid>/exe resolves to /usr/bin/azmount.
+azmount_bin_real=$(readlink -f "$azmount_bin" 2>/dev/null || printf '%s' "$azmount_bin")
 umount_interval="${ENCFS_UMOUNT_INTERVAL:-0.5}"
 umount_attempts=40
 
@@ -19,7 +22,7 @@ azmount_alive() {
     read -r comm_name < "$proc_dir/comm" 2>/dev/null || continue
     [ "$comm_name" = "azmount" ] || continue
     target=$(readlink "$proc_dir/exe" 2>/dev/null) || continue
-    if [ "$target" = "$azmount_bin" ]; then
+    if [ "$target" = "$azmount_bin_real" ]; then
       return 0
     fi
   done

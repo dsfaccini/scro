@@ -265,6 +265,19 @@ type initTestEnv struct {
 	mountpointRC string
 }
 
+func writeStubAzmountBinary(t *testing.T, dst string) {
+	t.Helper()
+	srcDir := t.TempDir()
+	src := filepath.Join(srcDir, "main.go")
+	if err := os.WriteFile(src, []byte("package main\nimport \"time\"\nfunc main() { time.Sleep(time.Hour) }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "build", "-o", dst, src)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build stub azmount: %v\n%s", err, out)
+	}
+}
+
 func newInitTestEnv(t *testing.T, remotefsExit string) initTestEnv {
 	t.Helper()
 	root := t.TempDir()
@@ -289,22 +302,16 @@ func newInitTestEnv(t *testing.T, remotefsExit string) initTestEnv {
 		t.Fatal(err)
 	}
 
-	// Copy /bin/sleep to a private path so azmount_alive() matches /proc/<pid>/exe
-	// deterministically without touching other processes on the host.
+	// Build a tiny real binary named azmount so /proc/<pid>/comm is "azmount" and
+	// /proc/<pid>/exe matches AZMOUNT_BIN (multicall sleep binaries reject renaming).
 	azmountBin := filepath.Join(binDir, "azmount")
-	sleepSrc, err := os.ReadFile("/bin/sleep")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(azmountBin, sleepSrc, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	azmountCmd := exec.Command(azmountBin, "60")
+	writeStubAzmountBinary(t, azmountBin)
+	azmountCmd := exec.Command(azmountBin)
 	if err := azmountCmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if azmountCmd.Process != nil {
+		if azmountCmd.Process != nil && azmountCmd.ProcessState == nil {
 			_ = azmountCmd.Process.Kill()
 			_ = azmountCmd.Wait()
 		}
@@ -763,6 +770,9 @@ func TestEncfsInit_KeepaliveExitsWhenAzmountDies(t *testing.T) {
 		t.Fatalf("timed out waiting for ready; stderr:\n%s", stderr.String())
 	}
 
+	if err := e.azmountCmd.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("expected stub azmount to still be running before kill: %v", err)
+	}
 	if err := e.azmountCmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -773,5 +783,65 @@ func TestEncfsInit_KeepaliveExitsWhenAzmountDies(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "azmount is no longer running") {
 		t.Fatalf("expected azmount liveness error, got:\n%s", stderr.String())
+	}
+}
+
+func TestEncfsInit_AzmountAliveThroughSymlinkedBin(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	// Simulate a usr-merged layout where /bin is a symlink to usr/bin so
+	// /proc/<pid>/exe resolves to usr/bin/azmount while AZMOUNT_BIN uses bin/azmount.
+	usrBin := filepath.Join(e.root, "usr", "bin")
+	if err := os.MkdirAll(usrBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realAzmount := filepath.Join(usrBin, "azmount")
+	writeStubAzmountBinary(t, realAzmount)
+	binLink := filepath.Join(e.root, "bin-link")
+	if err := os.Symlink(usrBin, binLink); err != nil {
+		t.Fatal(err)
+	}
+	symlinkedAzmount := filepath.Join(binLink, "azmount")
+
+	azCmd := exec.Command(realAzmount)
+	if err := azCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if azCmd.Process != nil && azCmd.ProcessState == nil {
+			_ = azCmd.Process.Kill()
+			_ = azCmd.Wait()
+		}
+	})
+
+	// Replace sleep with a deterministic stub that counts keepalive ticks and
+	// signals encfs-init.sh once azmount_alive() has succeeded across multiple ticks.
+	tickFile := filepath.Join(e.root, "ticks")
+	sleepStub := filepath.Join(e.binDir, "sleep")
+	stubSrc := "#!/bin/bash\n" +
+		"n=0\n" +
+		"if [ -f " + `"` + tickFile + `"` + " ]; then n=$(cat " + `"` + tickFile + `"` + "); fi\n" +
+		"n=$((n + 1))\n" +
+		"echo \"$n\" > " + `"` + tickFile + `"` + "\n" +
+		"if (( n >= 2 )); then kill -TERM \"$PPID\" 2>/dev/null || true; fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(sleepStub, []byte(stubSrc), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command("bash", "./encfs-init.sh")
+	cmd.Env = e.env("EncfsSideCarArgs=dGVzdA==", "AZMOUNT_BIN="+symlinkedAzmount)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("encfs-init.sh failed with symlinked AZMOUNT_BIN=%s: %v\noutput:\n%s", symlinkedAzmount, err, out)
+	}
+	if strings.Contains(string(out), "azmount is no longer running") {
+		t.Fatalf("false azmount death via symlinked bin:\n%s", out)
+	}
+	rawTicks, err := os.ReadFile(tickFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(rawTicks)) != "2" {
+		t.Fatalf("expected 2 keepalive ticks through symlinked bin, got %q", strings.TrimSpace(string(rawTicks)))
 	}
 }
