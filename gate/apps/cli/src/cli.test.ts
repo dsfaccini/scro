@@ -6,6 +6,9 @@ import {
   ActionsReply,
   AgentApproval,
   AgentApprovals,
+  AgentBlocksReply,
+  AgentFrozenBranch,
+  AgentGrants,
   AgentProposal,
   AgentProposals,
   actions as actionMeta,
@@ -21,11 +24,13 @@ import {
   Whoami,
 } from "@scro/core/github"
 import { AgentBlocks } from "@scro/web/src/server/approvals/agent-blocks"
+import { GrantStore } from "@scro/web/src/server/approvals/grant-store"
 import { denyApprovalRoute } from "@scro/web/src/server/approvals/handlers"
 import { findApprovalOn } from "@scro/web/src/server/approvals/approvals"
 import { restartCheck } from "@scro/web/src/server/approvals/restart-check"
 import { ApprovalSignals } from "@scro/web/src/server/approvals/signals"
 import { FrozenBranches } from "@scro/web/src/server/github/frozen-branches"
+import { createPolicyDraft } from "@scro/web/src/server/policy/handlers"
 import { serveAgentApi } from "@scro/web/test/agent"
 import {
   approve,
@@ -35,6 +40,7 @@ import {
   runOutHold,
   settle,
   setUpPhone,
+  signDraft,
   signPolicy,
   type TestBrowser,
   TestVault,
@@ -44,8 +50,6 @@ import {
 } from "@scro/web/test/harness"
 import { GateActionsReply, GatePolicyReply } from "@scro/core"
 import { cloudflareDefaultPolicy, type CloudflareRule } from "@scro/core/cloudflare"
-import { createPolicyDraft } from "@scro/web/src/server/policy/handlers"
-import { signDraft } from "@scro/web/test/harness"
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
 import type { Command } from "effect/cli"
@@ -660,7 +664,7 @@ describe("scro", () => {
       const setupHelp = (yield* run("http://127.0.0.1:1", "setup", "env", "--help")).out.join("\n")
       assert.include(setupHelp, "~/.config/scro/env.AGENT")
       const rootHelp = (yield* run("http://127.0.0.1:1", "--help")).out.join("\n")
-      for (const visible of ["whoami", "key", "approval", "vault", "policy", "branch", "token", "setup", "github", "cloudflare", "run", "doctor", "skill", "mcp"]) {
+      for (const visible of ["whoami", "key", "approval", "grant", "block", "vault", "policy", "branch", "token", "setup", "github", "cloudflare", "run", "doctor", "skill", "mcp"]) {
         assert.include(rootHelp, visible)
       }
       for (const hidden of [
@@ -702,7 +706,12 @@ describe("scro", () => {
       const policyHelp = (yield* run("http://127.0.0.1:1", "policy", "--help")).out.join("\n")
       for (const sub of ["show", "actions", "check", "propose", "proposals", "withdraw"]) assert.include(policyHelp, sub)
       const branchHelp = (yield* run("http://127.0.0.1:1", "branch", "--help")).out.join("\n")
+      assert.include(branchHelp, "list")
       assert.include(branchHelp, "unfreeze")
+      const grantHelp = (yield* run("http://127.0.0.1:1", "grant", "--help")).out.join("\n")
+      assert.include(grantHelp, "list")
+      const blockHelp = (yield* run("http://127.0.0.1:1", "block", "--help")).out.join("\n")
+      assert.include(blockHelp, "list")
       const tokenHelp = (yield* run("http://127.0.0.1:1", "token", "--help")).out.join("\n")
       assert.include(tokenHelp, "request")
       const replaceHelp = (yield* run("http://127.0.0.1:1", "key", "replace", "--help")).out.join("\n")
@@ -1155,14 +1164,17 @@ describe("scro --json", () => {
         ["approval list", ["--pending"], AgentApprovals],
         ["approval wait", [id, "--timeout", "0s"], AgentApproval],
         ["approval withdraw", [id], AgentApproval],
+        ["grant list", [], AgentGrants],
+        ["block list", [], AgentBlocksReply],
         ["vault wait", ["--timeout", "0s"], Whoami],
         ["policy show", [], PolicyReply],
         ["policy actions", [], ActionsReply],
         ["policy check", ["pr.merge", "octo/hello#12"], CanAnswer],
         ["policy propose", [edits, "--reason", "Manage labels on octo/hello"], ProposalCreated],
         ["policy proposals", [], AgentProposals],
-        ["policy withdraw", [toWithdraw.id], AgentProposal],
+        ["policy withdraw", ["--", toWithdraw.id], AgentProposal],
         ["bundle list", [], Schema.Struct({ templates: Schema.Array(Schema.Unknown), proposals: Schema.Array(Schema.Unknown), activations: Schema.Array(Schema.Unknown) })],
+        ["branch list", [], Schema.Struct({ frozenBranches: Schema.Array(AgentFrozenBranch) })],
         ["branch unfreeze", ["octo/hello#12"], UnfreezeRequested],
         ["token request", ["--agent", "laptop", "--vault-host", "vault.example.com"], Schema.Struct({ url: Schema.String, agentId: Schema.String })],
         ["github token-url", [], Schema.Struct({ url: Schema.String })],
@@ -1258,7 +1270,7 @@ describe("scro --json", () => {
       // The attestation JSON test in attest.test.ts supplies a pinned fixture signing key.
       assert.deepStrictEqual([...table.map(([name]) => name), "attest", ...noReply].toSorted(), leafCommands(scro).toSorted())
       for (const [name, args, reply] of table) {
-        const result = yield* runCli({ url, machine: machine.layer() }, ...name.split(" "), ...args, "--json")
+        const result = yield* runCli({ url, machine: machine.layer() }, ...name.split(" "), "--json", ...args)
         const printed = result.out.join("\n")
         assert.isTrue(Result.isSuccess(Schema.decodeUnknownResult(Schema.fromJsonString(reply))(printed)), `${name}: ${printed}`)
       }
@@ -1293,4 +1305,92 @@ describe("terminal output", () => {
     assert.deepStrictEqual(unsafe, [])
     assert.deepStrictEqual(JSON.parse(text), value)
   })
+})
+
+describe("scro state reads (whoami policyVersions, grant list, block list, branch list, policy proposals --gate)", () => {
+  it.effect("whoami shows per-gate policyVersions in text and JSON when non-GitHub gates are signed", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* setUpPhone
+      yield* signPolicy(browser, phone, { base: null, policy: defaultPolicy(["acme"]), confirmLoosening: true })
+      const url = yield* serveAgentApi("laptop-claude")
+      const hetznerJson = yield* run(url, "policy", "show", "--gate", "hetzner", "--json")
+      const hetznerPolicy = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ policy: Schema.Unknown })))(hetznerJson.out.join("\n"))
+      const draft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "hetzner", base: null, policy: hetznerPolicy.policy })
+      assert.strictEqual((yield* signDraft(phone, draft, true)).status, 200)
+
+      const plain = yield* run(url, "whoami")
+      assert.strictEqual(plain.code, 0)
+      assert.include(plain.out, "Policy versions:")
+      assert.include(plain.out, "  github: v1")
+      assert.include(plain.out, "  hetzner: v1")
+
+      const asJson = yield* run(url, "whoami", "--json").pipe(Effect.flatMap(json(Whoami)))
+      assert.strictEqual(asJson.policyVersion, 1)
+      assert.strictEqual(asJson.policyVersions?.github, 1)
+      assert.strictEqual(asJson.policyVersions?.hetzner, 1)
+      assert.strictEqual(asJson.policyVersions?.aws, null)
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+
+  it.effect("grant list, block list, branch list, and policy proposals --gate print plain, table and JSON", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* setUpPhone
+      const url = yield* serveAgentApi("laptop")
+      const now = yield* Clock.currentTimeMillis
+      // Empty states
+      assert.deepStrictEqual((yield* run(url, "grant", "list")).out, ["no active grants"])
+      assert.deepStrictEqual((yield* run(url, "block", "list")).out, ["no active blocks, standing denies or frozen branches"])
+      assert.deepStrictEqual((yield* run(url, "branch", "list")).out, ["no frozen branches"])
+
+      const approvalId = yield* opened(browser, merge)
+
+      // Seed active grant, block, frozen branch, and two-gate proposals.
+      yield* (yield* GrantStore).create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          action: "git.push",
+          repo: "acme/web",
+          wholeRepo: false,
+          targets: { branch: "feat" },
+          limit: { minutes: 30, uses: 4 },
+        },
+        now,
+      })
+      yield* (yield* AgentBlocks).replace([{ agentId: "laptop", instanceId: null, until: now + 3_600_000 }], now)
+      yield* (yield* FrozenBranches).freeze(
+        [{ prRepo: "acme/web", pr: 7, repo: "acme/web", branch: "feat", headSha: "c".repeat(40) }],
+        "laptop",
+        now,
+      )
+
+      const grantsPlain = yield* run(url, "grant", "list")
+      assert.strictEqual(grantsPlain.code, 0)
+      assert.include(grantsPlain.out.join("\n"), "git.push")
+      assert.include(grantsPlain.out.join("\n"), "0/4 uses")
+      const grantsTable = yield* run(url, "grant", "list", "--table")
+      assert.match(grantsTable.out[0] ?? "", /^ID\s+GATE\s+ACTION\s+USES\s+EXPIRES\s+REACH$/)
+      const grantsAws = yield* run(url, "grant", "list", "--gate", "aws")
+      assert.deepStrictEqual(grantsAws.out, ["no active grants"])
+
+      const blocksPlain = yield* run(url, "block", "list")
+      assert.strictEqual(blocksPlain.code, 0)
+      assert.include(blocksPlain.out.join("\n"), "blocked: the person blocked every request from this agent")
+      assert.include(blocksPlain.out.join("\n"), "Frozen branches:")
+      assert.include(blocksPlain.out.join("\n"), "acme/web#7")
+
+      const branchTable = yield* run(url, "branch", "list", "--table")
+      assert.match(branchTable.out[0] ?? "", /^PR\s+BRANCH\s+HEAD\s+TRIGGER\s+UNFREEZE ASKED$/)
+      assert.include(branchTable.out.join("\n"), "acme/web#7")
+
+      const ghEdits = tempFile("gh-edits.json", JSON.stringify([{ _tag: "AddRule", rule: { action: "label.manage", repo: "acme/web", mode: "allow" } }]))
+      const hzEdits = tempFile("hz-edits.json", JSON.stringify([{ _tag: "AddRule", rule: { action: "server.delete", server: "ci-*", mode: "allow" } }]))
+      assert.strictEqual((yield* run(url, "policy", "propose", ghEdits, "--reason", "GH labels")).code, 0)
+      assert.strictEqual((yield* run(url, "policy", "propose", "--gate", "hetzner", hzEdits, "--reason", "HZ servers")).code, 0)
+
+      const hzProposals = yield* run(url, "policy", "proposals", "--gate", "hetzner", "--json").pipe(Effect.flatMap(json(AgentProposals)))
+      assert.strictEqual(hzProposals.gate, "hetzner")
+      assert.deepStrictEqual(hzProposals.proposals.map((p) => p.gate), ["hetzner"])
+    }).pipe(Effect.scoped, Effect.provide(worldLayer(world()))),
+  )
 })

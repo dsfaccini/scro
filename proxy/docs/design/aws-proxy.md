@@ -1087,9 +1087,11 @@ What this means for the proxy's request table:
 ### Also from `aws-gate.md` and spar-11
 
 - **Truncated bodies** (`aws-gate.md` §3 step 4, spar-11 G13): a query,
-  json or rest-json body over 64 KiB is unclassified, but for the runtime
-  calls, which ask. The proxy keeps `BodyPreviewLimit` at 64 KiB for every
-  gate but `github` (C-github-body-preview).
+  json or rest-json body past the gate's preview cap (`64 KiB` by default) is
+  unclassified, but for the runtime calls, which ask. The proxy defaults
+  `BodyPreviewLimit` to `64 KiB` (`1 MiB` on `github` and `azure`), configurable
+  from `4 KiB` to `4 MiB` globally or per gate (C-github-body-preview,
+  C-configurable-body-preview-cap).
 
 ## 11. sigv4.md's open questions under scro
 

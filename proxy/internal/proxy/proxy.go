@@ -157,6 +157,11 @@ type Config struct {
 	GateProcess *config.GateProcess
 	// GateTimeout bounds an authorize call and an agent host call.
 	GateTimeout time.Duration
+	// BodyPreviewLimit is the proxy-wide default request-body preview cap in
+	// bytes; 0 keeps the built-in default.
+	BodyPreviewLimit int
+	// Gates holds per-gate settings such as BodyPreviewLimit overrides.
+	Gates map[string]config.Gate
 	// SelfAddrs are this VM's own public addresses. A blind tunnel never
 	// reaches them, on any port (D100).
 	SelfAddrs []netip.Prefix
@@ -460,6 +465,9 @@ func New(cfg Config) (*Proxy, error) {
 			return nil, errors.New("proxy: the gate process has no URL")
 		}
 		p.gate = gate.New(*gp, cfg.GateTimeout, cfg.GateClient, cfg.Requests)
+		if err := p.gate.SetPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, cfg.Gates)); err != nil {
+			return nil, fmt.Errorf("proxy: body preview limits: %w", err)
+		}
 		if gp.AgentHost != "" {
 			h, err := allowlist.CanonicalHost(gp.AgentHost)
 			if err != nil {
@@ -569,6 +577,22 @@ func (p *Proxy) Serve(l net.Listener) error {
 	}
 	go p.srv.Serve(p.retries)
 	return p.srv.Serve(l)
+}
+
+// ReloadGates updates per-gate body preview limits after a SIGHUP reload of
+// SCRO_PROXY_GATES_FILE, preserving the configured proxy-wide default.
+func (p *Proxy) ReloadGates(gates map[string]config.Gate) error {
+	if p.gate == nil {
+		return nil
+	}
+	return p.gate.SetPreviewLimits(gate.PreviewLimitsFromConfig(p.cfg.BodyPreviewLimit, gates))
+}
+
+func (p *Proxy) previewLimit(gateID string) int {
+	if p.gate != nil {
+		return p.gate.PreviewLimit(gateID)
+	}
+	return gate.PreviewLimit(gateID)
 }
 
 // Close stops the listener and closes every connection, including tunnels.

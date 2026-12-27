@@ -24,6 +24,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/azure"
@@ -39,31 +40,124 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
-// BodyPreviewLimit is how many leading body bytes the authorize call carries,
-// on every gate but github and azure.
+// BodyPreviewLimit is how many leading body bytes the authorize call carries
+// by default, on every gate but github and azure.
 const BodyPreviewLimit = 64 << 10
 
-// GitHubBodyPreviewLimit is the github gate's preview. It holds GitHub's
-// longest text bodies whole, such as a release's 125,000 characters of notes
-// even with every character JSON-escaped to 6 bytes, since the gate refuses a
-// cut body but on git and release asset uploads.
+// GitHubBodyPreviewLimit is the github gate's default preview. It holds
+// GitHub's longest text bodies whole, such as a release's 125,000 characters
+// of notes even with every character JSON-escaped to 6 bytes, since the gate
+// refuses a cut body but on git and release asset uploads.
 const GitHubBodyPreviewLimit = 1 << 20
 
-// AzureBodyPreviewLimit is the azure gate's preview. It holds the ARM template
-// of most deployments whole; the gate refuses a cut one, which could hide a
-// resource.
+// AzureBodyPreviewLimit is the azure gate's default preview. It holds the ARM
+// template of most deployments whole; the gate refuses a cut one, which could
+// hide a resource.
 const AzureBodyPreviewLimit = 1 << 20
 
-// PreviewLimit is how many leading body bytes the authorize call of gate
-// carries: bodyPreviewLimitOf in gate/packages/core.
-func PreviewLimit(gate string) int {
+// MinBodyPreviewLimit is the smallest configurable request-body preview cap
+// (4 KiB): minBodyPreviewLimit in gate/packages/core.
+const MinBodyPreviewLimit = config.MinBodyPreviewLimit
+
+// MaxBodyPreviewLimit is the largest configurable request-body preview cap
+// (4 MiB): maxBodyPreviewLimit in gate/packages/core.
+const MaxBodyPreviewLimit = config.MaxBodyPreviewLimit
+
+// PreviewLimits configures the request-body preview cap for authorize calls.
+// Default overrides the 64 KiB base default (github and azure keep at least
+// 1 MiB unless overridden in PerGate); PerGate overrides one gate explicitly.
+type PreviewLimits struct {
+	Default int
+	PerGate map[string]int
+}
+
+// ValidatePreviewLimit reports whether n is within [MinBodyPreviewLimit, MaxBodyPreviewLimit].
+func ValidatePreviewLimit(n int) error {
+	if n < MinBodyPreviewLimit || n > MaxBodyPreviewLimit {
+		return fmt.Errorf("body preview limit %d must be between %d and %d bytes", n, MinBodyPreviewLimit, MaxBodyPreviewLimit)
+	}
+	return nil
+}
+
+// Validate checks every configured limit in p. Zero values mean unset.
+func (p PreviewLimits) Validate() error {
+	if p.Default != 0 {
+		if err := ValidatePreviewLimit(p.Default); err != nil {
+			return err
+		}
+	}
+	for id, n := range p.PerGate {
+		if n == 0 {
+			continue
+		}
+		if err := ValidatePreviewLimit(n); err != nil {
+			return fmt.Errorf("gate %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// Clone returns a copy of p with its PerGate map cloned.
+func (p PreviewLimits) Clone() PreviewLimits {
+	return PreviewLimits{Default: p.Default, PerGate: maps.Clone(p.PerGate)}
+}
+
+// Limit returns the effective preview cap in bytes for gate under p:
+// resolveBodyPreviewLimit in gate/packages/core.
+func (p PreviewLimits) Limit(gate string) int {
+	if n := p.PerGate[gate]; n > 0 {
+		return n
+	}
+	base := BodyPreviewLimit
+	if p.Default > 0 {
+		base = p.Default
+	}
 	switch gate {
 	case "github":
-		return GitHubBodyPreviewLimit
+		if base < GitHubBodyPreviewLimit {
+			return GitHubBodyPreviewLimit
+		}
+		return base
 	case azure.Gate:
-		return AzureBodyPreviewLimit
+		if base < AzureBodyPreviewLimit {
+			return AzureBodyPreviewLimit
+		}
+		return base
 	}
-	return BodyPreviewLimit
+	return base
+}
+
+// FormatPreviewLimit formats a byte limit for refusal messages ("64 KiB",
+// "1 MiB", or "<N> bytes"), matching formatBodyPreviewLimit in gate/packages/core.
+func FormatPreviewLimit(bytes int) string {
+	switch {
+	case bytes%(1<<20) == 0:
+		return fmt.Sprintf("%d MiB", bytes/(1<<20))
+	case bytes%(1<<10) == 0:
+		return fmt.Sprintf("%d KiB", bytes/(1<<10))
+	default:
+		return fmt.Sprintf("%d bytes", bytes)
+	}
+}
+
+// PreviewLimitsFromConfig builds PreviewLimits from proxy config settings.
+func PreviewLimitsFromConfig(defaultLimit int, gates map[string]config.Gate) PreviewLimits {
+	var perGate map[string]int
+	for id, g := range gates {
+		if g.BodyPreviewLimit > 0 {
+			if perGate == nil {
+				perGate = map[string]int{}
+			}
+			perGate[id] = g.BodyPreviewLimit
+		}
+	}
+	return PreviewLimits{Default: defaultLimit, PerGate: perGate}
+}
+
+// PreviewLimit is the built-in default preview cap for gate:
+// bodyPreviewLimitOf in gate/packages/core.
+func PreviewLimit(gate string) int {
+	return PreviewLimits{}.Limit(gate)
 }
 
 // maxResponseBytes bounds the authorize response; a deny body is relayed to the agent.
@@ -101,8 +195,13 @@ type Request struct {
 	// Body is the full buffered request body; nil on a stream route.
 	Body []byte
 	// BodyPreview replaces the leading-byte preview when non-nil (used by
-	// Gate: "mcp" for structurally trimmed JSON-RPC previews <= BodyPreviewLimit).
+	// Gate: "mcp" for structurally trimmed JSON-RPC previews <= limit).
 	BodyPreview []byte
+	// BodyPreviewLimit pins the preview cap in bytes snapshotted by the caller
+	// (e.g. MCP preview preparation and stdio framing) so a concurrent SIGHUP
+	// reload cannot change the limit between preparation and Authorize. Zero
+	// uses Client.PreviewLimit(Gate).
+	BodyPreviewLimit int
 	// BodyStreamed marks a call on a stream route (internal/streamroute): the
 	// proxy process asks before it reads the body and streams it upstream on
 	// allow, so the call carries no body and no body SHA-256, and the
@@ -162,6 +261,29 @@ type Client struct {
 	records  Recorder
 	// bodyKey keys each record's body HMAC.
 	bodyKey []byte
+	// limits holds the effective configurable preview limits; nil means defaults.
+	limits atomic.Pointer[PreviewLimits]
+}
+
+// SetPreviewLimits replaces the client's configurable body preview limits
+// atomically after validating them.
+func (c *Client) SetPreviewLimits(limits PreviewLimits) error {
+	if err := limits.Validate(); err != nil {
+		return err
+	}
+	copied := limits.Clone()
+	c.limits.Store(&copied)
+	return nil
+}
+
+// PreviewLimit returns the client's effective body preview cap for gate.
+func (c *Client) PreviewLimit(gate string) int {
+	if c != nil {
+		if p := c.limits.Load(); p != nil {
+			return p.Limit(gate)
+		}
+	}
+	return PreviewLimit(gate)
 }
 
 // GateIdleTimeout is how long a connection to the gate process may sit idle
@@ -211,6 +333,10 @@ type wireRequest struct {
 	BodyTruncated    bool              `json:"body_truncated"`
 	BodySHA256       string            `json:"body_sha256"`
 	BodyStreamed     bool              `json:"body_streamed"`
+	// BodyPreviewLimit is the effective preview cap in bytes when configured
+	// away from the gate's built-in default; omitted at the default. Not part
+	// of request_hash.
+	BodyPreviewLimit int `json:"body_preview_limit,omitempty"`
 	// Signing is null off the sigv4 host table.
 	Signing *sigv4.Signing `json:"signing"`
 	// AskRule is omitted unless set by a credential's ask rule.
@@ -269,7 +395,19 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		r.Headers = map[string]string{}
 	}
 	bodySHA := BodySHA256(r.Body)
-	limit := PreviewLimit(r.Gate)
+	var limit int
+	if r.BodyPreviewLimit != 0 {
+		if err := ValidatePreviewLimit(r.BodyPreviewLimit); err != nil {
+			return Decision{}, fmt.Errorf("authorize call: %w", err)
+		}
+		limit = r.BodyPreviewLimit
+	} else {
+		limit = c.PreviewLimit(r.Gate)
+	}
+	var wireLimit int
+	if limit != PreviewLimit(r.Gate) {
+		wireLimit = limit
+	}
 	var preview []byte
 	var truncated bool
 	if r.Mail != nil {
@@ -313,6 +451,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		BodyTruncated:    truncated,
 		BodySHA256:       wireSHA,
 		BodyStreamed:     r.BodyStreamed,
+		BodyPreviewLimit: wireLimit,
 		Signing:          signing,
 		AskRule:          r.AskRule,
 		MCPSchemaSHA256:  r.MCPSchemaSHA256,

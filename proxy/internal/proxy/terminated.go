@@ -1203,6 +1203,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	hetznerCreate := s.hetzner && effectiveGate != "" && req.Method == http.MethodPost && u.Path == "/v1/servers"
 	var (
 		bodyPreview      []byte
+		bodyPreviewLimit int
 		mcpTrimmedFields []mcp.TrimmedField
 		mcpSchemaSHA256  string
 		mcpObserve       bool
@@ -1210,8 +1211,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if effectiveGate != "" {
 		if effectiveGate == mcp.Gate {
 			var toolName string
-			if req.Method == http.MethodPost && len(body) > gate.BodyPreviewLimit {
-				prep, err := mcp.PreparePreview(body, gate.BodyPreviewLimit)
+			bodyPreviewLimit = p.previewLimit(mcp.Gate)
+			if req.Method == http.MethodPost && len(body) > bodyPreviewLimit {
+				prep, err := mcp.PreparePreview(body, bodyPreviewLimit)
 				if err != nil {
 					status, respBody := mcp.RefusalBody(http.StatusForbidden, "scro: "+err.Error())
 					p.logRequest(l, "deny", status, "mcp preview refused")
@@ -1238,7 +1240,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		gateCtx, cancelGate := p.stopContext(ctx, s.window.closed)
 		d, err := p.gate.Authorize(gateCtx, gate.Request{
 			RequestID: requestID, Gate: effectiveGate, AgentID: tok.CanonicalAgentID(), InstanceID: s.instanceID, DisplayHint: s.displayHint, AgentAddr: s.agentAddr(), CredentialIDs: ids,
-			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyPreview: bodyPreview, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule, MCPSchemaSHA256: mcpSchemaSHA256, MCPTrimmedFields: mcpTrimmedFields, GoogleAccount: googleAccount, Mail: mail,
+			CredentialStamps: stamps, Method: req.Method, URL: urlStr, Headers: fwd, Body: body, BodyPreview: bodyPreview, BodyPreviewLimit: bodyPreviewLimit, BodyStreamed: streamed, SigV4: s.aws, AskRule: askRule, MCPSchemaSHA256: mcpSchemaSHA256, MCPTrimmedFields: mcpTrimmedFields, GoogleAccount: googleAccount, Mail: mail,
 		})
 		cancelGate()
 		// D120: an allow that arrives for a client that left is never forwarded.

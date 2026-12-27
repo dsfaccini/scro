@@ -100,7 +100,10 @@ export const slackGrantIssue = (action: SlackCallAction): string | undefined => 
   const problem = conversationInfo?.problem ?? (targets.conversation === undefined ? fileInfo?.problem : undefined)
   if (targets.workspace === undefined) return `scro could not read the token's workspace${identity?.problem === undefined ? "" : `: ${identity.problem}`}, so it gets no grant`
   if (isMessageAction(action.action) && targets.conversation === undefined && targets.file === undefined) return "The request names no conversation, so it gets no grant"
-  if (targets.audience === "unknown") return `scro could not read who sees this${problem === undefined ? "" : `: ${problem}`}, so it gets no grant`
+  if (targets.audience === "unknown") {
+    const hint = problem !== undefined && problem.includes("lacks the scope") ? " (add it at api.slack.com/apps)" : ""
+    return `scro could not read who sees this${problem === undefined ? "" : `: ${problem}${hint}`}, so it gets no grant`
+  }
   return undefined
 }
 

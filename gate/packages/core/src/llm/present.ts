@@ -67,7 +67,7 @@ const actionItems = (i: number, a: LlmIntentAction, prefix: string): ReadonlyArr
 
 const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith("loophole:")
 const isPayloadFact = (key: string) =>
-  (key.startsWith("llm:") && key !== "llm:provider" && key !== "llm:operation") || key.startsWith("member:")
+  (key.startsWith("llm:") && key !== "llm:provider" && key !== "llm:operation" && key !== "llm:path") || key.startsWith("member:")
 
 const factItems = (intent: LlmIntent, keep: (key: string) => boolean, style?: ViewItem["style"]): ReadonlyArray<ViewItem> =>
   intent.facts.flatMap((f, i): ReadonlyArray<ViewItem> =>
@@ -85,8 +85,75 @@ const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewS
   return kept
 }
 
-export const llmOperationWords = (operationId: string): string =>
-  operationWords(operationId.replace(/^[a-z]+:/, "").replaceAll(".", "-"))
+const llmOperationTitles: Readonly<Record<string, string>> = {
+  "chat.completions.create": "Create chat completion",
+  "responses.create": "Create response",
+  "completions.create": "Create completion",
+  "embeddings.create": "Create embedding",
+  "moderations.create": "Create moderation",
+  "audio.create": "Create audio request",
+  "images.create": "Create image",
+  "messages.create": "Create message",
+  "messages.count_tokens": "Count tokens",
+  "messages.batches.create": "Create message batch",
+  "messages.batches.list": "List message batches",
+  "messages.batches.get": "Get message batch",
+  "models.generateContent": "Generate content",
+  "models.streamGenerateContent": "Stream generated content",
+  "models.embedContent": "Embed content",
+  "models.batchEmbedContents": "Batch embed content",
+  "models.batchGenerateContent": "Create batch generation",
+  "models.countTokens": "Count tokens",
+  "models.list": "List models",
+  "models.get": "Get model",
+  "batches.create": "Create batch",
+  "batches.list": "List batches",
+  "batches.get": "Get batch",
+  "fine_tuning.jobs.create": "Create fine-tuning job",
+  "evals.create": "Create evaluation",
+  "files.write": "Upload or modify file",
+  "files.upload": "Upload file",
+  "files.delete": "Delete file",
+  "files.list": "List files",
+  "files.get": "Get file",
+  "vector_stores.write": "Modify vector store",
+  "containers.write": "Modify container",
+  "storage.write": "Modify storage",
+  "tunedModels.write": "Modify tuned model",
+  "key.get": "Get key info",
+  "realtime.client_secrets.create": "Create realtime client secret",
+}
+
+const httpMethodVerb: Readonly<Record<string, string>> = {
+  GET: "Get",
+  POST: "Post",
+  PUT: "Put",
+  PATCH: "Patch",
+  DELETE: "Delete",
+}
+
+const pathnameOf = (rawUrl: string): string | undefined => {
+  const m = /^https:\/\/[^/?#]+(\/[^?#]*)/.exec(rawUrl)
+  return m?.[1]
+}
+
+export const llmOperationWords = (
+  operationId: string,
+  request?: { readonly method: string; readonly url: string },
+): string => {
+  const stripped = operationId.replace(/^[a-z]+:/, "")
+  const known = llmOperationTitles[stripped]
+  if (known !== undefined) return known
+  if (stripped.startsWith("other.") && request !== undefined) {
+    const path = pathnameOf(request.url)
+    if (path !== undefined) {
+      const upper = request.method.toUpperCase()
+      const verb = httpMethodVerb[upper]
+      return verb !== undefined ? `${verb} ${path}` : `Send ${upper} ${path}`
+    }
+  }
+  return operationWords(stripped.replaceAll(".", "-"))
+}
 
 const approval = (intent: LlmIntent): ReadonlyArray<ViewSection> => {
   const hero = Math.max(
@@ -95,14 +162,19 @@ const approval = (intent: LlmIntent): ReadonlyArray<ViewSection> => {
   )
   const heroAction = intent.actions[hero]
   const others = intent.actions.flatMap((action, i) => (i === hero ? [] : actionItems(i, action, `${action.action}: `)))
+  const pathItems = factItems(intent, (key) => key === "llm:path")
   return withinBounds([
     {
       title:
         heroAction === undefined
           ? "Direct LLM request"
-          : approvalTitle(llmOperationWords(intent.request.operationId), llmActions[heroAction.action].description),
+          : approvalTitle(
+              llmOperationWords(intent.request.operationId, { method: intent.request.method, url: intent.request.url }),
+              llmActions[heroAction.action].description,
+            ),
       items: [
         ...unshownItem(intent.facts),
+        ...pathItems,
         ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "")),
         code("/credential/id", "Credential"),
       ],
@@ -128,8 +200,10 @@ const approval = (intent: LlmIntent): ReadonlyArray<ViewSection> => {
 /** A choice's label, from its scope only: what any request it covers does, in words. */
 const widthLabel = ({ action, width, targets }: LlmGrantScope): string =>
   width === "exact"
-    ? "This operation on this model only"
-    : sentenceLabel(modelSentence({ ...anyOperation(action, llmReachWords[action]), model: width === "anyModel" ? "any model" : (targets.model ?? "any model"), rest: ` on ${targets.provider}` }))
+    ? targets.model === undefined
+      ? boundText(`This operation via ${targets.provider}`, renderBounds.label)
+      : "This operation on this model only"
+    : sentenceLabel(modelSentence({ ...anyOperation(action, llmReachWords[action]), model: width === "anyModel" ? "any model" : (targets.model ?? "any model"), rest: ` via ${targets.provider}` }))
 
 const grant = (_intent: LlmIntent, width: string, scope: LlmGrantScope): GrantPresentation => {
   const targets = Object.keys(scope.targets).toSorted()

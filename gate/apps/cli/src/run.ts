@@ -797,6 +797,8 @@ const proxyCalls = new Set([
   "approval",
   "audit",
   "bundle",
+  "grant",
+  "block",
   "vault",
   "policy",
   "branch",

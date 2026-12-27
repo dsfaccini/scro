@@ -100,8 +100,13 @@ const placeFacts = (action: SlackCallAction, index: number, count: number): Read
   const members = info?.members === undefined ? "" : ` · ${info.members} members`
   const place = slackPlace(conversation, info)
   const problem = info?.problem ?? (conversation === undefined ? action.fileInfo?.problem : undefined)
+  const draftUpload = action.targets.method === "files.completeUploadExternal" && conversation === undefined && audience === undefined
   return [
-    ...(audience === undefined ? [] : [fact(`audience${at}`, "Who sees it", `${slackAudienceWords[audience]}${members}`)]),
+    ...(audience !== undefined
+      ? [fact(`audience${at}`, "Who sees it", `${slackAudienceWords[audience]}${members}`)]
+      : draftUpload
+        ? [fact(`audience${at}`, "Who sees it", "Not shared in any channel")]
+        : []),
     ...(action.targets.broadcast === true ? [fact(`notifies${at}`, "Notifies", "Everyone in the channel or in a user group")] : []),
     ...(info?.name !== undefined && action.targets.audience !== "group_dm" ? [supplied(`channel${at}`, "Channel", `#${info.name}`)] : []),
     ...(info?.personName !== undefined ? [supplied(`person${at}`, "Person", info.personName)] : []),

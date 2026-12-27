@@ -237,7 +237,7 @@ describe("the AWS intent", () => {
         headers: { ...call.headers, "x-amz-expected-bucket-owner": account, "x-amz-meta-__proto__": "fixture marker", "x-amz-meta-format": "text" },
       }))
       for (const body of ["inert media", "inert media".repeat(6500)]) {
-        const buffered = { ...withBody(put, body), body_truncated: body.length > 64 * 1024 }
+        const buffered = { ...withBody(put, body.slice(0, 64 * 1024)), body_truncated: body.length > 64 * 1024 }
         const { intent, text } = yield* intentFor(buffered)
         assert.include(intent.facts.find((fact) => fact.key === "member:Metadata")?.value ?? "", '"__proto__":"fixture marker"')
         assert.strictEqual(awsRetryRequest(buffered)?.headers["x-amz-meta-__proto__"], "fixture marker")

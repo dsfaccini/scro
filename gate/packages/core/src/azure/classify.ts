@@ -7,7 +7,12 @@
  * action, and a value a template hides counts as the risk it could hold.
  */
 import { Result } from "effect"
-import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  authorizeRequestBody,
+  effectiveBodyPreviewLimit,
+  formatBodyPreviewLimit,
+} from "../authorize-request"
 import type { Unclassified } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
 import type { AzureActionName } from "./actions"
@@ -374,10 +379,11 @@ const signature = (out: Collector, body: JsonValue | undefined): void => {
 
 const readBody = (call: AuthorizeRequest, deploys: boolean): Result.Result<JsonValue | undefined, Unclassified> => {
   if (call.body_streamed === true || call.body_truncated) {
+    const cap = formatBodyPreviewLimit(effectiveBodyPreviewLimit(call))
     return Result.fail(
       deploys
-        ? unclassified("body-truncated", "its body is longer than the 1 MiB scro reads\nSplit the deployment into smaller ones and send each on its own.")
-        : unclassified("body-truncated", "its body is longer than the 1 MiB scro reads\nSend it as several smaller requests."),
+        ? unclassified("body-truncated", `its body is longer than the ${cap} scro reads\nSplit the deployment into smaller ones and send each on its own.`)
+        : unclassified("body-truncated", `its body is longer than the ${cap} scro reads\nSend it as several smaller requests.`),
     )
   }
   const bytes = authorizeRequestBody(call)

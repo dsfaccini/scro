@@ -8,7 +8,15 @@
  * this process does not run, and every error answer `deny`.
  */
 import { createHash, timingSafeEqual } from "node:crypto"
-import { AuthorizeRequest, type AuthorizeResponse, authorizeRequestBody, bodyPreviewLimitOf, githubBodyPreviewLimit, sha256 } from "@scro/core"
+import {
+  AuthorizeRequest,
+  type AuthorizeResponse,
+  authorizeRequestBody,
+  effectiveBodyPreviewLimit,
+  maxAuthorizeCallBytes,
+  maxBodyPreviewLimit,
+  sha256,
+} from "@scro/core"
 import { Effect, Option, Redacted, Schema } from "effect"
 import { Hex } from "effect/encoding"
 import {
@@ -23,8 +31,8 @@ import { deny, type Outcome } from "./flow"
 
 export { heldApprovalsPerAgent, pendingApprovalsCap } from "./flow"
 
-/** 1 MiB for everything but the body, plus the base64url of the largest preview. */
-const maxCallBytes = 1024 * 1024 + Math.ceil((githubBodyPreviewLimit * 4) / 3)
+/** 1 MiB for everything but the body, plus the base64url of the largest configurable preview cap. */
+const maxCallBytes = maxAuthorizeCallBytes(maxBodyPreviewLimit)
 
 const sha256Hex = (text: string) => createHash("sha256").update(text).digest()
 
@@ -61,7 +69,7 @@ const wellFormed = (call: AuthorizeRequest) =>
     if (call.body_streamed === true) return body.length === 0
     // The mail preview stands in for the body, which the schema then requires empty and truncated (`proxy/docs/seam.md` §1).
     if (call.mail !== undefined) return call.gate === "googleworkspace"
-    const limit = bodyPreviewLimitOf(call.gate)
+    const limit = effectiveBodyPreviewLimit(call)
     if (call.gate === "mcp" && call.mcp_trimmed_fields !== undefined && call.mcp_trimmed_fields.length > 0) {
       return call.body_truncated && body.length <= limit
     }

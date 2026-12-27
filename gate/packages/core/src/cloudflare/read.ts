@@ -100,7 +100,10 @@ export const caught = <A>(f: () => A): Result.Result<A, Unclassified> => {
 }
 
 /** What the classifier reads of an authorize call. */
-export type CloudflareCall = Pick<AuthorizeRequest, "method" | "url" | "headers" | "body_b64" | "body_truncated">
+export type CloudflareCall = Pick<
+  AuthorizeRequest,
+  "method" | "url" | "headers" | "body_b64" | "body_truncated" | "body_preview_limit"
+>
 
 // ---------------------------------------------------------------- headers
 
