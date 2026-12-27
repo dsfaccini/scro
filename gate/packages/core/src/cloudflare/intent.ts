@@ -530,7 +530,7 @@ export const gatherCloudflareIntent = (call: AuthorizeRequest, decision: Cloudfl
     const asked = decision.actions.filter((d) => d.mode === "ask")
     const preview = previewBody(call)
     let d1NameFact: ReadonlyArray<IntentFact> = []
-    if (asked.length === 1 && call.credential_ids.length === 1) {
+    if (decision.mode === "ask" && asked.length === 1 && call.credential_ids.length === 1) {
       const only = asked[0]?.action
       if (only !== undefined && isD1Action(only.action) && only.resource?.startsWith("d1/") === true) {
         const databaseId = only.resource.slice("d1/".length)

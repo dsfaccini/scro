@@ -187,7 +187,11 @@ const shapeOfferForLegacyClient = (
   const droppedAnyResource = keptChoices.length !== offer.choices.length
   if (keptChoices.length === 0) return { offer: null, droppedAnyResource }
   const choices = keptChoices.map(({ cap: _cap, ...rest }) => rest)
-  return { offer: { ...offer, choices }, droppedAnyResource }
+  const chosen =
+    offer.chosen === null || !choices.some((choice) => choice.width === offer.chosen?.width)
+      ? null
+      : offer.chosen
+  return { offer: { ...offer, choices, chosen }, droppedAnyResource }
 }
 
 const legacyFallbackText = (action: string): string => {
@@ -208,9 +212,11 @@ const legacyFallbackText = (action: string): string => {
  * refusals. With `grant` false, for a member of an approval group (C487),
  * it offers no grant, as under a policy that offers none: the tap approves
  * each request once. When `supportsChoiceCap` is not true, `anyResource`
- * choices and per-choice `cap` members are omitted so strict legacy parsers
- * keep working, and a stored `anyResource` pick drops to `null` with an
- * unsigned info context line.
+ * choices, per-choice `cap` members, and `chosen.uses` are omitted so strict
+ * legacy parsers keep working, and a stored `anyResource` pick drops to `null`
+ * with an unsigned info context line. `withChosen` and `chosenGrantLines` run
+ * against the unstripped offer so per-width cap validation and preview lines
+ * stay accurate for legacy clients too.
  */
 export const approvalModel = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
@@ -228,13 +234,15 @@ export const approvalModel = <T extends GateTypes>(
     yield* refuseMovedCredential(gate, record, policy)
     const supportsChoiceCap = options?.supportsChoiceCap === true
     const rawOffer = grant ? gate.pages.grantOffer(policy, record.intent, record.chosen) : null
-    const { offer: shapedOffer, droppedAnyResource } = shapeOfferForLegacyClient(rawOffer, supportsChoiceCap)
-    const offer = grant ? withChosen(shapedOffer, record.chosen, { includeUses: supportsChoiceCap }) : null
+    // Validate against unstripped rawOffer so per-width choice.cap checks and preview lines hold for legacy clients too.
+    const checkedOffer = grant ? withChosen(rawOffer, record.chosen, { includeUses: supportsChoiceCap }) : null
+    const { offer: wireOffer, droppedAnyResource } = shapeOfferForLegacyClient(checkedOffer, supportsChoiceCap)
+    const previewOffer = wireOffer?.chosen != null && checkedOffer !== null ? checkedOffer : null
     const fallbackLine =
       grant && droppedAnyResource && record.chosen?.width === "anyResource" && rawOffer !== null
         ? [contextLine("Grant", legacyFallbackText(rawOffer.action), "info")]
         : []
-    const baseContext = yield* approvalContext(gate, record, policy, offer)
+    const baseContext = yield* approvalContext(gate, record, policy, wireOffer)
     const context = [...fallbackLine, ...baseContext].slice(0, renderBounds.context)
     const nonce = yield* randomBase64Url(challengeNonceLength)
     const model: ApprovalModel = {
@@ -244,8 +252,8 @@ export const approvalModel = <T extends GateTypes>(
       request_id: record.requestId,
       signed: { change: record.intentText, nonce },
       view: gate.module.present.approval(record.intent),
-      context: [...context, ...(yield* chosenGrantLines(gate, record, policy, offer, renderBounds.context - context.length))],
-      grant: offer,
+      context: [...context, ...(yield* chosenGrantLines(gate, record, policy, previewOffer, renderBounds.context - context.length))],
+      grant: wireOffer,
     }
     yield* checkedModel(model)
     return { model, nonce }

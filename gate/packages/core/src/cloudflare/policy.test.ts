@@ -1080,9 +1080,13 @@ describe("anyResource grant width and per-width caps", () => {
     assert.deepStrictEqual(cloudflareGrantCapFor(tightened, "d1.query", "anyResource"), { minutes: 10, uses: 5 })
     assert.isFalse(cloudflareGrantCovers(tightened, grant, { agentId: "laptop", action: otherDb, now: 1 }))
 
-    // Raising policy grantCaps above 15m/25u never raises anyResource.
+    // Raising policy grantCaps above 15m/25u raises exact/anyOperation while never raising anyResource.
     const raised: CloudflarePolicy = { ...cloudflareDefaultPolicy, grantCaps: [{ action: "d1.query", cap: { minutes: 120, uses: 200 } }] }
+    assert.deepStrictEqual(cloudflareGrantCapFor(raised, "d1.query", "exact"), { minutes: 120, uses: 200 })
+    assert.deepStrictEqual(cloudflareGrantCapFor(raised, "d1.query", "anyOperation"), { minutes: 120, uses: 200 })
     assert.deepStrictEqual(cloudflareGrantCapFor(raised, "d1.query", "anyResource"), { minutes: 15, uses: 25 })
+    assert.isTrue(Result.isSuccess(cloudflareGrantScopeFor(raised, { agentId: "laptop", action: d1Query, width: "exact", limit: { minutes: 120, uses: 200 } })))
+    assert.isTrue(Result.isSuccess(cloudflareGrantScopeFor(raised, { agentId: "laptop", action: d1Query, width: "anyOperation", limit: { minutes: 120, uses: 200 } })))
     assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(raised, { agentId: "laptop", action: d1Query, width: "anyResource", limit: { minutes: 16, uses: 25 } })))
   })
 

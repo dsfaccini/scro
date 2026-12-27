@@ -303,9 +303,13 @@ describe("llm gate server wiring & approval options", () => {
       const anyModelChoice = grant.choices.find((c) => c.width === "anyModel")
       assert.deepStrictEqual(anyModelChoice?.cap, { minutes: 240, uses: 10_000 })
       assert.deepStrictEqual(grant.chosen, { width: "anyModel", minutes: 240 })
-      // Legacy clients without supports_choice_cap receive no choice.cap member.
+      // Legacy clients without supports_choice_cap receive no choice.cap member, yet still retain waiting-now preview lines.
       const legacyModel = yield* beginApproval(idA, false)
       assert.isTrue(legacyModel.grant?.choices.every((c) => c.cap === undefined) ?? false)
+      assert.isTrue(
+        legacyModel.context.some((line) => line.label === "The grant you chose also lets through, waiting now"),
+        "Legacy clients must retain waiting-now preview lines for llm.invoke anyModel",
+      )
       assert.isTrue(
         model.context.some((line) => line.label === "The grant you chose also lets through, waiting now"),
         "Vault preview lines must not be dropped for llm.invoke anyModel",
@@ -319,12 +323,24 @@ describe("llm gate server wiring & approval options", () => {
       assert.strictEqual(customUsesReply.status, 200)
       const modelCustom = yield* beginApproval(idA)
       assert.deepStrictEqual(modelCustom.grant?.chosen, { width: "anyModel", minutes: 120, uses: 5 })
-      // Legacy clients without supports_choice_cap receive neither choice.cap nor chosen.uses.
+      // Legacy clients without supports_choice_cap receive neither choice.cap nor chosen.uses, and retain preview lines.
       const legacyCustom = yield* beginApproval(idA, false)
       assert.isTrue(legacyCustom.grant?.choices.every((c) => c.cap === undefined) ?? false)
       assert.deepStrictEqual(legacyCustom.grant?.chosen, { width: "anyModel", minutes: 120 })
       assert.isTrue(
+        legacyCustom.context.some((line) => line.label === "The grant you chose also lets through, waiting now"),
+      )
+      assert.isTrue(
         modelCustom.context.some((line) => line.label === "The grant you chose also lets through, waiting now"),
+      )
+
+      // A stale stored chosen exceeding the choice's real per-width cap (240m) while below offer.cap (480m)
+      // MUST drop to null on legacy clients too (withChosen runs before stripping choice.cap).
+      yield* (yield* llmGate.approvals).choose(idA, { width: "anyModel", minutes: 300 })
+      const legacyStale = yield* beginApproval(idA, false)
+      assert.isNull(legacyStale.grant?.chosen ?? null)
+      assert.isFalse(
+        legacyStale.context.some((line) => line.label === "The grant you chose also lets through, waiting now"),
       )
 
       // Direct pure llmGrantOffer check.

@@ -512,8 +512,8 @@ const resolveAction = (action: CloudflareAction, read: Read): CloudflareCallActi
 /** Account id format for D1 metadata lookup URLs. */
 const hexAccountPattern = /^[0-9a-f]{32}$/
 
-/** Control or Unicode format (invisible/bidi) characters refused in untrusted D1 display names. */
-const unsafeDisplayNameChar = /[\p{Cc}\p{Cf}]/u
+/** Control, Unicode format (invisible/bidi), or line/paragraph separator characters refused in untrusted D1 display names. */
+const unsafeDisplayNameChar = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
 
 /** Maximum length for an advisory D1 database display name. */
 const maxD1DisplayNameLength = 128

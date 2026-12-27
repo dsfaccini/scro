@@ -100,14 +100,15 @@ export const aiInvokeWidthCaps = {
 
 /**
  * Explicit per-width grant caps for the four v1 data-plane actions that offer
- * kind- and jurisdiction-pinned `anyResource` grants. Narrow widths stay at
- * the action cap; `anyResource` uses a tighter 15-minute cap.
+ * kind- and jurisdiction-pinned `anyResource` grants. Only `anyResource` is
+ * listed so owner-raised policy `grantCaps` overrides continue to apply to
+ * `exact` and `anyOperation` without being clamped back to the default cap.
  */
 export const cloudflareAnyResourceWidthCaps = {
-  "d1.query": { exact: hour100, anyOperation: hour100, anyResource: quarter25 },
-  "d1.write": { exact: hour20, anyOperation: hour20, anyResource: quarter10 },
-  "kv.write": { exact: hour100, anyOperation: hour100, anyResource: quarter25 },
-  "r2.object_write": { exact: hour100, anyOperation: hour100, anyResource: quarter25 },
+  "d1.query": { anyResource: quarter25 },
+  "d1.write": { anyResource: quarter10 },
+  "kv.write": { anyResource: quarter25 },
+  "r2.object_write": { anyResource: quarter25 },
 } as const satisfies Partial<Readonly<Record<CloudflareActionName, Readonly<Record<string, GrantLimit>>>>>
 
 const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none", conditions: ReadonlyArray<CloudflareConditionKey> = []): CloudflareActionMeta => ({
