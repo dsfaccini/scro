@@ -36,6 +36,7 @@ import {
   type StopAskingMachineReach,
 } from "@scro/core/github"
 import type { ApprovalOptions, ForAWhileWidth, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
+import { formatCapReason } from "../../lib/cap-reason"
 import { grantReach, grantStillAsks, stillAsksWords } from "../../lib/grant-words"
 import { durationsUnder } from "../approvals/gate-options"
 import { askedAction, grantOffer } from "./grant-offer"
@@ -102,10 +103,13 @@ const widthChip = (action: IntentAction, width: GrantWidth): string => {
 
 const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): ApprovalOptions["forAWhile"] => {
   const offered = new Set(offer.choices.map((c) => c.width))
+  const rawCapReason = actions[action.action].capReason
   const widths = offeredGrantWidths(policy, action).filter((width) => offered.has(width)).flatMap((width): ReadonlyArray<ForAWhileWidth> => {
     const scope = grantScopeOf({ agentId: "", action, limit: offer.cap, width })
     if (scope === undefined) return []
     const widthCap = grantCapFor(policy, action.action, width)
+    const widthCapReason =
+      rawCapReason === undefined || widthCap === "none" ? undefined : formatCapReason(rawCapReason, widthCap)
     return [
       {
         key: width,
@@ -114,11 +118,12 @@ const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): App
         parts: grantSentence(scope),
         stillAsks: grantStillAsks(scope),
         ...(widthCap === "none" ? {} : { cap: widthCap }),
+        ...(widthCapReason === undefined ? {} : { capReason: widthCapReason }),
       },
     ]
   })
   if (widths.length === 0) return null
-  const capReason = actions[action.action].capReason
+  const capReason = rawCapReason === undefined ? undefined : formatCapReason(rawCapReason, offer.cap)
   return {
     label: kindLabel(action),
     widths,

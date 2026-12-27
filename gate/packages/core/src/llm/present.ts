@@ -182,6 +182,8 @@ export const llmGrantOffer = (policy: LlmPolicy, intent: LlmIntent): GrantOffer 
 }
 
 export const llmNoGrantReason = (policy: LlmPolicy, intent: LlmIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = llmAskedAction(intent)
   if (action === undefined) return undefined
   if (llmGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

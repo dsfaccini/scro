@@ -6,6 +6,7 @@ import type { ApprovalDetail, ForAWhileWidth } from "../lib/approval-api"
 import {
   axisName,
   countChoices,
+  effectiveCapReason,
   formatCount,
   type FormChoice,
   formParts,
@@ -79,6 +80,9 @@ const prefixErrorOf = (width: ForAWhileWidth | undefined, prefix: string | undef
 }
 
 const custom = "custom"
+const notOfferedSuffix = " (not offered)"
+
+const withPeriod = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`)
 
 /** A long name breaks after a slash before it breaks inside a word. */
 const breakable = (text: string): ReactNode =>
@@ -464,8 +468,20 @@ export function ApprovalDecision({
   }
   const instance = detail.instanceId == null ? null : formatInstanceScope(detail.instanceId)
   const locked = notOffered(detail)
+  const activeLockedTexts = new Set(
+    parts.flatMap((part) =>
+      part.choices.length < 2
+        ? []
+        : part.choices.flatMap((choice) =>
+            choice.pick === null && choice.text.endsWith(notOfferedSuffix)
+              ? [choice.text.slice(0, -notOfferedSuffix.length)]
+              : [],
+          ),
+    ),
+  )
+  const activeLocked = locked.filter(({ text }) => activeLockedTexts.has(text))
   const noTime = options?.forAWhile == null ? detail.noGrant : null
-  const capReason = width?.capReason ?? options?.forAWhile?.capReason ?? null
+  const capReason = effectiveCapReason(options?.forAWhile, width)
 
   return (
     <div className="approval ask">
@@ -575,6 +591,12 @@ export function ApprovalDecision({
           {reach !== undefined && (reach.parts === undefined || reach.note !== undefined) && <p className="muted">{reach.note ?? machine?.sentence ?? reach.sentence}</p>}
           {stillAsks.length > 0 && !stillAsksSaid && <p className="muted">{stillAsksLine(stillAsks)}</p>}
           {opensWider !== undefined && <p className="muted">{opensWider}</p>}
+          {noTime !== null && <p className="muted">Only once: {withPeriod(noTime)}</p>}
+          {activeLocked.map(({ text, reason }) => (
+            <p key={text} className="muted">
+              Not offered ({text}): {withPeriod(reason)}
+            </p>
+          ))}
         </div>
 
         {facts !== null && (

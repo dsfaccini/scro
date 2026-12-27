@@ -104,6 +104,24 @@ describe("approval-options §6.4: Stop asking", () => {
     ]) {
       assert.deepStrictEqual(drafts(base, action), [], action.action)
     }
+    // #221: deny-default actions with grantCap: "none" moved to ask by policy still offer no permanent "from now on" rule.
+    const askDenyDefaults: Policy = {
+      ...base,
+      rules: [
+        ...base.rules,
+        { action: "repo.settings", repo: "acme/web", mode: "ask" },
+        { action: "repo.protection", repo: "acme/web", mode: "ask" },
+        { action: "repo.admin", repo: "acme/web", mode: "ask" },
+      ],
+    }
+    for (const action of [
+      act("repo.settings", { repo: "acme/web" }),
+      act("repo.protection", { repo: "acme/web" }),
+      act("repo.admin", { repo: "acme/web" }),
+    ]) {
+      assert.strictEqual(mode(askDenyDefaults, action), "ask", action.action)
+      assert.deepStrictEqual(drafts(askDenyDefaults, action), [], action.action)
+    }
   })
 
   it("#6: tag.push and tag.delete cover the next non-release tag while keeping moving an existing tag and v* release tags asking", () => {

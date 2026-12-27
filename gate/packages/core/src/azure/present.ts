@@ -273,6 +273,8 @@ export const azureGrantOffer = (policy: AzurePolicy, intent: AzureIntent): Grant
 }
 
 export const azureNoGrantReason = (policy: AzurePolicy, intent: AzureIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = azureAskedAction(intent)
   if (action === undefined) return undefined
   if (azureGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

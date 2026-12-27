@@ -724,7 +724,7 @@ for (const [id, method] of [["apr_routepost0000000", "POST"], ["apr_routedelete0
         { label: "Destination", value: "https://api.example.test/v1/widgets/fixture?mode=preview", visible: true },
       ]), review);
     expect(`${name}: the request target stays attributed and the opaque body warning precedes the tap`,
-      review.attributedTarget.length === 2 && review.attributedTarget.every((label) => label === "Text scro did not check: ") && review.warningBeforeTap, review);
+      review.attributedTarget.length === 2 && review.attributedTarget.every((label) => label === "From the agent: ") && review.warningBeforeTap, review);
     if (keepShots) {
       const file = `${out}/${name}-phone-light.png`;
       await page.screenshot({ path: file });
@@ -1641,8 +1641,8 @@ checks.offer = await page.evaluate(() => ({
 expect("offer: the page says offers are on", checks.offer.on, checks.offer);
 expect("offer: one offer, its name, approves only and the testkit's code", checks.offer.rows === 1 && checks.offer.code === runnerCode
   && /canary-runner/.test(checks.offer.text) && /approves only/.test(checks.offer.text), [checks.offer, runnerCode]);
-expect("offer: the code comes first, and the name only as text scro did not check", checks.offer.own.startsWith(runnerCode) && !/canary-runner/.test(checks.offer.own)
-  && checks.offer.unchecked.join() === "Name scro did not check,canary-runner", checks.offer);
+expect("offer: the code comes first, and the name only as unverified text", checks.offer.own.startsWith(runnerCode) && !/canary-runner/.test(checks.offer.own)
+  && checks.offer.unchecked.join() === "Unverified name,canary-runner", checks.offer);
 await capture("passkey-offer");
 await page.click("#passkey-offer-list button:has-text('Add with one tap')");
 await page.waitForSelector("#tap[open]");
@@ -1650,7 +1650,7 @@ checks.offerTap = await page.evaluate(() => [...document.querySelectorAll("#tap 
 checks.offerTapName = await text("#tap .agent-text > p");
 expect("offer: the tap shows the code, the kind and the offer it signs", checks.offerTap.some(([k, val]) => k === "Code" && val === runnerCode)
   && checks.offerTap.some(([k, val]) => k === "Kind" && val === "approves only") && checks.offerTap.some(([k]) => k === "Passkey offer"), checks.offerTap);
-expect("offer: the tap shows the name as text scro did not check", checks.offerTapName.join() === "Text scro did not check,canary-runner", checks.offerTapName);
+expect("offer: the tap shows the name as unverified text", checks.offerTapName.join() === "Unverified name,canary-runner", checks.offerTapName);
 await capture("passkey-offer-tap");
 await page.click("#tap-approve");
 await page.waitForFunction(() => !document.getElementById("notice").hidden || !document.getElementById("error").hidden, null, { timeout: 30000 });
@@ -1750,9 +1750,9 @@ checks.appOffer = await page.evaluate(() => ({
   unchecked: [...document.querySelectorAll("#passkey-offer-list .agent-text > p")].map((p) => p.textContent),
   add: document.querySelector("#passkey-offer-list .item-actions button").textContent,
 }));
-expect("app offer: the code comes first, the name only as text scro did not check, its format character shown",
+expect("app offer: the code comes first, the name only as unverified text, its format character shown",
   checks.appOffer.own.startsWith(`${appOffer.code} unlocks`) && !/scro checked/.test(checks.appOffer.own) && !/scro app ·/.test(checks.appOffer.own)
-  && checks.appOffer.unchecked.join() === "Name scro did not check,scro checked this⟨U+202E⟩" && checks.appOffer.add === "Add with two taps", [checks.appOffer, appOffer.code]);
+  && checks.appOffer.unchecked.join() === "Unverified name,scro checked this⟨U+202E⟩" && checks.appOffer.add === "Add with two taps", [checks.appOffer, appOffer.code]);
 await capture("passkey-offer-app");
 await page.click("#passkey-offer-list button:has-text('Add with two taps')");
 await page.waitForSelector("#tap[open]");
@@ -1767,9 +1767,9 @@ checks.appOfferTap = await page.evaluate(() => ({
   unchecked: [...document.querySelectorAll("#tap .agent-text > p")].map((p) => p.textContent),
   own: document.getElementById("tap").textContent.replace([...document.querySelectorAll("#tap .agent-text")].map((el) => el.textContent).join(""), ""),
 }));
-expect("app offer: the add's tap leads with the code and shows the name only as text scro did not check",
+expect("app offer: the add's tap leads with the code and shows the name only as unverified text",
   JSON.stringify(checks.appOfferTap.rows.slice(0, 2)) === JSON.stringify([["Code", appOffer.code], ["Kind", "unlocks"]])
-  && checks.appOfferTap.unchecked.join() === "Text scro did not check,scro checked this⟨U+202E⟩" && !/scro checked/.test(checks.appOfferTap.own), checks.appOfferTap);
+  && checks.appOfferTap.unchecked.join() === "Unverified name,scro checked this⟨U+202E⟩" && !/scro checked/.test(checks.appOfferTap.own), checks.appOfferTap);
 await capture("passkey-offer-app-tap");
 // With another passkey that unlocks, the add waits the security delay: the
 // proxy process's answer, stubbed so the offer stays open.
@@ -5778,13 +5778,13 @@ expect("security change: the banner says who started removing which passkey; Fin
   checks.change.text.includes(`laptop started removing passkey ${state.name}`) && /Not you\? Cancel it\./.test(checks.change.text)
   && JSON.stringify(checks.change.finish) === JSON.stringify([laptopId]) && JSON.stringify(checks.change.cancel) === JSON.stringify([state.passkey.id]), checks.change);
 const nameNote = (note) => JSON.stringify([note, "scro checked this⟨U+202E⟩"]);
-expect("security change: a waiting add's banner, Cancel tap, notice and audit record show the name it adds only as text scro did not check",
+expect("security change: a waiting add's banner, Cancel tap, notice and audit record show the name it adds only as unverified text",
   checks.addChange.strong === `${state.name} started adding a passkey` && !/scro checked/.test(checks.addChange.own)
-  && JSON.stringify(checks.addChange.unchecked) === nameNote("Name scro did not check")
+  && JSON.stringify(checks.addChange.unchecked) === nameNote("Unverified name")
   && JSON.stringify(checks.addChange.tap.rows.slice(0, 2).map(([k]) => k)) === JSON.stringify(["Change", "Passkey name"])
-  && checks.addChange.tap.rows[0][1] === `${state.name} adding a passkey` && JSON.stringify(checks.addChange.tap.unchecked) === nameNote("Text scro did not check")
+  && checks.addChange.tap.rows[0][1] === `${state.name} adding a passkey` && JSON.stringify(checks.addChange.tap.unchecked) === nameNote("Unverified name")
   && checks.addChange.cancelled.some((t) => t === `Cancelled: ${state.name} adding a passkey.`)
-  && checks.addChange.audit.meta === `by ${state.name}` && JSON.stringify(checks.addChange.audit.unchecked) === nameNote("Name scro did not check"), checks.addChange);
+  && checks.addChange.audit.meta === `by ${state.name}` && JSON.stringify(checks.addChange.audit.unchecked) === nameNote("Unverified name"), checks.addChange);
 
 await openLink("#passkeys");
 const recoveryRow = page.locator("#passkey-list li").filter({ hasText: `id ${state.passkey.id.slice(0, 16)}` });

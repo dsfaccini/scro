@@ -11,8 +11,8 @@
  * request: a narrower `ask` the person wrote, or a tie, leaves it asking,
  * and then that reach is not offered.
  *
- * None for a locked action, nor for an action that asks by default with no
- * grant, since "`none` means every request needs its own approval"
+ * None for a locked action, nor for an action whose grant cap is `none`,
+ * since "`none` means every request needs its own approval"
  * (approval-options §6.4, Q10).
  */
 import type { Mode } from "./mode"
@@ -96,7 +96,7 @@ export const ruleDraftsWith = <C extends ClassifiedShape<K>, R extends RuleShape
 ): ReadonlyArray<RuleDraft<P, R, Reach>> => {
   const { policy, agentId, action, machine } = input
   const meta = rules.meta(action.action)
-  if (meta.locked || (meta.defaultMode === "ask" && meta.grantCap === "none")) return []
+  if (meta.locked || meta.grantCap === "none") return []
   if (evaluateActionWorkWith(rules, policy, agentId, action).decision.mode !== "ask") return []
   if (machine === "thisMachine" && !canScopeRuleToAgent(agentId)) return []
   const seen = new Set<string>()
