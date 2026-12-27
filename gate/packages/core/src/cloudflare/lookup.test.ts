@@ -5,7 +5,8 @@
  * proxy process, several candidates.
  */
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Result } from "effect"
+import { Effect, Result, Schema } from "effect"
+import providerFixturesRaw from "../../../../../proxy/docs/testdata/provider_responses.json"
 import type { AuthorizeRequest } from "../authorize-request"
 import { utf8 } from "../digest"
 import { gatherCloudflareIntent } from "./intent"
@@ -263,4 +264,112 @@ describe("the fetch paths", () => {
       assert.strictEqual(stamp.length, 32)
     }),
   )
+})
+
+const FixtureResponse = Schema.Struct({
+  status: Schema.Int,
+  content_type: Schema.String,
+  body: Schema.String,
+})
+
+const FixtureScenario = Schema.Struct({
+  provider: Schema.String,
+  token: Schema.String,
+  responses: Schema.Record(Schema.String, FixtureResponse),
+})
+
+const ProviderResponseFixtures = Schema.Struct({
+  recorded_at: Schema.String,
+  source: Schema.String,
+  scenarios: Schema.Record(Schema.String, FixtureScenario),
+})
+
+const providerFixtures = Schema.decodeUnknownSync(ProviderResponseFixtures)(providerFixturesRaw)
+
+const scenarioFake = (name: string) => {
+  const sc = providerFixtures.scenarios[name]
+  if (sc === undefined) throw new Error(`missing scenario ${name}`)
+  return fakeCloudflare((url) => {
+    const rec = sc.responses[`GET ${url}`]
+    return rec === undefined ? undefined : { status: rec.status, stamp, body: utf8(rec.body) }
+  })
+}
+
+describe("scrubbed provider response fixtures", () => {
+  const workerV2Id = "e8f70fdbc8b1fb0b8ddb1af166186758"
+
+  it.effect("cf_heavy_account: resolves Worker v2 name and bindings, and fails closed when Zone Read is missing", () =>
+    Effect.gen(function* () {
+      const fake = scenarioFake("cf_heavy_account")
+      const removeV2 = oneOf(yield* actionsOf(authorize({ method: "DELETE", url: `${A}/workers/workers/${workerV2Id}` }), fake))
+      assert.deepInclude(removeV2, { action: "store.destroy", resource: "worker/example-worker-001", unknown: [], unresolved: [] })
+
+      const keepSecret = authorize({
+        method: "PUT",
+        url: `${A}/workers/scripts/example-worker-001`,
+        body: form([metadata({ main_module: "index.js", bindings: [], keep_bindings: ["secret_text"] }), module]),
+        headers: formHeaders,
+      })
+      const deployed = oneOf(yield* actionsOf(keepSecret, fake))
+      assert.strictEqual(deployed.action, "worker.deploy")
+      assert.strictEqual(deployed.worker?.secretBindings, true)
+      assert.deepStrictEqual(deployed.kept, [{ type: "secret_text", name: "API_KEY" }])
+
+      const dnsCreate = authorize({ method: "POST", url: `${Z}/dns_records`, body: { name: "api", type: "A", content: "198.51.100.4" } })
+      const refused = oneOf(yield* actionsOf(dnsCreate, fake))
+      assert.include(refused.unknown, "zone")
+      assert.include(refused.lookupFailed ?? "", "403 (code 10000)")
+      assert.include(refused.lookupFailed ?? "", "Zone Read")
+    }),
+  )
+
+  it.effect("cf_all_groups: resolves zone, DNS record, Worker settings, and 404 code 10222 first deploy", () =>
+    Effect.gen(function* () {
+      const fake = scenarioFake("cf_all_groups")
+      const delRecord = oneOf(yield* actionsOf(authorize({ method: "DELETE", url: `${Z}/dns_records/${recordId}` }), fake))
+      assert.deepInclude(delRecord, {
+        action: "dns.record_delete",
+        zone: "example.com",
+        account,
+        resource: "record/api.example.com",
+        unknown: [],
+        unresolved: [],
+      })
+
+      const firstDeploy = authorize({
+        method: "PUT",
+        url: `${A}/workers/scripts/example-first-deploy`,
+        body: form([metadata({ main_module: "index.js", bindings: [], keep_bindings: ["secret_text"] }), module]),
+        headers: formHeaders,
+      })
+      const first = oneOf(yield* actionsOf(firstDeploy, fake))
+      assert.deepInclude(first, { action: "worker.deploy", kept: [], unknown: [] })
+      assert.strictEqual(first.worker?.secretBindings, false)
+
+      const delWorker = oneOf(yield* actionsOf(authorize({ method: "DELETE", url: `${A}/workers/scripts/example-api` }), fake))
+      assert.strictEqual(delWorker.action, "store.destroy")
+    }),
+  )
+
+  for (const name of ["cf_user_scoped", "cf_zone_only"]) {
+    it.effect(`${name}: resolves zone and DNS lookups, and fails closed on Worker settings with Workers Scripts Read`, () =>
+      Effect.gen(function* () {
+        const fake = scenarioFake(name)
+        const delRecord = oneOf(yield* actionsOf(authorize({ method: "DELETE", url: `${Z}/dns_records/${recordId}` }), fake))
+        assert.deepInclude(delRecord, {
+          action: "dns.record_delete",
+          zone: "example.com",
+          account,
+          resource: "record/api.example.com",
+          unknown: [],
+          unresolved: [],
+        })
+
+        const delWorker = oneOf(yield* actionsOf(authorize({ method: "DELETE", url: `${A}/workers/scripts/example-api` }), fake))
+        assert.strictEqual(delWorker.action, "store.destroy")
+        assert.include(delWorker.lookupFailed ?? "", "403 (code 10000)")
+        assert.include(delWorker.lookupFailed ?? "", "Workers Scripts Read")
+      }),
+    )
+  }
 })

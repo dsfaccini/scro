@@ -12,6 +12,7 @@ import {
   type AwsGrant,
   awsGrantCovers,
   awsGrantScopeFor,
+  awsGrantWidthIssue,
   type AwsGrantWidth,
   checkedAwsGrant,
   coveringAwsGrants,
@@ -277,5 +278,23 @@ describe("approval.finish's check and spending", () => {
     assert.deepStrictEqual(coveringAwsGrants(policy, decision, [grant], { agentId: "laptop", now }), [{ id: "g1", count: 1 }])
     const denied = evaluateAws(policy, { agentId: "laptop", actions: actionsOf(captured("ssm SendCommand")) })
     assert.isUndefined(coveringAwsGrants(policy, denied, [grant], { agentId: "laptop", now }))
+  })
+
+  it("uses the right indefinite article in object grant issue messages", () => {
+    const unscopedRead: AwsCallAction = {
+      action: "object.read",
+      targets: {},
+      facts: {},
+      unresolved: [],
+      call: { serviceModel: "bedrock-runtime", operation: "InvokeModel", region: "us-east-1", credentialAccount: account },
+    }
+    assert.strictEqual(
+      awsGrantWidthIssue(unscopedRead, "exact"),
+      "an object.read grant needs the bucket and key, and this request names no object",
+    )
+    const unownedPut = first(captured("s3 PutObject"))
+    assert.include(awsGrantWidthIssue(unownedPut, "exact") ?? "", "an object.put grant needs the bucket's expected owner")
+    const unownedDel = first(captured("s3 DeleteObject"))
+    assert.include(awsGrantWidthIssue(unownedDel, "exact") ?? "", "an object.delete grant needs the bucket's expected owner")
   })
 })

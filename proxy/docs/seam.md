@@ -1380,3 +1380,39 @@ Non-HTTP named PostgreSQL operations use three seam endpoints when
   for policy pinning and drift checks.
 
 Shared canonical test vectors live in `proxy/docs/testdata/action_v1.json`.
+
+## Cloudflare store-choice policy read
+
+During `POST /v1/check-key` for a single-account Cloudflare key, the proxy
+process calls the gate process (`{SCRO_PROXY_GATE_URL}`) under
+`Authorization: Bearer {seam secret}` (`Cache-Control: no-store`,
+`Pragma: no-cache`):
+
+```
+GET {SCRO_PROXY_GATE_URL}/v1/internal/cloudflare/store-choice?account=<32-hex>
+Authorization: Bearer {seam secret}
+→ 200 {"account":"<32-hex>","allows":true,"policy_version":4}
+→ 200 {"account":"<32-hex>","allows":false,"policy_version":null}
+```
+
+- Requires only `SCRO_GATE_SEAM_SECRET` (`503` `seam_unconfigured` when unset,
+  `401` `unauthorized` on bearer mismatch; `500` `internal` if the policy store
+  read fails).
+- `account` must appear exactly once and be a 32-character lowercase hex
+  Cloudflare account id; missing, duplicate, or malformed values get `400`
+  `bad_request`.
+- `allows` is whether the active Cloudflare policy already allows every
+  store-choice action on `account` across all machines, zones, resources, and
+  conditions (`cloudflareStoreChoiceAllowed`, failing closed to `false` on
+  unsampleable globs or diff work-budget exhaustion).
+  `policy_version` is the active signed version (`>= 1`), or `null` while the
+  default policy is in force. No secret, credential id, or rule text is
+  returned.
+- **Proxy client guards and graceful omission:** the proxy process validates
+  the 32-hex `account` before calling, bounds the call to 2 s, reads at most
+  4096 bytes, and requires `200`, `application/json`, an echoed `account`
+  matching the requested id, a boolean `allows`, and an omitted, `null`, or
+  `>= 1` `policy_version`. When valid, `POST /v1/check-key` attaches
+  `cloudflare_policy: {"account_id", "account_name"?, "allows", "policy_version"}`.
+  On any other answer or timeout, `cloudflare_policy` is omitted and the vault
+  page falls back to offering the store choice.

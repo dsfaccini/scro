@@ -473,7 +473,7 @@ stateDiagram-v2
 | waitingForKey | who asked and when; the step on the computer; a paste field; a stored credential of the preset with "Let it use this"; Dismiss. No store button: no key yet (R1) |
 | ready | the store screen of §6.5: the source, the code for an offer, "Machines that use it", for a Cloudflare key the store choice (C365), More, the one line of what it signs, the button; the fold "Everything the passkey signs" |
 | prompting, storing | the button disabled, "Follow your device's passkey prompt." |
-| done | in place of everything: the credential id, which agents get which names, the next step as a button (R5): with "Let agents do what this token allows", the link to the gate app's page that signs it (`docs/design/service-onboarding.md` §6.7) |
+| done | in place of everything: the credential id, which agents get which names, the next step as a button (R5): with "Let agents do what this token allows", the link to the gate app's page that signs it, unless Cloudflare's active policy already allows actions on that account, in which case that state is shown with no asks warning or sign button (`docs/design/service-onboarding.md` §6.7) |
 | failed | under the button: the refusal in words and **Start again**, the code under Details (F18) |
 | gone | one sentence and **Back to credentials** |
 | dismissed | the Credentials view; the offer waits until it closes, as a passkey offer's Dismiss hides it on this page only |

@@ -643,10 +643,11 @@ token forwarder or the proxy refused this machine's secret, and your client
 did not print the reason. Run `scro whoami`: it prints the `scro:` message.
 If it says `forwarder secret missing or unknown`, the local token forwarder
 rejected the forwarder secret in `HTTPS_PROXY` (for example after
-`--new-secret`): reload the env file or restart the agent, and if it still
-fails, tell the person to run
-`sudo scro setup forwarder --user NAME --new-secret`. Otherwise act on that
-message's row above.
+`--new-secret`): run the command again through `scro run -- <command>`. If it
+still fails (including inside an attenuated forwarder session or sandbox), tell
+the person to restart the agent, and if a restarted agent still gets this error,
+tell the person to run `sudo scro setup forwarder --user NAME --new-secret`.
+Otherwise act on that message's row above.
 When the request that failed was a JWT sign-in, check instead that its proxy
 password is `oidc:` and a JWT: the step that gets the JWT may have printed none.
 

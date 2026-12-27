@@ -1394,6 +1394,39 @@ export function canToggleLlmGate({ choice, replacing }) {
 export const storeChoicePath = (gate, id) =>
   (STORE_CHOICE_GATES.has(gate) && /^[A-Za-z0-9_-]{1,64}$/.test(String(id)) ? `/onboarding/${gate}/${id}` : null);
 
+// cloudflarePolicyAllows reports whether the gate confirmed that the active
+// Cloudflare policy already allows every store-choice action on the account.
+export const cloudflarePolicyAllows = (cfPolicy) => Boolean(cfPolicy && typeof cfPolicy === "object" && cfPolicy.allows === true);
+
+// cloudflarePolicyStatusText returns the concise policy state line for a
+// Cloudflare account policy read from the gate, or null when unavailable.
+export function cloudflarePolicyStatusText(cfPolicy) {
+  if (!cfPolicy || typeof cfPolicy !== "object" || typeof cfPolicy.allows !== "boolean") return null;
+  if (cfPolicy.allows) {
+    return typeof cfPolicy.policy_version === "number" && Number.isInteger(cfPolicy.policy_version) && cfPolicy.policy_version >= 1
+      ? `This account already lets agents act without asking (policy v${cfPolicy.policy_version}).`
+      : "This account already lets agents act without asking.";
+  }
+  return "This account asks before changes.";
+}
+
+// cloudflareAccountLabel formats the account name/id from a Cloudflare policy
+// read for scope copy on the store screen, falling back to "that account".
+export function cloudflareAccountLabel(cfPolicy) {
+  if (!cfPolicy || typeof cfPolicy !== "object") return "that account";
+  const name = typeof cfPolicy.account_name === "string" ? cfPolicy.account_name.trim() : "";
+  const id = typeof cfPolicy.account_id === "string" ? cfPolicy.account_id.trim() : "";
+  if (name && id) return `${name} (${id})`;
+  return name || id || "that account";
+}
+
+// cloudflarePolicyHref returns the gate app's Cloudflare policy editor URL on
+// uiOrigin, or null when uiOrigin is unset or not an http(s) origin.
+export function cloudflarePolicyHref(uiOrigin) {
+  if (typeof uiOrigin !== "string" || !/^https?:\/\/[^/?#\\@\s]+$/.test(uiOrigin)) return null;
+  return `${uiOrigin}/policy?gate=cloudflare`;
+}
+
 // setupNames are the names the setup lines set themselves, a line that holds
 // a host param such as AWS_REGION={r} among them; a placeholder name must not
 // take one, or its export line would undo that setting.

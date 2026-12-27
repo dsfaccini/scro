@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { DenyChoice } from "./ApprovalDecision"
 import { ApprovalScreen, readableApproval } from "./ApprovalScreen"
 import { DecidedLine } from "./DecidedLine"
@@ -14,7 +14,7 @@ import { desktopClassHere } from "../lib/device"
 import { cameBackToFinished, markFinished, onReturnToFinished, stepBack } from "../lib/finished-approval"
 import { decided, reads } from "../lib/reads"
 import { type ApprovalPage, type ApprovalPick, approvalFlow, approvalReads, keepPick, keptPick } from "../ui-flows/approval"
-import { useApprovalReads, useUiFlow } from "../ui-flows/flow"
+import { readCommittedDecision, useApprovalReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 
 /** The address this document loaded, or `null` when the browser does not say. */
@@ -86,6 +86,14 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
   const [desktop, setDesktop] = useState(false)
   const [endGrantError, setEndGrantError] = useState<string | null>(null)
   const navigate = useNavigate()
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   useEffect(() => setDesktop(desktopClassHere()), [])
 
@@ -247,15 +255,35 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
       })
   }
 
-  /** Denies, then reads the outcome; a failed deny reads too, since another device may have decided meanwhile. */
+  /**
+   * Denies, then reads the outcome so the flow moves on with the decided detail
+   * in cache for `DecidedLine`. Keeping the POST separate from the readback
+   * ensures a committed deny never falls back to `DenyFailed` (which lands on
+   * `Decided` instead of `MovingOn`) or stalls on a stale pre-deny read.
+   */
   const denyBy = (call: () => Promise<unknown>) => {
+    const stillDenying = () => mounted.current && peek()._tag === "Denying"
     send({ _tag: "Deny" })
-    call()
-      .then(refreshAfterPending)
-      .catch((cause: unknown) => {
+    call().then(
+      () => {
+        if (!stillDenying()) return
+        void readCommittedDecision({
+          readInitial: refreshAfterPending,
+          readRetry: refresh,
+          shouldContinue: stillDenying,
+          onExhausted: (cause) => {
+            if (!stillDenying()) return
+            send({ _tag: "DenyFailed", message: errorMessage(cause) })
+            check()
+          },
+        })
+      },
+      (cause: unknown) => {
+        if (!stillDenying()) return
         send({ _tag: "DenyFailed", message: errorMessage(cause) })
         check()
-      })
+      },
+    )
   }
   const agentId = page._tag === "Loading" || page._tag === "Failed" ? undefined : page.detail.agentId
   const deny = ({ reason, standing }: DenyChoice) =>

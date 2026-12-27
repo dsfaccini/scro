@@ -12,7 +12,7 @@ import {
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
-  STORE_CHOICE_GATES, storeChoicePath, unknownMethod, upgradeRules, wipe,
+  STORE_CHOICE_GATES, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, unknownMethod, upgradeRules, wipe,
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
 
@@ -1128,7 +1128,7 @@ async function describeField(key, value, action) {
       return mono(value);
     case "name":
       // Whoever opened a passkey offer wrote its name.
-      return action.offer ? uncheckedText(rm.reveal(value)) : value;
+      return action.offer ? uncheckedText(rm.reveal(value), "Unverified name", OFFER_NAME_EXPLANATION) : value;
     case "credentials":
       return value.length ? list(value) : NO_CREDENTIALS;
     case "ids":
@@ -2804,8 +2804,11 @@ async function addCredential(form, { id, label, secret, rules, gate, group, env,
   clearDraft(credentialDraft);
   $("credential-dialog").close();
   const named = label ? `${id} (${label})` : id;
-  const next = letAgents ? storeChoiceNext(gate, id) : null;
-  const policyNote = next ? " Default asks stay in force until you sign the policy on scro (one more passkey tap)." : "";
+  const alreadyAllows = gate === "cloudflare" && cloudflarePolicyAllows(check && check.cloudflare_policy);
+  const next = !alreadyAllows && letAgents ? storeChoiceNext(gate, id) : null;
+  const policyNote = alreadyAllows
+    ? ` ${cloudflarePolicyStatusText(check.cloudflare_policy)}`
+    : next ? " Default asks stay in force until you sign the policy on scro (one more passkey tap)." : "";
   if (res.tokens.length) return notice(`Stored as ${named}. ${pickUp(res.tokens, env)}${policyNote}`, next);
   notice(`Stored as ${named}. No machine uses it yet.${policyNote}`,
     next, h("button", { type: "button", class: next ? "secondary" : null, onclick: () => mintFor([id]) }, `Add a machine for ${id}`));
@@ -2830,12 +2833,14 @@ function addAction({ id, sealed_sha256, allow, ask, deny, inject, gate, group, e
 // storeChoiceField is the store screen's choice for a key whose gate is in
 // STORE_CHOICE_GATES: "Ask me before changes", the default, which signs
 // nothing more, or "Let agents do what this token allows", whose policy
-// version the gate app signs once the key is stored (storeChoiceNext). null
-// for another gate, or with no UI origin to go on to.
-function storeChoiceField(gate, name, onPick) {
+// version the gate app signs once the key is stored (storeChoiceNext). For
+// Cloudflare, when the gate confirms the active policy already allows actions
+// on the account, it shows that state and a link to narrow rules instead of
+// offering a no-op sign choice. null for another gate, or with no UI origin.
+function storeChoiceField(gate, name, onPick, { policy = null, selected = "ask" } = {}) {
   if (!STORE_CHOICE_GATES.has(gate) || !status || !status.ui_origin) return null;
-  const option = (value, text) => h("label", { class: "check choice" },
-    h("input", { type: "radio", name, value, checked: value === "ask", onchange: () => onPick && onPick(value) }), h("span", null, text));
+  const option = (value, text, extra = {}) => h("label", { class: "check choice" },
+    h("input", { type: "radio", name, value, checked: value === selected, onchange: () => onPick && onPick(value), ...extra }), h("span", null, text));
   if (gate === "mcp") {
     return h("fieldset", { class: "choices" }, h("legend", null, "What agents may do"),
       option("ask", "Ask me before tool calls"),
@@ -2843,18 +2848,65 @@ function storeChoiceField(gate, name, onPick) {
         h("p", null, "Allow all tools on this MCP server: once the key is stored, scro opens the policy version that allows every MCP tool call on this server credential without pinning tool inputSchemas, and you sign it there with one more tap."),
         h("p", null, "Warning: new or modified tools run without asking. To keep schema drift checks, leave Ask me before tool calls selected and use Stop asking per tool."))));
   }
-  return h("fieldset", { class: "choices" }, h("legend", null, "What agents may do"),
+  const policyHref = cloudflarePolicyHref(status.ui_origin);
+  const policyStatus = cloudflarePolicyStatusText(policy);
+  const accountTarget = policy ? `account ${cloudflareAccountLabel(policy)}` : "that account";
+  if (cloudflarePolicyAllows(policy)) {
+    return h("fieldset", { class: "choices", "data-cloudflare-policy": "allows" },
+      h("legend", null, "What agents may do"),
+      h("p", { class: "choice-state ok-text", role: "status" }, policyStatus),
+      h("p", { class: "hint choice-scope-full" },
+        `Every Cloudflare action on ${accountTarget} runs without asking for every machine holding a key there. Locked actions, deleting an Access app, billing, and user profile writes stay denied. `,
+        policyHref ? ["To narrow to one machine or read-only rules, edit the ", h("a", { class: "dashboard-link", href: policyHref, rel: "noreferrer" }, "Cloudflare policy"), "."] : null));
+  }
+  const scopeId = `${name}-allow-scope`;
+  return h("fieldset", { class: "choices", "data-cloudflare-policy": policy ? "asks" : "unknown" },
+    h("legend", null, "What agents may do"),
+    policyStatus ? h("p", { class: "choice-state hint", role: "status" }, policyStatus) : null,
     option("ask", "Ask me before changes"),
-    h("div", { class: "choice-about" }, option("allow", "Let agents do what this token allows"), aboutHint("About what agents may do",
-      h("p", null, "Let agents do what this token allows: once the key is stored, scro opens the policy version that allows every Cloudflare action on the token's account, and you sign it there with one more tap. Agents' requests on that account then stop asking."),
-      h("p", null, "Locked actions stay denied, and so do deleting an Access app, billing and the user profile. A GraphQL analytics query without a single readable target, and any call outside the account, still asks."))));
+    h("div", { class: "choice-about" },
+      option("allow", "Let agents do what this token allows", { "aria-describedby": scopeId }),
+      aboutHint("About what agents may do",
+        h("p", null, "Once the key is stored, scro opens the policy version for you to sign with one more passkey tap."),
+        h("p", null, "A GraphQL analytics query without a single readable target, and any call outside the account, still asks."))),
+    h("p", { class: "hint choice-scope", id: scopeId },
+      `Allows every Cloudflare action on ${accountTarget} for every machine holding a key there. Locked actions, deleting an Access app, billing, and user profile writes stay denied. `,
+      policyHref ? ["For machine-scoped or read-only rules, edit the ", h("a", { class: "dashboard-link", href: policyHref, rel: "noreferrer" }, "Cloudflare policy"), "."] : null));
 }
+
+let credChoicePolicy = null;
+let credChoiceCheckSeq = 0;
 
 // showStoreChoice puts the choice for gate on the credential form, or hides
 // its place.
-function showStoreChoice(gate) {
-  const field = storeChoiceField(gate, "store_choice");
+function showStoreChoice(gate, policy = null) {
+  credChoicePolicy = gate === "cloudflare" ? policy : null;
+  const form = $("credential-form");
+  const selected = form && form.store_choice instanceof RadioNodeList && form.store_choice.value === "allow" ? "allow" : "ask";
+  const field = storeChoiceField(gate, "store_choice", null, { policy: credChoicePolicy, selected });
   fill($("cred-choice"), field).hidden = !field;
+}
+
+// checkManualCloudflarePolicy reads the Cloudflare account policy state once a
+// token is entered in the manual credential form so the store choice reflects
+// the active policy before storing.
+async function checkManualCloudflarePolicy() {
+  const form = $("credential-form");
+  if (!form || form.hidden || credentialReplacing || credentialChoice !== "cloudflare" || !status || !status.seal_key) return;
+  const secret = form.secret.value.trim();
+  if (!secret) return;
+  const id = form.credential_id.value.trim();
+  if (!v.CREDENTIAL_ID.test(id)) return;
+  const seq = ++credChoiceCheckSeq;
+  try {
+    const sealed = await v.sealForAdd(v.fromB64u(status.seal_key), id, secret);
+    const sealedBody = { enc: v.b64u(sealed.enc), ciphertext: v.b64u(sealed.ciphertext) };
+    const res = await checkSealedKey({ preset: "cloudflare", id, sealed: sealedBody, env: words(form.env.value) });
+    if (seq !== credChoiceCheckSeq || form.hidden || credentialReplacing || credentialChoice !== "cloudflare") return;
+    showStoreChoice("cloudflare", res && res.cloudflare_policy ? res.cloudflare_policy : null);
+  } catch {
+    // Non-blocking: the form still submits and runs checkSealedKey before tap.
+  }
 }
 
 // storeChoiceNext goes on to the gate app's page that signs "Let agents do
@@ -3780,6 +3832,7 @@ function fillCredentialDialog(c) {
     updateRulesSummary();
   }
   showAgents(c, !c && draft ? words(str(draft.fields.agents)) : []);
+  credChoiceCheckSeq++;
   showStoreChoice(c ? "" : presetGate(credentialChoice));
   if (credentialChoice) setChosenText(credentialChoice);
   else setSecretPage(null);
@@ -3857,6 +3910,7 @@ function chooseCredential(p) {
   syncLlmOptin();
   setChosenText(credentialChoice);
   showAgents(null);
+  credChoiceCheckSeq++;
   showStoreChoice(p ? p.gate || "" : "");
   $("rules-details").open = !p;
   showCredentialStep("form");
@@ -8613,7 +8667,7 @@ function renderOffers() {
     h("div", { class: "item-main" },
       h("p", { class: "item-title" }, h("span", { class: "offer-code" }, h("span", { class: "mono", translate: "no" }, o.code)), " ", h("span", { class: "badge outline" }, o.unwrap_key ? "unlocks" : "approves only")),
       h("p", null, `Add it only if ${o.unwrap_key ? "the scro app shows" : "the offering machine printed"} this code: anyone who reaches this page can offer a passkey.`),
-      uncheckedText(rm.reveal(o.name), "Name scro did not check"),
+      uncheckedText(rm.reveal(o.name), "Unverified name", OFFER_NAME_EXPLANATION),
       h("p", { class: "meta" }, `${ALG_NAMES[String(o.alg)] || o.alg} · open until about ${fmtTime(o.expires_at)}`),
       h("p", { class: "meta mono", translate: "no" }, `id ${o.credential_id.slice(0, 16)}…`)),
     h("div", { class: "item-actions" },
@@ -8718,7 +8772,7 @@ function renderMachineOffers() {
       h("p", { class: "item-title" },
         h("span", { class: "offer-code mono", translate: "no" }, o.code), " ",
         h("span", { class: "badge outline" }, v.keyTierLabel(o.key_tier) || o.key_tier)),
-      uncheckedText(rm.reveal(o.agent_id), "Proposed name scro did not check"),
+      uncheckedText(rm.reveal(o.agent_id), "Unverified proposed name", OFFER_NAME_EXPLANATION),
       h("p", { class: "hint" }, `Enroll only if your terminal shows code ${o.code}. Expires ${fmtTime(o.expires_at)}.`)),
     h("div", { class: "item-actions" },
       h("button", { type: "button", class: "small", disabled: !unlocked, onclick: run(() => openMachineOffer(o), { refreshAfter: false }) }, "Enroll"),
@@ -9285,6 +9339,18 @@ async function renderKeyFold(k) {
   if (ak && ak.data === k) fill($("key-fold-rows"), factList(rows));
 }
 
+function renderKeyChoice(k) {
+  const box = $("key-choice");
+  if (!box) return;
+  const field = storeChoiceField(k.preset.gate, "key-choice", (value) => {
+    k.choice = value;
+  }, { policy: k.cfPolicy || null, selected: k.choice === "allow" ? "allow" : "ask" });
+  fill(box, field).hidden = !field;
+  if (k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy)) {
+    k.choice = "ask";
+  }
+}
+
 // runKeyCheck verifies the offer or pasted key against its service before the
 // store tap; a failure warns without blocking store.
 async function runKeyCheck(k) {
@@ -9299,7 +9365,16 @@ async function runKeyCheck(k) {
     ? { preset: k.preset.name, id: k.id, sealed: k.offer.sealed, env: keyEnv(k), ...(k.source.requestId ? { request: k.source.requestId } : {}) }
     : { offer: k.offer.offer_id };
   const res = await checkSealedKey(body);
-  if (!ak || ak.data !== k || ak.state !== "ready") return;
+  if (!ak || ak.data !== k) return;
+  if (k.preset.gate === "cloudflare") {
+    k.cfPolicy = res && res.cloudflare_policy ? res.cloudflare_policy : null;
+  }
+  if (ak.state === "done" && k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy)) {
+    ADD_KEY_VIEWS.done(k);
+    return;
+  }
+  if (ak.state !== "ready") return;
+  if (k.preset.gate === "cloudflare") renderKeyChoice(k);
   if (res.status === "ok") fill(box, h("p", { class: "hint ok-text" }, res.summary));
   else if (res.status === "not_checked") fill(box, h("p", { class: "hint" }, res.summary || "Not checked for this service."));
   else fill(box, h("p", { class: "banner warn" }, h("strong", null, "Key check failed. "), res.summary, " You can still store it."));
@@ -9507,9 +9582,10 @@ function renderKeyReady(k) {
       : h("p", { class: "hint" }, setCredentialsOn() ? "No machines yet: store the key, then add a machine for it." : "Changing a machine's credentials is off on this proxy process, so this stores the key alone; add a machine for it after."),
     h("div", { class: "field" }, h("label", { for: "key-label" }, "Label"), label,
       h("p", { class: "hint", id: "key-label-hint" }, "Shown beside the credential id, ", mono(k.id), ", on this page.")),
-    storeChoiceField(k.preset.gate, "key-choice", (value) => {
-      k.choice = value;
-    }),
+    h("div", { id: "key-choice", hidden: !STORE_CHOICE_GATES.has(k.preset.gate) || !status || !status.ui_origin },
+      storeChoiceField(k.preset.gate, "key-choice", (value) => {
+        k.choice = value;
+      }, { policy: k.cfPolicy || null, selected: k.choice === "allow" ? "allow" : "ask" })),
     h("details", { class: "more", open: Boolean(k.folder) }, h("summary", null, "More: folder"),
       h("div", { class: "field" }, h("label", { for: "key-folder" }, "Folder"), folder)),
     foldDialog("key-signed", "Everything the passkey signs", h("div", { id: "key-fold-rows" })),
@@ -9626,7 +9702,10 @@ const ADD_KEY_VIEWS = {
   handedToEdit: handToEdit,
   ready: (k, from) => {
     if (from === "reading" || from === "waitingForKey") renderKeyReady(k);
-    else if (from === "prompting") showKeyBusy(k, false, unlocksPrompt());
+    else if (from === "prompting") {
+      showKeyBusy(k, false, unlocksPrompt());
+      if (k.preset.gate === "cloudflare") renderKeyChoice(k);
+    }
   },
   prompting: (k) => showKeyBusy(k, true, "Follow your device's passkey prompt."),
   storing: (k) => showKeyBusy(k, true, "Storing…"),
@@ -9644,12 +9723,15 @@ const ADD_KEY_VIEWS = {
       return;
     }
     const env = keyAction(k).env;
-    const next = k.choice === "allow" ? storeChoiceNext(k.preset.gate, id) : null;
+    const alreadyAllows = k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy);
+    const next = !alreadyAllows && k.choice === "allow" ? storeChoiceNext(k.preset.gate, id) : null;
+    const alreadyAllowsNote = alreadyAllows ? cloudflarePolicyStatusText(k.cfPolicy) : null;
     const oauthReturn = safeOAuthReturnHref(k.res && k.res.redirect_url);
     fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
       h("p", null, h("strong", null, `Stored as ${id}.`)),
       h("p", null, k.res.tokens.length ? pickUp(k.res.tokens, env) : "No machine uses it yet."),
-      next ? h("p", null, "Default asks stay in force until you sign the policy on scro (one more passkey tap).") : null,
+      alreadyAllowsNote ? h("p", null, alreadyAllowsNote)
+        : next ? h("p", null, "Default asks stay in force until you sign the policy on scro (one more passkey tap).") : null,
       h("div", { class: "row" },
         oauthReturn ? h("a", { class: "button", id: "key-oauth-return", href: oauthReturn, rel: "noreferrer" }, "Return to app") : null,
         next,
@@ -10267,7 +10349,7 @@ const changeWhat = (c) => ({
   "passkey.recovery_enable": `setting up ${c.target_name} as a recovery passkey`,
   "passkey.recovery_disable": `turning off the recovery role for ${c.target_name}`,
 })[c.kind];
-const addedName = (c, note) => (c.kind === "passkey.add" ? uncheckedText(rm.reveal(c.target_name), note) : null);
+const addedName = (c, note) => (c.kind === "passkey.add" ? uncheckedText(rm.reveal(c.target_name), note, PASSKEY_NAME_EXPLANATION) : null);
 
 // renderSecurityChanges shows each passkey change that waits: who started
 // it, what it does and when it can finish, with Cancel, which any passkey
@@ -10283,14 +10365,14 @@ function renderSecurityChanges(s) {
       h("p", null, h("strong", null, `${c.signer_name} started ${changeWhat(c)}`), ` at ${fmtTime(c.started_at)}. `,
         due ? `It can finish until ${fmtTime(c.latest_finish_at)}.` : `It can finish after ${fmtTime(c.earliest_finish_at)}, in ${roundedLeft(c.earliest_finish_at)}.`,
         " Not you? Cancel it."),
-      addedName(c, "Name scro did not check"),
+      addedName(c, "Unverified name"),
       h("div", { class: "row" },
         h("button", { type: "button", class: "secondary small", onclick: run(() => cancelChange(c)) }, "Cancel"),
         h("button", { type: "button", class: "secondary small", disabled: !unlocked || !due, onclick: run(() => finishChange(c)) }, "Finish")));
   }));
 }
 
-const changeRows = (c) => [["Change", `${c.signer_name} ${changeWhat(c)}`], ...(c.kind === "passkey.add" ? [["Passkey name", addedName(c)]] : []), ["Started", fmtTime(c.started_at)]];
+const changeRows = (c) => [["Change", `${c.signer_name} ${changeWhat(c)}`], ...(c.kind === "passkey.add" ? [["Passkey name", addedName(c, "Unverified name")]] : []), ["Started", fmtTime(c.started_at)]];
 
 async function cancelChange(c) {
   await signed({ kind: "security.cancel", id: c.id }, { contextRows: changeRows(c) });
@@ -10538,11 +10620,18 @@ function formatAgentPayload(rawText) {
   return { meta, truncated, preview, expanded };
 }
 
-// uncheckedText shows revealed text that scro did not write or check, such as
+const AGENT_TEXT_EXPLANATION = "Written by the agent. scro verified the action and targets, not this content — it can say anything.";
+const OFFER_NAME_EXPLANATION = "Supplied with the offer. scro did not verify this name — it can say anything.";
+const PASSKEY_NAME_EXPLANATION = "Entered when this passkey add started. scro did not verify this name — it can say anything.";
+
+// uncheckedText shows revealed text that scro did not write or verify, such as
 // an agent's, so the person never reads it as scro's own words.
-const uncheckedText = (text, note = "Text scro did not check") => h("div", { class: "agent-text" },
+const uncheckedText = (text, note = "From the agent", explanation = AGENT_TEXT_EXPLANATION) => h(
+  "div",
+  explanation ? { class: "agent-text", title: explanation } : { class: "agent-text" },
   h("p", { class: "agent-text-note" }, note),
-  h("p", { class: "agent-text-body" }, text));
+  h("p", { class: "agent-text-body" }, text),
+);
 
 const LLM_PROSE_LABELS = new Set([
   "Inference settings",
@@ -10558,8 +10647,8 @@ const isLlmLabel = (label) => typeof label === "string" && (LLM_PROSE_LABELS.has
 function agentRowValue(text, { withNote = true, inlineChip = false, rawLength = null, rawHasNewline = null, label = "" } = {}) {
   const isShortSingleLine = (rawLength ?? text.length) <= AGENT_INLINE_CHIP_LIMIT && !(rawHasNewline ?? text.includes("\n"));
   if (inlineChip && withNote && isShortSingleLine) {
-    return h("span", { class: "agent-text-inline", title: "From the agent — scro did not check this value" },
-      h("span", { class: "sr-only" }, "Text scro did not check: "),
+    return h("span", { class: "agent-text-inline", title: AGENT_TEXT_EXPLANATION },
+      h("span", { class: "sr-only" }, "From the agent: "),
       rm.reveal(text));
   }
   const proseLlm = isLlmLabel(label) && !String(text).trim().startsWith("{") && !String(text).trim().startsWith("[");
@@ -10573,7 +10662,9 @@ function agentRowValue(text, { withNote = true, inlineChip = false, rawLength = 
         h(proseLlm ? "span" : "code", { class: proseLlm ? "agent-payload-preview llm-prose-preview" : "agent-payload-preview", translate: proseLlm ? null : "no" }, collapsed.preview)),
       h("pre", { class: proseLlm ? "agent-payload-pre llm-prose-pre" : "agent-payload-pre", translate: "no", tabindex: 0 }, collapsed.expanded));
     return withNote
-      ? h("div", { class: "agent-text" }, h("p", { class: "agent-text-note" }, "Text scro did not check"), disclosure)
+      ? h("div", { class: "agent-text", title: AGENT_TEXT_EXPLANATION },
+          h("p", { class: "agent-text-note" }, "From the agent"),
+          disclosure)
       : disclosure;
   }
   if (proseLlm && !withNote) return h("span", { class: "llm-prose-inline" }, text);
@@ -10835,40 +10926,66 @@ function chosenGrant(c) {
   const offer = c.model.grant;
   if (!offer || !offer.chosen) return null;
   const choice = c.v.choices.find((x) => x.width === offer.chosen.width);
+  if (!choice) return null;
+  const cap = rm.choiceCap(c.model, choice);
+  if (offer.chosen.minutes > cap.minutes) return null;
+  if (offer.chosen.uses !== undefined && offer.chosen.uses > cap.uses) return null;
   const audience = offer.chosen.audience || (offer.group ? "group" : undefined);
-  const prefillUses = c.handoff && Number.isSafeInteger(c.handoff.uses) && c.handoff.uses >= 1
-    ? Math.min(c.handoff.uses, offer.cap.uses)
-    : offer.cap.uses;
-  return choice && offer.chosen.minutes <= offer.cap.minutes ? { choice, minutes: offer.chosen.minutes, uses: prefillUses, audience } : null;
+  const handoffUses = c.handoff && Number.isSafeInteger(c.handoff.uses) && c.handoff.uses >= 1
+    ? Math.min(c.handoff.uses, cap.uses)
+    : undefined;
+  const prefillUses = offer.chosen.uses !== undefined
+    ? Math.min(offer.chosen.uses, cap.uses)
+    : (handoffUses ?? cap.uses);
+  return { choice, minutes: offer.chosen.minutes, uses: prefillUses, audience };
 }
 
 // grantControl shows the chosen grant: the sentence says its reach, and the
-// time in it is a word the person changes with the device's own picker, up to
-// the cap (approval-options §6.2). The button names the end. Under the
-// sentence, one line each, the yeses it ends and the denies it leaves
-// (in-force-now §4.2, §4.3). The grant's signed rows go in the fold under the
-// button with the rest of what the passkey signs (D1).
+// time and use count in it are words the person changes with the device's own
+// pickers, up to the choice's cap (approval-options §6.2). The button names
+// the end. Under the sentence, one line each, the yeses it ends and the denies
+// it leaves (in-force-now §4.2, §4.3). The grant's signed rows go in the fold
+// under the button with the rest of what the passkey signs (D1).
 const GRANT_QUICK_PRESETS = [15, 60, 240];
+const GRANT_USE_STEPS = [1, 5, 10, 20, 50, 100, 200, 500, 1000, 5000, 10000];
+function grantUseCounts(cap, chosen) {
+  return [...new Set([...GRANT_USE_STEPS.filter((n) => n < cap), cap, chosen])].sort((a, b) => a - b);
+}
+
 function grantControl(c, chosen, granted, sentence) {
   const offer = c.model.grant;
-  const cap = offer.cap.minutes;
+  const activeCap = rm.choiceCap(c.model, chosen.choice);
+  const cap = activeCap.minutes;
+  const usesCap = activeCap.uses;
   const durations = grantDurations(cap);
   if (!durations.includes(chosen.minutes)) durations.push(chosen.minutes);
   durations.sort((a, b) => a - b);
   const allowCustom = durationAllowsCustom(GRANT_QUICK_PRESETS, cap);
   let activeMinutes = chosen.minutes;
+  let activeUses = chosen.uses;
   const select = h("select", { id: "grant-minutes", "aria-label": `How long, at most ${fmtMinutes(cap)}` },
     durations.map((m) => h("option", { value: m, selected: m === chosen.minutes }, m === cap ? `${fmtMinutes(m)} (maximum)` : fmtMinutes(m))),
     allowCustom ? h("option", { value: CUSTOM }, "another time…") : null);
   const until = h("strong");
+  const usesCounts = grantUseCounts(usesCap, chosen.uses);
+  const allowCustomUses = usesCap > 1 && usesCounts.length < usesCap;
+  const usesStrong = h("strong", null, count(activeUses, "time"));
+  const usesSelect = usesCap > 1
+    ? h("select", { id: "grant-uses", "aria-label": `How many uses, at most ${count(usesCap, "time")}` },
+      usesCounts.map((n) => h("option", { value: n, selected: n === chosen.uses }, n === usesCap ? `${count(n, "time")} (maximum)` : count(n, "time"))),
+      allowCustomUses ? h("option", { value: CUSTOM }, "another count…") : null)
+    : null;
+  const usesWord = usesSelect
+    ? h("span", { class: "time-word" }, h("span", { "aria-hidden": "true" }, usesStrong, h("span", { class: "time-word-caret" }, "▾")), usesSelect)
+    : said(count(activeUses, "time"));
   const agent = rm.reveal(String(c.v.change.agentId));
   const who = offer.group
     ? (chosen.audience === "group" ? `${rm.reveal(offer.group.label)} on ${agent}` : `all of ${agent}`)
     : agent;
-  // Written once: a change of time rewrites the word only, so the picker keeps the focus.
+  // Written once: a change of time or uses rewrites the word only, so the picker keeps the focus.
   fill(sentence, ["Let ", said(who), " ", granted.words, " until ",
     h("span", { class: "time-word" }, h("span", { "aria-hidden": "true" }, until, h("span", { class: "time-word-caret" }, "▾")), select),
-    " up to ", said(count(chosen.uses, "time"))]);
+    " up to ", usesWord]);
   const customInput = h("input", {
     id: "grant-minutes-custom",
     type: "text",
@@ -10891,6 +11008,29 @@ function grantControl(c, chosen, granted, sentence) {
     customError.textContent = words;
     customError.hidden = words === "";
   };
+  const customUsesInput = h("input", {
+    id: "grant-uses-custom",
+    type: "text",
+    inputmode: "numeric",
+    class: "mono",
+    autocomplete: "off",
+    autocapitalize: "none",
+    spellcheck: "false",
+    enterkeyhint: "done",
+    placeholder: `1–${usesCap}`,
+    "aria-label": `Custom number of uses, at most ${usesCap}`,
+    "aria-describedby": "grant-uses-error",
+  });
+  const customUsesError = h("p", { class: "field-error", id: "grant-uses-error", "aria-live": "polite", hidden: true });
+  const customUsesWrap = h("div", { class: "custom-duration", hidden: true },
+    h("label", { for: customUsesInput.id }, `Custom uses (1 to ${usesCap})`),
+    customUsesInput,
+    customUsesError);
+  const usesProblem = (words) => {
+    customUsesInput.setAttribute("aria-invalid", String(words !== ""));
+    customUsesError.textContent = words;
+    customUsesError.hidden = words === "";
+  };
   const lines = c.model.context.filter(isGrantLine);
   const below = lines.length
     ? h("ul", { class: "plain grant-lines", id: "grant-lines" },
@@ -10901,15 +11041,22 @@ function grantControl(c, chosen, granted, sentence) {
   c.grantRows = rows;
   const update = () => {
     const minutes = activeMinutes;
+    const uses = activeUses;
     const end = Date.now() + minutes * 60_000;
-    c.picked = { choice: chosen.choice, minutes, until: end };
+    c.picked = { choice: chosen.choice, minutes, uses, until: end };
     until.textContent = clock(end);
+    usesStrong.textContent = count(uses, "time");
     const button = $("ceremony-approve");
     if (button) button.textContent = `Allow until ${clock(end)} with passkey`;
-    pickGrant(c, chosen.choice, minutes, chosen.uses, rows, targets, chosen.audience);
+    pickGrant(c, chosen.choice, minutes, uses, rows, targets, chosen.audience);
   };
   const choose = (minutes) => {
     activeMinutes = minutes;
+    sendHandoff("choose");
+    update();
+  };
+  const chooseUses = (uses) => {
+    activeUses = uses;
     sendHandoff("choose");
     update();
   };
@@ -10937,8 +11084,33 @@ function grantControl(c, chosen, granted, sentence) {
   };
   customInput.addEventListener("input", () => applyCustom(false));
   customInput.addEventListener("change", () => applyCustom(true));
+  if (usesSelect) {
+    usesSelect.addEventListener("change", () => {
+      const typing = usesSelect.value === CUSTOM;
+      customUsesWrap.hidden = !typing;
+      customUsesInput.value = "";
+      usesProblem("");
+      if (typing) customUsesInput.focus();
+      else chooseUses(Number(usesSelect.value));
+    });
+    const applyCustomUses = (strict) => {
+      const raw = customUsesInput.value.trim();
+      if (!raw) return usesProblem("");
+      if (!/^[0-9]+$/.test(raw)) {
+        if (strict || /[^0-9]/.test(raw)) usesProblem(`Enter a whole number from 1 to ${usesCap}.`);
+        return undefined;
+      }
+      const n = Number(raw);
+      if (!Number.isSafeInteger(n) || n < 1) return usesProblem("At least 1 use.");
+      if (n > usesCap) return usesProblem(`At most ${count(usesCap, "time")}. Current pick unchanged.`);
+      usesProblem("");
+      return chooseUses(n);
+    };
+    customUsesInput.addEventListener("input", () => applyCustomUses(false));
+    customUsesInput.addEventListener("change", () => applyCustomUses(true));
+  }
   c.updateGrant = update;
-  return [allowCustom ? customWrap : null,
+  return [allowCustom ? customWrap : null, allowCustomUses ? customUsesWrap : null,
     h("div", { id: "grant-reach" }, granted.rest ? h("p", { class: "grant-rest" }, granted.rest) : null,
       h("p", { class: "grant-scope" }, "Approves this request now and creates the grant.")),
     targets, below];
@@ -12642,8 +12814,8 @@ async function renderAuditExport(c, unlocked, rows) {
     ch.requestingInstanceId
       ? h("p", null, "Session: ", h("code", { translate: "no" }, rm.reveal(ch.requestingInstanceId)))
       : null,
-    meta.display_hint ? uncheckedText(rm.reveal(meta.display_hint), "Session label (untrusted text scro did not check)") : null,
-    meta.reason ? uncheckedText(rm.reveal(meta.reason), "Reason given (untrusted text scro did not check)") : null,
+    meta.display_hint ? uncheckedText(rm.reveal(meta.display_hint), "Session label — from the agent") : null,
+    meta.reason ? uncheckedText(rm.reveal(meta.reason), "Reason given — from the agent") : null,
   ].filter(Boolean);
   const whoBox = h("section", { class: "lead-box", "aria-label": "Requester" },
     h("h2", null, "Who asked"),
@@ -14430,7 +14602,7 @@ function auditRow(r, names) {
   const startedAdd = r.kind === "security.start" && r.action && r.action.name;
   if (r.action && r.action.name && !startedAdd) detail.push(r.action.name);
   if (r.kind === "passkey.remove") detail.push(names.get(r.action.credential_id) || `passkey ${r.action.credential_id.slice(0, 12)}…`);
-  return item(r, [`by ${who}`, ...detail].join(" · "), startedAdd ? uncheckedText(rm.reveal(r.action.name), "Name scro did not check") : null);
+  return item(r, [`by ${who}`, ...detail].join(" · "), startedAdd ? uncheckedText(rm.reveal(r.action.name), "Unverified name", PASSKEY_NAME_EXPLANATION) : null);
 }
 
 function renderAuditFooter() {
@@ -16798,7 +16970,16 @@ function init() {
   });
   $("cred-agents-list").addEventListener("change", () => updateSecondGithubWarning($("cred-github-warning"), credentialReplacing ? "" : credentialGate, agentsPicked($("cred-agents-list"))));
   $("credential-form").key_id.addEventListener("input", () => checkKeyID(false));
-  $("credential-form").secret.addEventListener("input", () => markField($("credential-form").secret, "cred-secret-error", ""));
+  $("credential-form").secret.addEventListener("input", () => {
+    markField($("credential-form").secret, "cred-secret-error", "");
+    if (credentialChoice === "cloudflare" && !credentialReplacing) {
+      credChoiceCheckSeq++;
+      if (credChoicePolicy !== null) showStoreChoice("cloudflare", null);
+    }
+  });
+  $("credential-form").secret.addEventListener("change", () => {
+    checkManualCloudflarePolicy().catch(() => {});
+  });
   $("credential-form").secret_key.addEventListener("input", () => markField($("credential-form").secret_key, "cred-secret-key-error", ""));
   $("token-add").addEventListener("click", openTokenDialog);
   $("passkey-add").addEventListener("click", openPasskeyDialog);

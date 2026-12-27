@@ -14,7 +14,7 @@ import { sha256 } from "../digest"
 import { classifyAwsCall } from "./classify"
 import { type AwsGrant, awsGrantScopeFor } from "./grant"
 import { buildAwsIntent, gatherAwsIntent } from "./intent"
-import { type AwsPolicy, awsCallActions, awsCredentialChoice, awsDefaultPolicy, callAccount, evaluateAws } from "./policy"
+import { type AwsPolicy, type AwsRule, awsCallActions, awsCredentialChoice, awsDefaultPolicy, callAccount, evaluateAws } from "./policy"
 import { awsAskedAction } from "./present"
 import { call as testCall, type CallOptions } from "./read/test-call"
 import type { ReadableCall } from "./read"
@@ -155,6 +155,68 @@ describe("from now on on AWS", () => {
       assert.isFalse(awsLetsThrough(bedrockNarrow.policy, yield* intentFor(asyncInvoke("other-bucket", "amazon.nova-reel-v1:0", "runs/2/")), [], 1))
     }),
   )
+
+  it.effect("suppresses account-wide object.read drafts for unscoped bedrock-runtime escalations", () =>
+    Effect.gen(function* () {
+      const invokeModel = (body: string, bodyTruncated = false): ReadableCall => ({
+        ...testCall("bedrock-runtime", "POST", "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-sonnet-4-20250514-v1%3A0/invoke", {
+          region: "us-east-1",
+          headers: { "content-type": "application/json" },
+          body,
+        }),
+        body_truncated: bodyTruncated,
+      })
+      const truncatedIntent = yield* intentFor(invokeModel('{"prompt":"truncated"}', true))
+      assert.deepStrictEqual(awsStopAskingDrafts(policy, truncatedIntent), [])
+
+      const s3PromptIntent = yield* intentFor(invokeModel(JSON.stringify({ prompt: "read s3://secret-bucket/key.txt" })))
+      assert.deepStrictEqual(awsStopAskingDrafts(policy, s3PromptIntent), [])
+    }),
+  )
+
+  it.effect("drafts a path-prefix parameter rule for ssm:GetParametersByPath before the whole account", () =>
+    Effect.gen(function* () {
+      const byPath = (path: string) =>
+        testCall("ssm", "POST", "https://ssm.us-east-1.amazonaws.com/", {
+          headers: { "content-type": "application/x-amz-json-1.1", "x-amz-target": "AmazonSSM.GetParametersByPath" },
+          body: JSON.stringify({ Path: path, WithDecryption: true }),
+        })
+      const drafts = awsStopAskingDrafts(policy, yield* intentFor(byPath("/app")))
+      assert.deepStrictEqual(
+        drafts.map((d) => [d.reach, d.rule]),
+        [
+          ["resource", { action: "parameter.read", account, region: "us-east-1", when: { parameter: "/app/*" }, mode: "allow" }],
+          ["account", { action: "parameter.read", account, mode: "allow" }],
+        ],
+      )
+      const [prefixDraft] = drafts
+      if (prefixDraft === undefined) return assert.fail("expected path-prefix draft")
+      assert.strictEqual(awsRuleChip(prefixDraft.rule), "parameter /app/*")
+      assert.isTrue(awsLetsThrough(prefixDraft.policy, yield* intentFor(byPath("/app/")), [], 1))
+      assert.isTrue(awsLetsThrough(prefixDraft.policy, yield* intentFor(byPath("/app/sub/")), [], 1))
+      assert.isFalse(awsLetsThrough(prefixDraft.policy, yield* intentFor(byPath("/app-prod/")), [], 1))
+      assert.isFalse(awsLetsThrough(prefixDraft.policy, yield* intentFor(byPath("/other/")), [], 1))
+
+      // Root, empty-segment, wildcard, and traversal paths must not emit a resource draft.
+      for (const unsafePath of ["/", "//", "/app*", "/app/../prod", "/./app", "app"]) {
+        const unsafeDrafts = awsStopAskingDrafts(policy, yield* intentFor(byPath(unsafePath)))
+        assert.isFalse(
+          unsafeDrafts.some((d) => d.reach === "resource"),
+          `expected no resource draft for Path ${JSON.stringify(unsafePath)}`,
+        )
+      }
+    }),
+  )
+
+  it("labels account-wide bedrock.invoke rules as 'any model or guardrail' while keeping async_invoke as 'any model'", () => {
+    const invokeRule: AwsRule = { action: "bedrock.invoke", account, mode: "allow" }
+    assert.strictEqual(awsRuleReach(invokeRule), `do bedrock.invoke on any model or guardrail in any region of account ${account}`)
+    assert.strictEqual(awsRuleChip(invokeRule), "any model or guardrail, any region")
+
+    const asyncRule: AwsRule = { action: "bedrock.async_invoke", account, when: { bucket: "out-bucket" }, mode: "allow" }
+    assert.strictEqual(awsRuleReach(asyncRule), `do bedrock.async_invoke on any model writing to bucket out-bucket in any region of account ${account}`)
+    assert.strictEqual(awsRuleChip(asyncRule), "any model, any region · bucket out-bucket")
+  })
 })
 
 describe("settling and a version's end of a yes on AWS", () => {

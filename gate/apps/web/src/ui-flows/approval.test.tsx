@@ -7,7 +7,7 @@ import { routeTree } from "../routeTree.gen"
 import { ApprovalScreen } from "../components/ApprovalScreen"
 import type { ApprovalDetail, ApprovalOptions, StopAskingReply } from "../lib/approval-api"
 import { type ApprovalPage, type ApprovalPageEvent, type ApprovalPick, approvalFlow, approvalReads, keepPick, keptPick, nextStep, pickHolds, pickOnce } from "./approval"
-import { illegalMove, pathTo } from "./flow"
+import { illegalMove, pathTo, readCommittedDecision } from "./flow"
 
 // docs/design/ui-states.md §5.3: the table is the spec, so the tests read it.
 
@@ -441,5 +441,153 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
     assert.match(before, /<h1 class="ask-sentence">/)
     const denying = screen(states.Denying)
     assert.match(denying, /disabled="">Deny<\/button>/)
+  })
+
+  it("readCommittedDecision retries stale pending reads and transient readback failures without exhausting early", async () => {
+    const noDelay = () => Promise.resolve()
+    let exhausted = 0
+
+    // 1. Stale pre-deny pending read on initial attempt, decided on retry.
+    let retryCalls = 0
+    const afterStale = await readCommittedDecision({
+      readInitial: async () => ({ status: "pending" }),
+      readRetry: async () => {
+        retryCalls += 1
+        return { status: "denied" }
+      },
+      onExhausted: () => {
+        exhausted += 1
+      },
+      delay: noDelay,
+    })
+    assert.deepStrictEqual(afterStale, { status: "denied" })
+    assert.strictEqual(retryCalls, 1)
+    assert.strictEqual(exhausted, 0)
+
+    // 2. Transient readback error after committed deny recovers on retry.
+    let errRetries = 0
+    const afterTransient = await readCommittedDecision({
+      readInitial: async () => {
+        throw new Error("transient readback error")
+      },
+      readRetry: async () => {
+        errRetries += 1
+        return { status: "denied" }
+      },
+      onExhausted: () => {
+        exhausted += 1
+      },
+      delay: noDelay,
+    })
+    assert.deepStrictEqual(afterTransient, { status: "denied" })
+    assert.strictEqual(errRetries, 1)
+    assert.strictEqual(exhausted, 0)
+
+    // 3. Persistent error invokes onExhausted once after all attempts.
+    let lastError: unknown
+    const failed = await readCommittedDecision({
+      readInitial: async () => {
+        throw new Error("offline")
+      },
+      readRetry: async () => {
+        throw new Error("still offline")
+      },
+      onExhausted: (cause) => {
+        exhausted += 1
+        lastError = cause
+      },
+      delay: noDelay,
+    })
+    assert.isUndefined(failed)
+    assert.strictEqual(exhausted, 1)
+    assert.isTrue(lastError instanceof Error && lastError.message === "still offline")
+
+    // 4. Persistently pending readback invokes onExhausted instead of stalling forever.
+    let pendingExhausted: unknown
+    const stillPending = await readCommittedDecision({
+      readInitial: async () => ({ status: "pending" }),
+      readRetry: async () => ({ status: "pending" }),
+      onExhausted: (cause) => {
+        pendingExhausted = cause
+      },
+      delay: noDelay,
+    })
+    assert.isUndefined(stillPending)
+    assert.isTrue(pendingExhausted instanceof Error && pendingExhausted.message === "approval still pending")
+
+    // 5. Stops without further retries or onExhausted once shouldContinue() becomes false.
+    let stoppedInitialCalls = 0
+    let stoppedRetryCalls = 0
+    let stoppedDelayCalls = 0
+    let stoppedExhausted = 0
+    const alreadyStopped = await readCommittedDecision({
+      readInitial: async () => {
+        stoppedInitialCalls += 1
+        return { status: "pending" }
+      },
+      readRetry: async () => {
+        stoppedRetryCalls += 1
+        return { status: "denied" }
+      },
+      shouldContinue: () => false,
+      onExhausted: () => {
+        stoppedExhausted += 1
+      },
+      delay: async () => {
+        stoppedDelayCalls += 1
+      },
+    })
+    assert.isUndefined(alreadyStopped)
+    assert.strictEqual(stoppedInitialCalls, 0)
+    assert.strictEqual(stoppedRetryCalls, 0)
+    assert.strictEqual(stoppedDelayCalls, 0)
+    assert.strictEqual(stoppedExhausted, 0)
+
+    let activeOnError = true
+    let errDelayCalls = 0
+    let errStoppedRetries = 0
+    let errStoppedExhausted = 0
+    const stoppedAfterError = await readCommittedDecision({
+      readInitial: async () => {
+        activeOnError = false
+        throw new Error("aborted during navigation")
+      },
+      readRetry: async () => {
+        errStoppedRetries += 1
+        return { status: "denied" }
+      },
+      shouldContinue: () => activeOnError,
+      onExhausted: () => {
+        errStoppedExhausted += 1
+      },
+      delay: async () => {
+        errDelayCalls += 1
+      },
+    })
+    assert.isUndefined(stoppedAfterError)
+    assert.strictEqual(errDelayCalls, 0)
+    assert.strictEqual(errStoppedRetries, 0)
+    assert.strictEqual(errStoppedExhausted, 0)
+
+    let activeDuringDelay = true
+    let delayStoppedRetries = 0
+    let delayStoppedExhausted = 0
+    const stoppedDuringDelay = await readCommittedDecision({
+      readInitial: async () => ({ status: "pending" }),
+      readRetry: async () => {
+        delayStoppedRetries += 1
+        return { status: "denied" }
+      },
+      shouldContinue: () => activeDuringDelay,
+      onExhausted: () => {
+        delayStoppedExhausted += 1
+      },
+      delay: async () => {
+        activeDuringDelay = false
+      },
+    })
+    assert.isUndefined(stoppedDuringDelay)
+    assert.strictEqual(delayStoppedRetries, 0)
+    assert.strictEqual(delayStoppedExhausted, 0)
   })
 })
