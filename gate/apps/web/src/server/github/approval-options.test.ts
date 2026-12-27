@@ -107,5 +107,83 @@ describe("the options of a tag push (#6)", () => {
       approveRepo?.sentence,
       "Changes your policy: every agent, not only buildbox, may approve PRs into the default branch of dsfaccini/herdr until you change it back.",
     )
+    assert.deepStrictEqual(
+      approvalOptions(tags, approveIntent)?.forAWhile?.widths.map((w) => w.chip),
+      ["This PR", "Anything in the repo"],
+    )
+  })
+})
+
+describe("readable ruleReach phrasing and PR chip labels", () => {
+  const tags = defaultPolicy(["acme"])
+  const askIntent = (action: Parameters<typeof evaluate>[1]["actions"][number]["action"], targets: Targets) => {
+    const decision = evaluate(tags, { agentId: "buildbox", actions: [{ action, targets, unresolved: [] }] })
+    assert.deepStrictEqual(decision.actions.map((a) => a.mode), ["ask"], action)
+    return buildIntent({
+      agentId: "buildbox",
+      request: { method: "POST", url: "https://api.github.com/x", sentUrl: "https://api.github.com/x", bodyHmac: "0".repeat(64), bodyTruncated: false },
+      decision,
+      facts: [],
+      agentText: [],
+      credential: { id: "github-acme", owner: "acme" },
+    })
+  }
+
+  it("renders readable Stop asking sentences for workflow.dispatch, status.set, branch.delete, comment.delete, and advisory.publish", () => {
+    const dispatch = askIntent("workflow.dispatch", { repo: "acme/app", workflow: "deploy.yml", ref: "main", defaultBranch: "main", sha: "a".repeat(40) })
+    assert.isNull(approvalOptions(tags, dispatch)?.forAWhile ?? null)
+    assert.strictEqual(
+      approvalOptions(tags, dispatch)?.stopAsking?.reaches[0]?.sentence,
+      "Changes your policy: every agent, not only buildbox, may trigger workflow deploy.yml on the default branch of acme/app until you change it back.",
+    )
+
+    const statusSet = askIntent("status.set", { repo: "acme/app", context: "ci/lint", state: "success", sha: "a".repeat(40) })
+    assert.isNull(approvalOptions(tags, statusSet)?.forAWhile ?? null)
+    assert.strictEqual(
+      approvalOptions(tags, statusSet)?.stopAsking?.reaches[0]?.sentence,
+      "Changes your policy: every agent, not only buildbox, may set status check ci/lint in acme/app until you change it back.",
+    )
+
+    const delBranch = askIntent("branch.delete", { repo: "acme/app", branch: "release/1.0", defaultBranch: "main" })
+    assert.strictEqual(
+      approvalOptions(tags, delBranch)?.stopAsking?.reaches[0]?.sentence,
+      "Changes your policy: every agent, not only buildbox, may delete branch release/* of acme/app until you change it back.",
+    )
+
+    const delComment = askIntent("comment.delete", { repo: "acme/app", pr: 12, kind: "minimize", author: "coderabbitai[bot]" })
+    assert.strictEqual(
+      approvalOptions(tags, delComment)?.stopAsking?.reaches[0]?.sentence,
+      "Changes your policy: every agent, not only buildbox, may minimize comments by any bot in acme/app until you change it back. Still asks: permanent comment deletions, comments by other people.",
+    )
+
+    const advisory = askIntent("advisory.publish", { repo: "acme/app" })
+    assert.strictEqual(
+      approvalOptions(tags, advisory)?.stopAsking?.reaches[0]?.sentence,
+      "Changes your policy: every agent, not only buildbox, may publish security advisories or request CVEs in acme/app until you change it back.",
+    )
+  })
+
+  it("uses This PR / Any PR chips on review actions while keeping This issue or PR on labels", () => {
+    const dismiss = askIntent("review.dismiss", { repo: "acme/app", pr: 12, author: "coderabbitai[bot]" })
+    assert.deepStrictEqual(
+      approvalOptions(tags, dismiss)?.forAWhile?.widths.map((w) => w.chip),
+      ["This PR", "Any PR", "Anything in the repo"],
+    )
+    const label = evaluate(
+      { ...tags, rules: [...tags.rules, { action: "label.add", repo: "acme/app", mode: "ask" }] },
+      { agentId: "buildbox", actions: [{ action: "label.add", targets: { repo: "acme/app", pr: 12, label: "bug" }, unresolved: [] }] },
+    )
+    const labelIntent = buildIntent({
+      agentId: "buildbox",
+      request: { method: "POST", url: "https://api.github.com/x", sentUrl: "https://api.github.com/x", bodyHmac: "0".repeat(64), bodyTruncated: false },
+      decision: label,
+      facts: [],
+      agentText: [],
+      credential: { id: "github-acme", owner: "acme" },
+    })
+    assert.deepStrictEqual(
+      approvalOptions({ ...tags, rules: [...tags.rules, { action: "label.add", repo: "acme/app", mode: "ask" }] }, labelIntent)?.forAWhile?.widths.map((w) => w.chip),
+      ["This issue or PR", "Any issue or PR", "Anything in the repo"],
+    )
   })
 })

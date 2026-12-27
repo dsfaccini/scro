@@ -21,7 +21,7 @@ import {
   VaultPage,
   waitForNewApproval,
 } from "./approver"
-import { revParse, updateRef } from "./fake-github/git"
+import { revParse } from "./fake-github/git"
 import type { UpstreamRequest } from "./fake-github/server"
 import { DirectTunnel } from "./fake-github/tunnel"
 import {
@@ -669,12 +669,10 @@ describe("gh and git through the proxy process and the gate process", () => {
     expectVaultedOnly(stack.github.since(mark))
   })
 
-  it("20. git: a release/* push approved with the Any branch grant lets a push to another release branch through (C214)", async () => {
+  it("20. git: a release/* push offers only an exact branch grant and lets a follow-up commit on that branch through (C-github-grant-scoping)", async () => {
     const work = join(stack.agent.home, "widgets-release")
     expect((await stack.agent.git(["clone", "--quiet", `https://github.com/${repo}.git`, work])).code).toBe(0)
     const bare = join(stack.github.gitRoot, `${repo}.git`)
-    // release/e2e-next was cut from the default branch outside scro, so GitHub can compare a push to it.
-    await updateRef(bare, "refs/heads/release/e2e-next", await revParse(bare, `refs/heads/${defaultBranch}`))
     writeFileSync(join(work, "notes.md"), "Release notes\n")
     expect((await stack.agent.git(["-C", work, "add", "notes.md"])).code).toBe(0)
     expect((await stack.agent.git(["-C", work, "commit", "--quiet", "-m", "Add release notes"])).code).toBe(0)
@@ -687,20 +685,24 @@ describe("gh and git through the proxy process and the gate process", () => {
     const approval = await nextApproval()
     const intent = Result.getOrThrow(parseIntent(approval.intent))
     expect(intent.actions.map((a) => [a.action, a.mode, a.targets.branch])).toEqual([["git.push", "ask", "release/e2e"]])
-    expect((await approvalDetail(stack.browser, approval.id)).grantWidths).toEqual(["exact", "wholeRepo"])
+    expect((await approvalDetail(stack.browser, approval.id)).grantWidths).toEqual(["exact"])
     expect(pushes()).toHaveLength(0)
-    await approveOnce(stack.browser, stack.phone, approval.id, { width: "wholeRepo", limit: { minutes: 60, uses: 10 } })
+    await approveOnce(stack.browser, stack.phone, approval.id, { width: "exact", limit: { minutes: 60, uses: 10 } })
     const first = await pushing
     expect(first.code, first.stderr).toBe(0)
     expect(await revParse(bare, "refs/heads/release/e2e")).toBe(head)
     expect((await approvalDetail(stack.browser, approval.id)).grant?.text).toBe(
-      `git.push on anything in ${repo}; still asks: force pushes, pushes that change CI, build or dependency files`,
+      `git.push in ${repo}: branch release/e2e; still asks: force pushes, pushes that change CI, build or dependency files`,
     )
 
-    // The grant covers any branch but the default one, for a push that drops no commit and changes no sensitive path.
-    const next = await pushTo("release/e2e-next")
+    // The grant covers a follow-up non-forced, non-sensitive push to the same release branch.
+    writeFileSync(join(work, "notes-2.md"), "More release notes\n")
+    expect((await stack.agent.git(["-C", work, "add", "notes-2.md"])).code).toBe(0)
+    expect((await stack.agent.git(["-C", work, "commit", "--quiet", "-m", "Add more release notes"])).code).toBe(0)
+    const head2 = (await stack.agent.git(["-C", work, "rev-parse", "HEAD"])).stdout.trim()
+    const next = await pushTo("release/e2e")
     expect(next.code, next.stderr).toBe(0)
-    expect(await revParse(bare, "refs/heads/release/e2e-next")).toBe(head)
+    expect(await revParse(bare, "refs/heads/release/e2e")).toBe(head2)
     expect(pushes()).toHaveLength(2)
     expectVaultedOnly(stack.github.since(mark))
   })

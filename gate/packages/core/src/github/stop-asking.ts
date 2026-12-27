@@ -27,7 +27,7 @@ import {
 import { Schema } from "effect"
 import { fold } from "../fold"
 import { globMatches } from "../pattern"
-import { actions, type ExclusionKey, highImpactPushBranches, isLocked } from "./actions"
+import { type ActionName, actions, type ExclusionKey, highImpactPushBranches, isLocked } from "./actions"
 import { type ClassifiedAction, ownerOf } from "./classified-action"
 import { highImpactPush } from "./grant"
 import {
@@ -84,15 +84,23 @@ const isStackedBase = (action: ClassifiedAction): boolean =>
   !highImpactPushBranches.some((pattern) => globMatches(pattern, action.targets.base ?? ""))
 
 /**
+ * Actions whose timed grant cap is `"none"` because every request pins its
+ * commit (`pinnedGrantTargets`), yet that still offer a "Stop asking" rule.
+ */
+const stopAskingWithoutGrant: ReadonlySet<ActionName> = new Set(["tag.push", "workflow.dispatch", "status.set"])
+
+/**
  * Actions whose "Stop asking" the page leaves out (§6.4): those that ask by
  * default and can never be granted, since "`none` means every request needs
- * its own approval", and those that act through text, a bot's command, whose
- * one rule the approval page already links.
+ * its own approval" (except the commit-pinned actions in
+ * `stopAskingWithoutGrant`), and those that act through text, a bot's command,
+ * whose one rule the approval page already links.
  */
 const offersNoRule = (action: ClassifiedAction): boolean => {
   const meta = actions[action.action]
   if (isLocked(action.action) || action.action === "read") return true
   if (action.action === "bot.invoke" || action.targets.command !== undefined || action.targets.renamedFrom !== undefined) return true
+  if (stopAskingWithoutGrant.has(action.action)) return false
   return meta.defaultMode === "ask" && meta.grantCap === "none"
 }
 

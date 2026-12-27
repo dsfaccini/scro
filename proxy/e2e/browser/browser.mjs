@@ -713,18 +713,21 @@ for (const [id, method] of [["apr_routepost0000000", "POST"], ["apr_routedelete0
       const notes = document.querySelector("details.ceremony-notes");
       const notesSummary = notes?.querySelector("summary")?.textContent ?? "";
       const tap = document.getElementById("ceremony-approve");
+      const editRules = lead.querySelector("a.pull-link");
       return { facts, title: lead.querySelector("h2").textContent,
         detailsClosed: document.getElementById("ceremony-signed")?.open === false,
         attributedTarget: [...lead.querySelectorAll(".agent-text-inline .sr-only")].map((note) => note.textContent),
+        editRulesHref: editRules?.getAttribute("href") ?? null,
+        editRulesText: editRules?.textContent ?? null,
         warningBeforeTap: Boolean(notes && notesSummary.includes("Not shown: the body") && tap && (notes.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING)) };
     });
     expect(`${name}: the sentence, signed method and destination visible with Details closed on a phone`,
-      review.title === `Let laptop-claude send a ${method} request to api.example.test, once` && review.detailsClosed && JSON.stringify(review.facts) === JSON.stringify([
+      review.title === `Let laptop-claude send a ${method} request to api.example.test/v1/widgets/fixture, once` && review.detailsClosed && JSON.stringify(review.facts) === JSON.stringify([
         { label: "Method", value: method, visible: true },
         { label: "Destination", value: "https://api.example.test/v1/widgets/fixture?mode=preview", visible: true },
       ]), review);
-    expect(`${name}: the request target stays attributed and the opaque body warning precedes the tap`,
-      review.attributedTarget.length === 2 && review.attributedTarget.every((label) => label === "Text scro did not check: ") && review.warningBeforeTap, review);
+    expect(`${name}: normalized host/path render as code, Edit rules links to #credential=<id>, and the opaque body warning precedes the tap`,
+      review.attributedTarget.length === 0 && review.editRulesHref === "#credential=example-key" && review.editRulesText === "Edit rules" && review.warningBeforeTap, review);
     if (keepShots) {
       const file = `${out}/${name}-phone-light.png`;
       await page.screenshot({ path: file });

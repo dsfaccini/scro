@@ -519,7 +519,7 @@ export const routePresenter: GatePresenter<RouteGateTypes> = {
       heroItems.push({
         label: source === undefined ? f.label : `${f.label} from ${source}`,
         ref: `/facts/${i}/value`,
-        style: f.key === "route:host" || f.key === "route:path" ? "agent" : f.code ? "code" : "plain",
+        style: f.code ? "code" : "plain",
       })
     })
     // The first section shows the address as sent when it carries a query.

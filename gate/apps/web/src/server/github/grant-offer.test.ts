@@ -59,7 +59,7 @@ const cases: ReadonlyArray<{ readonly what: string; readonly action: ActionName;
     what: "a push to release/*",
     action: "git.push",
     targets: push("octo/hello", "release/2.x"),
-    widths: ["exact", "wholeRepo"],
+    widths: ["exact"],
   },
   { what: "a push to another branch a rule asks about", action: "git.push", targets: push("octo/hello", "feature/login"), widths: ["exact", "wholeRepo"] },
   { what: "a push to a contributor fork's branch", action: "git.push", targets: push("ada/hello", "fix-typo"), widths: ["exact", "wholeRepo"] },
@@ -142,11 +142,12 @@ describe("the vault page's grant passes checkedGrant", () => {
     assert.isDefined(loophole)
   })
 
-  it("refuses a whole-repo push grant that names a branch, or one that leaves out a fixed exclusion", () => {
+  it("refuses a whole-repo push grant that names a branch, or one that leaves out a fixed exclusion, and includes sensitive: false on feature-branch wholeRepo grants", () => {
     const intent = intentOf("git.push", push("ada/hello", "fix-typo"))
     const wide = grantOffer(policy, intent)?.choices.find((choice) => choice.width === "wholeRepo")
     if (wide === undefined) return assert.fail("no whole-repo choice")
     const scope = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(Result.getOrThrow(parseCanonicalJson(wide.scope)))
+    assert.deepStrictEqual(scope.targets, { forced: false, sensitive: false })
     const limit = { minutes: 60, uses: 250 }
     const named = Result.getOrThrow(canonicalJson({ ...scope, targets: { branch: "fix-typo", forced: false }, limit }))
     assert.strictEqual(Result.getOrUndefined(Result.flip(checkedGrant(policy, intent, named))), "The grant is not a grant scope.")
