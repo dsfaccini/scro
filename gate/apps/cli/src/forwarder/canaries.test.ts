@@ -135,19 +135,31 @@ describe("forwarder breach canaries", () => {
     expect(() => samplePlaceholderDecoy("bad preset")).toThrow()
   })
 
-  it("samples real-grammar decoys with zero _c_ marker and matches HMAC tags without storing raw values", async () => {
+  it("samples real-grammar decoys without canary prefixes and matches HMAC tags without storing raw values", async () => {
     const storeDir = await makeTemp("scro-canary-store-")
     const key = await loadOrCreateLocalCanaryKey(storeDir)
     expect(key.length).toBe(32)
 
     const fwSecret = newForwarderDecoySecret()
     expect(fwSecret.startsWith("scrofw_s_")).toBe(true)
-    expect(fwSecret.includes("_c_")).toBe(false)
+    expect(fwSecret.startsWith("scrofw_c_")).toBe(false)
+    expect(/^scrofw_s_[A-Za-z0-9_-]{43}$/.test(fwSecret)).toBe(true)
     expect(fwSecret.length).toBe("scrofw_s_".length + 43)
 
-    const proxyTok = sampleProxyTokenDecoy()
-    expect(/^scro_[A-Za-z0-9_-]{11}_[A-Za-z0-9_-]{43}$/.test(proxyTok)).toBe(true)
-    expect(proxyTok.includes("_c_")).toBe(false)
+    const proxyTokenGrammar = /^scro_[A-Za-z0-9_-]{11}_[A-Za-z0-9_-]{43}$/
+    const proxyCanaryPrefixGrammar = /^scro_c_[A-Za-z0-9_-]{11}_[A-Za-z0-9_-]{43}$/
+    const proxySamples = Array.from({ length: 8 }, () => sampleProxyTokenDecoy())
+    for (const tok of proxySamples) {
+      expect(tok.startsWith("scro_")).toBe(true)
+      expect(proxyTokenGrammar.test(tok)).toBe(true)
+      expect(proxyCanaryPrefixGrammar.test(tok)).toBe(false)
+    }
+    // Random base64url bytes may occasionally begin with `c_` (1/4096), so check across a small batch that no fixed `scro_c_` prefix is prepended.
+    expect(proxySamples.some((tok) => !tok.startsWith("scro_c_"))).toBe(true)
+    // Base64url random bytes containing `_c_` still satisfy the real token grammar and must not trigger false failures.
+    const validWithUnderscoreC = `scro_aaaaaaaaa_c_${"a".repeat(43)}`
+    expect(proxyTokenGrammar.test(validWithUnderscoreC)).toBe(true)
+    expect(proxyCanaryPrefixGrammar.test(validWithUnderscoreC)).toBe(false)
 
     const ph = samplePlaceholderDecoy("github")
     expect(/^scro-github-[a-z2-7]{8}$/.test(ph)).toBe(true)

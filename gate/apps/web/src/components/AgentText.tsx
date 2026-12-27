@@ -5,14 +5,17 @@ import { Hint } from "./ui"
 export type TextSource = "agent" | "github" | "request-or-github"
 
 const sources: Record<TextSource, { readonly from: string; readonly note: string }> = {
-  agent: { from: "written by the agent", note: "scro did not check what it says." },
+  agent: {
+    from: "From the agent",
+    note: "Written by the agent. scro verified the action and targets, not this content — it can say anything.",
+  },
   github: {
-    from: "from GitHub",
-    note: "A contributor or the agent may have written it. scro did not check what it says.",
+    from: "From GitHub",
+    note: "A contributor or the agent may have written it. scro verified the action and targets, not this content — it can say anything.",
   },
   "request-or-github": {
-    from: "from the request or GitHub",
-    note: "The agent or a contributor may have written it. scro did not check what it says.",
+    from: "From the request or GitHub",
+    note: "The agent or a contributor may have written it. scro verified the action and targets, not this content — it can say anything.",
   },
 }
 

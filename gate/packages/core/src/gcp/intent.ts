@@ -320,11 +320,20 @@ export const gcpIntentSubject = (intent: GcpIntent): string =>
   )
 
 /** An action and where it acts, in a few words: `object.read on gs://bkt/a.txt`. */
-export const gcpActionWhere = (action: { readonly action: string; readonly operation?: string; readonly resource?: string | undefined; readonly resourceSet?: true; readonly targets: Readonly<Partial<Record<GcpTargetKind, string>>> }): string => {
+export const gcpActionWhere = (action: {
+  readonly action: string
+  readonly operation?: string
+  readonly resource?: string | undefined
+  readonly resourceSet?: true
+  readonly targets: Readonly<Partial<Record<GcpTargetKind, string>>>
+  readonly unknown?: ReadonlyArray<GcpTargetKind>
+}): string => {
   const where =
     action.resource !== undefined && action.resource !== ""
       ? gcpResourceText(action.resource, action.resourceSet === true)
-      : gcpTargetKinds.flatMap((k) => (action.targets[k] === undefined ? [] : [`${k} ${action.targets[k] ?? ""}`])).join(", ")
+      : action.targets.bucket !== undefined && action.targets.object === undefined && action.unknown?.includes("object") === true
+        ? `unnamed object in bucket ${action.targets.bucket}`
+        : gcpTargetKinds.flatMap((k) => (action.targets[k] === undefined ? [] : [`${k} ${action.targets[k] ?? ""}`])).join(", ")
   return where === "" ? actionLabel(action) : `${actionLabel(action)} on ${revealInvisible(where)}`
 }
 

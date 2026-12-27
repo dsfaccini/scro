@@ -499,6 +499,8 @@ describe("components", () => {
   })
 
   it("label agent-written text", () => {
-    assert.include(renderToStaticMarkup(<AgentText label="Reason" text="hi" />), "Reason — written by the agent")
+    const html = renderToStaticMarkup(<AgentText label="Reason" text="hi" />)
+    assert.include(html, "Reason — From the agent")
+    assert.include(html, "Written by the agent. scro verified the action and targets, not this content — it can say anything.")
   })
 })

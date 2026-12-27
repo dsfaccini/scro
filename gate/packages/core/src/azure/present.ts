@@ -148,6 +148,7 @@ export const azureOperationWords = (rbacOperation: string): string => {
 
 /** The hero action's title: a few actions say more than their operation does. */
 const titleOf = (action: AzureIntentAction): string => {
+  if (action.action === "key.use" && /^microsoft\.keyvault\/vaults\/rng\/action$/i.test(action.rbacOperation)) return "Generate random bytes"
   const [keyUse] = /\/(sign|verify|encrypt|decrypt|wrap|unwrap)\/action$/i.exec(action.rbacOperation)?.slice(1) ?? []
   if (action.action === "key.use" && keyUse !== undefined) return `${operationWords(keyUse)} with key`
   switch (action.action) {
@@ -202,24 +203,57 @@ const approval = (intent: AzureIntent): ReadonlyArray<ViewSection> => {
 
 const isWidth = (width: string): width is AzureGrantWidth => AzureGrantWidthSchema.literals.some((w) => w === width)
 
-/** The type part of a resource: `microsoft.storage/storageaccounts/logs` is `microsoft.storage/storageaccounts`. */
-const typeOf = (rbacOperation: string): string => rbacOperation.replace(/\/(?:read|write|delete|[^/]+\/action)$/, "")
+/** Common lower-cased compound Azure resource type segments, for grant scopes whose `rbacOperation` is stored in lower case. */
+const lowerResourceNouns: Readonly<Record<string, string>> = {
+  accesspolicies: "access policy",
+  blobservices: "blob service",
+  containerapps: "container app",
+  containergroups: "container group",
+  databaseaccounts: "database account",
+  diagnosticsettings: "diagnostic setting",
+  flexibleservers: "flexible server",
+  managedclusters: "managed cluster",
+  networksecuritygroups: "network security group",
+  policyexemptions: "policy exemption",
+  publicipaddresses: "public ip address",
+  reservationorders: "reservation order",
+  resourcegroups: "resource group",
+  roleassignments: "role assignment",
+  securityrules: "security rule",
+  serverfarms: "server farm",
+  storageaccounts: "storage account",
+  virtualmachines: "virtual machine",
+  virtualnetworks: "virtual network",
+}
 
-const grantSentence = (width: AzureGrantWidth, scope: AzureGrantScope): string => {
+/** The type part of a resource: `microsoft.storage/storageaccounts/logs` is `microsoft.storage/storageaccounts`. */
+const typeOf = (rbacOperation: string): string => rbacOperation.replace(/\/(?:read|write|delete|[^/]+\/action)$/i, "")
+
+/** The resource type noun for an Azure RBAC operation: `Microsoft.Storage/storageAccounts/write` -> `"storage account"`. */
+export const azureResourceTypeName = (rbacOperation: string | undefined): string => {
+  if (rbacOperation === undefined || rbacOperation === "") return "resource"
+  const segment = typeOf(rbacOperation).split("/").at(-1)
+  if (segment === undefined || segment === "") return "resource"
+  return Object.hasOwn(lowerResourceNouns, segment) ? (lowerResourceNouns[segment] ?? oneOf(segment)) : oneOf(segment)
+}
+
+const grantSentence = (width: AzureGrantWidth, scope: AzureGrantScope, rbacOperation?: string): string => {
   const place = scope.place.vault === undefined ? `resource group ${scope.place.resourceGroup ?? ""}` : `vault ${scope.place.vault}`
   switch (width) {
     case "exact":
       return "This operation on this resource only"
     case "anyOfType":
-      return `This operation on any ${oneOf(typeOf(scope.rbacOperation ?? "").split("/").at(-1) ?? "resource")} in ${place}`
+      return `This operation on any ${azureResourceTypeName(rbacOperation ?? scope.rbacOperation)} in ${place}`
     case "anyInGroup":
       return sentenceLabel(anySentence(scope.action, azureReachWords[scope.action], `anything in ${place}`))
   }
 }
 
-const grant = (_intent: AzureIntent, width: string, scope: AzureGrantScope): GrantPresentation => {
+const grant = (intent: AzureIntent, width: string, scope: AzureGrantScope): GrantPresentation => {
+  const asked = intent.actions.find((a) => a.mode === "ask")
+  const rbacOperation = asked !== undefined && asked.rbacOperation.toLowerCase() === scope.rbacOperation ? asked.rbacOperation : scope.rbacOperation
   const shown: { readonly label: string; readonly tone: Tone } = isWidth(width)
-    ? { label: label(grantSentence(width, scope)), tone: width === "exact" ? "info" : "warning" }
+    ? { label: label(grantSentence(width, scope, rbacOperation)), tone: width === "exact" ? "info" : "warning" }
     : { label: "Unknown width", tone: "danger" }
   const place = (kind: "vault" | "resourceGroup" | "subscription"): ReadonlyArray<ViewItem> =>
     scope.place[kind] === undefined ? [] : [{ ref: `/place/${kind}`, label: azureTargetLabels[kind], style: "agent" }]
@@ -273,6 +307,8 @@ export const azureGrantOffer = (policy: AzurePolicy, intent: AzureIntent): Grant
 }
 
 export const azureNoGrantReason = (policy: AzurePolicy, intent: AzureIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = azureAskedAction(intent)
   if (action === undefined) return undefined
   if (azureGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

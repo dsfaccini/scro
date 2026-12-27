@@ -236,7 +236,8 @@ function ItemValue({
           disclosure
         ) : (
           <div className="agent-text-inline">
-            <p className="agent-text-inline-note">Text scro did not check</p>
+            <p className="agent-text-inline-note">From the agent</p>
+            <p className="agent-text-note">Written by the agent. scro verified the action and targets, not this content — it can say anything.</p>
             {disclosure}
           </div>
         )
@@ -440,7 +441,7 @@ const findingsTitle = "What scro found in the request"
  * How scro sorted and signs the request, by label: no part of what the person
  * decides, so it is in the request details.
  */
-const plumbing = /^(?:Action|Mode|Not shown here|IAM actions|Service model|Signing name|Railway field|Ask rule)$|(?: credential|'s account| operation| id| ARN)(?: \(supplied text\))?$/
+const plumbing = /^(?:Action|Mode|Account|Operation|Credential|Not shown here|IAM actions|Service model|Signing name|Railway field|Ask rule)$|(?: credential|'s account| operation| id| ARN)(?: \(supplied text\))?$/
 
 interface ResolvedItem {
   readonly item: ViewItem

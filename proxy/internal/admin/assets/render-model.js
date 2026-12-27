@@ -358,14 +358,23 @@ export function validateModel(raw, { skipSize = false } = {}) {
       int(cap.uses, "/grant/cap/uses", 1);
       const asked = actions.filter((a) => isObject(a) && a.mode === "ask");
       if (asked.length !== 1 || asked[0].action !== action) fail("grant", "/grant/action is not the intent's one ask action");
-      const widths = new Set();
+      const widthCaps = new Map();
       arr(g.choices, "/grant/choices", 1, BOUNDS.choices).forEach((c, i) => {
         const where = `/grant/choices/${i}`;
-        const o = obj(c, where, ["width", "label", "tone", "scope", "view"]);
+        const choiceKeys = ["width", "label", "tone", "scope", "view", ...(isObject(c) && has(c, "cap") ? ["cap"] : [])];
+        const o = obj(c, where, choiceKeys);
         const width = str(o.width, `${where}/width`);
         if (!/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(width)) fail("shape", `${where}/width is not a width key`);
-        if (widths.has(width)) fail("grant", `${where}/width repeats ${width}`);
-        widths.add(width);
+        if (widthCaps.has(width)) fail("grant", `${where}/width repeats ${width}`);
+        let perChoiceCap;
+        if (has(o, "cap")) {
+          const cc = obj(o.cap, `${where}/cap`, ["minutes", "uses"]);
+          const cMin = int(cc.minutes, `${where}/cap/minutes`, 1);
+          const cUses = int(cc.uses, `${where}/cap/uses`, 1);
+          if (cMin > cap.minutes || cUses > cap.uses) fail("grant", `${where}/cap exceeds /grant/cap`);
+          perChoiceCap = { minutes: cMin, uses: cUses };
+        }
+        widthCaps.set(width, perChoiceCap ?? { minutes: cap.minutes, uses: cap.uses });
         const label = text(o.label, `${where}/label`, BOUNDS.label);
         notReserved(label, `${where}/label`);
         const tone = oneOf(o.tone, `${where}/tone`, TONES);
@@ -380,14 +389,22 @@ export function validateModel(raw, { skipSize = false } = {}) {
         }
         const view = items(o.view, `${where}/view`, 1, BOUNDS.choiceItems);
         checkRefs(withLimit(scope, { minutes: 1, uses: 1 }), view, `${where}/view`);
-        choices.push({ width, label, tone, scope, view });
+        choices.push({ width, label, tone, scope, view, ...(perChoiceCap ? { cap: perChoiceCap } : {}) });
       });
       // The person's pick on the approval page, which the page preselects (approval-options §6.9).
       if (g.chosen !== null) {
-        const chosenKeys = ["width", "minutes", ...(has(g.chosen, "audience") ? ["audience"] : [])];
+        const chosenKeys = [
+          "width",
+          "minutes",
+          ...(isObject(g.chosen) && has(g.chosen, "uses") ? ["uses"] : []),
+          ...(isObject(g.chosen) && has(g.chosen, "audience") ? ["audience"] : []),
+        ];
         const o = obj(g.chosen, "/grant/chosen", chosenKeys);
-        if (!widths.has(str(o.width, "/grant/chosen/width"))) fail("grant", "/grant/chosen/width is not one of the choices");
-        if (int(o.minutes, "/grant/chosen/minutes", 1) > cap.minutes) fail("grant", "/grant/chosen/minutes is over the cap");
+        const chosenWidth = str(o.width, "/grant/chosen/width");
+        const activeCap = widthCaps.get(chosenWidth);
+        if (!activeCap) fail("grant", "/grant/chosen/width is not one of the choices");
+        if (int(o.minutes, "/grant/chosen/minutes", 1) > activeCap.minutes) fail("grant", "/grant/chosen/minutes is over the cap");
+        if (has(o, "uses") && int(o.uses, "/grant/chosen/uses", 1) > activeCap.uses) fail("grant", "/grant/chosen/uses is over the cap");
         if (has(o, "audience")) {
           const aud = oneOf(o.audience, "/grant/chosen/audience", ["group", "machine"]);
           if (aud === "group" && !grantGroup) fail("grant", "/grant/chosen/audience is group without /grant/group");
@@ -601,17 +618,23 @@ export function validateModel(raw, { skipSize = false } = {}) {
 
 // ---- the grant and the digest ----
 
+// choiceCap returns the effective cap for a grant choice: its per-width cap
+// when present, else the offer's cap.
+export function choiceCap(model, choice) {
+  return choice?.cap ?? model.grant.cap;
+}
+
 // grantText builds the grant the person picked: the choice's scope with
 // limit {minutes, uses} (and optional groupId when audience is "group") added,
-// as RFC 8785 text. Both are integers from 1 to the offer's cap.
+// as RFC 8785 text. Both are integers from 1 to the choice's effective cap.
 /**
  * @param {unknown} model
- * @param {{ scope: Record<string, unknown> }} choice
+ * @param {{ scope: Record<string, unknown>; cap?: { minutes: number; uses: number } }} choice
  * @param {{ minutes: number; uses: number }} limit
  * @param {"group" | "machine" | undefined} [audience]
  */
 export function grantText(model, choice, limit, audience) {
-  const cap = model.grant.cap;
+  const cap = choiceCap(model, choice);
   for (const k of ["minutes", "uses"]) {
     const n = limit[k];
     if (!Number.isSafeInteger(n) || n < 1 || n > cap[k]) throw new RangeError(`${k} must be a whole number from 1 to ${cap[k]}`);
