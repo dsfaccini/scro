@@ -648,7 +648,9 @@ on.
 
 ### 8.7 Grants and the presenter
 
-- Grants scope by action and targets at `exact` and `anyOperation` (CF§8.4).
+- Grants scope by action and targets at `exact` and `anyOperation` (CF§8.4),
+  and for a service or environment create at `teardown`: only the delete of
+  what it makes (C-tracked-create-teardown).
 - **Retries:** the fingerprint is the method, URL and body, as CF§8.7. The
   `up` route's tarball is past 64 KiB, so its fingerprint keeps
   `body_sha256`, and whether a rerun's tarball is byte-identical is

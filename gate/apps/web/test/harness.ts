@@ -416,6 +416,7 @@ const Begun = Schema.Struct({
           choices: Schema.Array(
             Schema.Struct({
               width: Schema.String,
+              label: Schema.String,
               scope: Schema.String,
               cap: Schema.optionalKey(Schema.Struct({ minutes: Schema.Number, uses: Schema.Number })),
             }),

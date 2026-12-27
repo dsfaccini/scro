@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { anyOperation, anySentence, approvalSchemas, type ApprovalStateOf, entityChipsFromAxes, fact, type GrantError, GrantLimit, lowerRuleAndGrantCapPolicy, modelSentence, namedTarget, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis, type Sentence, shownName } from "@scro/core"
+import { anyOperation, anySentence, approvalSchemas, type ApprovalStateOf, entityChipsFromAxes, fact, type GrantError, GrantLimit, lowerRuleAndGrantCapPolicy, modelSentence, namedTarget, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis, type Sentence, shownName, teardownWidth } from "@scro/core"
 import {
   anyResourceLabel,
   cloudflareActions,
@@ -23,7 +23,6 @@ import {
   cloudflareShadowedAddedRules,
   cloudflareShadowWarnings,
   type CloudflareGateTypes,
-  cloudflareGrantCapFor,
   cloudflareGrantContains,
   cloudflareGrantOffer,
   CloudflareGrantScope,
@@ -56,9 +55,11 @@ import {
   cloudflareReachWords,
   cloudflarePolicyRules,
   cloudflareTargetNames,
+  cloudflareTeardownCreate,
+  cloudflareWidthCapFor,
 } from "@scro/core/cloudflare"
 import { Effect, Result, Schema, SchemaTransformation } from "effect"
-import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf, teardownWords } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import { ruleLoopholesWith } from "../../lib/policy-view"
@@ -129,6 +130,7 @@ const isShown = (value: string | undefined): value is string => value !== undefi
 /** What a Cloudflare grant covers in one line: `worker.deploy (any operation) on worker/api`. */
 export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
   const { resource, zone, account, object, key } = scope.targets
+  if (scope.width === teardownWidth) return `${scope.deletes ?? scope.action} of only the D1 database its create makes in account ${account ?? "(unknown)"}`
   const shownZone = isShown(zone) ? zone : undefined
   const shownAccount = isShown(account) ? account : undefined
   const shownItem = isShown(object) ? `object ${shownName(object)}` : isShown(key) ? `key ${shownName(key)}` : undefined
@@ -173,11 +175,15 @@ const isModelTarget = (action: Pick<CloudflareCallAction, "action" | "resource">
   action.action === "ai.invoke" && action.resource?.startsWith("model/") === true
 
 /** A width's chip and what its grant lets the agent do, after "may". */
-const widthWords = (policy: CloudflarePolicy, agentId: string, action: CloudflareCallAction, operation: OperationWords | undefined, width: string) => {
+const widthWords = (policy: CloudflarePolicy, intent: CloudflareIntent, action: CloudflareCallAction, operation: OperationWords | undefined, width: string) => {
   if (!isWidth(width)) return undefined
-  const scope = cloudflareGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
+  const scope = cloudflareGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
   if (scope === undefined) return undefined
-  const cap = cloudflareGrantCapFor(policy, action.action, width)
+  const cap = cloudflareWidthCapFor(policy, action, width)
+  const create = width === teardownWidth ? cloudflareTeardownCreate(action) : undefined
+  if (create !== undefined && cap !== "none") {
+    return teardownWords(create, operation, cloudflarePresenter.approval(intent), cloudflareIntentSummary(intent), `do ${cloudflareGrantText(scope)}`, cap)
+  }
   const hasObject = isShown(action.object)
   const hasKey = isShown(action.key)
   const isAnyResource = width === "anyResource"
@@ -306,7 +312,7 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
     phrase: cloudflareReachPhrase(action.action, action.resource),
     offer: cloudflareGrantOffer(policy, intent),
     capReason: cloudflareActions[action.action].capReason,
-    width: (width) => widthWords(policy, intent.agentId, action, operationIn(intent), width),
+    width: (width) => widthWords(policy, intent, action, operationIn(intent), width),
     preselected: opensOn(action),
     scopeAxes: cloudflareRuntimeAxes(policy, intent),
     drafts: cloudflareStopAskingDrafts(policy, intent).map((draft) => ({

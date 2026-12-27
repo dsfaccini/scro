@@ -30,6 +30,7 @@ import {
   renderBounds,
   renderModelVersion,
   Sha256Hex,
+  teardownWidth,
 } from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
@@ -177,24 +178,28 @@ export const refuseMovedCredential = <T extends GateTypes>(
     return yield* notPending
   })
 
+/** Widths whose own cap a legacy client cannot read, so it would build a grant the gate refuses. */
+const legacyDropsWidth = (width: string): boolean => width === "anyResource" || width === teardownWidth
+
 /** Legacy-client offer shaping when `approval.begin` omits `supports_choice_cap: true`. */
 const shapeOfferForLegacyClient = (
   offer: GrantOffer | null,
   supportsChoiceCap: boolean,
-): { readonly offer: GrantOffer | null; readonly droppedAnyResource: boolean } => {
-  if (offer === null || supportsChoiceCap) return { offer, droppedAnyResource: false }
-  const keptChoices = offer.choices.filter((choice) => choice.width !== "anyResource")
-  const droppedAnyResource = keptChoices.length !== offer.choices.length
-  if (keptChoices.length === 0) return { offer: null, droppedAnyResource }
+): { readonly offer: GrantOffer | null; readonly droppedWidth: boolean } => {
+  if (offer === null || supportsChoiceCap) return { offer, droppedWidth: false }
+  const keptChoices = offer.choices.filter((choice) => !legacyDropsWidth(choice.width))
+  const droppedWidth = keptChoices.length !== offer.choices.length
+  if (keptChoices.length === 0) return { offer: null, droppedWidth }
   const choices = keptChoices.map(({ cap: _cap, ...rest }) => rest)
   const chosen =
     offer.chosen === null || !choices.some((choice) => choice.width === offer.chosen?.width)
       ? null
       : offer.chosen
-  return { offer: { ...offer, choices, chosen }, droppedAnyResource }
+  return { offer: { ...offer, choices, chosen }, droppedWidth }
 }
 
-const legacyFallbackText = (action: string): string => {
+const legacyFallbackText = (action: string, width: string): string => {
+  if (width === teardownWidth) return "This version of the page cannot allow the delete too. It approves this request once."
   if (action === "d1.query" || action === "d1.write") {
     return "This version of the page cannot allow any database. It approves this request once."
   }
@@ -212,8 +217,8 @@ const legacyFallbackText = (action: string): string => {
  * refusals. With `grant` false, for a member of an approval group (C487),
  * it offers no grant, as under a policy that offers none: the tap approves
  * each request once. When `supportsChoiceCap` is not true, `anyResource`
- * choices, per-choice `cap` members, and `chosen.uses` are omitted so strict
- * legacy parsers keep working, and a stored `anyResource` pick drops to `null`
+ * and `teardown` choices, per-choice `cap` members, and `chosen.uses` are omitted so strict
+ * legacy parsers keep working, and a stored pick of either drops to `null`
  * with an unsigned info context line. `withChosen` and `chosenGrantLines` run
  * against the unstripped offer so per-width cap validation and preview lines
  * stay accurate for legacy clients too.
@@ -236,11 +241,11 @@ export const approvalModel = <T extends GateTypes>(
     const rawOffer = grant ? gate.pages.grantOffer(policy, record.intent, record.chosen) : null
     // Validate against unstripped rawOffer so per-width choice.cap checks and preview lines hold for legacy clients too.
     const checkedOffer = grant ? withChosen(rawOffer, record.chosen, { includeUses: supportsChoiceCap }) : null
-    const { offer: wireOffer, droppedAnyResource } = shapeOfferForLegacyClient(checkedOffer, supportsChoiceCap)
+    const { offer: wireOffer, droppedWidth } = shapeOfferForLegacyClient(checkedOffer, supportsChoiceCap)
     const previewOffer = wireOffer?.chosen != null && checkedOffer !== null ? checkedOffer : null
     const fallbackLine =
-      grant && droppedAnyResource && record.chosen?.width === "anyResource" && rawOffer !== null
-        ? [contextLine("Grant", legacyFallbackText(rawOffer.action), "info")]
+      grant && droppedWidth && record.chosen != null && legacyDropsWidth(record.chosen.width) && rawOffer !== null
+        ? [contextLine("Grant", legacyFallbackText(rawOffer.action, record.chosen.width), "info")]
         : []
     const baseContext = yield* approvalContext(gate, record, policy, wireOffer)
     const context = [...fallbackLine, ...baseContext].slice(0, renderBounds.context)

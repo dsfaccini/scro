@@ -353,10 +353,11 @@ A rule is `{action, org, app, resource, mode}`:
   leaves the app unknown: doubt fails closed (CF§8.4), so it matches only `*`
   in an `allow` rule and asks.
 
-Grants scope by action and targets at three widths: `exact` (the operation
+Grants scope by action and targets at four widths: `exact` (the operation
 on the org, app and resource), `anyOperation` (any operation of the action on
-that resource) and `wholeApp` (any operation of the action on any resource of
-the app). An action with a target scro could not read, or whose lookup
+that resource), `wholeApp` (any operation of the action on any resource of
+the app) and, for a Machine create, `teardown` (only the delete of the Machine
+it makes, C-tracked-create-teardown). An action with a target scro could not read, or whose lookup
 failed, gets no grant.
 
 ### 6.4 Action table

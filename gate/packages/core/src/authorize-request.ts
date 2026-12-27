@@ -27,6 +27,9 @@ export const Sha256Hex = Schema.String.check(
   Schema.isPattern(/^[0-9a-f]{64}$/, { message: "expected a lower-case hex SHA-256" }),
 )
 
+/** The path to a created id, as the authorize answer carries it (`proxy/docs/seam.md` §1). */
+export const CreatedIdPath = Schema.Array(Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,63}$/))).check(Schema.isMinLength(1), Schema.isMaxLength(4))
+
 /**
  * An IP address as the proxy process writes the agent's peer: IPv4 dotted, or IPv6
  * without zone or brackets; no port.
@@ -326,6 +329,12 @@ export const AuthorizeResponse = Schema.Union([
     credential_id: Schema.NonEmptyString,
     /** `requestHash` of the request. The proxy process recomputes it over what it sends. */
     request_hash: Sha256Hex,
+    /**
+     * Where the service's answer holds the id of what this create makes. The
+     * proxy process then reports that id, and no more of the answer, before
+     * the agent reads it (`POST /v1/create-outcome`, `proxy/docs/seam.md` §1).
+     */
+    created_id_path: Schema.optionalKey(CreatedIdPath),
   }),
   Schema.Struct({
     decision: Schema.Literal("deny"),

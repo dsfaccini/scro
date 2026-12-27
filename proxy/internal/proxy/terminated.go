@@ -1226,6 +1226,8 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	upCtx := ctx
 	ctx = s.watch.start(ctx)
 	requestID := newRequestID()
+	// Set when the gate process tracks what this create makes.
+	var createdIDPath []string
 	hetznerCreate := s.hetzner && effectiveGate != "" && req.Method == http.MethodPost && u.Path == "/v1/servers"
 	var (
 		bodyPreview      []byte
@@ -1334,6 +1336,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		}
 		cred = candidates[i]
 		l.credential = cred.ID
+		createdIDPath = d.CreatedIDPath
 	} else if len(candidates) != 1 {
 		return p.reject(bw, req, s, refSeveralCredentials, "several candidates and no gate", &l)
 	}
@@ -1427,7 +1430,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if err == nil {
 			resp.Body.Close()
 		}
-		if hetznerCreate && p.gate != nil {
+		if len(createdIDPath) > 0 {
+			p.reportNotCreated(ctx, requestID, 0)
+		} else if hetznerCreate && p.gate != nil {
 			reportCtx, cancelReport := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = p.gate.ReportHetznerCreateOutcome(reportCtx, gate.HetznerCreateOutcome{RequestID: requestID, Status: 0, Ambiguous: true})
 			cancelReport()
@@ -1436,7 +1441,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		return false
 	}
 	if err != nil {
-		if hetznerCreate && p.gate != nil {
+		if len(createdIDPath) > 0 {
+			p.reportNotCreated(ctx, requestID, 0)
+		} else if hetznerCreate && p.gate != nil {
 			reportCtx, cancelReport := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = p.gate.ReportHetznerCreateOutcome(reportCtx, gate.HetznerCreateOutcome{RequestID: requestID, Status: 0, Ambiguous: true})
 			cancelReport()
@@ -1478,12 +1485,16 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		return writeObject(bw, req, resp, forms...) == nil && keep
 	}
 	if undecodedEncoding(req, resp) {
-		if hetznerCreate && p.gate != nil {
+		if len(createdIDPath) > 0 {
+			p.reportNotCreated(ctx, requestID, resp.StatusCode)
+		} else if hetznerCreate && p.gate != nil {
 			_ = p.gate.ReportHetznerCreateOutcome(ctx, gate.HetznerCreateOutcome{RequestID: requestID, Status: resp.StatusCode, Ambiguous: true})
 		}
 		return p.reject(bw, req, s, refUpstreamEncoding, "", &l)
 	}
-	if hetznerCreate && p.gate != nil {
+	if len(createdIDPath) > 0 {
+		p.reportCreated(ctx, requestID, createdIDPath, resp)
+	} else if hetznerCreate && p.gate != nil {
 		p.reportHetznerCreate(ctx, requestID, resp)
 	}
 	if guarded {

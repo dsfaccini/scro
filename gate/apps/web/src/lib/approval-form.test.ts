@@ -262,3 +262,33 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
     assert.deepStrictEqual([...reached(grouped)].toSorted(), ["count", "pr", "repo", "time", "who"])
   })
 })
+
+describe("a teardown width", () => {
+  const create = sentence`create ${choice("server", "server build")}`
+  const teardownParts: Sentence = [...create, { kind: "word", text: ", then " }, { kind: "fact", text: "delete only that server" }]
+  const teardownWidth = width("teardown", teardownParts, { teardown: true, cap: { minutes: 60, uses: 1 }, stillAsks: ["any other create or delete"] })
+  const server = detail(create, { once: "This create only", forAWhile: grants([width("server", create), teardownWidth]), stopAsking: null })
+  const only = detail(create, { once: "This create only", forAWhile: grants([teardownWidth]), stopAsking: null })
+  const texts = (d: FormDetail, pick: ApprovalPick) => timeChoices(d, pick, 0).choices.map((c) => c.text)
+  const teardownPick = (d: FormDetail) => timeChoices(d, once, 0).choices.find((c) => c.text === "just once, and delete it within 1 h")?.pick ?? once
+
+  it("is a choice of the time picker beside just once, not a wider reach", () => {
+    assert.deepStrictEqual(texts(server, once).slice(0, 2), ["just once", "just once, and delete it within 1 h"])
+    assert.isTrue(timeChoices(server, once, 0).choices[0]?.selected)
+    assert.deepStrictEqual(formParts(server, once).flatMap((p) => p.choices.map((c) => c.text)).filter((x) => x.includes("delete")), [])
+    // Where it is the only width, no time lets a second create through.
+    assert.deepStrictEqual(texts(only, once).filter((x) => x.startsWith("for ")), [])
+  })
+
+  it("says what it deletes, offers shorter times and no count", () => {
+    const pick = teardownPick(server)
+    assert.deepInclude(pick, { _tag: "ForAWhile", key: "teardown", minutes: 60 })
+    assert.strictEqual(sentenceText(pickParts(server, pick)), "create server build, then delete only that server")
+    const times = texts(server, pick)
+    assert.strictEqual(times[0], "just once")
+    assert.isTrue(times.some((x) => x.startsWith("delete it within 15 min, until ")))
+    assert.isFalse(times.some((x) => x.startsWith("for ")))
+    assert.deepStrictEqual(countChoices(server.options, pick), { count: 1, choices: [] })
+    assert.deepStrictEqual(stillAsksOf(server.options, pick), ["any other create or delete"])
+  })
+})

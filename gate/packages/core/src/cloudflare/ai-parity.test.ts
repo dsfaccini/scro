@@ -307,6 +307,7 @@ describe("Cloudflare ai.invoke composable grants, widthCaps, and Stop-asking (#8
       anyResource: "none",
       modelFamily: { minutes: 480, uses: 50_000 },
       anyModel: { minutes: 240, uses: 10_000 },
+      teardown: "none",
     })
     assert.deepStrictEqual(cloudflareGrantCapFor(askAiPolicy, "ai.invoke", "modelFamily"), { minutes: 480, uses: 50_000 })
     assert.deepStrictEqual(cloudflareGrantCapFor(askAiPolicy, "ai.invoke", "anyModel"), { minutes: 240, uses: 10_000 })

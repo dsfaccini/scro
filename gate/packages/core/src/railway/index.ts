@@ -43,6 +43,9 @@ export {
   RailwayGrantWidth,
   railwayGrantWidths,
   railwayGrantWidthsFor,
+  railwayTeardownCreate,
+  railwayTeardownTarget,
+  railwayWidthCapFor,
   RailwayTargetsSchema,
 } from "./grant"
 export {

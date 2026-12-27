@@ -1,8 +1,9 @@
 - C-hetzner-tracked-paired-delete [hetzner] The `namePrefix` create grant pairs with `server.delete` only for server IDs the gate observed created under that grant — a person can approve a test loop in one tap without making console-created, foreign, or renamed servers deletable.
 
 This pairing applies to Hetzner Cloud's `namePrefix` width only (`24 h`,
-`100` create uses; exact `server` stays `1 h`, `20` uses). It does not
-generalize to combining create grants with teardown offers on other gates.
+`100` create uses; exact `server` stays `1 h`, `20` uses). The approval of one
+create can offer the delete of what it makes, on this gate and others, by a
+`teardown` grant (C-tracked-create-teardown).
 
 Guardrails enforced by the gate and proxy:
 

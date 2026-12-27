@@ -771,6 +771,20 @@ const shownArgument = (row: MutationRow, actions: ReadonlyArray<RailwayAction>, 
   }
 }
 
+const createFields: ReadonlySet<string> = new Set(["serviceCreate", "environmentCreate"])
+
+/** Whether the document is one create whose answer's `id` can only be the created resource's own (`answersCreatedId`). */
+const answersCreatedId = (operations: ReadonlyArray<OperationDefinitionNode>): boolean => {
+  const [operation, ...others] = operations
+  if (operation === undefined || others.length > 0 || operation.operation !== "mutation") return false
+  const [root, ...more] = operation.selectionSet.selections
+  if (root === undefined || more.length > 0 || root.kind !== Kind.FIELD || root.alias !== undefined || !createFields.has(root.name.value)) return false
+  if ((root.directives ?? []).length > 0) return false
+  const picked = root.selectionSet?.selections ?? []
+  const plain = picked.every((s) => s.kind === Kind.FIELD && s.alias === undefined && (s.directives ?? []).length === 0)
+  return plain && picked.some((s) => s.kind === Kind.FIELD && s.name.value === "id")
+}
+
 /** Classifies one GraphQL body; throws a refusal. */
 export const classifyRailwayGraphql = (payload: RailwayGraphqlPayload): RailwayGraphqlReading => {
   let document
@@ -832,5 +846,8 @@ export const classifyRailwayGraphql = (payload: RailwayGraphqlPayload): RailwayG
     }
     expanded = w.expanded
   }
-  return { actions: b.actions, findings: b.findings, unshown: unshownOfMutations(unshown) }
+  const [only, ...rest] = b.actions
+  const actions: ReadonlyArray<RailwayAction> =
+    only !== undefined && rest.length === 0 && answersCreatedId(operations) ? [{ ...only, answersCreatedId: true }] : b.actions
+  return { actions, findings: b.findings, unshown: unshownOfMutations(unshown) }
 }

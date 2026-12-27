@@ -29,12 +29,15 @@ import type {
   GateModule,
   GateTypes,
   GrantAudience,
+  GrantCap,
   GrantOf,
   GrantOffer,
   Loophole,
   Sentence,
   ShadowedRule,
   ShadowWarning,
+  TeardownCreate,
+  TeardownTarget,
 } from "@scro/core"
 import type { Effect, Option, Result, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
@@ -187,6 +190,17 @@ export interface ServedGate<T extends GateTypes, R> {
     readonly decision: DecisionOf<T["classified"], T["targetKey"]>
     readonly now: number
   }) => Effect.Effect<Option.Option<{ readonly grantId: string; readonly approvalId: string }>, never, R>
+  /**
+   * The gate's teardown grants (C-tracked-create-teardown); absent on a gate
+   * that offers none. `created` reads a create whose one new resource scro
+   * can track, `target` the one resource a delete names, and `cap` the grant
+   * cap in force for that delete.
+   */
+  readonly teardown?: {
+    readonly created: (action: T["classified"]) => TeardownCreate | undefined
+    readonly target: (action: T["classified"]) => TeardownTarget | undefined
+    readonly cap: (policy: T["policy"], action: T["classified"]) => GrantCap
+  }
   /** What the approval pages, the vault page and the agent API read of the gate's approvals and grants. */
   readonly pages: ApprovalPages<T, R>
   /** What the policy page, the proposals pages, the vault page and the agent API read of the gate's policy. */

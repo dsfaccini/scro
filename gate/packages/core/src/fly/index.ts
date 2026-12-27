@@ -16,6 +16,9 @@ export {
   FlyGrantWidth,
   flyGrantWidths,
   flyGrantWidthsFor,
+  flyTeardownCreate,
+  flyTeardownTarget,
+  flyWidthCapFor,
   FlyTargetsSchema,
 } from "./grant"
 export { flyMaxMutationFields, flyMutationType, flyQueryType, flySchema, readFlyGraphql } from "./graphql"

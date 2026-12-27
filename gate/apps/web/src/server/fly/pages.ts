@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, type Sentence } from "@scro/core"
+import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, type Sentence, teardownWidth } from "@scro/core"
 import {
   flyActions,
   applyFlyEdits,
@@ -42,13 +42,15 @@ import {
   type FlyStopAskingReach,
   isFlyHighImpact,
   parseFlyIntent,
+  flyTeardownCreate,
+  flyWidthCapFor,
   flyPresenter,
   flyReachWords,
   flyPolicyRules,
   flyTargetNames,
 } from "@scro/core/fly"
 import { Effect, Result, Schema } from "effect"
-import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf, teardownWords } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import { ruleLoopholesWith } from "../../lib/policy-view"
@@ -78,6 +80,7 @@ const isShown = (value: string | undefined): value is string => value !== undefi
 /** What a Fly grant covers in one line: `machine.write (any operation) on app you-proxy`. */
 export const flyGrantText = (scope: FlyGrantScope): string => {
   const { resource, app, org } = scope.targets
+  if (scope.width === teardownWidth) return `${scope.deletes ?? scope.action} of only the Machine its create makes in app ${app ?? "(unknown)"}`
   const shownApp = isShown(app) ? app : undefined
   const shownOrg = isShown(org) ? org : undefined
   const where =
@@ -118,11 +121,16 @@ const splitInAppTarget = (parts: Sentence): Sentence => {
 }
 
 /** A width's chip and what its grant lets the agent do, after "may". */
-const widthWords = (agentId: string, action: FlyCallAction, operation: OperationWords | undefined, width: string) => {
+const widthWords = (policy: FlyPolicy, intent: FlyIntent, action: FlyCallAction, operation: OperationWords | undefined, width: string) => {
   if (!isWidth(width)) return undefined
-  const scope = flyGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
+  const scope = flyGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
   const chip = width === "wholeApp" ? "Whole app" : width === "anyOperation" ? "Any operation" : "This operation"
   if (scope === undefined) return undefined
+  const create = width === teardownWidth ? flyTeardownCreate(action) : undefined
+  const teardownWidthCap = flyWidthCapFor(policy, action, width)
+  if (create !== undefined && teardownWidthCap !== "none") {
+    return teardownWords(create, operation, flyPresenter.approval(intent), flyIntentSummary(intent), `do ${flyGrantText(scope)}`, teardownWidthCap)
+  }
   const { app } = scope.targets
   const shownApp = isShown(app) ? app : undefined
   const wholeAppTarget = shownApp === undefined ? undefined : action.resource === "" ? `app ${shownApp}` : `anything in app ${shownApp}`
@@ -163,7 +171,7 @@ const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
     phrase: flyReachWords[action.action],
     offer: flyGrantOffer(policy, intent),
     capReason: flyActions[action.action].capReason,
-    width: (width) => widthWords(intent.agentId, action, operationIn(intent), width),
+    width: (width) => widthWords(policy, intent, action, operationIn(intent), width),
     preselected: opensOn(action),
     scopeAxes: flyRuntimeAxes(intent),
     drafts: flyStopAskingDrafts(policy, intent).map((draft) => ({

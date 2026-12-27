@@ -55,6 +55,8 @@ export const RailwayIntentAction = Schema.Struct({
   resource: Schema.optionalKey(Schema.String),
   /** The service is one the request creates. */
   newService: Schema.optionalKey(Schema.Literal(true)),
+  /** The answer's `id` is the created resource's own (`RailwayAction.answersCreatedId`). */
+  answersCreatedId: Schema.optionalKey(Schema.Literal(true)),
   /** The service as the request names it, by name. */
   serviceName: Schema.optionalKey(Schema.String),
   /** The variable names a variable write sets or deletes, never a value. */
@@ -212,6 +214,7 @@ export const railwayIntentActionOf = (action: RailwayCallAction, mode: Mode): Ra
   ...(action.service === undefined ? {} : { service: action.service }),
   ...(action.resource === undefined ? {} : { resource: action.resource }),
   ...(action.newService === true ? { newService: true } : {}),
+  ...(action.answersCreatedId === true ? { answersCreatedId: true } : {}),
   ...(action.serviceName === undefined ? {} : { serviceName: action.serviceName }),
   ...(action.variables === undefined ? {} : { variables: action.variables }),
   ...(action.reference === undefined
@@ -268,6 +271,7 @@ export const railwayIntentAction = (intent: RailwayIntent, index: number): Railw
     service: a.service,
     resource: a.resource,
     ...(a.newService === undefined ? {} : { newService: a.newService }),
+    ...(a.answersCreatedId === undefined ? {} : { answersCreatedId: a.answersCreatedId }),
     ...(a.serviceName === undefined ? {} : { serviceName: a.serviceName }),
     ...(a.variables === undefined ? {} : { variables: a.variables }),
     ...(a.reference === undefined ? {} : { reference: { service: a.reference.service, text: a.reference.text } }),

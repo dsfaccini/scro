@@ -517,6 +517,13 @@ describe("grant bundles", () => {
       assert.strictEqual(overCap.status, 409)
       assert.include(JSON.stringify(overCap.body), "exceeds its grant cap (15 min, 5 uses)")
 
+      const teardown = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "cf-teardown",
+        members: [{ ...workerMember("d1.write"), scope: { action: "d1.write", width: "teardown", deletes: "d1.delete", operationId: "d1-create-database", targets: { account } } }],
+      })
+      assert.strictEqual(teardown.status, 409)
+      assert.include(JSON.stringify(teardown.body), "a bundle cannot hold it")
+
       const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
         name: "cf-deploy",
         members: [

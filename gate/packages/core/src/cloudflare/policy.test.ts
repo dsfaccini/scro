@@ -1122,8 +1122,8 @@ describe("anyResource grant width and per-width caps", () => {
     assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, d1Grant, { agentId: "laptop", action: d1Delete, now: 1 }))
     assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, d1Grant, { agentId: "laptop", action: kvWrite, now: 1 }))
 
-    // d1.write excludes create and time_travel/restore
-    assert.deepStrictEqual(cloudflareGrantWidthsFor(d1Create), ["exact"])
+    // d1.write excludes create and time_travel/restore; a create offers only the delete of what it makes beside itself
+    assert.deepStrictEqual(cloudflareGrantWidthsFor(d1Create), ["exact", "teardown"])
     assert.deepStrictEqual(cloudflareGrantWidthsFor(d1Restore), ["exact", "anyOperation"])
     const d1WriteGrant = wideOf(d1Write)
     assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, d1WriteGrant, { agentId: "laptop", action: d1Create, now: 1 }))

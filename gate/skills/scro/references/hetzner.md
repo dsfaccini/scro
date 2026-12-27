@@ -13,5 +13,6 @@
 - Creating (`POST /v1/servers`) and deleting (`DELETE /v1/servers/{id}`) a
   server each ask by the server's name; the person can grant repeated creates
   or deletes of that server name or stop asking for it while a test loop
-  creates and deletes it. Renaming a server (`PUT /v1/servers/{id}` changing
+  creates and deletes it. A create's approval page also offers the delete of the
+  one server it makes, once. Renaming a server (`PUT /v1/servers/{id}` changing
   `name`) asks with no grant.

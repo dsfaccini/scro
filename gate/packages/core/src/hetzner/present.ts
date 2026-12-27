@@ -17,6 +17,7 @@ import {
   type ViewSection,
 } from "../render-model"
 import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "../stop-asking"
+import { teardownEnds, teardownWidth } from "../teardown"
 import { unshownContext } from "../unshown"
 import {
   coveringHetznerGrants,
@@ -43,6 +44,10 @@ const factValue = (intent: HetznerIntent, key: string): string | undefined => in
 const createFields = new Set(["name", "type", "image", "location", "ssh_keys"])
 const lookupFields = new Set(["name", "status", "type", "location", "created", "addresses"])
 
+/** What the policy decides on the delete of the server a create makes: Hetzner's rules know it by its name. */
+const teardownMode = (policy: HetznerPolicy, agentId: string, server: string) =>
+  evaluateHetzner(policy, { agentId, actions: [{ action: "server.delete", targets: { server }, unresolved: [], server }] }).mode
+
 const pinSummary = (scope: HetznerGrantScope): string => {
   const parts = [
     ...(scope.serverType === undefined ? [] : [revealInvisible(scope.serverType)]),
@@ -60,6 +65,7 @@ const grantLabel = (scope: HetznerGrantScope): string => {
     )
   }
   const server = revealInvisible(scope.server)
+  if (scope.width === teardownWidth) return boundText(`Create server ${server}, then delete only that server`, renderBounds.label)
   if (scope.action === "server.create") return `This exact create of ${server} again`
   return scope.action === "server.delete" ? `Deletes of ${server}` : `${scope.action} on ${server}`
 }
@@ -94,6 +100,7 @@ const grantView = (scope: HetznerGrantScope): { readonly label: string; readonly
       { label: "Action", ref: "/action", style: "code" },
       { label: "Server", ref: "/server", style: "code" },
       ...(scope.bodyHmac === undefined ? [] : [bodyHmacItem]),
+      ...(scope.deletes === undefined ? [] : [{ label: "Deletes what the create made, by", ref: "/deletes", style: "code" as const }]),
       { label: "Machine name", ref: "/agentId", style: "code" },
       { label: "Width", ref: "/width", style: "code" },
       { label: "Minutes", ref: "/limit/minutes", style: "plain" },
@@ -161,7 +168,7 @@ export const hetznerGrantOffer = (
   const bodyNoNameHmac = hetznerIntentBodyNoNameHmac(intent)
   const choices = hetznerGrantWidthsFor(action).flatMap((width) => {
     const widthCap = hetznerWidthCapFor(policy, action.action, width)
-    if (widthCap === "none") return []
+    if (widthCap === "none" || (width === teardownWidth && (intent.actions.length !== 1 || action.server === undefined || teardownMode(policy, intent.agentId, action.server) !== "ask"))) return []
     const scope = hetznerGrantScopeOf({
       agentId: intent.agentId,
       action,
@@ -285,6 +292,9 @@ export const hetznerPolicyEnds = (
 ): "policy" | "forbidden" | null => {
   const decision = storedDecision(policy, intent)
   const instanceId = "instanceId" in intent ? intent.instanceId : undefined
+  if (grant !== null && grant.scope.width === teardownWidth) {
+    return teardownEnds(decision.mode, teardownMode(policy, intent.agentId, grant.scope.server), grant.scope.limit, hetznerGrantCapFor(policy, "server.delete"))
+  }
   // A `namePrefix` grant ends whenever a policy change denies or allows `server.delete` on the prefix
   // or denies/caps `server.create`, so create and paired delete always end together.
   if (grant !== null && grant.scope.width === "namePrefix" && grant.scope.prefix !== undefined) {

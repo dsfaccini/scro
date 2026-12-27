@@ -143,6 +143,17 @@ removing selected safeguards produces an invariant violation.
   [response_replay_test.go](../proxy/internal/canaries/response_replay_test.go)
   and
   [canary-alerts.test.ts](../gate/apps/web/src/server/notify/canary-alerts.test.ts).
+- `TrackedTeardown.tla` checks a teardown grant across one approved create, the
+  service's answer, a lost or repeated report, the end of the grant, and up to
+  three deletes that name the created or an older resource, here or under
+  another credential, app, account or project. It proves `OnlyTheCreated`,
+  `OnlyAfterVerifiedCreate`, `OnlyAtHome`, `AtMostOneDelete` and
+  `OnlyUnderLiveGrant`, with weakened-fault configs (`trackFailed`,
+  `trackAmbiguous`, `ignoreId`, `deletePending`, `ignorePlace`, `noSpend`,
+  `retrack`, `ignoreEnd`) exiting 12 and witnesses confirming reachability of
+  a teardown and of each refusal. Paired with
+  [teardown.test.ts](../gate/apps/web/src/server/teardown/teardown.test.ts)
+  and [created_test.go](../proxy/internal/proxy/created_test.go).
 
 For a lost reply after consumption, the gate tests cover concurrent
 consumption and the proxy's `TestGateFailuresFailClosed` covers a truncated

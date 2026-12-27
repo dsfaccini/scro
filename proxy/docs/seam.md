@@ -254,6 +254,7 @@ Response, `200 OK` always, at most 1 MiB:
 
 ```
 { "decision": "allow", "credential_id": "github-acme", "request_hash": "…" }
+{ "decision": "allow", "credential_id": "fly-main", "request_hash": "…", "created_id_path": ["id"] }
 { "decision": "deny", "status": 403, "content_type": "application/json", "body": "…", "pending_approval": false }
 ```
 
@@ -269,6 +270,12 @@ Response, `200 OK` always, at most 1 MiB:
   missing or not a candidate, fails closed with 503. Test vectors:
   `proxy/docs/testdata/request_hash.json`, which the gate's tests read in
   place.
+- `created_id_path` is optional, on an `allow` only: one to four member names
+  that lead to the id of what this create makes, in the service's JSON answer.
+  The gate sends it for a create approved with a teardown grant. The proxy
+  process then reports the outcome ("Create outcome" below). A proxy process
+  built before the field ignores it and reports nothing, so no delete goes
+  through on the grant.
 - `deny` needs `status` 400 to 599 and a `content_type` that is a valid header
   value. The proxy process returns `status`, `content_type` and `body` to the agent
   verbatim and never contacts upstream.
@@ -461,6 +468,37 @@ Response, `200 OK` always, at most 1 MiB:
 - Without `SCRO_PROXY_GATE_URL` the proxy process has no gate process. A
   credential with a gate is still stored, and each request that would use it
   gets `503` without a call (proxy D113).
+
+### Create outcome
+
+After a create whose `allow` carried `created_id_path`, the proxy process
+reports what came back, before the agent reads the service's answer:
+
+```
+POST {SCRO_PROXY_GATE_URL}/v1/create-outcome
+Authorization: Bearer {seam secret}
+Content-Type: application/json
+
+{ "request_id": "req_…", "status": 201, "resource_id": "148e…" }
+{ "request_id": "req_…", "status": 201, "ambiguous": true }
+```
+
+- `status` is the service's, or 0 when no answer arrived.
+- `resource_id` is the string at the path, or the whole number above 0 there,
+  as text. The proxy process reads it only from an answer of status 200 or
+  201, in at most 64 KiB of one JSON object, with no non-empty `errors` and no
+  `success` other than `true`.
+- `ambiguous` is `true` when such an answer holds no such id, when the proxy
+  process cannot read its encoding, and when no answer arrived.
+- The report carries nothing else of the answer, which can hold a secret. It
+  changes nothing in what the agent gets.
+- The gate process answers `200` with `{"state": …}`: `tracked`, `untracked`
+  (also for a `resource_id` that does not match
+  `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`), or `unknown` for a request it waits for no report of, a second report
+  included. It answers `400` to a report it cannot read, `401` to a wrong seam
+  secret and `503` with none set.
+- The proxy process tries once, for at most 5 s, and logs a failure. When
+  the gate process stored no report, the delete asks the person.
 
 ### Mail preview
 
