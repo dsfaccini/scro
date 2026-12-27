@@ -54,18 +54,29 @@ const formatCredentialEntry = (cred: TokenCredential): ReadonlyArray<string> => 
   ]
   const lines = [`  ${e(cred.id)}${meta.length === 0 ? "" : `  ${meta.join("  ")}`}`]
   if (cred.upstream !== undefined && cred.upstream !== null) {
+    const missingPerm = cred.upstream.last_401_missing_permission
+    const refusedReason =
+      missingPerm === undefined || missingPerm === ""
+        ? "the provider refused the key on that request (revoked, expired, or missing a permission for that route)"
+        : missingPerm === "missing_permissions"
+          ? "restricted key missing a permission for that route (key is valid)"
+          : `restricted key missing permission ${e(missingPerm)} (key is valid)`
     if (cred.upstream.last_status === 401) {
-      lines.push(
-        `    last upstream: 401 at ${e(cred.upstream.last_at)}: the provider refused the key on that request (revoked, expired, or missing a permission for that route)`,
-      )
+      lines.push(`    last upstream: 401 at ${e(cred.upstream.last_at)}: ${refusedReason}`)
     } else {
       lines.push(`    last upstream: ${cred.upstream.last_status} at ${e(cred.upstream.last_at)}`)
       if (cred.upstream.last_401_at !== null) {
-        lines.push(
-          upstreamSucceeded(cred.upstream.last_status)
-            ? `    last 401 at ${e(cred.upstream.last_401_at)}, later requests succeeded`
-            : `    last 401 at ${e(cred.upstream.last_401_at)}: the provider refused the key on that request (revoked, expired, or missing a permission for that route)`,
-        )
+        if (upstreamSucceeded(cred.upstream.last_status)) {
+          const note =
+            missingPerm === undefined || missingPerm === ""
+              ? ""
+              : missingPerm === "missing_permissions"
+                ? " (restricted key missing a permission)"
+                : ` (restricted key missing permission ${e(missingPerm)})`
+          lines.push(`    last 401 at ${e(cred.upstream.last_401_at)}${note}, later requests succeeded`)
+        } else {
+          lines.push(`    last 401 at ${e(cred.upstream.last_401_at)}: ${refusedReason}`)
+        }
       }
     }
   }

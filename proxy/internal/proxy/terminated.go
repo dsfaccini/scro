@@ -1439,7 +1439,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, forms...), &l)
 	}
 	defer resp.Body.Close()
-	p.RecordUpstream(cred.ID, cred.Stamp(), resp.StatusCode)
+	p.RecordUpstreamDetail(cred.ID, cred.Stamp(), resp.StatusCode, elevenLabsMissingPermission(req, u.Hostname(), resp))
 	// A changed password ends the access token with the sign-in. The next
 	// request exchanges the root and gets the refusal that says so.
 	if onWorkspace && resp.StatusCode == http.StatusUnauthorized {

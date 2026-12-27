@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -29,9 +30,11 @@ import (
 )
 
 const (
-	defaultTimeout   = 10 * time.Second
-	maxResponseBytes = 64 << 10
-	userAgent        = "scro"
+	defaultTimeout     = 10 * time.Second
+	maxResponseBytes   = 64 << 10
+	maxCFEnvelopeBytes = 4 << 20
+	maxJSONSkipDepth   = 64
+	userAgent          = "scro"
 )
 
 // Status is the outcome of a key check.
@@ -130,6 +133,8 @@ func (c *Checker) Check(ctx context.Context, in Input) Result {
 		return c.checkSlack(ctx, in.Secret, slack.KindBot)
 	case "slack-user":
 		return c.checkSlack(ctx, in.Secret, slack.KindUser)
+	case "elevenlabs":
+		return c.checkElevenLabs(ctx, in.Secret)
 	}
 	if spec, ok := simpleChecks[in.Preset]; ok {
 		return c.checkSimple(ctx, spec, in.Secret)
@@ -174,14 +179,14 @@ var simpleChecks = map[string]simpleSpec{
 	"polar-sandbox": {title: "Polar sandbox", url: "https://sandbox-api.polar.sh/v1/organizations/?limit=1", header: "Authorization", prefix: "Bearer ", forbiddenIsValid: true},
 }
 
-func (c *Checker) do(ctx context.Context, method, rawURL string, body []byte, headers map[string]string) (int, []byte, error) {
+func (c *Checker) do(ctx context.Context, method, rawURL string, body []byte, headers map[string]string) (int, []byte, bool, error) {
 	var r io.Reader
 	if len(body) > 0 {
 		r = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, r)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, false, err
 	}
 	req.Header.Set("User-Agent", userAgent)
 	for k, v := range headers {
@@ -189,14 +194,18 @@ func (c *Checker) do(ctx context.Context, method, rawURL string, body []byte, he
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, false, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return resp.StatusCode, nil, err
+		return resp.StatusCode, nil, false, err
 	}
-	return resp.StatusCode, data, nil
+	truncated := len(data) > maxResponseBytes
+	if truncated {
+		data = data[:maxResponseBytes]
+	}
+	return resp.StatusCode, data, truncated, nil
 }
 
 func (c *Checker) checkSimple(ctx context.Context, spec simpleSpec, secret []byte) Result {
@@ -204,7 +213,7 @@ func (c *Checker) checkSimple(ctx context.Context, spec simpleSpec, secret []byt
 	for k, v := range spec.headers {
 		headers[k] = v
 	}
-	status, _, err := c.do(ctx, http.MethodGet, spec.url, nil, headers)
+	status, _, _, err := c.do(ctx, http.MethodGet, spec.url, nil, headers)
 	if err != nil {
 		return Result{Status: StatusFailed, Summary: fmt.Sprintf("Could not reach %s.", spec.title)}
 	}
@@ -217,12 +226,77 @@ func (c *Checker) checkSimple(ctx context.Context, spec simpleSpec, secret []byt
 	return Result{Status: StatusFailed, Summary: fmt.Sprintf("%s answered HTTP %d.", spec.title, status)}
 }
 
+var (
+	elevenLabsStatusPattern = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+	elevenLabsPermPatterns  = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\bmissing the permission\s+([a-z][a-z0-9_]{1,63})\b`),
+		regexp.MustCompile(`(?i)\bmissing permission:\s*([a-z][a-z0-9_]{1,63})\b`),
+	}
+)
+
+// ParseElevenLabsError parses ElevenLabs' JSON error detail object and returns
+// a validated status code (such as "missing_permissions" or "invalid_api_key")
+// and, when status is "missing_permissions", any validated permission name
+// named in detail.message (such as "models_read"). Never returns raw text.
+func ParseElevenLabsError(body []byte) (status, missingPerm string) {
+	var payload struct {
+		Detail struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		} `json:"detail"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return "", ""
+	}
+	if !elevenLabsStatusPattern.MatchString(payload.Detail.Status) {
+		return "", ""
+	}
+	status = payload.Detail.Status
+	if status == "missing_permissions" {
+		for _, re := range elevenLabsPermPatterns {
+			if m := re.FindStringSubmatch(payload.Detail.Message); len(m) == 2 {
+				missingPerm = m[1]
+				break
+			}
+		}
+	}
+	return status, missingPerm
+}
+
+// checkElevenLabs verifies an ElevenLabs key against GET /v1/models.
+// Restricted keys that lack models_read answer 401 with detail.status
+// "missing_permissions", proving the key authenticated rather than being
+// revoked or invalid.
+func (c *Checker) checkElevenLabs(ctx context.Context, secret []byte) Result {
+	status, body, _, err := c.do(ctx, http.MethodGet, "https://api.elevenlabs.io/v1/models", nil, map[string]string{"xi-api-key": string(secret)})
+	if err != nil {
+		return Result{Status: StatusFailed, Summary: "Could not reach ElevenLabs."}
+	}
+	if status >= 200 && status < 300 {
+		return Result{Status: StatusOK, Summary: "Valid ElevenLabs key."}
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		elStatus, perm := ParseElevenLabsError(body)
+		if elStatus == "missing_permissions" {
+			if perm != "" {
+				return Result{Status: StatusOK, Summary: fmt.Sprintf("Valid restricted ElevenLabs key (missing %s).", perm)}
+			}
+			return Result{Status: StatusOK, Summary: "Valid restricted ElevenLabs key (missing permission for /v1/models)."}
+		}
+		if elStatus != "" {
+			return Result{Status: StatusFailed, Summary: fmt.Sprintf("ElevenLabs refused the key (HTTP %d, %s).", status, elStatus)}
+		}
+		return Result{Status: StatusFailed, Summary: fmt.Sprintf("ElevenLabs refused the key (HTTP %d).", status)}
+	}
+	return Result{Status: StatusFailed, Summary: fmt.Sprintf("ElevenLabs answered HTTP %d.", status)}
+}
+
 func (c *Checker) checkGitHub(ctx context.Context, secret []byte) Result {
 	headers := map[string]string{
 		"Authorization": "token " + string(secret),
 		"Accept":        "application/vnd.github+json",
 	}
-	status, body, err := c.do(ctx, http.MethodGet, "https://api.github.com/user", nil, headers)
+	status, body, _, err := c.do(ctx, http.MethodGet, "https://api.github.com/user", nil, headers)
 	if err != nil {
 		return Result{Status: StatusFailed, Summary: "Could not reach GitHub."}
 	}
@@ -250,7 +324,7 @@ func (c *Checker) checkSlack(ctx context.Context, secret []byte, kind slack.Kind
 	if err := slack.CheckToken(secret, kind); err != nil {
 		return Result{Status: StatusFailed, Summary: fmt.Sprintf("Not %s: %s.", kind.Name(), err)}
 	}
-	status, body, err := c.do(ctx, http.MethodGet, "https://"+slack.APIHost+"/api/auth.test", nil, map[string]string{"Authorization": "Bearer " + string(secret)})
+	status, body, _, err := c.do(ctx, http.MethodGet, "https://"+slack.APIHost+"/api/auth.test", nil, map[string]string{"Authorization": "Bearer " + string(secret)})
 	if err != nil {
 		return Result{Status: StatusFailed, Summary: "Could not reach Slack."}
 	}
@@ -298,7 +372,7 @@ func (c *Checker) checkAWS(ctx context.Context, secret []byte) Result {
 		"X-Amz-Date":    signed.AmzDate,
 		"Authorization": signed.Authorization,
 	}
-	status, data, err := c.do(ctx, http.MethodPost, endpoint, body, headers)
+	status, data, _, err := c.do(ctx, http.MethodPost, endpoint, body, headers)
 	if err != nil {
 		return Result{Status: StatusFailed, Summary: "Could not reach AWS STS."}
 	}
@@ -324,12 +398,273 @@ type cfEnvelope struct {
 	} `json:"errors"`
 }
 
-func cfFailDetail(status int, body []byte) string {
-	var env cfEnvelope
-	if json.Unmarshal(body, &env) == nil && len(env.Errors) > 0 && env.Errors[0].Code != 0 {
-		return fmt.Sprintf("HTTP %d, code %d", status, env.Errors[0].Code)
+type cfEnvelopeResult struct {
+	success    bool
+	hasSuccess bool
+	errorCode  int
+	truncated  bool
+	parseErr   error
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func skipAfterToken(dec *json.Decoder, tok json.Token, depth int) error {
+	if depth > maxJSONSkipDepth {
+		return errors.New("json nesting too deep")
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if _, ok := key.(string); !ok {
+				return errors.New("expected object key")
+			}
+			if err := skipJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if end != json.Delim('}') {
+			return errors.New("expected closing brace")
+		}
+		return nil
+	case '[':
+		for dec.More() {
+			if err := skipJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if end != json.Delim(']') {
+			return errors.New("expected closing bracket")
+		}
+		return nil
+	default:
+		return errors.New("unexpected json delimiter")
+	}
+}
+
+func skipJSONValue(dec *json.Decoder, depth int) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	return skipAfterToken(dec, tok, depth)
+}
+
+func parseCFErrors(dec *json.Decoder) (int, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return 0, err
+	}
+	if tok == nil {
+		return 0, nil
+	}
+	if tok != json.Delim('[') {
+		return 0, skipAfterToken(dec, tok, 1)
+	}
+	firstCode := 0
+	for dec.More() {
+		elem, err := dec.Token()
+		if err != nil {
+			return firstCode, err
+		}
+		if elem != json.Delim('{') {
+			if err := skipAfterToken(dec, elem, 2); err != nil {
+				return firstCode, err
+			}
+			continue
+		}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return firstCode, err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return firstCode, errors.New("expected error object key")
+			}
+			if key == "code" && firstCode == 0 {
+				val, err := dec.Token()
+				if err != nil {
+					return firstCode, err
+				}
+				if num, ok := val.(json.Number); ok {
+					if v, err := num.Int64(); err == nil && v != 0 {
+						firstCode = int(v)
+					}
+					continue
+				}
+				if err := skipAfterToken(dec, val, 3); err != nil {
+					return firstCode, err
+				}
+				continue
+			}
+			if err := skipJSONValue(dec, 3); err != nil {
+				return firstCode, err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return firstCode, err
+		}
+		if end != json.Delim('}') {
+			return firstCode, errors.New("expected closing brace")
+		}
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return firstCode, err
+	}
+	if end != json.Delim(']') {
+		return firstCode, errors.New("expected closing bracket")
+	}
+	return firstCode, nil
+}
+
+// parseCFEnvelope streams a Cloudflare v4 JSON envelope within limit bytes,
+// skipping large result arrays in O(1) memory so unpaginated endpoints such as
+// /workers/scripts succeed on accounts whose payload exceeds maxResponseBytes.
+func parseCFEnvelope(r io.Reader, limit int64) cfEnvelopeResult {
+	cr := &countingReader{r: io.LimitReader(r, limit+1)}
+	dec := json.NewDecoder(cr)
+	dec.UseNumber()
+	var res cfEnvelopeResult
+	finishErr := func(err error) cfEnvelopeResult {
+		if cr.n > limit {
+			res.truncated = true
+		}
+		res.parseErr = err
+		return res
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return finishErr(err)
+	}
+	if tok != json.Delim('{') {
+		return finishErr(errors.New("expected json object"))
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return finishErr(err)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return finishErr(errors.New("expected object key"))
+		}
+		switch key {
+		case "success":
+			val, err := dec.Token()
+			if err != nil {
+				return finishErr(err)
+			}
+			if b, ok := val.(bool); ok {
+				res.success = b
+				res.hasSuccess = true
+			} else if err := skipAfterToken(dec, val, 1); err != nil {
+				return finishErr(err)
+			}
+		case "errors":
+			code, err := parseCFErrors(dec)
+			if code != 0 && res.errorCode == 0 {
+				res.errorCode = code
+			}
+			if err != nil {
+				return finishErr(err)
+			}
+		default:
+			if err := skipJSONValue(dec, 1); err != nil {
+				return finishErr(err)
+			}
+		}
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return finishErr(err)
+	}
+	if end != json.Delim('}') {
+		return finishErr(errors.New("expected closing brace"))
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			err = errors.New("unexpected trailing json token")
+		}
+		return finishErr(err)
+	}
+	if cr.n > limit {
+		res.truncated = true
+	}
+	return res
+}
+
+func (c *Checker) doCFEnvelope(ctx context.Context, method, rawURL string, headers map[string]string) (int, cfEnvelopeResult, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
+	if err != nil {
+		return 0, cfEnvelopeResult{}, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return 0, cfEnvelopeResult{}, err
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, parseCFEnvelope(resp.Body, maxCFEnvelopeBytes), nil
+}
+
+func cfEnvelopeFailDetail(status int, res cfEnvelopeResult) string {
+	if res.errorCode != 0 {
+		return fmt.Sprintf("HTTP %d, code %d", status, res.errorCode)
+	}
+	if res.truncated {
+		return fmt.Sprintf("HTTP %d, response exceeded size limit", status)
+	}
+	if status >= 200 && status < 300 {
+		if res.parseErr != nil {
+			if errors.Is(res.parseErr, io.ErrUnexpectedEOF) || errors.Is(res.parseErr, io.EOF) {
+				return fmt.Sprintf("HTTP %d, truncated JSON response", status)
+			}
+			return fmt.Sprintf("HTTP %d, invalid JSON response", status)
+		}
+		if res.hasSuccess && !res.success {
+			return fmt.Sprintf("HTTP %d, success=false", status)
+		}
+		return fmt.Sprintf("HTTP %d, unexpected response", status)
 	}
 	return fmt.Sprintf("HTTP %d", status)
+}
+
+func cfFailDetail(status int, body []byte, truncated bool) string {
+	res := parseCFEnvelope(bytes.NewReader(body), int64(len(body)))
+	if truncated {
+		res.truncated = true
+	}
+	return cfEnvelopeFailDetail(status, res)
 }
 
 type cfPermCheck struct {
@@ -345,7 +680,7 @@ var cfPermissionChecks = map[string]cfPermCheck{
 	"ai":                 {name: "Workers AI", needsAcc: true, accountPath: "/ai/models/search?per_page=1"},
 	"workers_scripts":    {name: "Workers Scripts", needsAcc: true, accountPath: "/workers/scripts"},
 	"workers_kv_storage": {name: "Workers KV", needsAcc: true, accountPath: "/storage/kv/namespaces?per_page=1"},
-	"workers_r2":         {name: "Workers R2", needsAcc: true, accountPath: "/r2/buckets"},
+	"workers_r2":         {name: "Workers R2", needsAcc: true, accountPath: "/r2/buckets?per_page=1"},
 	"d1":                 {name: "D1", needsAcc: true, accountPath: "/d1/database?per_page=1"},
 	"queues":             {name: "Queues", needsAcc: true, accountPath: "/queues?per_page=1"},
 	"page":               {name: "Pages", needsAcc: true, accountPath: "/pages/projects?per_page=1"},
@@ -361,7 +696,7 @@ func (c *Checker) checkCloudflare(ctx context.Context, in Input) Result {
 	headers := map[string]string{"Authorization": "Bearer " + string(in.Secret)}
 	// Account tokens answer /accounts and /accounts/{id}/tokens/verify, while
 	// user tokens answer /user/tokens/verify (docs/design/cloudflare.md).
-	accStatus, accBody, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/accounts?per_page=5", nil, headers)
+	accStatus, accBody, _, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/accounts?per_page=1", nil, headers)
 	if err != nil {
 		return Result{Status: StatusFailed, Summary: "Could not reach Cloudflare."}
 	}
@@ -381,21 +716,48 @@ func (c *Checker) checkCloudflare(ctx context.Context, in Input) Result {
 	verifyOK := false
 	verifyDetail := ""
 	if accID != "" {
-		st, body, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/accounts/"+accID+"/tokens/verify", nil, headers)
+		st, body, trunc, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/accounts/"+accID+"/tokens/verify", nil, headers)
 		if err == nil {
-			verifyOK, verifyDetail = checkCFVerify(st, body)
+			verifyOK, verifyDetail = checkCFVerify(st, body, trunc)
 		}
 	}
 	if !verifyOK {
-		st, body, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/user/tokens/verify", nil, headers)
+		st, body, trunc, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/user/tokens/verify", nil, headers)
 		if err != nil {
 			return Result{Status: StatusFailed, Summary: "Could not reach Cloudflare."}
 		}
-		ok, detail := checkCFVerify(st, body)
+		ok, detail := checkCFVerify(st, body, trunc)
 		if ok {
 			verifyOK = true
 		} else if verifyDetail == "" {
 			verifyDetail = detail
+		}
+	}
+	// An account-owned zone-only token may receive no accounts from /accounts
+	// and fail /user/tokens/verify; discover its owning account from /zones
+	// and verify against /accounts/{id}/tokens/verify.
+	if !verifyOK && accID == "" {
+		zStatus, zBody, _, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/zones?per_page=1", nil, headers)
+		if err == nil && zStatus >= 200 && zStatus < 300 {
+			var zones struct {
+				Success bool `json:"success"`
+				Result  []struct {
+					Account struct {
+						ID   string `json:"id"`
+						Name string `json:"name"`
+					} `json:"account"`
+				} `json:"result"`
+			}
+			if json.Unmarshal(zBody, &zones) == nil && zones.Success && len(zones.Result) > 0 && validHexID(zones.Result[0].Account.ID) {
+				candID, candName := zones.Result[0].Account.ID, zones.Result[0].Account.Name
+				st, body, trunc, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/accounts/"+candID+"/tokens/verify", nil, headers)
+				if err == nil {
+					if ok, _ := checkCFVerify(st, body, trunc); ok {
+						verifyOK = true
+						accID, accName = candID, candName
+					}
+				}
+			}
 		}
 	}
 	if !verifyOK {
@@ -449,9 +811,9 @@ func (c *Checker) checkCloudflare(ctx context.Context, in Input) Result {
 	return Result{Status: StatusOK, Summary: base + "."}
 }
 
-func checkCFVerify(status int, body []byte) (bool, string) {
+func checkCFVerify(status int, body []byte, truncated bool) (bool, string) {
 	if status < 200 || status >= 300 {
-		return false, cfFailDetail(status, body)
+		return false, cfFailDetail(status, body, truncated)
 	}
 	var resp struct {
 		cfEnvelope
@@ -459,8 +821,8 @@ func checkCFVerify(status int, body []byte) (bool, string) {
 			Status string `json:"status"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(body, &resp) != nil || !resp.Success {
-		return false, cfFailDetail(status, body)
+	if truncated || json.Unmarshal(body, &resp) != nil || !resp.Success {
+		return false, cfFailDetail(status, body, truncated)
 	}
 	if resp.Result.Status != "" && resp.Result.Status != "active" {
 		return false, "status " + resp.Result.Status
@@ -473,17 +835,16 @@ func (c *Checker) runCFPermCheck(ctx context.Context, headers map[string]string,
 		if accID == "" {
 			return Item{Name: pc.name, Status: StatusFailed, Detail: "no account visible"}
 		}
-		st, body, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/accounts/"+accID+pc.accountPath, nil, headers)
+		st, env, err := c.doCFEnvelope(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/accounts/"+accID+pc.accountPath, headers)
 		if err != nil {
 			return Item{Name: pc.name, Status: StatusFailed, Detail: "request failed"}
 		}
-		var env cfEnvelope
-		if st >= 200 && st < 300 && json.Unmarshal(body, &env) == nil && env.Success {
+		if st >= 200 && st < 300 && !env.truncated && env.parseErr == nil && env.hasSuccess && env.success {
 			return Item{Name: pc.name, Status: StatusOK}
 		}
-		return Item{Name: pc.name, Status: StatusFailed, Detail: cfFailDetail(st, body)}
+		return Item{Name: pc.name, Status: StatusFailed, Detail: cfEnvelopeFailDetail(st, env)}
 	}
-	st, body, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/zones?per_page=1", nil, headers)
+	st, body, trunc, err := c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/zones?per_page=1", nil, headers)
 	if err != nil {
 		return Item{Name: pc.name, Status: StatusFailed, Detail: "request failed"}
 	}
@@ -493,21 +854,20 @@ func (c *Checker) runCFPermCheck(ctx context.Context, headers map[string]string,
 			ID string `json:"id"`
 		} `json:"result"`
 	}
-	if st < 200 || st >= 300 || json.Unmarshal(body, &zones) != nil || !zones.Success {
-		return Item{Name: pc.name, Status: StatusFailed, Detail: cfFailDetail(st, body)}
+	if st < 200 || st >= 300 || trunc || json.Unmarshal(body, &zones) != nil || !zones.Success {
+		return Item{Name: pc.name, Status: StatusFailed, Detail: cfFailDetail(st, body, trunc)}
 	}
 	if pc.zoneCheck || len(zones.Result) == 0 || !validHexID(zones.Result[0].ID) {
 		return Item{Name: pc.name, Status: StatusOK}
 	}
-	st, body, err = c.do(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/zones/"+zones.Result[0].ID+"/dns_records?per_page=1", nil, headers)
+	st, env, err := c.doCFEnvelope(ctx, http.MethodGet, "https://api.cloudflare.com/client/v4/zones/"+zones.Result[0].ID+"/dns_records?per_page=1", headers)
 	if err != nil {
 		return Item{Name: pc.name, Status: StatusFailed, Detail: "request failed"}
 	}
-	var env cfEnvelope
-	if st >= 200 && st < 300 && json.Unmarshal(body, &env) == nil && env.Success {
+	if st >= 200 && st < 300 && !env.truncated && env.parseErr == nil && env.hasSuccess && env.success {
 		return Item{Name: pc.name, Status: StatusOK}
 	}
-	return Item{Name: pc.name, Status: StatusFailed, Detail: cfFailDetail(st, body)}
+	return Item{Name: pc.name, Status: StatusFailed, Detail: cfEnvelopeFailDetail(st, env)}
 }
 
 func validHexID(s string) bool {
