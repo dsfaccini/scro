@@ -9,6 +9,7 @@
  */
 import { actionLabel, canScopeRuleToAgent, type GrantLimit, type GrantOffer, namedTarget, type OperationWords, type ReachPhrase, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, titleWords, type ViewSection } from "@scro/core"
 import type { ApprovalOptions, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
+import { formatCapReason } from "../../lib/cap-reason"
 
 /**
  * 15 min, 1 h, 4 h, 8 h and 24 h, those under the cap, and the cap itself
@@ -82,19 +83,22 @@ export const gateApprovalOptions = (input: {
       ? []
       : offer.choices.flatMap((choice) => {
           const words = input.width(choice.width)
-          return words === undefined
-            ? []
-            : [
-                {
-                  key: choice.width,
-                  chip: words.chip,
-                  reach: words.reach,
-                  ...(words.parts === undefined ? {} : { parts: words.parts }),
-                  ...(words.cap === undefined ? {} : { cap: words.cap }),
-                  ...(words.tone === undefined ? {} : { tone: words.tone }),
-                  stillAsks: [],
-                },
-              ]
+          if (words === undefined) return []
+          const effectiveCap = words.cap ?? offer.cap
+          const widthCapReason =
+            input.capReason === undefined ? undefined : formatCapReason(input.capReason, effectiveCap)
+          return [
+            {
+              key: choice.width,
+              chip: words.chip,
+              reach: words.reach,
+              ...(words.parts === undefined ? {} : { parts: words.parts }),
+              ...(words.cap === undefined ? {} : { cap: words.cap }),
+              ...(widthCapReason === undefined ? {} : { capReason: widthCapReason }),
+              ...(words.tone === undefined ? {} : { tone: words.tone }),
+              stillAsks: [],
+            },
+          ]
         })
   const forAWhile =
     offer === null || widths.length === 0
@@ -105,7 +109,7 @@ export const gateApprovalOptions = (input: {
           durations: durationsUnder(offer.cap.minutes),
           uses: offer.cap.uses,
           usesNoun: "uses",
-          ...(input.capReason === undefined ? {} : { capReason: input.capReason }),
+          ...(input.capReason === undefined ? {} : { capReason: formatCapReason(input.capReason, offer.cap) }),
           ...(offer.group === undefined ? {} : { group: offer.group }),
           preselected: input.preselected !== undefined && widths.some((w) => w.key === input.preselected?.width) ? { key: input.preselected.width, minutes: offer.cap.minutes, why: input.preselected.why } : null,
         }

@@ -517,6 +517,8 @@ export const cloudflareGrantOffer = (policy: CloudflarePolicy, intent: Cloudflar
 }
 
 export const cloudflareNoGrantReason = (policy: CloudflarePolicy, intent: CloudflareIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = cloudflareAskedAction(intent)
   if (action === undefined) return undefined
   if (cloudflareGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

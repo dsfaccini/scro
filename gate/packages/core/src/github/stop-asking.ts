@@ -36,6 +36,7 @@ import {
   defaultBranchToken,
   evaluateAction,
   gateLabelToken,
+  grantCapFor,
   isGateLabel,
   moreSpecific,
   Policy,
@@ -84,16 +85,15 @@ const isStackedBase = (action: ClassifiedAction): boolean =>
   !highImpactPushBranches.some((pattern) => globMatches(pattern, action.targets.base ?? ""))
 
 /**
- * Actions whose "Stop asking" the page leaves out (§6.4): those that ask by
- * default and can never be granted, since "`none` means every request needs
- * its own approval", and those that act through text, a bot's command, whose
- * one rule the approval page already links.
+ * Actions whose "Stop asking" the page leaves out (§6.4): those whose grant
+ * cap is `none`, since "`none` means every request needs its own approval",
+ * and those that act through text, a bot's command, whose one rule the
+ * approval page already links.
  */
-const offersNoRule = (action: ClassifiedAction): boolean => {
-  const meta = actions[action.action]
+const offersNoRule = (policy: Policy, action: ClassifiedAction): boolean => {
   if (isLocked(action.action) || action.action === "read") return true
   if (action.action === "bot.invoke" || action.targets.command !== undefined || action.targets.renamedFrom !== undefined) return true
-  return meta.defaultMode === "ask" && meta.grantCap === "none"
+  return grantCapFor(policy, action.action) === "none"
 }
 
 /** The exclusions a "Stop asking" rule for this action names; all fixed. */
@@ -298,7 +298,7 @@ export const stopAskingDrafts = (
   machine?: StopAskingMachineReach,
 ): ReadonlyArray<StopAskingDraft> => {
   const decision = evaluateAction(policy, agentId, action)
-  if (decision.mode !== "ask" || decision.because._tag !== "Rules" || offersNoRule(action)) return []
+  if (decision.mode !== "ask" || decision.because._tag !== "Rules" || offersNoRule(policy, action)) return []
   if (machine === "thisMachine" && !canScopeRuleToAgent(agentId)) return []
   if (
     (action.action === "label.add" || action.action === "label.remove" || action.action === "label.manage") &&

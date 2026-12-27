@@ -355,8 +355,10 @@ export const awsGrantOffer = (policy: AwsPolicy, intent: AwsIntent): GrantOffer 
   return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
 }
 
-/** Why the policy offers no grant for the intent's one `ask` action; `undefined` when it does, or no single action asks. */
+/** Why the policy offers no grant for the intent's `ask` actions; `undefined` when it offers one or none ask. */
 export const awsNoGrantReason = (policy: AwsPolicy, intent: AwsIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = awsAskedAction(intent)
   if (action === undefined) return undefined
   if (awsGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

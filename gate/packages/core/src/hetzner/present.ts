@@ -185,6 +185,8 @@ export const hetznerGrantOffer = (
 }
 
 export const hetznerNoGrantReason = (policy: HetznerPolicy, intent: HetznerIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = hetznerAskedAction(intent)
   if (action === undefined) return undefined
   if (hetznerGrantCapFor(policy, action.action) === "none") {
