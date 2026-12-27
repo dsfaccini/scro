@@ -435,8 +435,9 @@ Every floor is enforced at all applicable lifecycle stages:
 ### Example: `grantCap = "none"` action vs Cloudflare `assets.upload`
 
 Cloudflare `assets.upload` carries a timed cap of `15 min, 5 uses`
-(`C-cloudflare-assets-upload-grant-cap`), matching `worker.deploy`,
-`worker.settings_write`, `worker.route_write`, and `pages.deploy`, so a Worker
+(`C-cloudflare-assets-upload-grant-cap`), matching `worker.settings_write`,
+`worker.route_write`, and `pages.deploy` (and `worker.deploy`'s 15-minute
+duration cap), so a Worker
 or Pages deploy bundle can include `assets.upload` (scoped to `account` and
 `resource` `worker/<name>`, `worker/<namespace>/<name>`, or `project/<name>`)
 when a policy tightens it to `ask`.
