@@ -70,6 +70,7 @@ export const readBody = <T>(schema: Schema.Decoder<T>, call: AgentCall) =>
 const proposalUrl = (origin: string, id: string) => `${origin}/proposals/${encodeURIComponent(id)}`
 
 const GrantScopeRecord = Schema.Record(Schema.String, Schema.Unknown)
+const McpGrantCredential = Schema.Struct({ credential: Schema.NonEmptyString })
 
 const activeBlockInfo = (call: AgentCall, origin: string, now: number) =>
   Effect.gen(function* () {
@@ -103,10 +104,15 @@ export const whoami = (call: AgentCall) =>
     const gates = yield* Gates
     const versionPairs = yield* Effect.forEach(
       gates.filter((g) => g.hasPolicy),
-      (g) =>
-        g.use((served) =>
-          Effect.map(Effect.flatMap(served.policies, (store) => store.current), ({ version: v }) => [g.id, v] as const),
-        ),
+      (g): Effect.Effect<readonly [string, number | null], never, GateServices> =>
+        g.id === defaultGate
+          ? Effect.succeed([g.id, version])
+          : g.use((served) =>
+              Effect.map(Effect.flatMap(served.policies, (store) => store.current), ({ version: v }): readonly [string, number | null] => [
+                g.id,
+                v,
+              ]),
+            ),
     )
     const policyVersions: Record<string, number | null> = Object.fromEntries(versionPairs)
     const { origin, brokerCredentialId } = yield* WebConfig
@@ -432,7 +438,8 @@ export const listProposals = (call: AgentCall) =>
 /**
  * GET /v1/agent/grants[?gate=…]: active timed grants covering the calling
  * agent/session (machine-wide grants plus grants scoped to the caller's own
- * session group / run), soonest-expiring first.
+ * session group / run), filtered strictly to gates and (for `mcp`) credentials
+ * held by the calling token (`X-Scro-Agent-Credentials`), soonest-expiring first.
  */
 export const listGrants = (call: AgentCall) =>
   Effect.gen(function* () {
@@ -444,28 +451,36 @@ export const listGrants = (call: AgentCall) =>
         return yield* new ApiError({ status: 400, message: `Unknown gate: ${gateParam}` })
       }
     }
+    const heldGates = new Set(call.credentials.map((c) => c.gate))
+    const heldMcpCreds = new Set(call.credentials.filter((c) => c.gate === "mcp").map((c) => c.id))
     const now = yield* Clock.currentTimeMillis
     const callerGroup = groupOf(call.instanceId)
     const perGate = yield* everyGate((gate) =>
-      targetGate !== undefined && gate.module.id !== targetGate
+      (targetGate !== undefined && gate.module.id !== targetGate) || !heldGates.has(gate.module.id)
         ? Effect.succeed<ReadonlyArray<AgentGrant>>([])
         : Effect.map(
             Effect.flatMap(gate.grants, (store) => store.active(call.agentId, now, callerGroup)),
             (active) =>
-              active.map(
-                (grant): AgentGrant => ({
-                  id: grant.id,
-                  gate: gate.module.id,
-                  action: grant.scope.action,
-                  reach: gate.pages.grantReach(grant.scope),
-                  ...(grant.scope.groupId === undefined ? {} : { groupId: grant.scope.groupId }),
-                  createdAt: grant.createdAt,
-                  expiresAt: grantExpiresAt(grant),
-                  used: grant.used,
-                  uses: grant.scope.limit.uses,
-                  scope: Schema.decodeUnknownSync(GrantScopeRecord)(grant.scope),
-                }),
-              ),
+              active
+                .filter((grant) => {
+                  if (gate.module.id !== "mcp") return true
+                  const decoded = Schema.decodeUnknownOption(McpGrantCredential)(grant.scope)
+                  return Option.isSome(decoded) && heldMcpCreds.has(decoded.value.credential)
+                })
+                .map(
+                  (grant): AgentGrant => ({
+                    id: grant.id,
+                    gate: gate.module.id,
+                    action: grant.scope.action,
+                    reach: gate.pages.grantReach(grant.scope),
+                    ...(grant.scope.groupId === undefined ? {} : { groupId: grant.scope.groupId }),
+                    createdAt: grant.createdAt,
+                    expiresAt: grantExpiresAt(grant),
+                    used: grant.used,
+                    uses: grant.scope.limit.uses,
+                    scope: Schema.decodeUnknownSync(GrantScopeRecord)(grant.scope),
+                  }),
+                ),
           ),
     )
     const grants = perGate
@@ -506,9 +521,9 @@ export const listBlocks = (call: AgentCall) =>
       .flat()
       .toSorted((a, b) => a.until - b.until || (a.approvalId < b.approvalId ? -1 : a.approvalId > b.approvalId ? 1 : 0))
     const hasGithub = call.credentials.some((c) => c.gate === "github")
-    const isJwtRun = call.instanceId?.startsWith("jwt:") ?? false
+    const allowsFrozenBranches = call.instanceId === undefined || call.instanceId.startsWith("fw:")
     const frozenBranches: ReadonlyArray<AgentFrozenBranch> =
-      hasGithub && !isJwtRun
+      hasGithub && allowsFrozenBranches
         ? (yield* (yield* FrozenBranches).all)
             .filter((f) => f.agentId.toLowerCase() === call.agentId.toLowerCase())
             .map(

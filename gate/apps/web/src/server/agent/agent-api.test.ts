@@ -59,6 +59,7 @@ import { appLayer } from "../app-layer"
 import { WebConfig } from "../config"
 import { Gates } from "../gate-registry"
 import { FrozenBranches } from "../github/frozen-branches"
+import { mcpStores } from "../mcp/pages"
 import { createPolicyDraft } from "../policy/handlers"
 import { listProposals as listProposalsRoute, maxOpenProposalsPerAgent, rejectProposal } from "../policy/proposals"
 import { agentCallsPerMinute } from "./rate-limit"
@@ -1613,6 +1614,54 @@ describe("agent approvals", () => {
       assert.deepStrictEqual(awsOnly.grants, [])
       const unknownGate = yield* laptop.get(`${agentPaths.grants}?gate=nope`)
       assert.strictEqual(unknownGate.status, 400)
+
+      // Held-credential filtering: a caller without a GitHub credential receives no GitHub grants (neither unfiltered nor with ?gate=github).
+      const noCreds = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.grants}?n=nocreds`, agentCredentials: "" }),
+      ).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(noCreds.grants, [])
+      const awsCredOnly = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.grants}?gate=github&n=awsonly`, agentCredentials: "aws:aws-main" }),
+      ).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(awsCredOnly.grants, [])
+
+      // Cross-credential MCP isolation: a caller holding mcp:mcp-a sees only mcp-a grants, never mcp-b grants; a GitHub-only caller sees none.
+      const mcpGrants = yield* mcpStores.grants
+      const mcpGrantA = yield* mcpGrants.create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          action: "mcp.tool_call",
+          width: "tool",
+          credential: "mcp-a",
+          target: "search",
+          limit: { minutes: 20, uses: 3 },
+        },
+        now,
+      })
+      yield* mcpGrants.create({
+        approvalId,
+        scope: {
+          agentId: "laptop",
+          action: "mcp.tool_call",
+          width: "tool",
+          credential: "mcp-b",
+          target: "delete_all",
+          limit: { minutes: 20, uses: 3 },
+        },
+        now,
+      })
+      const mcpCallerA = yield* send(
+        yield* brokerRequest("laptop", { method: "GET", path: `${agentPaths.grants}?n=mcpa`, agentCredentials: "mcp:mcp-a" }),
+      ).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(mcpCallerA.grants.map((g) => g.id), [mcpGrantA.id])
+      assert.strictEqual(mcpCallerA.grants[0]?.gate, "mcp")
+      assert.notInclude(JSON.stringify(mcpCallerA), "mcp-b")
+      assert.notInclude(JSON.stringify(mcpCallerA), "delete_all")
+
+      // GitHub-only caller does not see any MCP grants.
+      const ghOnlyAfterMcp = yield* laptop.get(agentPaths.grants).pipe(Effect.flatMap(decode(AgentGrants)))
+      assert.deepStrictEqual(ghOnlyAfterMcp.grants.map((g) => g.id), [machineGrant.id])
     }).pipe(Effect.provide(worldLayer(worldWithPrs()))),
   )
 
@@ -1710,6 +1759,16 @@ describe("agent approvals", () => {
       ).pipe(Effect.flatMap(decode(AgentBlocksReply)))
       assert.deepStrictEqual(jwtReply.standingDenies, [])
       assert.deepStrictEqual(jwtReply.frozenBranches, [])
+
+      // Any non-fw: ephemeral instance prefix also fails closed for frozen branches.
+      const otherEphemeral = yield* send(
+        yield* brokerRequest("laptop", {
+          method: "GET",
+          path: `${agentPaths.blocks}?n=ephem`,
+          instanceId: "run:ephemeral:123",
+        }),
+      ).pipe(Effect.flatMap(decode(AgentBlocksReply)))
+      assert.deepStrictEqual(otherEphemeral.frozenBranches, [])
     }).pipe(Effect.provide(worldLayer(worldWithPrs()))),
   )
 })
