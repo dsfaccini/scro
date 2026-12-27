@@ -117,6 +117,8 @@ export const mcpGrantOffer = (policy: McpPolicy, intent: McpIntent): GrantOffer 
 }
 
 export const mcpNoGrantReason = (policy: McpPolicy, intent: McpIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = mcpAskedAction(intent)
   if (action === undefined) return undefined
   if (mcpGrantCapFor(policy, action.action) === "none") {

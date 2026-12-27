@@ -46,7 +46,7 @@ function Proposals() {
                     </span>
                   </span>
                   <span className="agent-text-inline clamp-2">
-                    <span className="visually-hidden">Reason, written by the agent: </span>
+                    <span className="visually-hidden">Reason, from the agent: </span>
                     {proposal.reason}
                   </span>
                 </span>

@@ -19,6 +19,7 @@ import {
   canonicalJson,
   challengeDigest,
   challengeNonceLength,
+  choiceCapOf,
   type ContextLine,
   contextLine,
   type GateTypes,
@@ -140,10 +141,12 @@ const chosenGrantLines = <T extends GateTypes>(
     const parsed = parseCanonicalJson(choice.scope)
     if (Result.isFailure(parsed) || typeof parsed.success !== "object" || parsed.success === null || Array.isArray(parsed.success)) return []
     const groupId = chosen.audience === "group" && offer.group !== undefined ? offer.group.id : undefined
+    const activeCap = choiceCapOf(offer, choice)
+    const rawUses = chosen.uses ?? record.chosen?.uses
     const chosenUses =
-      record.chosen?.uses !== undefined && record.chosen.uses >= 1 && record.chosen.uses <= offer.cap.uses
-        ? record.chosen.uses
-        : offer.cap.uses
+      rawUses !== undefined && rawUses >= 1 && rawUses <= activeCap.uses
+        ? rawUses
+        : activeCap.uses
     const text = canonicalJson({
       ...parsed.success,
       ...(groupId === undefined ? {} : { groupId }),

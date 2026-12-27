@@ -9,7 +9,7 @@ import { azureIntentAction, azureIntentSignedActions, azureIntentSummary, azureR
 import { AzureResolver, classifyAzure } from "./lookup"
 import { azureDefaultPolicy, AzurePolicy, AzureRule, evaluateAzure } from "./policy"
 import { azureAgentProposalIssue, azureChangeLines, azureDiffLoosens, azurePolicyDiff } from "./policy-diff"
-import { azureApprovalContext, azureGrantOffer, azureOperationWords, azurePresenter } from "./present"
+import { azureApprovalContext, azureGrantOffer, azureOperationWords, azurePresenter, azureResourceTypeName } from "./present"
 import { azureRecheckDifference, azureStandingDenyKey } from "./recheck"
 import { armCall, assignment, authorizeCall, deploy, fakeAzure, group, reader, realRequests, type Sent, sub, template, vaultCall } from "./requests.fixture"
 import { azureLetsThrough, azurePolicyEnds, azureRuleChip, azureRuleReach, azureStopAskingDrafts } from "./stop-asking"
@@ -195,12 +195,37 @@ describe("Azure approvals", () => {
     }),
   )
 
-  it("say the operation in words", () => {
+  it("say the operation in words and map Key Vault rng and resource type nouns cleanly", () => {
     assert.deepStrictEqual(
       ["Microsoft.Storage/storageAccounts/listKeys/action", "Microsoft.Storage/storageAccounts/write", "Microsoft.ContainerRegistry/registries/delete", "Microsoft.Compute/virtualMachines/restart/action"].map(azureOperationWords),
       ["List keys of storage account", "Create or change storage account", "Delete registry", "Restart virtual machine"],
     )
+    assert.strictEqual(azureResourceTypeName("Microsoft.Storage/storageAccounts/write"), "storage account")
+    assert.strictEqual(azureResourceTypeName("microsoft.storage/storageaccounts/write"), "storage account")
+    assert.strictEqual(azureResourceTypeName("microsoft.keyvault/vaults/secrets/getsecret/action"), "secret")
+    assert.strictEqual(azureResourceTypeName("Microsoft.Compute/virtualMachines/restart/action"), "virtual machine")
   })
+
+  it.effect("titles Key Vault POST /rng as Generate random bytes and names concrete resource types on anyOfType offers", () =>
+    Effect.gen(function* () {
+      const { intent: rngIntent } = yield* intentOf(vaultCall("POST", "/rng", { count: 32 }))
+      assert.strictEqual(azurePresenter.approval(rngIntent)[0]?.title, "Generate random bytes")
+
+      const { intent: storageIntent } = yield* intentOf(write)
+      const storageOffer = azureGrantOffer(azureDefaultPolicy, storageIntent)
+      assert.strictEqual(
+        storageOffer?.choices.find((c) => c.width === "anyOfType")?.label,
+        "This operation on any storage account in resource group web",
+      )
+
+      const { intent: secretIntent } = yield* intentOf(secret)
+      const secretOffer = azureGrantOffer(azureDefaultPolicy, secretIntent)
+      assert.strictEqual(
+        secretOffer?.choices.find((c) => c.width === "anyOfType")?.label,
+        "This operation on any secret in vault web-dev",
+      )
+    }),
+  )
 
   it.effect("re-check the same call as the same, and find a role that gained the right to assign roles", () =>
     Effect.gen(function* () {

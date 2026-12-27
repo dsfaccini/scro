@@ -13,13 +13,17 @@ import type { AuthorizeRequest } from "../authorize-request"
 import { utf8 } from "../digest"
 import { canonicalJson } from "../intent"
 import { asJson, resolvePointer } from "../render-model"
+import { titleWords } from "../sentence"
+import { truncatedKey, unshownKey } from "../unshown"
 import { type CloudflareActionName, cloudflareActionNames, cloudflareActions } from "./actions"
 import { type CloudflareGrant, CloudflareGrantScope, cloudflareGrantContains, cloudflareGrantCovers, cloudflareGrantScopeFor, type CloudflareGrantWidth, cloudflareGrantWidthsFor, coveringCloudflareGrants } from "./grant"
-import { buildCloudflareIntent, type CloudflareIntent, cloudflareIntentSummary, cloudflareRetryRequest, gatherCloudflareIntent, parseCloudflareIntent } from "./intent"
+import { buildCloudflareIntent, type CloudflareIntent, cloudflareActionWhere, cloudflareIntentSummary, cloudflareRetryRequest, gatherCloudflareIntent, maxCloudflarePreviewText, parseCloudflareIntent } from "./intent"
 import { type CloudflareCallAction, CloudflareResolver, classifyCloudflareWithLookups } from "./lookup"
+import { cloudflareModel } from "./models.gen"
+import { operationAction } from "./operation-actions"
 import { cloudflareDefaultPolicy, cloudflareGrantCapFor, CloudflarePolicy, type CloudflareRule, evaluateCloudflare } from "./policy"
 import { cloudflareAgentProposalIssue, cloudflarePolicyDiff } from "./policy-diff"
-import { cloudflareAskedAction, cloudflareGrantOffer, cloudflarePreselectedWidth, cloudflarePresenter } from "./present"
+import { cloudflareApprovalContext, cloudflareAskedAction, cloudflareGrantOffer, cloudflareOperationWords, cloudflarePreselectedWidth, cloudflarePresenter } from "./present"
 import { applyCloudflareEdits } from "./proposal"
 import { A, account, api, authorize, envelope, fakeCloudflare, form, formHeaders, metadata, module, realRequests, type Sent, Z, zone, zoneAnswer } from "./requests.fixture"
 
@@ -621,8 +625,8 @@ describe("the intent and the approval view", () => {
   it.effect("titles the approval with the operation id in words, so a delete reads as one", () =>
     Effect.gen(function* () {
       const title = (sent: Sent) => Effect.map(intentOf(authorize(sent)), (intent) => cloudflarePresenter.approval(intent)[0]?.title)
-      assert.strictEqual(yield* title({ method: "PUT", url: `${A}/workers/scripts/api/secrets`, body: { name: "API_KEY", text: "s3cr3t", type: "secret_text" } }), "Worker put script secret")
-      assert.strictEqual(yield* title({ method: "DELETE", url: `${A}/workers/scripts/api/secrets/API_KEY` }), "Worker delete script secret")
+      assert.strictEqual(yield* title({ method: "PUT", url: `${A}/workers/scripts/api/secrets`, body: { name: "API_KEY", text: "s3cr3t", type: "secret_text" } }), "Put Worker script secret")
+      assert.strictEqual(yield* title({ method: "DELETE", url: `${A}/workers/scripts/api/secrets/API_KEY` }), "Delete Worker script secret")
     }),
   )
 
@@ -713,7 +717,7 @@ describe("the intent and the approval view", () => {
       }
       const deployIntent = yield* intentOf(real("worker.deploy"))
       const deploy = cloudflareGrantOffer(cloudflareDefaultPolicy, deployIntent)
-      assert.deepStrictEqual([deploy?.choices.map((c) => c.width), deploy?.chosen, deploy?.cap], [["exact", "anyOperation"], null, { minutes: 15, uses: 5 }])
+      assert.deepStrictEqual([deploy?.choices.map((c) => c.width), deploy?.chosen, deploy?.cap], [["exact", "anyOperation"], null, { minutes: 15, uses: 20 }])
       assert.strictEqual(preselected(deployIntent), "anyOperation")
       // A container deploy's registry credentials and application steps each name their resource.
       for (const step of [
@@ -763,6 +767,183 @@ describe("the intent and the approval view", () => {
       assert.strictEqual(preselected(exported), "exact")
       assert.isUndefined(preselected(yield* intentOf(real("kv.write"))))
       assert.strictEqual(cloudflareGrantOffer(cloudflareDefaultPolicy, yield* intentOf(real("r2.public_write"))), null)
+    }),
+  )
+
+  it.effect("#224: surfaces bounded untrusted previews for D1 SQL, WAF rulesets, Gateway rules, and Access apps, handles KV bulk array roots, and shortens Resource label", () =>
+    Effect.gen(function* () {
+      // D1 query: SQL surfaced as agent-styled preview, params stays unshown, long SQL marks truncated.
+      const d1Intent = yield* intentOf(authorize({ method: "POST", url: `${A}/d1/database/db_123/query`, body: { sql: "DROP TABLE users;", params: ["a"] } }))
+      assert.strictEqual(d1Intent.facts.find((f) => f.key === "cloudflare:preview:sql")?.value, "DROP TABLE users;")
+      assert.strictEqual(d1Intent.facts.find((f) => f.key === unshownKey)?.value, "params")
+      const d1View = cloudflarePresenter.approval(d1Intent)
+      assert.strictEqual(d1View[0]?.items.find((item) => item.ref === "/actions/0/resource")?.label, "Resource")
+      const d1Details = d1View.find((s) => s.title === "Request details")
+      assert.strictEqual(d1Details?.items.find((item) => item.label === "SQL")?.style, "agent")
+
+      const longSql = `SELECT '${"x".repeat(maxCloudflarePreviewText + 25)}'`
+      const longD1 = yield* intentOf(authorize({ method: "POST", url: `${A}/d1/database/db_123/query`, body: { sql: longSql } }))
+      const longSqlFact = longD1.facts.find((f) => f.key === "cloudflare:preview:sql")
+      assert.strictEqual(longSqlFact?.value.length, maxCloudflarePreviewText)
+      assert.isTrue(longSqlFact?.value.endsWith("…"))
+      assert.strictEqual(longD1.facts.find((f) => f.key === truncatedKey)?.value, "sql")
+      assert.isUndefined(longD1.facts.find((f) => f.key === unshownKey))
+      assert.isTrue(cloudflareApprovalContext(cloudflareDefaultPolicy, longD1, null).some((line) => line.label.startsWith("Truncated")))
+
+      // WAF ruleset entrypoint: rules & description surfaced; extra rule fields stay unshown; empty rules shown explicitly.
+      const wafIntent = yield* intentOf(authorize({
+        method: "PUT",
+        url: `${Z}/rulesets/phases/http_request_firewall_custom/entrypoint`,
+        body: {
+          description: "Block scanner",
+          rules: [{ action: "block", expression: "ip.src eq 198.51.100.1", enabled: true }],
+        },
+      }))
+      assert.strictEqual(wafIntent.facts.find((f) => f.key === "cloudflare:preview:description")?.value, "Block scanner")
+      assert.strictEqual(wafIntent.facts.find((f) => f.key === "cloudflare:preview:rules")?.value, "1. block: ip.src eq 198.51.100.1")
+      assert.isUndefined(wafIntent.facts.find((f) => f.key === unshownKey))
+
+      const wafWithExtra = yield* intentOf(authorize({
+        method: "PUT",
+        url: `${Z}/rulesets/phases/http_request_firewall_custom/entrypoint`,
+        body: {
+          rules: [{ action: "skip", expression: "true", action_parameters: { ruleset: "current" } }],
+        },
+      }))
+      assert.strictEqual(wafWithExtra.facts.find((f) => f.key === unshownKey)?.value, "rules[1].action_parameters")
+
+      const wafEmpty = yield* intentOf(authorize({
+        method: "PUT",
+        url: `${Z}/rulesets/phases/http_request_firewall_custom/entrypoint`,
+        body: { rules: [] },
+      }))
+      assert.strictEqual(wafEmpty.facts.find((f) => f.key === "cloudflare:preview:rules")?.value, "None (0 rules)")
+
+      const wafRulePatch = yield* intentOf(authorize({
+        method: "PATCH",
+        url: `${Z}/rulesets/rs_1/rules/r_1`,
+        body: { action: "block", enabled: false, expression: "http.host eq \"bad.example\"" },
+      }))
+      assert.strictEqual(wafRulePatch.facts.find((f) => f.key === "cloudflare:preview:action")?.value, "block")
+      assert.strictEqual(wafRulePatch.facts.find((f) => f.key === "cloudflare:preview:enabled")?.value, "false")
+      assert.strictEqual(wafRulePatch.facts.find((f) => f.key === "cloudflare:preview:expression")?.value, "http.host eq \"bad.example\"")
+      assert.isUndefined(wafRulePatch.facts.find((f) => f.key === unshownKey))
+
+      // Zero Trust Gateway rule: action, enabled, name, filters, traffic surfaced; rule_settings remains unshown.
+      const gwIntent = yield* intentOf(authorize({
+        method: "POST",
+        url: `${A}/gateway/rules`,
+        body: {
+          name: "Allow docs",
+          action: "allow",
+          enabled: true,
+          filters: ["dns"],
+          traffic: "any(dns.domains[*] == \"example.com\")",
+          rule_settings: { block_page_enabled: false },
+        },
+      }))
+      assert.strictEqual(gwIntent.facts.find((f) => f.key === "cloudflare:preview:name")?.value, "Allow docs")
+      assert.strictEqual(gwIntent.facts.find((f) => f.key === "cloudflare:preview:action")?.value, "allow")
+      assert.strictEqual(gwIntent.facts.find((f) => f.key === "cloudflare:preview:enabled")?.value, "true")
+      assert.strictEqual(gwIntent.facts.find((f) => f.key === "cloudflare:preview:traffic")?.value, "any(dns.domains[*] == \"example.com\")")
+      assert.strictEqual(gwIntent.facts.find((f) => f.key === unshownKey)?.value, "rule_settings")
+
+      // Access app: name, domain, type surfaced; policies stays unshown.
+      const accessIntent = yield* intentOf(authorize({
+        method: "POST",
+        url: `${A}/access/apps`,
+        body: {
+          name: "Admin Console",
+          domain: "admin.example.com",
+          type: "self_hosted",
+          policies: [{ name: "all", decision: "allow", include: [{ everyone: {} }] }],
+        },
+      }))
+      assert.strictEqual(accessIntent.facts.find((f) => f.key === "cloudflare:preview:name")?.value, "Admin Console")
+      assert.strictEqual(accessIntent.facts.find((f) => f.key === "cloudflare:preview:domain")?.value, "admin.example.com")
+      assert.strictEqual(accessIntent.facts.find((f) => f.key === "cloudflare:preview:type")?.value, "self_hosted")
+      assert.strictEqual(accessIntent.facts.find((f) => f.key === unshownKey)?.value, "policies")
+
+      // KV bulk write & delete handle JSON array roots rather than falling back to "the body".
+      const kvBulkWrite = yield* intentOf(authorize({
+        method: "PUT",
+        url: `${A}/storage/kv/namespaces/0f2ac74b498b48028cb68387c421e279/bulk`,
+        body: [
+          { key: "k1", value: "v1" },
+          { key: "k2", value: "v2", metadata: { env: "prod" } },
+        ],
+      }))
+      assert.strictEqual(kvBulkWrite.facts.find((f) => f.key === unshownKey)?.value, "metadata, value")
+
+      const kvBulkMany = yield* intentOf(authorize({
+        method: "PUT",
+        url: `${A}/storage/kv/namespaces/0f2ac74b498b48028cb68387c421e279/bulk`,
+        body: Array.from({ length: 12 }, (_, i) => ({ key: `k${i + 1}`, value: `v${i + 1}` })),
+      }))
+      assert.strictEqual(kvBulkMany.facts.find((f) => f.key === unshownKey)?.value, "keys[11..12], value")
+
+      const kvBulkDelete = yield* intentOf(authorize({
+        method: "POST",
+        url: `${A}/storage/kv/namespaces/0f2ac74b498b48028cb68387c421e279/bulk/delete`,
+        body: ["k1", "k2"],
+      }))
+      assert.isUndefined(kvBulkDelete.facts.find((f) => f.key === unshownKey))
+
+      // R2 object and KV key appear in cloudflareActionWhere and cloudflareIntentSummary.
+      const r2Upload1 = yield* intentOf(authorize({ method: "PUT", url: `${A}/r2/buckets/my-bucket/objects/releases/v1.tar.gz`, body: "tar", headers: { "content-type": "application/octet-stream" } }))
+      const r2Upload2 = yield* intentOf(authorize({ method: "PUT", url: `${A}/r2/buckets/my-bucket/objects/config/prod.json`, body: "{}", headers: { "content-type": "application/json" } }))
+      assert.strictEqual(cloudflareIntentSummary(r2Upload1), "r2.object_write on bucket/default/my-bucket (object releases/v1.tar.gz)")
+      assert.strictEqual(cloudflareIntentSummary(r2Upload2), "r2.object_write on bucket/default/my-bucket (object config/prod.json)")
+      assert.strictEqual(
+        cloudflareActionWhere({ action: "kv.write", resource: "kv/ns_123", key: "config/prod" }),
+        "kv.write on kv/ns_123 (key config/prod)",
+      )
+    }),
+  )
+
+  it("#224: humanizes Cloudflare OpenAPI operationIds into concise verb-first titles without zone ID / account ID boilerplate", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["zones-0-patch", "Update zone"],
+      ["brapi-post_Content", "Post browser content"],
+      ["brapi-post_Content-browser-rendering-deprecated", "Post browser content"],
+      ["post-zones-zone_id-logpush-jobs", "Create Logpush job"],
+      ["zone-purge", "Purge cache"],
+      ["email-routing-routing-rules-create-routing-rule", "Create email routing rule"],
+      ["dns-records-for-a-zone-create-dns-record", "Create DNS record"],
+      ["workers-kv-namespace-write-key-value-pair-with-metadata", "Write KV key"],
+      ["workers-kv-namespace-write-multiple-key-value-pairs", "Write KV keys"],
+      ["d1-query-database", "Query D1 database"],
+      ["r2-put-object", "Put R2 object"],
+      ["updateZoneEntrypointRuleset", "Update zone entrypoint ruleset"],
+      ["worker-cron-trigger-update-cron-triggers", "Update cron triggers"],
+      ["postV4AccountsByAccount_idK2Streams", "Post K2 streams"],
+    ]
+    for (const [id, want] of cases) {
+      const got = cloudflareOperationWords(id)
+      assert.strictEqual(got, want, id)
+      assert.isFalse(titleWords(got).startsWith("run "), `${id} should be verb-first, got "${titleWords(got)}"`)
+    }
+    // Catalog-wide invariant over every askable operation in the OpenAPI model.
+    const askable = cloudflareModel.operations.filter((op) => {
+      const meta = cloudflareActions[operationAction(op).action]
+      return !meta.locked && meta.defaultMode === "ask"
+    })
+    let fallbackCount = 0
+    for (const op of askable) {
+      const words = cloudflareOperationWords(op.id)
+      assert.notMatch(words, /\b(?:zone|account) ID\b/i, `${op.id} -> ${words}`)
+      if (titleWords(words).startsWith("run ")) fallbackCount += 1
+    }
+    assert.isBelow(fallbackCount / askable.length, 0.1, `too many run fallbacks: ${fallbackCount}/${askable.length}`)
+  })
+
+  it.effect("#224: gives worker.deploy 15 min / 20 uses headroom while preserving the 15-minute duration cap", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(cloudflareGrantCapFor(cloudflareDefaultPolicy, "worker.deploy"), { minutes: 15, uses: 20 })
+      const deploy = yield* actionOf("worker.deploy")
+      assert.isTrue(Result.isSuccess(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: deploy, width: "anyOperation", limit: { minutes: 15, uses: 20 } })))
+      assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: deploy, width: "anyOperation", limit: { minutes: 16, uses: 20 } })))
+      assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: deploy, width: "anyOperation", limit: { minutes: 15, uses: 21 } })))
     }),
   )
 })

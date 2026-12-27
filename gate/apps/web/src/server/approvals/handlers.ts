@@ -272,8 +272,8 @@ const detailOf = <T extends GateTypes>(
         if (Option.isNone(rememberedScope)) continue
         const offeredWidth = rawOptions.forAWhile.widths.find((w) => w.key === choice.width)
         if (offeredWidth === undefined) continue
-        const maxMinutes = offeredWidth.cap?.minutes ?? offer?.cap.minutes ?? rememberedScope.value.limit.minutes
-        const maxUses = offeredWidth.cap?.uses ?? offeredWidth.uses ?? offer?.cap.uses ?? rawOptions.forAWhile.uses
+        const maxMinutes = offeredWidth.cap?.minutes ?? choice.cap?.minutes ?? offer?.cap.minutes ?? rememberedScope.value.limit.minutes
+        const maxUses = offeredWidth.cap?.uses ?? offeredWidth.uses ?? choice.cap?.uses ?? offer?.cap.uses ?? rawOptions.forAWhile.uses
         candidates.push({
           key: choice.width,
           minutes: Math.min(rememberedScope.value.limit.minutes, maxMinutes),
@@ -411,7 +411,8 @@ export const chooseRoute = (request: Request) =>
             const policy = yield* gate.policy
             const offer = gate.pages.grantOffer(policy, record.intent, chosen)
             const opts = gate.pages.options(policy, record.intent)
-            const widthCap = opts?.forAWhile?.widths.find((w) => w.key === chosen.width)?.cap ?? offer?.cap
+            const offerChoiceCap = offer?.choices.find((c) => c.width === chosen.width)?.cap
+            const widthCap = opts?.forAWhile?.widths.find((w) => w.key === chosen.width)?.cap ?? offerChoiceCap ?? offer?.cap
             const audienceOk = chosen.audience !== "group" || offer?.group !== undefined
             const usesOk =
               chosen.uses === undefined ||

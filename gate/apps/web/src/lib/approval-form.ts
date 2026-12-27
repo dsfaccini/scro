@@ -8,7 +8,10 @@ import { reachSentence, revealInvisible, type Sentence, type SentencePart, title
 import type { GrantLimit } from "@scro/core"
 import type { ApprovalPick } from "../ui-flows/approval"
 import type { ApprovalDetail, ApprovalOptions, ForAWhileWidth, StopAskingReach } from "./approval-api"
+import { formatCapLimit, formatCapReason, formatCount } from "./cap-reason"
 import { endsAbout, hasCustomDuration, spanWords, timeRowPresets } from "./duration"
+
+export { formatCapLimit, formatCapReason, formatCount }
 
 /** What the form reads of an approval. */
 export type FormDetail = Pick<ApprovalDetail, "agentId" | "instanceId" | "options" | "parts" | "summary" | "view">
@@ -30,6 +33,22 @@ export interface FormPart extends SentencePart {
 /** The active width's effective cap (`minutes` + `uses`). */
 export const widthCapOf = (forAWhile: ForAWhile, width: ForAWhileWidth | undefined): GrantLimit =>
   width?.cap ?? { minutes: Math.max(0, ...(width?.durations ?? forAWhile.durations)), uses: width?.uses ?? forAWhile.uses }
+
+/**
+ * The effective `capReason` for the active width (or the narrowest offered width when none is picked yet),
+ * computed from the active width's effective cap (including policy `grantCaps`).
+ */
+export const effectiveCapReason = (
+  forAWhile: ForAWhile | null | undefined,
+  width: ForAWhileWidth | undefined,
+): string | null => {
+  if (forAWhile == null) return null
+  const active = width ?? forAWhile.widths[0]
+  if (active?.capReason !== undefined) return active.capReason
+  const raw = forAWhile.capReason ?? null
+  if (raw === null) return null
+  return formatCapReason(raw, widthCapOf(forAWhile, active))
+}
 
 /** The request in its gate's words, or its title when the gate writes none. */
 export const requestParts = (detail: Pick<FormDetail, "parts" | "summary" | "view">): Sentence => detail.parts ?? titleSentence(detail.view[0]?.title ?? detail.summary)
@@ -240,9 +259,6 @@ export const timeChoices = (
 }
 
 const countSteps: ReadonlyArray<number> = [1, 5, 10, 20, 50, 100, 200, 500, 1000, 5000, 10000]
-
-/** Format a grant use count with grouping separators (`1,000`, `50,000`). */
-export const formatCount = (n: number): string => n.toLocaleString("en-US")
 
 /** How many uses the grant has, and the other counts under its cap; no choices for a yes without a time. */
 export const countChoices = (options: ApprovalOptions | null, pick: ApprovalPick): { readonly count: number; readonly choices: ReadonlyArray<FormChoice> } => {
