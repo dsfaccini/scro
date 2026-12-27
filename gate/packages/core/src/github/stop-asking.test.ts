@@ -122,6 +122,10 @@ describe("approval-options §6.4: Stop asking", () => {
       assert.strictEqual(mode(askDenyDefaults, action), "ask", action.action)
       assert.deepStrictEqual(drafts(askDenyDefaults, action), [], action.action)
     }
+    // Policy grantCaps override with cap: "none" also blocks permanent stop-asking rules.
+    const cappedNone: Policy = { ...base, grantCaps: [...base.grantCaps, { action: "pr.merge", cap: "none" }] }
+    assert.isAbove(drafts(base, merge("acme/web", 12)).length, 0)
+    assert.deepStrictEqual(drafts(cappedNone, merge("acme/web", 12)), [])
   })
 
   it("#6: tag.push and tag.delete cover the next non-release tag while keeping moving an existing tag and v* release tags asking", () => {

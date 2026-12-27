@@ -591,7 +591,11 @@ export function ApprovalDecision({
           {reach !== undefined && (reach.parts === undefined || reach.note !== undefined) && <p className="muted">{reach.note ?? machine?.sentence ?? reach.sentence}</p>}
           {stillAsks.length > 0 && !stillAsksSaid && <p className="muted">{stillAsksLine(stillAsks)}</p>}
           {opensWider !== undefined && <p className="muted">{opensWider}</p>}
-          {noTime !== null && <p className="muted">Only once: {withPeriod(noTime)}</p>}
+          {noTime !== null && (
+            <p className="muted">
+              {options?.stopAsking == null ? "Only once" : "No timed grant"}: {withPeriod(noTime)}
+            </p>
+          )}
           {activeLocked.map(({ text, reason }) => (
             <p key={text} className="muted">
               Not offered ({text}): {withPeriod(reason)}

@@ -1128,7 +1128,7 @@ async function describeField(key, value, action) {
       return mono(value);
     case "name":
       // Whoever opened a passkey offer wrote its name.
-      return action.offer ? uncheckedText(rm.reveal(value), "Unverified name") : value;
+      return action.offer ? uncheckedText(rm.reveal(value), "Unverified name", OFFER_NAME_EXPLANATION) : value;
     case "credentials":
       return value.length ? list(value) : NO_CREDENTIALS;
     case "ids":
@@ -8569,7 +8569,7 @@ function renderOffers() {
     h("div", { class: "item-main" },
       h("p", { class: "item-title" }, h("span", { class: "offer-code" }, h("span", { class: "mono", translate: "no" }, o.code)), " ", h("span", { class: "badge outline" }, o.unwrap_key ? "unlocks" : "approves only")),
       h("p", null, `Add it only if ${o.unwrap_key ? "the scro app shows" : "the offering machine printed"} this code: anyone who reaches this page can offer a passkey.`),
-      uncheckedText(rm.reveal(o.name), "Unverified name"),
+      uncheckedText(rm.reveal(o.name), "Unverified name", OFFER_NAME_EXPLANATION),
       h("p", { class: "meta" }, `${ALG_NAMES[String(o.alg)] || o.alg} · open until about ${fmtTime(o.expires_at)}`),
       h("p", { class: "meta mono", translate: "no" }, `id ${o.credential_id.slice(0, 16)}…`)),
     h("div", { class: "item-actions" },
@@ -8674,7 +8674,7 @@ function renderMachineOffers() {
       h("p", { class: "item-title" },
         h("span", { class: "offer-code mono", translate: "no" }, o.code), " ",
         h("span", { class: "badge outline" }, v.keyTierLabel(o.key_tier) || o.key_tier)),
-      uncheckedText(rm.reveal(o.agent_id), "Unverified proposed name"),
+      uncheckedText(rm.reveal(o.agent_id), "Unverified proposed name", OFFER_NAME_EXPLANATION),
       h("p", { class: "hint" }, `Enroll only if your terminal shows code ${o.code}. Expires ${fmtTime(o.expires_at)}.`)),
     h("div", { class: "item-actions" },
       h("button", { type: "button", class: "small", disabled: !unlocked, onclick: run(() => openMachineOffer(o), { refreshAfter: false }) }, "Enroll"),
@@ -10223,7 +10223,7 @@ const changeWhat = (c) => ({
   "passkey.recovery_enable": `setting up ${c.target_name} as a recovery passkey`,
   "passkey.recovery_disable": `turning off the recovery role for ${c.target_name}`,
 })[c.kind];
-const addedName = (c, note) => (c.kind === "passkey.add" ? uncheckedText(rm.reveal(c.target_name), note) : null);
+const addedName = (c, note) => (c.kind === "passkey.add" ? uncheckedText(rm.reveal(c.target_name), note, PASSKEY_NAME_EXPLANATION) : null);
 
 // renderSecurityChanges shows each passkey change that waits: who started
 // it, what it does and when it can finish, with Cancel, which any passkey
@@ -10495,12 +10495,17 @@ function formatAgentPayload(rawText) {
 }
 
 const AGENT_TEXT_EXPLANATION = "Written by the agent. scro verified the action and targets, not this content — it can say anything.";
+const OFFER_NAME_EXPLANATION = "Supplied with the offer. scro did not verify this name — it can say anything.";
+const PASSKEY_NAME_EXPLANATION = "Entered when this passkey add started. scro did not verify this name — it can say anything.";
 
 // uncheckedText shows revealed text that scro did not write or verify, such as
 // an agent's, so the person never reads it as scro's own words.
-const uncheckedText = (text, note = "From the agent") => h("div", { class: "agent-text", title: AGENT_TEXT_EXPLANATION },
+const uncheckedText = (text, note = "From the agent", explanation = AGENT_TEXT_EXPLANATION) => h(
+  "div",
+  explanation ? { class: "agent-text", title: explanation } : { class: "agent-text" },
   h("p", { class: "agent-text-note" }, note),
-  h("p", { class: "agent-text-body" }, text));
+  h("p", { class: "agent-text-body" }, text),
+);
 
 const LLM_PROSE_LABELS = new Set([
   "Inference settings",
@@ -10532,7 +10537,7 @@ function agentRowValue(text, { withNote = true, inlineChip = false, rawLength = 
       h("pre", { class: proseLlm ? "agent-payload-pre llm-prose-pre" : "agent-payload-pre", translate: "no", tabindex: 0 }, collapsed.expanded));
     return withNote
       ? h("div", { class: "agent-text", title: AGENT_TEXT_EXPLANATION },
-          h("p", { class: "agent-text-note" }, "From the agent — written by the agent. scro verified the action and targets, not this content — it can say anything."),
+          h("p", { class: "agent-text-note" }, "From the agent"),
           disclosure)
       : disclosure;
   }
@@ -14390,7 +14395,7 @@ function auditRow(r, names) {
   const startedAdd = r.kind === "security.start" && r.action && r.action.name;
   if (r.action && r.action.name && !startedAdd) detail.push(r.action.name);
   if (r.kind === "passkey.remove") detail.push(names.get(r.action.credential_id) || `passkey ${r.action.credential_id.slice(0, 12)}…`);
-  return item(r, [`by ${who}`, ...detail].join(" · "), startedAdd ? uncheckedText(rm.reveal(r.action.name), "Unverified name") : null);
+  return item(r, [`by ${who}`, ...detail].join(" · "), startedAdd ? uncheckedText(rm.reveal(r.action.name), "Unverified name", PASSKEY_NAME_EXPLANATION) : null);
 }
 
 function renderAuditFooter() {

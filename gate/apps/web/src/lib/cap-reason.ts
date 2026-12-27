@@ -1,8 +1,8 @@
 import type { GrantLimit } from "@scro/core"
 import { spanWords } from "./duration"
 
-const hasCapLimit = /\b\d+\s*(?:min(?:utes?)?|h(?:ours?)?)\s+and\s+[\d,]+\s+uses\b/i
-const capLimitPattern = /\b\d+\s*(?:min(?:utes?)?|h(?:ours?)?)\s+and\s+[\d,]+\s+uses\b/gi
+const hasCapLimit = /\b\d+\s*(?:h(?:ours?)?(?:\s+\d+\s*min(?:utes?)?)?|min(?:utes?)?)\s+and\s+[\d,]+\s+uses?\b/i
+const capLimitPattern = /\b\d+\s*(?:h(?:ours?)?(?:\s+\d+\s*min(?:utes?)?)?|min(?:utes?)?)\s+and\s+[\d,]+\s+uses?\b/gi
 
 /** Format a grant use count with grouping separators (`1,000`, `50,000`). */
 export const formatCount = (n: number): string => n.toLocaleString("en-US")

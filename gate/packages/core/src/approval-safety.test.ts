@@ -2,9 +2,11 @@ import { assert, describe, it } from "@effect/vitest"
 import { awsDefaultPolicy, type AwsIntent, awsNoGrantReason, type AwsPolicy, awsStopAskingDrafts } from "./aws"
 import { azureDefaultPolicy, type AzureIntent, azureNoGrantReason, type AzurePolicy, azureStopAskingDrafts } from "./azure"
 import { cloudflareDefaultPolicy, type CloudflareIntent, cloudflareNoGrantReason } from "./cloudflare"
+import { flyDefaultPolicy, type FlyIntent, flyNoGrantReason } from "./fly"
 import { gcpDefaultPolicy, type GcpIntent, gcpNoGrantReason, type GcpPolicy, gcpStopAskingDrafts } from "./gcp"
 import { llmDefaultPolicy, type LlmIntent, llmNoGrantReason } from "./llm"
 import { railwayDefaultPolicy, type RailwayIntent, railwayNoGrantReason } from "./railway"
+import { slackDefaultPolicy, type SlackIntent, slackNoGrantReason } from "./slack"
 
 const hmac = "0".repeat(64)
 
@@ -106,6 +108,40 @@ describe("#221: ruleDraftsWith blocks permanent rules for grantCap: none actions
       agentText: [],
     }
     assert.deepStrictEqual(azureStopAskingDrafts(policy, intent), [])
+  })
+
+  it("blocks stop-asking when policy grantCaps overrides an action's cap to none", () => {
+    const policy: AwsPolicy = {
+      ...awsDefaultPolicy,
+      grantCaps: [...awsDefaultPolicy.grantCaps, { action: "object.delete", cap: "none" }],
+    }
+    const intent: AwsIntent = {
+      version: 3,
+      agentId: "laptop",
+      credential: { id: "aws-main", account: "111122223333" },
+      request: {
+        method: "DELETE",
+        url: "https://s3.us-east-1.amazonaws.com/my-bucket/key.txt",
+        sentUrl: "https://s3.us-east-1.amazonaws.com/my-bucket/key.txt",
+        bodyHmac: hmac,
+        bodyTruncated: false,
+        operation: "DeleteObject",
+        signing: { service: "s3", region: "us-east-1", service_model: "s3" },
+      },
+      actions: [
+        {
+          action: "object.delete",
+          mode: "ask",
+          targets: { bucket: { name: "my-bucket", region: "us-east-1", account: "111122223333" } },
+          facts: {},
+        },
+      ],
+      facts: [],
+      agentText: [],
+      documents: [],
+    }
+    assert.isAbove(awsStopAskingDrafts(awsDefaultPolicy, intent).length, 0)
+    assert.deepStrictEqual(awsStopAskingDrafts(policy, intent), [])
   })
 })
 
@@ -250,5 +286,58 @@ describe("#221: multi-action ask intents return an explicit noGrantReason across
       agentText: [],
     }
     assert.strictEqual(llmNoGrantReason(llmDefaultPolicy, intent), expected)
+  })
+
+  it("Fly returns multi-action noGrantReason", () => {
+    const intent: FlyIntent = {
+      version: 3,
+      agentId: "laptop",
+      credential: { id: "fly-main" },
+      request: {
+        method: "POST",
+        url: "https://api.fly.io/graphql",
+        sentUrl: "https://api.fly.io/graphql",
+        bodyHmac: hmac,
+        bodyTruncated: false,
+        operationId: "graphql:setSecrets",
+      },
+      actions: [
+        { action: "secret.write", operationId: "graphql:setSecrets", mode: "ask", app: "demo-app", unknown: [] },
+        { action: "app.write", operationId: "graphql:allocateIpAddress", mode: "ask", app: "demo-app", unknown: [] },
+      ],
+      facts: [],
+      agentText: [],
+    }
+    assert.strictEqual(flyNoGrantReason(flyDefaultPolicy, intent), expected)
+  })
+
+  it("Slack returns multi-action noGrantReason", () => {
+    const intent: SlackIntent = {
+      version: 3,
+      agentId: "laptop",
+      credential: { id: "slack-main" },
+      request: {
+        method: "POST",
+        url: "https://slack.com/api/files.completeUploadExternal",
+        sentUrl: "https://slack.com/api/files.completeUploadExternal",
+        bodyHmac: hmac,
+        bodyTruncated: false,
+      },
+      actions: [
+        {
+          action: "message.post",
+          mode: "ask",
+          targets: { token: "bot", method: "files.completeUploadExternal", conversation: "C01", audience: "private" },
+        },
+        {
+          action: "message.post",
+          mode: "ask",
+          targets: { token: "bot", method: "files.completeUploadExternal", conversation: "C02", audience: "private" },
+        },
+      ],
+      facts: [],
+      agentText: [],
+    }
+    assert.strictEqual(slackNoGrantReason(slackDefaultPolicy, intent), expected)
   })
 })

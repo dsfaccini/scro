@@ -484,6 +484,20 @@ describe("approval page components", () => {
     assert.notInclude(html, "<select")
     assert.notInclude(decision(), "Why only once")
     assert.notInclude(decision(), "Only once:")
+    // When Stop asking is offered without timed grants, label the inline hint "No timed grant" rather than "Only once".
+    const withStopAsking = decision({
+      noGrant: why,
+      options: {
+        once: "This request only",
+        forAWhile: null,
+        stopAsking: {
+          label: "From now on",
+          reaches: [{ reach: "repo", chip: "octo/hello", sentence: "Changes your policy.", highImpact: false }],
+        },
+      },
+    })
+    assert.include(withStopAsking, `<p class="muted">No timed grant: ${why}.</p>`)
+    assert.notInclude(withStopAsking, `Only once: ${why}.`)
   })
 
   it("#221: surfaces an inline hint under the sentence when an active picker has a (not offered) choice", () => {
