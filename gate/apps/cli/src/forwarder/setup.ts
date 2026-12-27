@@ -33,6 +33,7 @@ import { AgentMachine, displayPath } from "../intake/source"
 import {
   capabilityTokenAgentsOf,
   capabilityTokenPairsOf,
+  capabilityTokenUrlOf,
   envFileText,
   hasCapabilityTokenLine,
   hasForwarderLine,
@@ -43,6 +44,7 @@ import {
 } from "../keys/env-file"
 import { Clipboard, KeyInput } from "../keys/key-input"
 import { pinnedProxyCA } from "../keys/proxy-ca"
+import { type MachineTokenStatus, machineTokenStatus } from "../proxy-refusal"
 import { caLines, parseSetupLine, proxyUrl as setupProxyUrlPattern } from "../keys/setup-proxy"
 import { keyPaths, SetupLinesReply } from "../keys/wire"
 import { UsageError } from "../operations"
@@ -176,6 +178,52 @@ export const parseSudoRights = (result: CommandResult): SudoRights => {
   if (result.code === 0 && /may run the following commands/i.test(combined)) return "password"
   return "unknown"
 }
+
+/** What the machine says of `--user NAME` that decides how much the token forwarder keeps from NAME's agents (`docs/design/token-forwarder.md` §5). */
+export interface ForwarderIsolation {
+  readonly sudo: SudoRights
+  /** The group that makes NAME an administrator, if one does. */
+  readonly adminGroup: string | undefined
+  /** NAME is the person's own login: the console user, the user who ran sudo, or the owner of a graphical session. */
+  readonly ownLogin: boolean
+  /** macOS's sudo takes Touch ID in place of the password. */
+  readonly touchIdSudo: boolean
+}
+
+/** The groups whose members are administrators: sudo, or a dialog of macOS or polkit, makes them root for their password. */
+const adminGroups = (platform: string): ReadonlyArray<string> => (platform === "darwin" ? ["admin"] : ["sudo", "wheel"])
+
+/** Whether a PAM config of sudo has an active `pam_tid.so` line. */
+export const hasTouchIdSudo = (pam: string): boolean => pam.split("\n").some((line) => /^\s*auth\s.*\bpam_tid\.so\b/.test(line.replace(/#.*/, "")))
+
+/** One sentence that says why the token forwarder protects little for NAME, or `undefined` when it does protect NAME's agents' token. */
+export const weakIsolationWarning = (user: string, found: ForwarderIsolation): string | undefined => {
+  const isAdmin = found.sudo === "password" || found.adminGroup !== undefined
+  if (!isAdmin && !found.ownLogin) return undefined
+  const reasons = [
+    ...(found.ownLogin ? ["is your own login user"] : []),
+    ...(found.sudo === "password"
+      ? [`has sudo with a password${found.touchIdSudo ? " or Touch ID" : ""}`]
+      : found.adminGroup === undefined
+        ? []
+        : [`is an administrator (group ${found.adminGroup})`]),
+  ]
+  const risk = isAdmin
+    ? `one prompt you approve lets an agent running as ${user} read the token store`
+    : `an agent running as ${user} shares your login session and can act as you there`
+  return `the token forwarder protects little here: ${user} ${reasons.join(" and ")}, so ${risk}.`
+}
+
+/** The steps to an OS user of the agents' own, for whom the token forwarder does protect the token. */
+export const separateUserSteps = (platform: string, enroll: boolean): string =>
+  [
+    "To protect the token, run your agents as an OS user of their own, with no sudo and in no administrator or root-equivalent group:",
+    platform === "darwin"
+      ? "  sudo sysadminctl -addUser agents -password -"
+      : "  sudo useradd --create-home --shell /bin/bash agents",
+    `  sudo scro setup forwarder ${enroll ? "--enroll --user agents --vault URL" : "--user agents"}`,
+    "Then start the agents as that user.",
+  ].join("\n")
 
 const xmlEscape = (text: string): string =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;")
@@ -645,6 +693,45 @@ const copyBinarySafely = async (src: string, dest: string, targetUser: OsUserInf
   return true
 }
 
+/**
+ * Whether `user` is the person's own login: the user who ran sudo, macOS's
+ * console user, or the owner of a graphical session on Linux.
+ */
+const isOwnLogin = (user: string) =>
+  Effect.gen(function* () {
+    const sys = yield* ForwarderSystem
+    if (sys.sudoUser() === user) return true
+    if (sys.platform === "darwin") {
+      const owner = yield* sys.run(["stat", "-f", "%Su", "/dev/console"])
+      return owner.code === 0 && owner.stdout.trim() === user
+    }
+    const display = yield* sys.run(["loginctl", "show-user", user, "--property=Display", "--value"])
+    const session = display.stdout.trim()
+    if (display.code !== 0 || !/^[A-Za-z0-9_]+$/.test(session)) return false
+    const type = yield* sys.run(["loginctl", "show-session", session, "--property=Type", "--value"])
+    return type.code === 0 && ["x11", "wayland", "mir"].includes(type.stdout.trim())
+  })
+
+/** Whether macOS's sudo takes Touch ID: `sudo_local` holds the local changes to `sudo`. */
+const readTouchIdSudo = Effect.gen(function* () {
+  const sys = yield* ForwarderSystem
+  if (sys.platform !== "darwin") return false
+  for (const path of ["/etc/pam.d/sudo_local", "/etc/pam.d/sudo"]) {
+    const pam = yield* sys.readSystemFile(path)
+    if (pam !== undefined && hasTouchIdSudo(pam)) return true
+  }
+  return false
+})
+
+/** What to say of a direct machine token that the env file held before setup, by whether it still works. */
+const oldTokenWarning = (shownEnv: string, agent: string, state: MachineTokenStatus): string | undefined => {
+  if (state === "inactive") return undefined
+  const held = `${shownEnv} previously held a direct machine token for ${agent}`
+  return state === "active"
+    ? `${held}, which is still active. Once forwarding works, revoke that old token on the vault page so agents that read it can no longer use it.`
+    : `${held}. scro could not check whether it is still active. If you chose Revoke it with the same tap on the vault page, it is already revoked. If you chose Keep it, check that forwarding works, then revoke that old token on the vault page.`
+}
+
 /** Injectable host operations for `scro setup forwarder`, `scro forwarder`, and `scro doctor`. */
 export class ForwarderSystem extends Context.Service<
   ForwarderSystem,
@@ -687,6 +774,12 @@ export class ForwarderSystem extends Context.Service<
       readonly caPem: string
     }) => Effect.Effect<ReadonlyArray<string> | undefined>
     readonly enrollFetch?: EnrollFetch | undefined
+    /** The user who ran sudo (`SUDO_USER`). */
+    readonly sudoUser: () => string | undefined
+    /** A system config file's text, or `undefined` when it cannot be read. */
+    readonly readSystemFile: (path: string) => Effect.Effect<string | undefined>
+    /** Whether the machine token in `proxyUrl` still works, asked of its proxy listener under the proxy CA `caPem`. */
+    readonly tokenStatus: (proxyUrl: URL, caPem: string) => Effect.Effect<MachineTokenStatus>
   }
 >()("@scro/cli/forwarder/ForwarderSystem") {
   static readonly layer = Layer.sync(ForwarderSystem, () => {
@@ -747,6 +840,9 @@ export class ForwarderSystem extends Context.Service<
             : loopbackPortAnswers(port, timeoutMillis).then((started) => ({ started })),
         ),
       fetchSetupLines: fetchSetupLinesViaForwarder,
+      sudoUser: () => process.env["SUDO_USER"],
+      readSystemFile: (path) => Effect.promise(() => readFile(path, "utf8").catch(() => undefined)),
+      tokenStatus: machineTokenStatus,
     })
   })
 }
@@ -1634,6 +1730,8 @@ export const setupForwarder = (input: {
   readonly rotateCanaries?: boolean | undefined
   readonly disableCanaries?: boolean | undefined
   readonly attest?: SetupAttestationOptions | undefined
+  /** Shows a warning at once, so the person reads it before the setup line or the tap; without it, the result's `warnings` hold it. */
+  readonly warnNow?: ((warnings: ReadonlyArray<string>) => Effect.Effect<void>) | undefined
 }) =>
   Effect.gen(function* () {
     const refreshCa = input.refreshCa
@@ -1826,7 +1924,20 @@ export const setupForwarder = (input: {
           message: `refused: could not verify sudo rights for ${input.user} (sudo -l -U exited ${sudoCheck.code}): ${sudoCheck.stderr.trim() || sudoCheck.stdout.trim() || "unexpected output"}`,
         })
       }
-      if (rights === "password") {
+      const installs = modes === 0 ? !isStandaloneCanary : enroll
+      if (installs) {
+        const weak = weakIsolationWarning(input.user, {
+          sudo: rights,
+          adminGroup: adminGroups(sys.platform).find((g) => (targetUser.groups ?? []).includes(g)),
+          ownLogin: yield* isOwnLogin(input.user),
+          touchIdSudo: rights === "password" && (yield* readTouchIdSudo),
+        })
+        if (weak !== undefined) {
+          const warning = `${weak}\n${separateUserSteps(sys.platform, enroll)}`
+          if (input.warnNow === undefined) warnings.push(warning)
+          else yield* input.warnNow([warning])
+        }
+      } else if (rights === "password") {
         warnings.push(
           `${input.user} has sudo with a password: any command run with sudo can read the token store.`,
         )
@@ -2736,9 +2847,14 @@ export const setupForwarder = (input: {
           message: `refused: ${displayPath(envPath, targetUser.home)} already holds this machine token, so agents running as ${input.user} could already read it. Make a new token on the vault page, revoke the old one, and paste the new setup line`,
         })
       }
-      warnings.push(
-        `${displayPath(envPath, targetUser.home)} previously held a direct machine token for ${agent}; revoke that old token on the vault page so agents that read it can no longer use it.`,
-      )
+      for (const old of new Map(existingTokens.map((pair) => [pair.token, pair])).values()) {
+        // The pinned proxy CA vouches for this endpoint only: the old token goes to no other.
+        const url = capabilityTokenUrlOf(existingEnvText, old.token)
+        const sameEndpoint = url !== undefined && url.hostname.toLowerCase() === host.toLowerCase() && Number(url.port || "443") === proxyPort
+        const state = sameEndpoint ? yield* sys.tokenStatus(url, caPem) : "unknown"
+        const warning = oldTokenWarning(displayPath(envPath, targetUser.home), old.agent, state)
+        if (warning !== undefined) warnings.push(warning)
+      }
     }
 
     yield* Effect.tryPromise({

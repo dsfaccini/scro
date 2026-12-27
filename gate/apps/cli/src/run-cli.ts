@@ -189,6 +189,9 @@ export const inertForwarderSystem = Layer.succeed(
     isServiceRunning: () => Effect.succeed(false),
     waitForStart: () => Effect.succeed({ started: true }),
     fetchSetupLines: () => Effect.succeed(undefined),
+    sudoUser: () => undefined,
+    readSystemFile: () => Effect.succeed(undefined),
+    tokenStatus: () => Effect.succeed("unknown"),
   }),
 )
 

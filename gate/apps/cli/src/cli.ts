@@ -1535,6 +1535,7 @@ const setupForwarderCommand = Command.make(
           rotateCanaries,
           disableCanaries,
           ...(attest !== undefined ? { attest } : {}),
+          ...((yield* Json) ? {} : { warnNow: warn }),
         })
         if (!(yield* Json)) yield* warn(result.warnings)
         yield* output(result, (r) => r.lines.map(escapeTerminal))

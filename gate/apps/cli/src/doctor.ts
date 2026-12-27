@@ -8,7 +8,7 @@
  */
 import { execFile } from "node:child_process"
 import { X509Certificate } from "node:crypto"
-import { constants } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs"
 import { access, open, readdir, realpath, stat } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { Effect, Option, Schema } from "effect"
@@ -32,7 +32,7 @@ import { adcPath, gcloudConfigDir } from "./setup/gcloud-config"
 import { workspaceTokenNames } from "./setup/google-workspace"
 import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudflare"
 import { gcloudRevokeWithheldFix } from "./shims/gcloud"
-import { tableHasRows } from "./sqlite-rows"
+import { type ByteSource, tableHasRows, tableTexts } from "./sqlite-rows"
 import { escapeTerminal } from "./terminal"
 
 /** One bypass found. Never holds a secret value. */
@@ -77,6 +77,7 @@ export const doctorPlaces: ReadonlyArray<string> = [
   "flyctl's config",
   "~/.ssh/config",
   "the MCP configs of Claude Code and its plugins, Claude Desktop, Codex, Cursor, VS Code, Copilot CLI, opencode, Gemini CLI, Windsurf, Factory, pi, Zed, Cline, Roo Code, Amp, Continue and Goose",
+  "the stored MCP logins of Claude Code, Codex, opencode, Gemini CLI, Antigravity and Pax",
 ]
 
 /** Token prefixes of common services: a value with one is a token whatever its name. */
@@ -3012,10 +3013,123 @@ const hasNonPlaceholderMcpToken = (value: unknown, path: ReadonlyArray<string> =
   return Object.entries(rec).flatMap(([k, v]) => hasNonPlaceholderMcpToken(v, [...path, k]))
 }
 
+/** The keys under which the harnesses' stores name a login's MCP server: Claude Code and opencode, Codex, Gemini CLI. */
+const mcpLoginUrlKeys = ["serverUrl", "server_url", "mcpServerUrl"]
+
+/** A login of a readable MCP OAuth store: the server's name, and its URL when the store holds one. */
+interface McpLogin {
+  readonly name: string
+  readonly url: string | undefined
+}
+
 /**
- * Checks readable MCP OAuth token files for non-placeholder tokens and reports
- * presence notes (attributes only, never payloads) for Pax encrypted bundles
- * and macOS Keychain MCP credential items.
+ * The logins in a store that hold a real token. An entry with its server's URL
+ * is one login, and only an access or refresh token makes it one: a harness
+ * may keep the OAuth client it registered after a logout.
+ */
+const mcpLogins = (value: unknown, path: ReadonlyArray<string> = []): ReadonlyArray<McpLogin> => {
+  if (Array.isArray(value)) return value.flatMap((item, i) => mcpLogins(item, [...path, String(i)]))
+  const rec = record(value)
+  if (rec === undefined) return hasNonPlaceholderMcpToken(value, path).map((name) => ({ name, url: undefined }))
+  const url = mcpLoginUrlKeys.map((k) => rec[k]).find((v) => typeof v === "string")
+  if (url === undefined) return Object.entries(rec).flatMap(([k, v]) => mcpLogins(v, [...path, k]))
+  if (!hasNonPlaceholderMcpToken(rec).some((hit) => /(?:access|refresh)_?token$/i.test(hit))) return []
+  const named = [rec["serverName"], rec["server_name"]].find((v) => typeof v === "string")
+  return [{ name: named ?? path.at(-1) ?? "", url }]
+}
+
+/** How a harness drops one stored MCP login. */
+interface McpLogout {
+  /** The command that takes the server's name, or none when the harness has no such command. */
+  readonly command?: string
+  /** Whether `scro mcp adopt` routes this harness's servers through scro. */
+  readonly adopts: boolean
+}
+
+const claudeLogout: McpLogout = { command: "claude mcp logout", adopts: true }
+const codexLogout: McpLogout = { command: "codex mcp logout", adopts: true }
+const opencodeLogout: McpLogout = { command: "opencode mcp logout", adopts: false }
+
+/** The harnesses' logout commands take only a server in the config, and find its login by its name and URL. */
+const restoreMcpServer = "If the config no longer has the server, first add it back with the same name and URL."
+
+/** A server's name that a shell takes as one word; Claude Code names a plugin's server `plugin:<plugin>:<server>`. */
+const isMcpServerName = (name: string) => /^[A-Za-z0-9_][A-Za-z0-9_.:@/-]{0,127}$/.test(name) && realToken("NAME", name) === undefined
+
+/** A stored MCP login by its server's host: a bypass for a service scro gates, a note for any other, nothing for a server on this machine. */
+const mcpLoginFinding = (source: string, name: string, url: string, logout: McpLogout): Finding | undefined => {
+  const target = classifyMcpUrl(url)
+  if (target?._tag === "Loopback") return undefined
+  const host = target?._tag === "Remote" && target.target._tag === "Host" ? target.target.host : undefined
+  const service = host === undefined ? undefined : host === railwayMcpHost ? "Railway" : gatedMcpService(host)
+  const known = isMcpServerName(name)
+  const step = logout.command === undefined ? "Sign out of the MCP server" : `Run ${logout.command} ${known ? name : "with the server's name"}`
+  const restore = logout.command === undefined ? "" : ` ${restoreMcpServer}`
+  const at = { source, ...(name === "" ? {} : { name: known ? name : "(unnamed)" }) }
+  if (host !== undefined && service !== undefined) {
+    return {
+      ...at,
+      what: `a stored MCP login for ${host}, which reaches ${service} without scro`,
+      fix: `${step}.${restore} ${service}'s CLI and API reach ${service} through scro.`,
+    }
+  }
+  return {
+    ...at,
+    what: host === undefined ? "a stored login for a remote MCP server" : `a stored MCP login for ${host}`,
+    fix: `scro gates none of its requests. ${step}${logout.adopts ? ", then re-connect through scro mcp adopt," : ""} if it reaches an account you want scro to gate.${restore}`,
+    note: true,
+  }
+}
+
+/** Runs `use` on the regular file at `path`, read by position, or `undefined` when it cannot be read. */
+const withByteSource = <A>(path: string, use: (source: ByteSource) => A): A | undefined => {
+  let fd: number | undefined
+  try {
+    const opened = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    fd = opened
+    const st = fstatSync(opened)
+    if (!st.isFile()) return undefined
+    return use({
+      size: st.size,
+      read: (offset, length) => {
+        const out = new Uint8Array(length)
+        return out.subarray(0, readSync(opened, out, 0, length, offset))
+      },
+    })
+  } catch {
+    return undefined
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+/** opencode's data folder (anomalyco/opencode `packages/util/src/global.ts`). */
+const opencodeData = (machine: Paths) => {
+  const data = machine.env["XDG_DATA_HOME"]
+  return join(data === undefined || data === "" ? join(machine.home, ".local", "share") : data, "opencode")
+}
+
+/**
+ * The servers of opencode 2's MCP logins: rows of its database's `credential`
+ * table whose JSON value names the server in `metadata.serverUrl`
+ * (anomalyco/opencode `packages/core/src/mcp/oauth.ts`). Its newest rows may
+ * be in the write-ahead log only. A row holds no server name.
+ */
+const opencodeDbLoginUrls = (path: string): ReadonlyArray<string> => {
+  const read = (wal: ByteSource | undefined) => withByteSource(path, (file) => tableTexts(file, wal, "credential"))
+  const texts = withByteSource(`${path}-wal`, read) ?? read(undefined) ?? []
+  return texts.flat().flatMap((column) => {
+    const value = Option.getOrUndefined(jsonObject(column))
+    const url = record(value?.["metadata"])?.["serverUrl"]
+    const real = [value?.["access"], value?.["refresh"]].some((t) => typeof t === "string" && t.trim() !== "" && !isPlaceholder(t))
+    return value?.["type"] === "oauth" && typeof url === "string" && real ? [url] : []
+  })
+}
+
+/**
+ * Checks readable MCP OAuth token stores for non-placeholder tokens, by their
+ * server's host, and reports presence notes (attributes only, never payloads)
+ * for Pax encrypted bundles and macOS Keychain MCP credential items.
  */
 const fromMcpTokenStores = Effect.gen(function* () {
   const machine = yield* AgentMachine
@@ -3023,43 +3137,20 @@ const fromMcpTokenStores = Effect.gen(function* () {
   const out: Array<Finding> = []
   const claudeDir = machine.env["CLAUDE_CONFIG_DIR"]
   const codexHome = machine.env["CODEX_HOME"] ?? join(machine.home, ".codex")
-  const readableStores: ReadonlyArray<{ readonly path: string; readonly fix: string; readonly scopeKeys?: ReadonlyArray<string> }> = [
-    {
-      path: join(machine.home, ".claude", ".credentials.json"),
-      fix: "Run claude mcp logout for the server, then re-connect through scro mcp adopt.",
-      scopeKeys: ["mcpOAuth"],
-    },
+  const signOut: McpLogout = { adopts: false }
+  const readableStores: ReadonlyArray<{ readonly path: string; readonly logout: McpLogout; readonly scopeKeys?: ReadonlyArray<string> }> = [
+    { path: join(machine.home, ".claude", ".credentials.json"), logout: claudeLogout, scopeKeys: ["mcpOAuth"] },
     ...(claudeDir === undefined || claudeDir === ""
       ? []
-      : [
-          {
-            path: join(claudeDir, ".credentials.json"),
-            fix: "Run claude mcp logout for the server, then re-connect through scro mcp adopt.",
-            scopeKeys: ["mcpOAuth"],
-          },
-        ]),
-    {
-      path: join(codexHome, ".credentials.json"),
-      fix: "Run codex mcp logout for the server, then re-connect through scro mcp adopt.",
-      scopeKeys: ["MCP_OAUTH", "mcpOAuth", "mcp_oauth"],
-    },
-    {
-      path: join(machine.home, ".codex", ".credentials.json"),
-      fix: "Run codex mcp logout for the server, then re-connect through scro mcp adopt.",
-      scopeKeys: ["MCP_OAUTH", "mcpOAuth", "mcp_oauth"],
-    },
-    {
-      path: join(machine.home, ".gemini", "mcp-oauth-tokens-v2.json"),
-      fix: "Sign out of the MCP server or run scro mcp adopt.",
-    },
-    {
-      path: join(machine.home, ".gemini", "config", "mcp-oauth-tokens-v2.json"),
-      fix: "Sign out of the MCP server or run scro mcp adopt.",
-    },
-    {
-      path: join(xdg, "antigravity", "mcp-oauth-tokens-v2.json"),
-      fix: "Sign out of the MCP server or run scro mcp adopt.",
-    },
+      : [{ path: join(claudeDir, ".credentials.json"), logout: claudeLogout, scopeKeys: ["mcpOAuth"] }]),
+    // Codex keys the file by server at its top level (openai/codex `codex-rs/rmcp-client/src/oauth.rs` `FallbackFile`).
+    { path: join(codexHome, ".credentials.json"), logout: codexLogout },
+    { path: join(machine.home, ".codex", ".credentials.json"), logout: codexLogout },
+    // opencode 1 (anomalyco/opencode v1.19.6 `packages/opencode/src/mcp/auth.ts`).
+    { path: join(opencodeData(machine), "mcp-auth.json"), logout: opencodeLogout },
+    { path: join(machine.home, ".gemini", "mcp-oauth-tokens-v2.json"), logout: signOut },
+    { path: join(machine.home, ".gemini", "config", "mcp-oauth-tokens-v2.json"), logout: signOut },
+    { path: join(xdg, "antigravity", "mcp-oauth-tokens-v2.json"), logout: signOut },
   ]
 
   const seenPaths = new Set<string>()
@@ -3076,24 +3167,34 @@ const fromMcpTokenStores = Effect.gen(function* () {
     } catch {
       continue
     }
-    const rec = record(parsed)
-    if (rec === undefined) continue
     const source = displayPath(store.path, machine.home)
-    const roots =
-      store.scopeKeys === undefined
-        ? [{ key: "", value: rec }]
-        : store.scopeKeys.filter((k) => rec[k] !== undefined).map((k) => ({ key: k, value: rec[k] }))
+    const rec = record(parsed)
+    const roots = store.scopeKeys === undefined ? [{ key: "", value: parsed }] : store.scopeKeys.map((key) => ({ key, value: rec?.[key] }))
     for (const root of roots) {
-      const hits = hasNonPlaceholderMcpToken(root.value, root.key === "" ? [] : [root.key])
-      for (const hit of hits) {
+      for (const login of mcpLogins(root.value, root.key === "" ? [] : [root.key])) {
+        if (login.url !== undefined) {
+          const finding = mcpLoginFinding(source, login.name, login.url, store.logout)
+          if (finding !== undefined) out.push(finding)
+          continue
+        }
+        const command = store.logout.command
         out.push({
           source,
-          name: printableName(hit),
+          name: printableName(login.name),
           what: "a non-placeholder MCP OAuth token",
-          fix: store.fix,
+          fix:
+            command === undefined
+              ? "Sign out of the MCP server or run scro mcp adopt."
+              : `Run ${command} for the server${store.logout.adopts ? ", then re-connect through scro mcp adopt" : ""}.`,
         })
       }
     }
+  }
+
+  const opencodeDb = resolve(opencodeData(machine), machine.env["OPENCODE_DB"] ?? "opencode.db")
+  for (const url of yield* Effect.sync(() => opencodeDbLoginUrls(opencodeDb))) {
+    const finding = mcpLoginFinding(displayPath(opencodeDb, machine.home), "", url, opencodeLogout)
+    if (finding !== undefined) out.push(finding)
   }
 
   // Encrypted Pax MCP credential bundles: report file presence only, never payload.
@@ -3116,8 +3217,8 @@ const fromMcpTokenStores = Effect.gen(function* () {
   const security = yield* securityTool
   if (security !== undefined) {
     const keychainServices: ReadonlyArray<{ readonly service: string; readonly fix: string }> = [
-      { service: "Claude Code-credentials", fix: "Run claude mcp logout for any real MCP OAuth token (or verify in Keychain Access)." },
-      { service: "Codex MCP Credentials", fix: "Run codex mcp logout for any real MCP OAuth token (or verify in Keychain Access)." },
+      { service: "Claude Code-credentials", fix: `Run /mcp in Claude Code to check its MCP logins, and disconnect each one that reaches a service scro gates. ${restoreMcpServer}` },
+      { service: "Codex MCP Credentials", fix: `Run codex mcp list to check them, and codex mcp logout for each one that reaches a service scro gates. ${restoreMcpServer}` },
     ]
     for (const item of keychainServices) {
       const found = yield* runSecurity(security, machine.home, ["find-generic-password", "-s", item.service])
@@ -3126,7 +3227,7 @@ const fromMcpTokenStores = Effect.gen(function* () {
         out.push({
           source: keychain === undefined ? "a keychain" : displayPath(keychain, machine.home),
           name: item.service,
-          what: "a keychain item that may hold real MCP OAuth tokens",
+          what: "a keychain item that may hold MCP logins, which scro doctor cannot inspect",
           fix: item.fix,
           note: true,
         })
@@ -3433,7 +3534,7 @@ const fromProxyPasswords = (helpers: ReadonlyArray<GitCredentialHelper>) =>
           source: keychain === undefined ? "a keychain" : displayPath(keychain, machine.home),
           name: `${name}@${proxy.hostname}:${proxy.port}`,
           what: `a keychain item that may hold a copy of the ${proxy.secret}`,
-          fix: `Verify the item belongs to scro in Keychain Access before deleting it.${revokeSyncedToken(proxy.secret)}`,
+          fix: `Verify the item belongs to scro in Keychain Access before deleting it with security delete-internet-password -a ${shellArg(name)} -s ${shellArg(proxy.hostname)} -P ${proxy.port} -r ${scheme}.${revokeSyncedToken(proxy.secret)}`,
           note: true,
         })
       }
