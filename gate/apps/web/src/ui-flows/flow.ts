@@ -205,7 +205,7 @@ export function useApprovalReads<T>(
   }, [])
   const refreshAfterPending = useCallback(() => {
     const previous = pending.current
-    return previous === null ? refresh() : previous.then(refresh, refresh)
+    return previous === null ? refresh() : previous.then(() => refresh(), () => refresh())
   }, [refresh])
 
   useEffect(() => {
@@ -253,4 +253,45 @@ export function useApprovalReads<T>(
     return () => window.clearInterval(timer)
   }, [mode, since])
   return { failed, refresh, refreshAfterPending }
+}
+
+/**
+ * Reads back an approval after a committed mutation (such as `POST /api/approvals/deny`)
+ * until a non-pending outcome arrives, retrying a stale pre-mutation read or transient
+ * readback error before reporting failure.
+ */
+export async function readCommittedDecision<T extends { readonly status: string }>(options: {
+  readonly readInitial: () => Promise<T | undefined>
+  readonly readRetry: () => Promise<T | undefined>
+  readonly onExhausted: (cause: unknown) => void
+  readonly shouldContinue?: () => boolean
+  readonly maxAttempts?: number
+  readonly delay?: (attempt: number) => Promise<void>
+}): Promise<T | undefined> {
+  const maxAttempts = options.maxAttempts ?? 3
+  const shouldContinue = options.shouldContinue ?? (() => true)
+  const delay = options.delay ?? ((attempt: number) => new Promise<void>((resolve) => window.setTimeout(resolve, 100 * (attempt + 1))))
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (!shouldContinue()) return undefined
+    try {
+      const detail = await (attempt === 0 ? options.readInitial() : options.readRetry())
+      if (!shouldContinue()) return undefined
+      if (detail === undefined || detail.status !== "pending") return detail
+      if (attempt === maxAttempts - 1) {
+        options.onExhausted(new Error("approval still pending"))
+        return undefined
+      }
+    } catch (cause) {
+      if (!shouldContinue()) return undefined
+      if (attempt === maxAttempts - 1) {
+        options.onExhausted(cause)
+        return undefined
+      }
+    }
+    if (attempt < maxAttempts - 1) {
+      await delay(attempt)
+      if (!shouldContinue()) return undefined
+    }
+  }
+  return undefined
 }
