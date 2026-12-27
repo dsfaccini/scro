@@ -100,6 +100,7 @@ export const gateApprovalOptions = (input: {
             },
           ]
         })
+  const preselectedWidth = input.preselected === undefined ? undefined : widths.find((w) => w.key === input.preselected?.width)
   const forAWhile =
     offer === null || widths.length === 0
       ? null
@@ -111,7 +112,14 @@ export const gateApprovalOptions = (input: {
           usesNoun: "uses",
           ...(input.capReason === undefined ? {} : { capReason: formatCapReason(input.capReason, offer.cap) }),
           ...(offer.group === undefined ? {} : { group: offer.group }),
-          preselected: input.preselected !== undefined && widths.some((w) => w.key === input.preselected?.width) ? { key: input.preselected.width, minutes: offer.cap.minutes, why: input.preselected.why } : null,
+          preselected:
+            input.preselected !== undefined && preselectedWidth !== undefined
+              ? {
+                  key: input.preselected.width,
+                  minutes: preselectedWidth.cap?.minutes ?? offer.choices.find((c) => c.width === preselectedWidth.key)?.cap?.minutes ?? offer.cap.minutes,
+                  why: input.preselected.why,
+                }
+              : null,
         }
   const shownAgent = revealInvisible(input.agentId)
   const reaches = input.drafts.map((draft) => {

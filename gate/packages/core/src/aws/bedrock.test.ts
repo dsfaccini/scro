@@ -203,6 +203,10 @@ describe("7 Bedrock widths, signed sentences & target retention (Q1, C1, C3)", (
         "anyModelAnyRegion",
       ])
       assert.isAtMost(widths.length, 8)
+      assert.deepStrictEqual(offer?.cap, { minutes: 480, uses: 50_000 })
+      assert.isUndefined(offer?.choices.find((c) => c.width === "exact")?.cap)
+      assert.deepStrictEqual(offer?.choices.find((c) => c.width === "anyModel")?.cap, { minutes: 240, uses: 10_000 })
+      assert.deepStrictEqual(offer?.choices.find((c) => c.width === "anyModelAnyRegion")?.cap, { minutes: 60, uses: 2000 })
 
       const action = awsAskedAction(intent)
       if (action === undefined) return assert.fail("expected asked action")

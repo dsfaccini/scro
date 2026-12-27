@@ -988,6 +988,17 @@ await page.fill("#grant-minutes-custom", "2h");
 expect("chosen: a typed time is the grant's", await sentenceText() !== sentenceAt15 && !(await visible("#grant-minutes-error")), await sentenceText());
 await page.selectOption("#grant-minutes", "240");
 expect("chosen: a listed time puts the typed one away", !(await visible("#grant-minutes-custom")), null);
+// Inline uses picker updates the sentence, validates custom uses against the cap, and restores the pick.
+await page.selectOption("#grant-uses", "5");
+expect("chosen: another use count rewrites the sentence", / up to 5 times$/.test(await sentenceText())
+  && (await page.evaluate(() => document.activeElement?.id !== "grant-uses-custom")), await sentenceText());
+await page.selectOption("#grant-uses", "custom");
+await page.fill("#grant-uses-custom", "101");
+expect("chosen: a typed use count over the cap says so and keeps the pick", /^At most 100 times/.test((await text("#grant-uses-error"))[0]) && / up to 5 times$/.test(await sentenceText()), await text("#grant-uses-error"));
+await page.fill("#grant-uses-custom", "7");
+expect("chosen: a typed use count is the grant's", / up to 7 times$/.test(await sentenceText()) && !(await visible("#grant-uses-error")), await sentenceText());
+await page.selectOption("#grant-uses", "100");
+expect("chosen: a listed use count puts the typed one away", !(await visible("#grant-uses-custom")) && / up to 100 times$/.test(await sentenceText()), await sentenceText());
 const chosenReady = await settle(async () => ({ tap: await enabled("#ceremony-approve") }), (s) => s.tap);
 expect("chosen: tap enabled", chosenReady.ok, chosenReady.last);
 r = await approve();

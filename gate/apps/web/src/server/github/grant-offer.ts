@@ -54,6 +54,7 @@ export const grantOffer = (policy: Policy, intent: Intent): GrantOffer | null =>
     action: action.action,
     cap,
     widths,
+    capAt: (width) => grantCapFor(policy, action.action, width),
     group: grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined),
     scopeAt: (width, limit) => grantScopeOf({ agentId: intent.agentId, action, limit, width }),
     present: (width, scope) => githubPresenter.grant(intent, width, scope),

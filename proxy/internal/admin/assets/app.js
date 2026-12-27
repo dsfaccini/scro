@@ -10800,40 +10800,66 @@ function chosenGrant(c) {
   const offer = c.model.grant;
   if (!offer || !offer.chosen) return null;
   const choice = c.v.choices.find((x) => x.width === offer.chosen.width);
+  if (!choice) return null;
+  const cap = rm.choiceCap(c.model, choice);
+  if (offer.chosen.minutes > cap.minutes) return null;
+  if (offer.chosen.uses !== undefined && offer.chosen.uses > cap.uses) return null;
   const audience = offer.chosen.audience || (offer.group ? "group" : undefined);
-  const prefillUses = c.handoff && Number.isSafeInteger(c.handoff.uses) && c.handoff.uses >= 1
-    ? Math.min(c.handoff.uses, offer.cap.uses)
-    : offer.cap.uses;
-  return choice && offer.chosen.minutes <= offer.cap.minutes ? { choice, minutes: offer.chosen.minutes, uses: prefillUses, audience } : null;
+  const handoffUses = c.handoff && Number.isSafeInteger(c.handoff.uses) && c.handoff.uses >= 1
+    ? Math.min(c.handoff.uses, cap.uses)
+    : undefined;
+  const prefillUses = offer.chosen.uses !== undefined
+    ? Math.min(offer.chosen.uses, cap.uses)
+    : (handoffUses ?? cap.uses);
+  return { choice, minutes: offer.chosen.minutes, uses: prefillUses, audience };
 }
 
 // grantControl shows the chosen grant: the sentence says its reach, and the
-// time in it is a word the person changes with the device's own picker, up to
-// the cap (approval-options §6.2). The button names the end. Under the
-// sentence, one line each, the yeses it ends and the denies it leaves
-// (in-force-now §4.2, §4.3). The grant's signed rows go in the fold under the
-// button with the rest of what the passkey signs (D1).
+// time and use count in it are words the person changes with the device's own
+// pickers, up to the choice's cap (approval-options §6.2). The button names
+// the end. Under the sentence, one line each, the yeses it ends and the denies
+// it leaves (in-force-now §4.2, §4.3). The grant's signed rows go in the fold
+// under the button with the rest of what the passkey signs (D1).
 const GRANT_QUICK_PRESETS = [15, 60, 240];
+const GRANT_USE_STEPS = [1, 5, 10, 20, 50, 100, 200, 500, 1000, 5000, 10000];
+function grantUseCounts(cap, chosen) {
+  return [...new Set([...GRANT_USE_STEPS.filter((n) => n < cap), cap, chosen])].sort((a, b) => a - b);
+}
+
 function grantControl(c, chosen, granted, sentence) {
   const offer = c.model.grant;
-  const cap = offer.cap.minutes;
+  const activeCap = rm.choiceCap(c.model, chosen.choice);
+  const cap = activeCap.minutes;
+  const usesCap = activeCap.uses;
   const durations = grantDurations(cap);
   if (!durations.includes(chosen.minutes)) durations.push(chosen.minutes);
   durations.sort((a, b) => a - b);
   const allowCustom = durationAllowsCustom(GRANT_QUICK_PRESETS, cap);
   let activeMinutes = chosen.minutes;
+  let activeUses = chosen.uses;
   const select = h("select", { id: "grant-minutes", "aria-label": `How long, at most ${fmtMinutes(cap)}` },
     durations.map((m) => h("option", { value: m, selected: m === chosen.minutes }, m === cap ? `${fmtMinutes(m)} (maximum)` : fmtMinutes(m))),
     allowCustom ? h("option", { value: CUSTOM }, "another time…") : null);
   const until = h("strong");
+  const usesCounts = grantUseCounts(usesCap, chosen.uses);
+  const allowCustomUses = usesCap > 1 && usesCounts.length < usesCap;
+  const usesStrong = h("strong", null, count(activeUses, "time"));
+  const usesSelect = usesCap > 1
+    ? h("select", { id: "grant-uses", "aria-label": `How many uses, at most ${count(usesCap, "time")}` },
+      usesCounts.map((n) => h("option", { value: n, selected: n === chosen.uses }, n === usesCap ? `${count(n, "time")} (maximum)` : count(n, "time"))),
+      allowCustomUses ? h("option", { value: CUSTOM }, "another count…") : null)
+    : null;
+  const usesWord = usesSelect
+    ? h("span", { class: "time-word" }, h("span", { "aria-hidden": "true" }, usesStrong, h("span", { class: "time-word-caret" }, "▾")), usesSelect)
+    : said(count(activeUses, "time"));
   const agent = rm.reveal(String(c.v.change.agentId));
   const who = offer.group
     ? (chosen.audience === "group" ? `${rm.reveal(offer.group.label)} on ${agent}` : `all of ${agent}`)
     : agent;
-  // Written once: a change of time rewrites the word only, so the picker keeps the focus.
+  // Written once: a change of time or uses rewrites the word only, so the picker keeps the focus.
   fill(sentence, ["Let ", said(who), " ", granted.words, " until ",
     h("span", { class: "time-word" }, h("span", { "aria-hidden": "true" }, until, h("span", { class: "time-word-caret" }, "▾")), select),
-    " up to ", said(count(chosen.uses, "time"))]);
+    " up to ", usesWord]);
   const customInput = h("input", {
     id: "grant-minutes-custom",
     type: "text",
@@ -10856,6 +10882,29 @@ function grantControl(c, chosen, granted, sentence) {
     customError.textContent = words;
     customError.hidden = words === "";
   };
+  const customUsesInput = h("input", {
+    id: "grant-uses-custom",
+    type: "text",
+    inputmode: "numeric",
+    class: "mono",
+    autocomplete: "off",
+    autocapitalize: "none",
+    spellcheck: "false",
+    enterkeyhint: "done",
+    placeholder: `1–${usesCap}`,
+    "aria-label": `Custom number of uses, at most ${usesCap}`,
+    "aria-describedby": "grant-uses-error",
+  });
+  const customUsesError = h("p", { class: "field-error", id: "grant-uses-error", "aria-live": "polite", hidden: true });
+  const customUsesWrap = h("div", { class: "custom-duration", hidden: true },
+    h("label", { for: customUsesInput.id }, `Custom uses (1 to ${usesCap})`),
+    customUsesInput,
+    customUsesError);
+  const usesProblem = (words) => {
+    customUsesInput.setAttribute("aria-invalid", String(words !== ""));
+    customUsesError.textContent = words;
+    customUsesError.hidden = words === "";
+  };
   const lines = c.model.context.filter(isGrantLine);
   const below = lines.length
     ? h("ul", { class: "plain grant-lines", id: "grant-lines" },
@@ -10866,15 +10915,22 @@ function grantControl(c, chosen, granted, sentence) {
   c.grantRows = rows;
   const update = () => {
     const minutes = activeMinutes;
+    const uses = activeUses;
     const end = Date.now() + minutes * 60_000;
-    c.picked = { choice: chosen.choice, minutes, until: end };
+    c.picked = { choice: chosen.choice, minutes, uses, until: end };
     until.textContent = clock(end);
+    usesStrong.textContent = count(uses, "time");
     const button = $("ceremony-approve");
     if (button) button.textContent = `Allow until ${clock(end)} with passkey`;
-    pickGrant(c, chosen.choice, minutes, chosen.uses, rows, targets, chosen.audience);
+    pickGrant(c, chosen.choice, minutes, uses, rows, targets, chosen.audience);
   };
   const choose = (minutes) => {
     activeMinutes = minutes;
+    sendHandoff("choose");
+    update();
+  };
+  const chooseUses = (uses) => {
+    activeUses = uses;
     sendHandoff("choose");
     update();
   };
@@ -10902,8 +10958,33 @@ function grantControl(c, chosen, granted, sentence) {
   };
   customInput.addEventListener("input", () => applyCustom(false));
   customInput.addEventListener("change", () => applyCustom(true));
+  if (usesSelect) {
+    usesSelect.addEventListener("change", () => {
+      const typing = usesSelect.value === CUSTOM;
+      customUsesWrap.hidden = !typing;
+      customUsesInput.value = "";
+      usesProblem("");
+      if (typing) customUsesInput.focus();
+      else chooseUses(Number(usesSelect.value));
+    });
+    const applyCustomUses = (strict) => {
+      const raw = customUsesInput.value.trim();
+      if (!raw) return usesProblem("");
+      if (!/^[0-9]+$/.test(raw)) {
+        if (strict || /[^0-9]/.test(raw)) usesProblem(`Enter a whole number from 1 to ${usesCap}.`);
+        return undefined;
+      }
+      const n = Number(raw);
+      if (!Number.isSafeInteger(n) || n < 1) return usesProblem("At least 1 use.");
+      if (n > usesCap) return usesProblem(`At most ${count(usesCap, "time")}. Current pick unchanged.`);
+      usesProblem("");
+      return chooseUses(n);
+    };
+    customUsesInput.addEventListener("input", () => applyCustomUses(false));
+    customUsesInput.addEventListener("change", () => applyCustomUses(true));
+  }
   c.updateGrant = update;
-  return [allowCustom ? customWrap : null,
+  return [allowCustom ? customWrap : null, allowCustomUses ? customUsesWrap : null,
     h("div", { id: "grant-reach" }, granted.rest ? h("p", { class: "grant-rest" }, granted.rest) : null,
       h("p", { class: "grant-scope" }, "Approves this request now and creates the grant.")),
     targets, below];

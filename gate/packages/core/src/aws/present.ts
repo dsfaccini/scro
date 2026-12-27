@@ -20,6 +20,7 @@ import {
   type ContextLine,
   contextLine,
   type GrantOffer,
+  offerWithChoiceCaps,
   operationWords,
   pointerToken,
   renderBounds,
@@ -339,20 +340,19 @@ export const awsAskedAction = (intent: AwsIntent): AwsCallAction | undefined => 
 export const awsGrantOffer = (policy: AwsPolicy, intent: AwsIntent): GrantOffer | null => {
   const action = awsAskedAction(intent)
   if (action === undefined) return null
-  const cap = awsGrantCapFor(policy, action.action)
-  if (cap === "none") return null
+  if (awsGrantCapFor(policy, action.action) === "none") return null
   const choices = offeredAwsGrantWidths(policy, action).flatMap((width) => {
+    const widthCap = awsGrantCapFor(policy, action.action, width)
+    if (widthCap === "none") return []
     const scope = awsGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grant(intent, width, scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: widthCap }]
   })
-  // The AWS gate offers no approval options yet (approval-options §7): the person picks on the vault page.
-  const group = grantOfferGroup(intent.instanceId)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })
 }
 
 /** Why the policy offers no grant for the intent's `ask` actions; `undefined` when it offers one or none ask. */

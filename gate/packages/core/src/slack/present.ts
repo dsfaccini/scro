@@ -4,7 +4,7 @@ import type { GatePresenter, GrantPresentation } from "../gate-module"
 import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
-import { boundText, type ContextLine, contextLine, type GrantOffer, renderBounds, type ViewItem, type ViewSection } from "../render-model"
+import { boundText, type ContextLine, contextLine, type GrantOffer, offerWithChoiceCaps, renderBounds, type ViewItem, type ViewSection } from "../render-model"
 import { letsThroughWith, policyEndsWith, type RuleDraft, type RuleDraftCandidate, ruleDraftsWith } from "../stop-asking"
 import { unshownContext } from "../unshown"
 import {
@@ -105,6 +105,7 @@ export const slackPresenter: GatePresenter<SlackGateTypes> = {
 export const slackGrantOffer = (policy: SlackPolicy, intent: SlackIntent): GrantOffer | null => {
   const action = slackAskedAction(intent)
   if (action === undefined) return null
+  if (slackGrantCapFor(policy, action.action) === "none") return null
   const place = slackIntentPlace(intent)
   const choices = slackGrantWidthsFor(action).flatMap((width) => {
     const limit = slackWidthCapFor(policy, action.action, width)
@@ -113,12 +114,15 @@ export const slackGrantOffer = (policy: SlackPolicy, intent: SlackIntent): Grant
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
+    if (Result.isFailure(text)) return []
     const shown = grantView(scope, place)
-    return Result.isFailure(text) ? [] : [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: limit }]
   })
-  const cap = slackGrantCapFor(policy, action.action)
-  const group = grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined)
-  return cap === "none" || choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({
+    action: action.action,
+    choices,
+    group: grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined),
+  })
 }
 
 export const slackNoGrantReason = (policy: SlackPolicy, intent: SlackIntent): string | undefined => {

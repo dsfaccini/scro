@@ -379,6 +379,9 @@ describe("Cloudflare ai.invoke composable grants, widthCaps, and Stop-asking (#8
       if (action === undefined) return assert.fail("expected asked action")
       const offer = cloudflareGrantOffer(askAiPolicy, intent)
       assert.deepStrictEqual(offer?.choices.map((c) => c.width), ["exact", "anyOperation", "modelFamily", "anyModel"])
+      assert.deepStrictEqual(offer?.cap, { minutes: 480, uses: 50_000 })
+      assert.isUndefined(offer?.choices.find((c) => c.width === "exact")?.cap)
+      assert.deepStrictEqual(offer?.choices.find((c) => c.width === "anyModel")?.cap, { minutes: 240, uses: 10_000 })
       assert.strictEqual(offer?.choices.find((c) => c.width === "modelFamily")?.label, "Send any AI or browser request to @cf/meta/*")
       assert.strictEqual(offer?.choices.find((c) => c.width === "anyModel")?.label, "Send any AI or browser request to any model")
 

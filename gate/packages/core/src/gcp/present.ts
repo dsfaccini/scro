@@ -19,6 +19,7 @@ import {
   type ContextLine,
   contextLine,
   type GrantOffer,
+  offerWithChoiceCaps,
   operationWords,
   pointerToken,
   renderBounds,
@@ -265,19 +266,19 @@ export const gcpAskedAction = (intent: GcpIntent): GcpAction | undefined => {
 export const gcpGrantOffer = (policy: GcpPolicy, intent: GcpIntent): GrantOffer | null => {
   const action = gcpAskedAction(intent)
   if (action === undefined) return null
-  const cap = gcpGrantCapFor(policy, action.action)
-  if (cap === "none") return null
+  if (gcpGrantCapFor(policy, action.action) === "none") return null
   const choices = offeredGcpGrantWidths(policy, action).flatMap((width) => {
+    const widthCap = gcpGrantCapFor(policy, action.action, width)
+    if (widthCap === "none") return []
     const scope = gcpGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grant(intent, width, scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: widthCap }]
   })
-  const group = grantOfferGroup(intent.instanceId)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })
 }
 
 export const gcpNoGrantReason = (policy: GcpPolicy, intent: GcpIntent): string | undefined => {
