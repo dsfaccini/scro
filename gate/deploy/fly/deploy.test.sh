@@ -166,5 +166,9 @@ run "${good[@]}" >/dev/null
 echo '{"images": {"proxy": "ghcr.io/dsfaccini/scro-proxy:latest", "gate": "ghcr.io/dsfaccini/scro-gate:latest"}}' >"$t/scro/gate/deploy/release.json"
 if run "${good[@]}" 2>/dev/null; then fail "accepted an image without a digest"; fi
 [[ ! -s $t/state/calls ]] || fail "an unpinned image reached fly or curl"
+printf '{"images": {"proxy": "ghcr.io/dsfaccini/scro-proxy:9.9.9@%s", "gate": "ghcr.io/dsfaccini/scro-gate\\"\\n[env]:9.9.9@%s"}}\n' \
+  "$proxy_digest" "$gate_digest" >"$t/scro/gate/deploy/release.json"
+if run "${good[@]}" 2>/dev/null; then fail "accepted an image name with TOML metacharacters"; fi
+[[ ! -s $t/state/calls ]] || fail "a malformed image name reached fly or curl"
 
 echo "deploy.sh: ok"

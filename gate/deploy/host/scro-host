@@ -576,7 +576,7 @@ r21_ingress_binary() (
     if [[ -x /usr/local/bin/scro-ingress-fence && -f $FENCE_ETC/ingress-build && $(cat "$FENCE_ETC/ingress-build") == "$digest" ]]; then
       return
     fi
-    trap '[[ -z $id ]] || docker rm "$id" >/dev/null' EXIT
+    trap '[[ -z $id ]] || docker rm "$id" >/dev/null; rm -f /usr/local/bin/scro-ingress-fence.next' EXIT
     id=$(docker create "$image")
     docker cp "$id:/scro-ingress-fence" /usr/local/bin/scro-ingress-fence.next
     chown 0:0 /usr/local/bin/scro-ingress-fence.next
@@ -682,7 +682,14 @@ print(json.dumps(svc, sort_keys=True).replace(os.environ["__ROOT"], "<scro>"))'
 tree_version() {
   local f=${1:-$SCRO}/gate/apps/web/src/lib/version.ts release=${1:-$SCRO}/gate/deploy/release.json
   if [[ -f $release ]]; then
-    python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$release"
+    python3 -c '
+import json, re, sys
+try:
+    v = json.load(open(sys.argv[1])).get("version", "")
+except Exception:
+    v = ""
+print(v if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", v) else "dev")
+' "$release"
     return
   fi
   [[ -f $f ]] || { echo dev; return; }
@@ -2095,7 +2102,8 @@ cmd_rotate() {
 }
 
 # schema_facts ROOT: the gate migrations and the proxy stateVersion of the tree at ROOT, as JSON. A
-# deploy bundle lists them in release.json; a source tree holds the files.
+# deploy bundle lists them in release.json; a source tree holds the files. Fails closed when either
+# cannot be read.
 schema_facts() {
   python3 -c '
 import json, os, re, sys
@@ -2103,9 +2111,20 @@ root = sys.argv[1]
 release = os.path.join(root, "gate/deploy/release.json")
 migrations, state = None, None
 if os.path.exists(release):
-    data = json.load(open(release))
-    migrations, state = data["gateMigrations"], data["proxyStateVersion"]
-    if not (isinstance(migrations, list) and migrations and type(state) is int):
+    try:
+        data = json.load(open(release))
+    except Exception:
+        sys.exit(f"scro-host: cannot roll back: could not read the migrations or stateVersion in {release}")
+    if isinstance(data, dict):
+        migrations = data.get("gateMigrations")
+        state = data.get("proxyStateVersion")
+    if not (
+        isinstance(migrations, list)
+        and migrations
+        and all(isinstance(m, str) and m for m in migrations)
+        and type(state) is int
+        and state >= 1
+    ):
         sys.exit(f"scro-host: cannot roll back: could not read the migrations or stateVersion in {release}")
 else:
     folder = os.path.join(root, "gate/apps/web/src/server/db/migrations")
@@ -2117,6 +2136,8 @@ else:
         if not m:
             sys.exit(f"scro-host: cannot roll back: could not read stateVersion in {store}")
         state = int(m.group(1))
+    if not migrations or state is None:
+        sys.exit(f"scro-host: cannot roll back: could not read the migrations or stateVersion in {root}")
 print(json.dumps({"migrations": migrations, "state": state}))
 ' "$1"
 }

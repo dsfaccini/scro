@@ -26,6 +26,7 @@ COPY apps/web apps/web
 # git archive wrote, or dev in a checkout.
 ARG VERSION=""
 RUN if [ -n "$VERSION" ]; then \
+      case "$VERSION" in *[!A-Za-z0-9._+-]*) echo "invalid VERSION: $VERSION" >&2; exit 1 ;; esac; \
       sed -i "s/^const described: string = .*/const described: string = \"$VERSION\"/" apps/web/src/lib/version.ts \
       && grep -qxF "const described: string = \"$VERSION\"" apps/web/src/lib/version.ts; \
     fi

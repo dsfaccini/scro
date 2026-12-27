@@ -145,7 +145,7 @@ export const buildBundle = ({ root, tag, images, epoch }) => {
     { name: "scro/", content: Buffer.alloc(0), directory: true },
     ...[...directories].map((dir) => ({ name: `scro/${dir}/`, content: Buffer.alloc(0), directory: true })),
     ...[...files].map(([name, file]) => ({ name: `scro/${name}`, ...file })),
-  ].sort((a, b) => (a.name < b.name ? -1 : 1))
+  ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 
   const tar = Buffer.concat([...entries.map((entry) => tarEntry(entry, epoch)), Buffer.alloc(1024)])
   const archive = gzipSync(tar, { level: 9 })

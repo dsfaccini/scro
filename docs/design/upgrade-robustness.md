@@ -196,7 +196,9 @@ the host kit's.
    `compose.yml` pins by digest (C-deploy-bundle). It builds a source tree's as
    `scro-proxy:staged` and `scro-gate:staged`: each `image:` in
    `compose.build.yml` takes the tag `${SCRO_IMAGE_TAG:-local}`, so the running
-   config hash stays the same. It then compares each staged image id and each service's
+   config hash stays the same. It then compares each target image (the `:staged`
+   image id for a built service, or the pinned image reference for a deploy
+   bundle's service) and each service's
    config hash with its running container and prints one line per process:
    restarts and why, reloads its fetch lists, or unchanged. A proxy restart
    says "the vault locks; you unlock it with one tap". It also prints the
@@ -272,9 +274,11 @@ which §3.5 turns into a wait.
   keeps the routine tap from teaching the person to unlock every lock.
 - **Build id and start time.** The Dockerfile hashes the build inputs (Go
   files but tests, `go.mod`, the vault page) into
-  `-X main.build=…`. The id changes exactly when the binary does, so it never
-  forces a restart, unlike a per-commit version. Authenticated status and
-  vault state reads report `build` and `started_at`.
+  `-X main.build=…`. The id changes only when those build inputs change, so
+  two releases with unchanged inputs share it, although each release image also
+  bakes its tag into `-X main.version=…` (C-deploy-bundle). Source-tree builds
+  still avoid forcing a restart when those inputs are unchanged. Authenticated
+  status and vault state reads report `build` and `started_at`.
 - **Health.** A `scro-proxy health` subcommand reads `/v1/status` on its own
   vault listener, for a compose `healthcheck`: the image is distroless, with
   no curl.
@@ -424,7 +428,7 @@ Added to `GLOSSARY.md` (C442, C484):
 | request record read | `GET /v1/request-records/{request_id}` on the fetch listener, with the seam secret: whether the proxy process holds that request record. |
 | planned restart | A proxy process restart the host kit announced with `planned-restart.json`; its lock reads `locked_by: upgrade`. A label, not a control. |
 | restart plan | What `scro-host upgrade` prints per process before `--apply`: restarts and why, reloads its fetch lists, or unchanged. |
-| build id | The hash of a proxy process's build inputs, in its binary; it changes exactly when the binary does. |
+| build id | The hash of a proxy process's build inputs, in its binary; it changes when those inputs do, although each release binary also carries its tag (C-deploy-bundle). |
 | gate status read | The gate process's `GET /v1/status`, with the seam secret: its version, pending approvals and held calls. |
 
 ## 7. Decisions for the owner

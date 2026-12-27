@@ -33,8 +33,9 @@ image. From a source tree it builds the binary on the VM. Without the kit,
 create a container of the proxy image with `docker create` and copy
 `/scro-ingress-fence` out of it with `docker cp`.
 
-Layer `compose.yml`, then `tailnet.yml` for tailnet, then
-`admission-fence/compose.r21.yml`, then any `compose.local.yml`. For manual
+Layer `compose.yml`, then `compose.build.yml` when building from a source tree,
+then `tailnet.yml` for tailnet, then `admission-fence/compose.r21.yml`, then
+any `compose.local.yml`. For manual
 Compose operations, provision and verify the host services, keys and nftables
 policy before bringing up the overlay. Render the complete model with
 `docker compose config` and leave the `legacy-caddy` profile disabled.

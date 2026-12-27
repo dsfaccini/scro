@@ -15,7 +15,7 @@
 set -euo pipefail
 
 usage() {
-  sed -n '9,10p' "${BASH_SOURCE[0]}" | sed 's/^#   //; s/^# //' >&2
+  sed -n '/^#   gate\/deploy\/fly\/deploy\.sh/,+1p' "${BASH_SOURCE[0]}" | sed 's/^#   //; s/^# //' >&2
   exit 2
 }
 
@@ -48,7 +48,7 @@ command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
 
 # image SERVICE: the release's published image of proxy or gate, by digest.
 image() {
-  jq -er --arg s "$1" '.images[$s] | capture("^(?<name>[^:@]+):[^@]+@(?<digest>sha256:[0-9a-f]{64})$") | .name + "@" + .digest' \
+  jq -er --arg s "$1" '.images[$s] | capture("^(?<name>[a-z0-9.-]+/[a-z0-9._/-]+):[A-Za-z0-9._-]+@(?<digest>sha256:[0-9a-f]{64})$") | .name + "@" + .digest' \
     "$gate/deploy/release.json"
 }
 gate_build='  dockerfile = "apps/web/Dockerfile"' proxy_build=''

@@ -597,8 +597,9 @@ overlays included.
   ```
 
   A VM installed from a git clone upgrades to the deploy bundle the same way.
-  Its first `--apply` pulls the images after it swaps the tree, while the
-  old containers keep running.
+  On a VM still running a release older than v0.14.0, that first `--apply`
+  pulls the images after it swaps the tree, while the old containers keep
+  running.
 - Roll back: `ssh -t "$H" sudo scro-host upgrade --rollback` puts
   `/opt/scro.old` and its images back with no build, moves the
   newer tree, without its `.env`, to `/opt/scro.rolled-back`, and restarts

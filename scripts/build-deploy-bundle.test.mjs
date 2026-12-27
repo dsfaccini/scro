@@ -117,10 +117,27 @@ test("Compose runs the pinned images and builds neither, on both network models"
 test("refuses a tag or image that would not pin this release", () => {
   const build = (change) => () => buildBundle({ root, tag, images, epoch, ...change })
   assert.throws(build({ tag: "9.8.7" }), /the tag must be/)
+  assert.throws(build({ tag: "v9.8.7-rc.0" }), /the tag must be/)
   assert.throws(build({ tag: "v9.8.8" }), /the proxy image must be/)
   assert.throws(build({ images: { ...images, gate: "ghcr.io/dsfaccini/scro-gate:9.8.7" } }), /the gate image must be/)
   assert.throws(build({ images: { proxy: images.gate, gate: images.proxy } }), /the proxy image must be/)
   assert.throws(build({ epoch: Number.NaN }), /the entry time/)
+})
+
+test("CLI writes the bundle and checksum for an RC tag and verifies with shasum", (t) => {
+  const outDir = tempDir(t)
+  const rcTag = "v9.8.7-rc.1"
+  const rcProxy = `ghcr.io/dsfaccini/scro-proxy:9.8.7-rc.1@sha256:${"c".repeat(64)}`
+  const rcGate = `ghcr.io/dsfaccini/scro-gate:9.8.7-rc.1@sha256:${"d".repeat(64)}`
+  const script = path.join(root, "scripts/build-deploy-bundle.mjs")
+  const stdout = run(
+    process.execPath,
+    [script, "--tag", rcTag, "--proxy-image", rcProxy, "--gate-image", rcGate, "--out", outDir],
+    { cwd: root, env: { ...process.env, SOURCE_DATE_EPOCH: String(epoch) } },
+  )
+  const name = `scro-deploy-${rcTag}.tar.gz`
+  assert.match(stdout, new RegExp(`^[0-9a-f]{64}  ${name}\\n$`))
+  assert.match(run("shasum", ["-a", "256", "-c", `${name}.sha256`], { cwd: outDir }), /OK/)
 })
 
 test("refuses a tree it cannot pin or describe", (t) => {

@@ -17,8 +17,9 @@ On 2026-12-10 `gate/deploy/fly/deploy.sh` ran twice from a checkout of
   seam secret and deployed each app again. Caddy got both certificates by
   ACME, and both hosts answered over HTTPS.
 - Both runs went through scro, which denies Fly's remote builders, so a
-  local BuildKit built the two images (`-- --buildkit-addr`). A run without
-  it builds on Fly's builder: unverified.
+  local BuildKit built the two images (`-- --buildkit-addr`), and used scro's
+  `FLY_API_TOKEN` placeholder. A run without `--buildkit-addr` builds on Fly's
+  builder, and a `FLY_API_TOKEN` set yourself without scro is unverified.
 - Neither run used a deploy bundle: Fly pulling the release's images from
   `ghcr.io` is unverified.
 
@@ -102,9 +103,8 @@ shasum -a 256 -c "$BUNDLE.sha256" || rm -f "$BUNDLE"
 v0.14.0 is the first release with a deploy bundle; for an older one, follow
 this guide at its tag. After `OK`, unpack it into a directory of its own and
 run the script from there. It needs `bash`, `curl`, `openssl`, `jq` and
-flyctl, and a Fly token for the organization in `FLY_API_TOKEN`: under
-`scro run` that is scro's placeholder, as in both runs above, and a token you
-set yourself is unverified. Replace `you`, `fra` and both hosts throughout:
+flyctl, and a Fly token for the organization in `FLY_API_TOKEN` (under
+`scro run`, that is scro's placeholder). Replace `you`, `fra` and both hosts throughout:
 
 ```sh
 SCRO_VERSION=v0.14.0
