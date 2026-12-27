@@ -34,6 +34,15 @@ func TestHostAndErrorBody(t *testing.T) {
 	if status != 403 || string(body) != `{"error":"ScroDenied","detail":"scro: a <b> & c"}` {
 		t.Fatalf("RefusalBody = %d %s", status, body)
 	}
+	if got := LostAnswer("/v1/refunds/"); !strings.Contains(got, "GET /v1/refunds/?order_id=…") {
+		t.Fatalf("LostAnswer refunds = %q", got)
+	}
+	if got := LostAnswer("/v2/refunds/"); strings.Contains(got, "GET /v1/refunds/") {
+		t.Fatalf("LostAnswer non-v1 refunds = %q", got)
+	}
+	if got := LostAnswer("/v1/orders/o1/finalize"); !strings.Contains(got, "GET /v1/orders/{id}") {
+		t.Fatalf("LostAnswer finalize = %q", got)
+	}
 }
 
 // TestFetchPathsAreSingleItems: no default fetch path is a list route, which

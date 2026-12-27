@@ -183,6 +183,7 @@ interface Context {
   readonly route: string
   readonly ids: ReadonlyArray<string>
   readonly body: JsonObject
+  readonly bodyUnread?: true
   readonly query: ReadonlyMap<string, string>
 }
 
@@ -522,9 +523,14 @@ const patchSubscription: Handler = (ctx) =>
 
 // ---------------------------------------------------------------- customers and entitlements
 
+const isExternalId = (value: string): boolean => value.length > 0 && value.length <= 200 && value !== "." && value !== ".." && !/[/\\?#%\p{Cc}]/u.test(value)
+
 /** The customer a path names, by Polar's id or by the app's own; either way the target is Polar's id. */
 const readCustomer = (ctx: Context, external: boolean, id = ctx.ids[0] ?? ""): Read<PolarCustomer> =>
   Effect.gen(function* () {
+    if (external && !isExternalId(id)) {
+      return yield* refuse("bad_body", "external_customer_id must be text without /, \\, ?, #, % or control characters")
+    }
     const segments = external ? ["customers", "external", id] : ["customers", yield* idOf(ctx, "customer", id)]
     return yield* lookup(ctx, "customer", "customers:read", segments, PolarCustomer)
   })
@@ -601,11 +607,13 @@ const grantBenefit: Handler = (ctx) =>
 
 const createSubscription: Handler = (ctx) =>
   Effect.gen(function* () {
+    if (ctx.body["external_product_id"] !== undefined) return yield* refuse("bad_body", "scro cannot look up external_product_id. Send the product's Polar id in product_id")
     const external = ctx.body["external_customer_id"]
     if (ctx.body["product_id"] === undefined) return yield* refuse("bad_body", "name the product by its Polar id in product_id")
     const productId = yield* bodyId(ctx, "product_id", "product")
     if (external !== undefined && ctx.body["customer_id"] !== undefined) return yield* refuse("bad_body", "name the customer once: by customer_id or by external_customer_id")
-    const c = typeof external === "string" ? yield* readCustomer(ctx, true, external) : yield* readCustomer(ctx, false, yield* bodyId(ctx, "customer_id", "customer"))
+    if (external !== undefined && typeof external !== "string") return yield* refuse("bad_body", "external_customer_id must be text")
+    const c = external !== undefined ? yield* readCustomer(ctx, true, external) : yield* readCustomer(ctx, false, yield* bodyId(ctx, "customer_id", "customer"))
     const p = yield* lookup(ctx, "product", "products:read", ["products", productId], PolarProduct)
     const { customer_id: _customer, external_customer_id: _external, product_id: _product, ...rest } = ctx.body
     const { facts, unshown } = bodyFacts(rest)
@@ -621,6 +629,7 @@ const createSubscription: Handler = (ctx) =>
 
 const addCredits: Handler = (ctx) =>
   Effect.gen(function* () {
+    if (Object.keys(ctx.body).some((key) => key.startsWith("external_"))) return yield* refuse("bad_body", "scro cannot look up external ids here. Send Polar's ids in customer_id and meter_id")
     if (ctx.body["customer_id"] === undefined || ctx.body["meter_id"] === undefined) return yield* refuse("bad_body", "name the customer and the meter by their Polar ids in customer_id and meter_id")
     const customerId = yield* bodyId(ctx, "customer_id", "customer")
     const meterId = yield* bodyId(ctx, "meter_id", "meter")
@@ -729,7 +738,7 @@ const simple = (action: PolarActionName, heading: string): Handler => (ctx) => {
       title: heading,
       summary: heading.charAt(0).toLowerCase() + heading.slice(1),
       facts: [...(first === undefined ? [] : [plain("item", "On", oneLine(ctx.ids.join(" / ")), true)]), ...facts, ...query],
-      unshown,
+      unshown: ctx.bodyUnread === true ? [...new Set(["body", ...unshown])].sort() : unshown,
     }),
   ])
 }
@@ -900,11 +909,13 @@ export const classifyPolar = (call: AuthorizeRequest): Effect.Effect<ClassifiedC
     for (const route of polarRoutes) {
       const ids = route.method === method ? idsIn(route.pattern, segments) : undefined
       if (ids === undefined) continue
+      const unread = route.bodyUnread === true && (call.body_truncated || call.body_streamed === true || call.body_b64 !== "")
       const ctx: Context = {
         credentialId,
         route: `${method} /v1/${route.pattern}`,
         ids,
         body: route.bodyUnread === true ? {} : yield* readBody(call),
+        ...(unread ? { bodyUnread: true as const } : {}),
         query: yield* Effect.fromResult(readQuery(query, route.query ?? [])),
       }
       return { url: query === undefined || query === "" ? url : `${url}?${query}`, actions: yield* route.handle(ctx) }

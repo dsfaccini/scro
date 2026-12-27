@@ -34,6 +34,7 @@ export const unavailablePolarResolver: PolarResolver["Service"] = PolarResolver.
 
 const text = Schema.optionalKey(Schema.NullOr(Schema.String))
 const count = Schema.optionalKey(Schema.NullOr(Schema.Number))
+const int = Schema.optionalKey(Schema.NullOr(Schema.Int))
 const nullable = <A>(schema: Schema.Decoder<A>) => Schema.optionalKey(Schema.NullOr(schema))
 
 const CustomerPart = Schema.Struct({ name: text, email: text })
@@ -42,10 +43,10 @@ const ProductPart = Schema.Struct({ name: text })
 export const PolarOrder = Schema.Struct({
   id: Schema.String,
   status: Schema.String,
-  total_amount: Schema.Number,
-  due_amount: count,
-  refunded_amount: count,
-  refundable_amount: count,
+  total_amount: Schema.Int,
+  due_amount: int,
+  refunded_amount: int,
+  refundable_amount: int,
   currency: Schema.String,
   created_at: text,
   customer_id: Schema.String,
@@ -79,8 +80,8 @@ export type PolarSubscription = typeof PolarSubscription.Type
 export const PolarDispute = Schema.Struct({
   id: Schema.String,
   status: Schema.String,
-  amount: Schema.Number,
-  tax_amount: count,
+  amount: Schema.Int,
+  tax_amount: int,
   currency: Schema.String,
   reason: text,
   evidence_due_by: text,

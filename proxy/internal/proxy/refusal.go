@@ -571,7 +571,7 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 		return writeSimple(bw, req, code, "application/json", body, true)
 	}
 	if s.polar {
-		if kind == refUpstreamFailed && req.Method != http.MethodGet && req.Method != http.MethodHead {
+		if kind == refUpstreamFailed && req != nil && req.Method != http.MethodGet && req.Method != http.MethodHead {
 			status, msg = polar.LostStatus, polar.LostAnswer(pathOnly(req.RequestURI))
 		}
 		code, body := polar.RefusalBody(status, msg)

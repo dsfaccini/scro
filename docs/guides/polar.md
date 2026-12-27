@@ -37,8 +37,9 @@ at that name. `polar-sandbox` also sets `POLAR_ENVIRONMENT=sandbox`, so the
 `POLAR_CLI_TELEMETRY_OPTOUT=1`: the CLI would otherwise report each refused
 command's message, with its approval link.
 
-When you import an env file, its `POLAR_ACCESS_TOKEN` gets the preset `polar`.
-For a sandbox token, pick `polar-sandbox` yourself.
+When you import an env file, `POLAR_ACCESS_TOKEN` is set aside to be stored on
+its own with the preset `polar` and its gate, rather than in the batch. For a
+sandbox token, store it with `polar-sandbox` instead.
 
 ## What production does
 
@@ -80,7 +81,10 @@ Each approval opens with this request only. For refunds and charges you can
 allow more for up to 60 minutes and 10 uses, for one customer or any, up to the
 approved amount each; the page states the total. Other changes, such as a cancel, can
 get up to 60 minutes and 20 uses, or "from now on" for one customer, product or
-benefit. Plan changes never offer "from now on".
+benefit. Refunds, charges, subscription changes and resumes never offer "from
+now on"; a standing rule for them needs a policy change of its own. Resuming a
+paused subscription charges the customer, so it gets no timed grant and is left
+out of `subscription.pause` allow rules.
 
 ## A key stored before the `polar` gate
 

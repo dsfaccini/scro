@@ -208,8 +208,8 @@ default, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`,
 When the same kind of request keeps asking on a service other than GitHub,
 tell the person they can pick "from now on" on its approval page. It stops
 asking for that resource, zone or target, or for the whole account, project,
-app or org, with no proposal. A Polar refund, charge, plan change or resume
-never offers it (`references/polar.md`).
+app or org, with no proposal. A Polar refund, charge, subscription change or
+resume never offers it (`references/polar.md`).
 
 When a policy blocks work the person wants done, propose the narrowest change
 that unblocks it:

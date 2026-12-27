@@ -69,9 +69,9 @@ func LostAnswer(path string) string {
 	read := "read the item it changes"
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	switch {
-	case len(parts) == 2 && parts[1] == "refunds":
+	case len(parts) == 2 && parts[0] == "v1" && parts[1] == "refunds":
 		read = "read GET /v1/refunds/?order_id=… for the order"
-	case len(parts) == 4 && parts[1] == "orders" && parts[3] == "finalize":
+	case len(parts) == 4 && parts[0] == "v1" && parts[1] == "orders" && parts[3] == "finalize":
 		read = "read GET /v1/orders/{id}"
 	}
 	return "scro: Polar's answer was lost, and Polar may have done it; " + read + " before you send the request again"

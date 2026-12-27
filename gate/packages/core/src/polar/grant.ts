@@ -175,7 +175,10 @@ export const polarGrantContains = (a: PolarGrantScope, b: PolarGrantScope): bool
   a.action === b.action &&
   namesItsWidth(a) &&
   fixed.every((key) => a[key] === undefined || a[key] === b[key]) &&
-  (a.maxAmount === undefined || (b.maxAmount !== undefined && b.maxAmount <= a.maxAmount))
+  a.change === b.change &&
+  (movesMoney(a.action)
+    ? a.maxAmount !== undefined && a.currency !== undefined && b.maxAmount !== undefined && b.maxAmount <= a.maxAmount && a.currency === b.currency
+    : a.maxAmount === undefined || (b.maxAmount !== undefined && b.maxAmount <= a.maxAmount))
 
 export const coveringPolarGrants = (
   policy: Pick<PolarPolicy, "grantCaps">,

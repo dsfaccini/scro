@@ -283,6 +283,21 @@ describe("classifyPolar", () => {
     const rule: PolarRule = { action: "customer.update", customer: customerId, mode: "allow" }
     assert.strictEqual(modeOf(policyWith(rule), { method: "PATCH", path: "/v1/customers/external/user_7", body: { name: "Ada" } }), "allow")
   })
+
+  it("refuses malformed external ids and external-id confusion on subscription and credit writes", () => {
+    for (const bad of ["", ".", "..", "a/b", "a\\b", "a?b=1", "a#frag", "a%2fb", "a\nb"]) {
+      assert.include(refusal(post("/v1/subscriptions", { external_customer_id: bad, product_id: productId })), "external_customer_id")
+    }
+    assert.include(refusal(post("/v1/subscriptions", { external_customer_id: 123, product_id: productId })), "external_customer_id must be text")
+    assert.include(refusal(post("/v1/subscriptions", { customer_id: customerId, product_id: productId, external_product_id: "pro" })), "external_product_id")
+    assert.include(refusal(post("/v1/customer-meters/credits", { customer_id: customerId, external_customer_id: "user_7", meter_id: itemId, units: 5 })), "external ids")
+  })
+
+  it("marks an unread events/ingest body as not shown when usage.ingest asks", () => {
+    const askUsage = policyWith({ action: "usage.ingest", mode: "ask" })
+    const shown = factsOf(intentOf(post("/v1/events/ingest", { events: [{ name: "tok" }] }), askUsage))
+    assert.strictEqual(shown["Not shown here"], "body")
+  })
 })
 
 describe("subscription bodies", () => {
@@ -370,6 +385,8 @@ describe("lookups", () => {
     assert.include(refusal(refundOf(), {}, { status: 500 }), "Polar answered 500")
     assert.include(refusal(refundOf({ order_id: id(99) })), "no such order")
     assert.include(refusal(refundOf(), { [`orders/${orderId}`]: { id: orderId } }), "unexpected shape")
+    assert.include(refusal(refundOf(), { [`orders/${orderId}`]: order({ refundable_amount: 12.5 }) }), "unexpected shape")
+    assert.include(refusal(samples["dispute.accept"], { [`disputes/${itemId}`]: { id: itemId, status: "needs_response", amount: 50.5, currency: "usd", order_id: orderId, customer } }), "unexpected shape")
   })
 
   it("never shows a license key", () => {
@@ -470,6 +487,11 @@ describe("grants", () => {
     assert.isTrue(polarGrantContains(anyone, customerOnly))
     assert.isFalse(polarGrantContains(customerOnly, anyone))
     assert.isFalse(polarGrantContains(customerOnly, { ...customerOnly, maxAmount: 1251 }))
+    const { maxAmount: _max, ...noMax } = anyone
+    assert.isFalse(polarGrantContains(noMax, customerOnly))
+    const changeScope = scopeOf(samples["subscription.change"], "product")
+    const { change: _change, ...noChange } = changeScope
+    assert.isFalse(polarGrantContains(noChange, changeScope))
   })
 
   it("covers only the same subscription change on the same product", () => {

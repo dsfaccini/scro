@@ -22,11 +22,14 @@
 - One approval covers one refund. When you will send several refunds or
   charges, tell the person: the approval page can allow more for up to 60
   minutes and 10 uses, for that customer or any, each up to the approved
-  amount. When a refund's answer is lost, read
-  `GET /v1/refunds/?order_id=…` before you send the refund again.
+  amount. "From now on" is never offered for a refund, a charge, a subscription
+  change or a resume; a standing rule needs a policy change of its own. When a
+  refund's answer is lost, read `GET /v1/refunds/?order_id=…` before you send
+  the refund again.
 - On `PATCH /v1/subscriptions/{id}`, send only the keys of one change:
   scro asks about each kind of change in the body. `metadata` alone runs
-  without asking.
+  without asking. Resuming a paused subscription charges the customer, so it
+  always asks on its own.
 - Read webhook endpoints with the header `Polar-Version: 2027-01`: earlier
   versions answer the signing secret, so scro refuses them.
 - Tokens, customer sessions, payout writes and webhook endpoint writes are
