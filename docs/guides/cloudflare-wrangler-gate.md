@@ -67,8 +67,9 @@ approval.
 A single `wrangler deploy` sends multiple API calls:
 
 - **Worker upload (`worker.deploy`), settings (`worker.settings_write`), and
-  routes (`worker.route_write`)** each open with a **15-minute, 5-use grant**
-  scoped to that one Worker preselected on the approval page. Keeping them lets
+  routes (`worker.route_write`)** each open with a **15-minute grant** (20 uses
+  for `worker.deploy`, 5 uses for settings and routes) scoped to that one
+  Worker preselected on the approval page. Keeping them lets
   the remaining requests of that action (such as Workflows uploads, cron
   schedules, `workers.dev`, and custom domains) pass without prompting again.
   See [Approve a git push or deploy from your phone](approve-from-your-phone.md#a-cloudflare-worker-deploy)

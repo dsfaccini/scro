@@ -4,12 +4,12 @@
 // picked there lets the next query through; "from now on" signs a version
 // that settles the waiting query.
 import { assert, describe, it } from "@effect/vitest"
-import { canonicalJson } from "@scro/core"
+import { canonicalJson, sentenceText } from "@scro/core"
 import { CloudflareGrantScope } from "@scro/core/cloudflare"
 import { Effect, Fiber, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { renderToStaticMarkup } from "react-dom/server"
-import { A, Z, zone } from "../../../../../packages/core/src/cloudflare/requests.fixture"
+import { A, form, formHeaders, metadata, module, Z, zone } from "../../../../../packages/core/src/cloudflare/requests.fixture"
 import { cloudflareCall, withCloudflareGate, testCloudflareGate } from "../../../test/cloudflare-gate"
 import { approvalDetail, approve, newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
 import { GateApprovalDeciding } from "../../components/GateApprovalView"
@@ -62,7 +62,7 @@ describe("a Cloudflare approval's options", () => {
         [
           [
             "resource",
-            "d1/xxxx-db",
+            "the D1 database xxxx-db",
             `Changes your policy: every agent, not only laptop, may do d1.query on d1/xxxx-db in account ${account} until you change it back.`,
             false,
           ],
@@ -248,7 +248,106 @@ describe("a Cloudflare approval's options", () => {
       const last = yield* store.lastApproved("laptop", "subj_dns", "apr_other")
       assert.isTrue(Option.isSome(last))
       const liveApproved = yield* store.listApproved(3000)
+      assert.strictEqual(liveApproved.length, 1)
       assert.deepStrictEqual(liveApproved.map((r) => r.id), ["apr_legacy_approved"])
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("#224: labels R2 object grants as This object / Any object, includes object in requestSentence, and formats stopAsking chip", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const r2Call = cloudflareCall({
+        method: "PUT",
+        url: `${A}/r2/buckets/my-bucket/objects/releases/v1.tar.gz`,
+        body: "tarball",
+        headers: { "content-type": "application/octet-stream" },
+      })
+      yield* Effect.forkChild(flow.decide(r2Call, new AbortController().signal))
+      const [r2Id = ""] = yield* pendingApprovals(browser)
+      const r2Detail = yield* approvalDetail(browser, r2Id)
+      assert.strictEqual(sentenceText(r2Detail.parts ?? []), "put R2 object on the R2 bucket default/my-bucket (object releases/v1.tar.gz)")
+      assert.deepStrictEqual(
+        r2Detail.options?.forAWhile?.widths.map((w) => [w.key, w.chip]),
+        [
+          ["exact", "This object"],
+          ["anyOperation", "Any object"],
+        ],
+      )
+      const r2Exact = r2Detail.options?.forAWhile?.widths.find((w) => w.key === "exact")
+      const r2Any = r2Detail.options?.forAWhile?.widths.find((w) => w.key === "anyOperation")
+      assert.include(sentenceText(r2Exact?.parts ?? []), "releases/v1.tar.gz")
+      assert.notInclude(sentenceText(r2Any?.parts ?? []), "releases/v1.tar.gz")
+      assert.strictEqual(sentenceText(r2Any?.parts ?? []), "put or replace any object in the R2 bucket default/my-bucket")
+      assert.strictEqual(r2Detail.options?.stopAsking?.reaches.find((r) => r.reach === "resource")?.chip, "the R2 bucket default/my-bucket")
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("#224: labels KV key grants as This key / Any key, includes key in requestSentence, and formats stopAsking chip", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const kvCall = cloudflareCall({
+        method: "PUT",
+        url: `${A}/storage/kv/namespaces/ns_123/values/config%2Fprod`,
+        body: "value",
+        headers: { "content-type": "application/octet-stream" },
+      })
+      yield* Effect.forkChild(flow.decide(kvCall, new AbortController().signal))
+      const [kvId = ""] = yield* pendingApprovals(browser)
+      const kvDetail = yield* approvalDetail(browser, kvId)
+      assert.strictEqual(sentenceText(kvDetail.parts ?? []), "write KV key on the KV namespace ns_123 (key config/prod)")
+      assert.deepStrictEqual(
+        kvDetail.options?.forAWhile?.widths.map((w) => [w.key, w.chip]),
+        [
+          ["exact", "This key"],
+          ["anyOperation", "Any key"],
+        ],
+      )
+      assert.notInclude(sentenceText(kvDetail.options?.forAWhile?.widths.find((w) => w.key === "anyOperation")?.parts ?? []), "config/prod")
+      assert.strictEqual(kvDetail.options?.stopAsking?.reaches.find((r) => r.reach === "resource")?.chip, "the KV namespace ns_123")
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("#224: fixes doubled zone/account prepositions and keeps DNS recordType when clauses outside the target picker", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const dnsCall = cloudflareCall({
+        method: "POST",
+        url: `${Z}/dns_records`,
+        body: { name: "api.example.com", type: "A", content: "198.51.100.4", proxied: true },
+      })
+      yield* Effect.forkChild(flow.decide(dnsCall, new AbortController().signal))
+      const [dnsId = ""] = yield* pendingApprovals(browser)
+      const dnsDetail = yield* approvalDetail(browser, dnsId)
+      const dnsAnyParts = dnsDetail.options?.forAWhile?.widths.find((w) => w.key === "anyOperation")?.parts ?? []
+      assert.notInclude(dnsAnyParts.find((p) => p.axis === "target")?.text ?? "", "of type A")
+      assert.isTrue(dnsAnyParts.some((p) => p.axis === undefined && p.kind === "fact" && p.text === "of type A"))
+      const dnsZoneReach = dnsDetail.options?.stopAsking?.reaches.find((r) => r.reach === "resource")
+      assert.strictEqual(dnsZoneReach?.chip, "zone example.com")
+      const dnsZoneText = sentenceText(dnsZoneReach?.parts ?? [])
+      assert.notMatch(dnsZoneText, /in zone .+ in account /)
+      assert.include(dnsZoneText, `in zone example.com (account ${account})`)
+      assert.notInclude(dnsZoneReach?.parts?.find((p) => p.axis === "target")?.text ?? "", "of type A")
+      assert.isTrue((dnsZoneReach?.parts ?? []).some((p) => p.axis === undefined && p.kind === "fact" && p.text === "of type A"))
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("#224: formats worker.deploy stopAsking chip via namedTarget, keeps secretBindings clause outside target picker, and offers 20 uses", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const deployCall = cloudflareCall({
+        method: "PUT",
+        url: `${A}/workers/scripts/api-worker`,
+        body: form([metadata({ main_module: "index.js", bindings: [] }), module]),
+        headers: formHeaders,
+      })
+      yield* Effect.forkChild(flow.decide(deployCall, new AbortController().signal))
+      const [deployId = ""] = yield* pendingApprovals(browser)
+      const deployDetail = yield* approvalDetail(browser, deployId)
+      assert.deepStrictEqual([deployDetail.options?.forAWhile?.durations, deployDetail.options?.forAWhile?.uses], [[15], 20])
+      const deployReach = deployDetail.options?.stopAsking?.reaches.find((r) => r.reach === "resource")
+      assert.strictEqual(deployReach?.chip, "the Worker api-worker")
+      assert.notInclude(deployReach?.parts?.find((p) => p.axis === "target")?.text ?? "", "whose code can read no secret")
+      assert.isTrue((deployReach?.parts ?? []).some((p) => p.axis === undefined && p.kind === "fact" && p.text === "whose code can read no secret"))
     }).pipe(Effect.provide(layer())),
   )
 })

@@ -441,18 +441,29 @@ export const offeredGrantWidths = (
 }
 
 /**
- * Why the approval page offers no grant for `action`, when the action itself
- * is the reason: why even the exact grant is impossible, or that it would pin
- * a commit. `undefined` when only the policy's cap rules grants out.
+ * Why the approval page offers no grant for `action`: why even the exact
+ * grant is impossible, that it would pin a commit, or that its grant cap is
+ * `none`.
  */
-export const noGrantReason = (policy: Pick<Policy, "gateLabels">, action: GrantableAction): string | undefined => {
+export const noGrantReason = (
+  policy: Pick<Policy, "gateLabels"> & Partial<Pick<Policy, "grantCaps">>,
+  action: GrantableAction,
+): string | undefined => {
   const issue = grantWidthIssue(policy, action, "exact")
   if (issue !== undefined) return issue
-  if (offeredGrantWidths(policy, action).length > 0) return undefined
-  const exact = grantTargetsFor(action, "exact")
-  return exact.sha === undefined && exact.headSha === undefined
-    ? undefined
-    : `a ${action.action} grant pins this commit, so it could only let this same change through again, which approving once does`
+  const offered = offeredGrantWidths(policy, action)
+  const capOf = (width?: GrantWidth) =>
+    policy.grantCaps === undefined ? actions[action.action].grantCap : grantCapFor({ grantCaps: policy.grantCaps }, action.action, width)
+  if (offered.length === 0) {
+    const exact = grantTargetsFor(action, "exact")
+    if (exact.sha !== undefined || exact.headSha !== undefined) {
+      return `a ${action.action} grant pins this commit, so it could only let this same change through again, which approving once does`
+    }
+    return capOf() === "none" ? `${action.action} gets no grant: each request needs its own approval` : undefined
+  }
+  return offered.every((width) => capOf(width) === "none")
+    ? `${action.action} gets no grant: each request needs its own approval`
+    : undefined
 }
 
 /**

@@ -176,7 +176,17 @@ interface ProducerObs {
 const vaultIdOf = (kind: "A" | "B" | "C"): string =>
   kind === "A" ? VAULT_A : kind === "B" ? VAULT_B : VAULT_C
 
+const obsVaultStateCache = new WeakMap<ProducerObs, VaultState | null>()
+
 const obsToVaultState = (obs: ProducerObs): VaultState | undefined => {
+  const cached = obsVaultStateCache.get(obs)
+  if (cached !== undefined) return cached === null ? undefined : cached
+  const computed = obsToVaultStateUncached(obs)
+  obsVaultStateCache.set(obs, computed ?? null)
+  return computed
+}
+
+const obsToVaultStateUncached = (obs: ProducerObs): VaultState | undefined => {
   switch (obs.kind) {
     case "transport_error":
       return undefined
@@ -338,7 +348,17 @@ const obsToVaultState = (obs: ProducerObs): VaultState | undefined => {
   }
 }
 
+const durableSnapshotCache = new WeakMap<DurableState, DurableAuthoritySnapshot>()
+
 const durableToSnapshot = (d: DurableState): DurableAuthoritySnapshot => {
+  const cached = durableSnapshotCache.get(d)
+  if (cached !== undefined) return cached
+  const snap = durableToSnapshotUncached(d)
+  durableSnapshotCache.set(d, snap)
+  return snap
+}
+
+const durableToSnapshotUncached = (d: DurableState): DurableAuthoritySnapshot => {
   if (d.sqlHealth === "corrupt_empty_id") {
     return {
       meta_vault_id: d.kind === "A" || d.kind === "B" ? (d.posture === "staged" ? null : "") : null,
@@ -594,9 +614,22 @@ const mergeOracleFloors = (
 const specFloorKey = (f: OraclePreWriterFloor): string =>
   `${f.kind}:${f.gen}:${f.epoch}:${f.fence}:${f.blocksRev ?? "-"}`
 
+const specRestrictionDedupKeyCache = new WeakMap<OracleRestriction, string>()
+
 const specRestrictionDedupKey = (r: OracleRestriction): string => {
-  const pw = [...r.preWriterFloors].map(specFloorKey).sort().join(",")
-  return `${r.attribution}|${r.shape}|bv=${r.boundVault ?? ""}|bg=${r.boundGen ?? ""}|be=${r.boundEpoch ?? ""}|bf=${r.boundFence ?? ""}|br=${r.boundBlocksRev ?? ""}|pg=${r.projGen ?? ""}|pe=${r.projEpoch ?? ""}|pf=${r.projFence ?? ""}|pr=${r.projBlocksRev ?? ""}|pw=${pw}`
+  const cached = specRestrictionDedupKeyCache.get(r)
+  if (cached !== undefined) return cached
+  const pws = r.preWriterFloors
+  let pw = ""
+  if (pws.length === 1) {
+    const f = pws[0]
+    pw = f === undefined ? "" : specFloorKey(f)
+  } else if (pws.length > 1) {
+    pw = pws.map(specFloorKey).sort().join(",")
+  }
+  const key = `${r.attribution}|${r.shape}|bv=${r.boundVault ?? ""}|bg=${r.boundGen ?? ""}|be=${r.boundEpoch ?? ""}|bf=${r.boundFence ?? ""}|br=${r.boundBlocksRev ?? ""}|pg=${r.projGen ?? ""}|pe=${r.projEpoch ?? ""}|pf=${r.projFence ?? ""}|pr=${r.projBlocksRev ?? ""}|pw=${pw}`
+  specRestrictionDedupKeyCache.set(r, key)
+  return key
 }
 
 const specAddRestriction = (
@@ -1299,8 +1332,15 @@ const emptyStoredEntry = (): ModelStoredEntry => ({
   retirement: undefined,
 })
 
-const snapSignature = (s: DurableAuthoritySnapshot): string =>
-  `${s.meta_vault_id ?? "null"}:${s.meta_enforcement_mode ?? "null"}:${s.meta_enforcement_generation ?? ""}:${s.meta_global_signout_epoch ?? ""}:${s.meta_last_fence_seq ?? ""}:${s.meta_pending_reconcile_vault_id ?? "null"}:${s.meta_pending_reconcile_generation ?? ""}|${s.wm_vault_id ?? "null"}:${s.wm_enforcement_generation ?? ""}:${s.wm_legacy_authority_observed ?? ""}:${s.wm_fence_seq ?? ""}:${s.wm_global_signout_epoch ?? ""}:${s.wm_blocks_applied_fence_seq ?? ""}:${s.wm_blocks_applied_global_signout_epoch ?? ""}:${s.wm_blocks_applied_rev ?? "null"}:${s.wm_blocks_observed_rev ?? "null"}|${s.vw_vault_id ?? "null"}`
+const snapSignatureCache = new WeakMap<DurableAuthoritySnapshot, string>()
+
+const snapSignature = (s: DurableAuthoritySnapshot): string => {
+  const cached = snapSignatureCache.get(s)
+  if (cached !== undefined) return cached
+  const sig = `${s.meta_vault_id ?? "null"}:${s.meta_enforcement_mode ?? "null"}:${s.meta_enforcement_generation ?? ""}:${s.meta_global_signout_epoch ?? ""}:${s.meta_last_fence_seq ?? ""}:${s.meta_pending_reconcile_vault_id ?? "null"}:${s.meta_pending_reconcile_generation ?? ""}|${s.wm_vault_id ?? "null"}:${s.wm_enforcement_generation ?? ""}:${s.wm_legacy_authority_observed ?? ""}:${s.wm_fence_seq ?? ""}:${s.wm_global_signout_epoch ?? ""}:${s.wm_blocks_applied_fence_seq ?? ""}:${s.wm_blocks_applied_global_signout_epoch ?? ""}:${s.wm_blocks_applied_rev ?? "null"}:${s.wm_blocks_observed_rev ?? "null"}|${s.vw_vault_id ?? "null"}`
+  snapSignatureCache.set(s, sig)
+  return sig
+}
 
 const mergeSnaps = (
   a: ReadonlyArray<DurableAuthoritySnapshot>,
@@ -1473,122 +1513,342 @@ const prodUnregisterWriter = (
  * or oracle step can read, while normalizing strictly ordered sequence numbers
  * to compact ranks `1..k`.
  */
+// Reusable sequence-rank scratch buffers and WeakMap caches for lossless canonicalization.
+let seqSeenBuf = new Uint8Array(64)
+let seqRankBuf = new Int32Array(64)
+const seqListBuf: Array<number> = []
+
+const addSeqToBuf = (n: number | undefined): void => {
+  if (n === undefined || n <= 0) return
+  if (n >= seqSeenBuf.length) {
+    let nextLen = seqSeenBuf.length
+    while (nextLen <= n) nextLen *= 2
+    const nextSeen = new Uint8Array(nextLen)
+    nextSeen.set(seqSeenBuf)
+    seqSeenBuf = nextSeen
+    const nextRank = new Int32Array(nextLen)
+    nextRank.set(seqRankBuf)
+    seqRankBuf = nextRank
+  }
+  if (seqSeenBuf[n] === 0) {
+    seqSeenBuf[n] = 1
+    seqListBuf.push(n)
+  }
+}
+
+const addEntrySeqsToBuf = (e: CachedEntry<VaultState, VaultStateUnavailable, VaultStateRevGuard> | undefined): void => {
+  if (e === undefined) return
+  addSeqToBuf(e.startSeq)
+  addSeqToBuf(e.endSeq)
+  const m = e.meta
+  if (m !== undefined) {
+    addSeqToBuf(m.acceptedEndSeq)
+    addSeqToBuf(m.requireNonOverlappingRecoveryAfterSeq)
+  }
+}
+
+const addRetSeqsToBuf = (ret: ModelRetirementHistory | undefined): void => {
+  if (ret === undefined) return
+  addEntrySeqsToBuf(ret.basePrevEntry)
+  const chain = ret.chain
+  for (let i = 0; i < chain.length; i += 1) {
+    const n = chain[i]
+    if (n !== undefined) addEntrySeqsToBuf(n.entry)
+  }
+}
+
+const seqRankOf = (n: number | undefined): number => (n === undefined || n <= 0 ? 0 : (seqRankBuf[n] ?? 0))
+
+const makeStringInterner = () => {
+  const table = new Map<string, number>()
+  return (raw: string): number => {
+    const existing = table.get(raw)
+    if (existing !== undefined) return existing
+    const id = table.size + 1
+    table.set(raw, id)
+    return id
+  }
+}
+
+const internDurableStr = makeStringInterner()
+const durableKeyCache = new WeakMap<DurableState, number>()
+const durableKeyOf = (d: DurableState | undefined): number => {
+  if (d === undefined) return 0
+  const cached = durableKeyCache.get(d)
+  if (cached !== undefined) return cached
+  const id = internDurableStr(
+    `${d.kind}/${d.posture}/g${d.gen}e${d.epoch}f${d.fence}r${d.blocksAppliedRev ?? "-"}.${d.blocksObservedRev ?? "-"}/${d.adoptionEvidence}/c${d.adoptionConsumeCount}.${d.cleanupCount}/${d.sqlHealth}/p${d.pendingReconcile ? 1 : 0}/b=${d.activeBlocks ?? "none"}`,
+  )
+  durableKeyCache.set(d, id)
+  return id
+}
+
+const internVsStr = makeStringInterner()
+const vsKeyCache = new WeakMap<VaultState, number>()
+const vsKeyOf = (v: VaultState): number => {
+  const cached = vsKeyCache.get(v)
+  if (cached !== undefined) return cached
+  const id = internVsStr(
+    `${v.vault}:${v.vault_id ?? "null"}:${v.enforcement_mode ?? ""}:${v.enforcement_generation ?? ""}:${v.global_signout_epoch ?? ""}:${v.fence_seq ?? ""}:${v.blocks_rev ?? ""}`,
+  )
+  vsKeyCache.set(v, id)
+  return id
+}
+
+const internPermStr = makeStringInterner()
+const permKeyCache = new WeakMap<VaultStateCachePermission, number>()
+const permKeyOf = (p: VaultStateCachePermission | undefined): number => {
+  if (p === undefined) return 0
+  const cached = permKeyCache.get(p)
+  if (cached !== undefined) return cached
+  const sd = p.durableRestrictionSeed
+  const sdKey =
+    sd === undefined
+      ? "ns"
+      : `${sd.vaultId ?? "null"}:${sd.effectiveGen}:${sd.epoch ?? ""}:${sd.fenceSeq ?? ""}:${sd.blocksRev?.toString() ?? ""}:${sd.durableAnchored ? 1 : 0}`
+  const cp = p.checkedPrevVaultId === undefined ? "u" : (p.checkedPrevVaultId ?? "null")
+  const id = internPermStr(
+    `${p.allowed ? 1 : 0}:${p.authorizedFromVaultId ?? "null"}->${p.authorizedToVaultId ?? "null"}:r${p.retireAsUnavailable ? 1 : 0}:i${p.indeterminateDurableBinding ? 1 : 0}:cp=${cp}:s=${sdKey}`,
+  )
+  permKeyCache.set(p, id)
+  return id
+}
+
+const internSnapStr = makeStringInterner()
+const snapIdCache = new WeakMap<DurableAuthoritySnapshot, number>()
+const snapIdOf = (s: DurableAuthoritySnapshot): number => {
+  const cached = snapIdCache.get(s)
+  if (cached !== undefined) return cached
+  const id = internSnapStr(snapSignature(s))
+  snapIdCache.set(s, id)
+  return id
+}
+
+const internMetaBaseStr = makeStringInterner()
+const metaBaseCache = new WeakMap<VaultStateRevGuard, number>()
+const metaBaseOf = (m: VaultStateRevGuard): number => {
+  const cached = metaBaseCache.get(m)
+  if (cached !== undefined) return cached
+  const id = internMetaBaseStr(
+    `${m.vaultId ?? "null"}:${m.effectiveGen}:${m.epoch ?? ""}:${m.fenceSeq ?? ""}:${m.blocksRev?.toString() ?? ""}:${m.restricted ? 1 : 0}:${m.unresolvedDurableAuthority ? 1 : 0}`,
+  )
+  metaBaseCache.set(m, id)
+  return id
+}
+
+const internRestrictionStr = makeStringInterner()
+const restrictionIdCache = new WeakMap<OracleRestriction, number>()
+const restrictionIdOf = (r: OracleRestriction): number => {
+  const cached = restrictionIdCache.get(r)
+  if (cached !== undefined) return cached
+  const id = internRestrictionStr(specRestrictionDedupKey(r))
+  restrictionIdCache.set(r, id)
+  return id
+}
+
+const internFloorStr = makeStringInterner()
+const floorIdCache = new WeakMap<OraclePreWriterFloor, number>()
+const floorIdOf = (f: OraclePreWriterFloor): number => {
+  const cached = floorIdCache.get(f)
+  if (cached !== undefined) return cached
+  const id = internFloorStr(specFloorKey(f))
+  floorIdCache.set(f, id)
+  return id
+}
+
+const internValidFloorStr = makeStringInterner()
+const validFloorIdCache = new WeakMap<OracleValidatedProducerFloor, number>()
+const validFloorIdOf = (vf: OracleValidatedProducerFloor): number => {
+  const cached = validFloorIdCache.get(vf)
+  if (cached !== undefined) return cached
+  const id = internValidFloorStr(specValidatedFloorKey(vf))
+  validFloorIdCache.set(vf, id)
+  return id
+}
+
+const internTaskId = makeStringInterner()
+const internTaskPhase = makeStringInterner()
+const internRetNodeKey = makeStringInterner()
+
+const metaKeyOf = (m: VaultStateRevGuard | undefined): string =>
+  m === undefined
+    ? "0"
+    : `${metaBaseOf(m)}:${seqRankOf(m.requireNonOverlappingRecoveryAfterSeq)}:${seqRankOf(m.acceptedEndSeq)}`
+
+const ansKeyOf = (a: Option.Option<{ readonly result: Result.Result<VaultState, VaultStateUnavailable> }>): string => {
+  if (Option.isNone(a)) return "0"
+  if (Result.isFailure(a.value.result)) return "f"
+  return `${vsKeyOf(a.value.result.success)}`
+}
+
+const entryKeyOf = (e: CachedEntry<VaultState, VaultStateUnavailable, VaultStateRevGuard> | undefined): string =>
+  e === undefined ? "0" : `${seqRankOf(e.startSeq)}-${seqRankOf(e.endSeq)}:${ansKeyOf(e.answer)}:${metaKeyOf(e.meta)}`
+
+const retKeyOf = (ret: ModelRetirementHistory | undefined): string => {
+  if (ret === undefined) return "0"
+  const chain = ret.chain
+  let chainStr = ""
+  for (let i = 0; i < chain.length; i += 1) {
+    const n = chain[i]
+    if (n === undefined) continue
+    let snaps = ""
+    const ps = n.preWriterSnaps
+    if (ps.length === 1) {
+      const s0 = ps[0]
+      snaps = s0 === undefined ? "" : `${snapIdOf(s0)}`
+    } else if (ps.length > 1) {
+      snaps = ps
+        .map(snapIdOf)
+        .sort((a, b) => a - b)
+        .join(",")
+    }
+    const nk = n.key === undefined ? 0 : internRetNodeKey(n.key)
+    const part = `${nk}@${vsKeyOf(n.value)}@${permKeyOf(n.permission)}@${entryKeyOf(n.entry)}#${snaps}`
+    chainStr = i === 0 ? part : `${chainStr}|${part}`
+  }
+  return `${entryKeyOf(ret.basePrevEntry)}|${chainStr}`
+}
+
 const canonicalizeStateKey = (s: ModelState): string => {
-  const rawSeqs = new Set<number>()
-  const addSeq = (n: number | undefined) => {
-    if (n !== undefined && n > 0) rawSeqs.add(n)
+  seqListBuf.length = 0
+  addEntrySeqsToBuf(s.stored.entry)
+  addRetSeqsToBuf(s.stored.retirement)
+  const activeWriters = s.activeWriters
+  for (let i = 0; i < activeWriters.length; i += 1) {
+    const w = activeWriters[i]
+    if (w !== undefined) addSeqToBuf(w.startSeq)
   }
-  const addEntrySeqs = (e: CachedEntry<VaultState, VaultStateUnavailable, VaultStateRevGuard> | undefined) => {
-    if (e === undefined) return
-    addSeq(e.startSeq)
-    addSeq(e.endSeq)
-    addSeq(e.meta?.acceptedEndSeq)
-    addSeq(e.meta?.requireNonOverlappingRecoveryAfterSeq)
+  const tasks = s.tasks
+  for (let i = 0; i < tasks.length; i += 1) {
+    const t = tasks[i]
+    if (t === undefined) continue
+    addSeqToBuf(t.startSeq)
+    addSeqToBuf(t.endSeq)
+    addSeqToBuf(t.capturedLatestStartSeq)
+    addEntrySeqsToBuf(t.prevEntry)
+    addRetSeqsToBuf(t.prevRetirement)
   }
-  const addRetSeqs = (ret: ModelRetirementHistory | undefined) => {
-    if (ret === undefined) return
-    addEntrySeqs(ret.basePrevEntry)
-    for (const n of ret.chain) addEntrySeqs(n.entry)
+  const restrictions = s.oracle.restrictions
+  for (let i = 0; i < restrictions.length; i += 1) {
+    const or = restrictions[i]
+    if (or !== undefined) addSeqToBuf(or.barrierSeq)
   }
-  addEntrySeqs(s.stored.entry)
-  addRetSeqs(s.stored.retirement)
-  for (const w of s.activeWriters) addSeq(w.startSeq)
-  for (const t of s.tasks) {
-    addSeq(t.startSeq)
-    addSeq(t.endSeq)
-    addSeq(t.capturedLatestStartSeq)
-    addEntrySeqs(t.prevEntry)
-    addRetSeqs(t.prevRetirement)
+  const oracleWriters = s.oracle.activeWriterFloors
+  for (let i = 0; i < oracleWriters.length; i += 1) {
+    const w = oracleWriters[i]
+    if (w !== undefined) addSeqToBuf(w.startSeq)
   }
-  for (const r of s.oracle.restrictions) addSeq(r.barrierSeq)
-  for (const w of s.oracle.activeWriterFloors) addSeq(w.startSeq)
-  for (const vf of s.oracle.validatedProducerFloors) addSeq(vf.startSeq)
-  addSeq(s.oracle.lastAcceptedOpen?.startSeq)
-  addSeq(s.oracle.lastAcceptedOpen?.endSeq)
-
-  const sorted = [...rawSeqs].sort((a, b) => a - b)
-  const rank = new Map<number, number>()
-  sorted.forEach((v, idx) => rank.set(v, idx + 1))
-  const r = (n: number | undefined): number => (n === undefined || n === 0 ? 0 : (rank.get(n) ?? 0))
-
-  const durableKey = (d: DurableState | undefined): string =>
-    d === undefined
-      ? "none"
-      : `${d.kind}/${d.posture}/g${d.gen}e${d.epoch}f${d.fence}r${d.blocksAppliedRev ?? "-"}.${d.blocksObservedRev ?? "-"}/${d.adoptionEvidence}/c${d.adoptionConsumeCount}.${d.cleanupCount}/${d.sqlHealth}/p${d.pendingReconcile ? 1 : 0}/b=${d.activeBlocks ?? "none"}`
-  const metaKey = (m: VaultStateRevGuard | undefined): string =>
-    m === undefined
-      ? "none"
-      : `${m.vaultId ?? "null"}:${m.effectiveGen}:${m.epoch ?? ""}:${m.fenceSeq ?? ""}:${m.blocksRev?.toString() ?? ""}:${m.restricted ? 1 : 0}:${m.unresolvedDurableAuthority ? 1 : 0}:${r(m.requireNonOverlappingRecoveryAfterSeq)}:${r(m.acceptedEndSeq)}`
-  const vsKey = (v: VaultState): string =>
-    `${v.vault}:${v.vault_id ?? "null"}:${v.enforcement_mode ?? ""}:${v.enforcement_generation ?? ""}:${v.global_signout_epoch ?? ""}:${v.fence_seq ?? ""}:${v.blocks_rev ?? ""}`
-  const ansKey = (a: Option.Option<{ readonly result: Result.Result<VaultState, VaultStateUnavailable> }>): string => {
-    if (Option.isNone(a)) return "none"
-    if (Result.isFailure(a.value.result)) return "fail"
-    return `ok:${vsKey(a.value.result.success)}`
+  const validFloors = s.oracle.validatedProducerFloors
+  for (let i = 0; i < validFloors.length; i += 1) {
+    const vf = validFloors[i]
+    if (vf !== undefined) addSeqToBuf(vf.startSeq)
   }
-  const entryKey = (e: CachedEntry<VaultState, VaultStateUnavailable, VaultStateRevGuard> | undefined): string =>
-    e === undefined ? "none" : `${r(e.startSeq)}-${r(e.endSeq)}:${ansKey(e.answer)}:${metaKey(e.meta)}`
-  const permKey = (p: VaultStateCachePermission | undefined): string => {
-    if (p === undefined) return "none"
-    const sd = p.durableRestrictionSeed
-    const sdKey =
-      sd === undefined
-        ? "ns"
-        : `${sd.vaultId ?? "null"}:${sd.effectiveGen}:${sd.epoch ?? ""}:${sd.fenceSeq ?? ""}:${sd.blocksRev?.toString() ?? ""}:${sd.durableAnchored ? 1 : 0}`
-    const cp = p.checkedPrevVaultId === undefined ? "u" : (p.checkedPrevVaultId ?? "null")
-    return `${p.allowed ? 1 : 0}:${p.authorizedFromVaultId ?? "null"}->${p.authorizedToVaultId ?? "null"}:r${p.retireAsUnavailable ? 1 : 0}:i${p.indeterminateDurableBinding ? 1 : 0}:cp=${cp}:s=${sdKey}`
-  }
-  const retKey = (ret: ModelRetirementHistory | undefined): string => {
-    if (ret === undefined) return "no-ret"
-    const chain = ret.chain
-      .map((n) => {
-        const snaps = [...n.preWriterSnaps].map(snapSignature).sort().join(";")
-        return `${n.key ?? ""}@${vsKey(n.value)}@${permKey(n.permission)}@${entryKey(n.entry)}#snaps=[${snaps}]`
-      })
-      .join("|")
-    return `base=${entryKey(ret.basePrevEntry)}|chain=[${chain}]`
+  const lastOpen = s.oracle.lastAcceptedOpen
+  if (lastOpen !== undefined) {
+    addSeqToBuf(lastOpen.startSeq)
+    addSeqToBuf(lastOpen.endSeq)
   }
 
-  const writersKey = [...s.activeWriters]
-    .map((w) => `${r(w.startSeq)}:${snapSignature(w.snap)}`)
-    .sort()
-    .join(",")
-  const tasksKey = s.tasks
-    .map((t) => {
-      const pw = t.preWriterSnap === undefined ? "npw" : snapSignature(t.preWriterSnap)
-      const dp = durableKey(t.durableAtPermission)
-      const liveRef = t.insertedAnswerRef !== undefined && t.insertedAnswerRef === s.answerTagCounter ? 1 : 0
-      const liveRet = t.insertedRetirementTag !== undefined && t.insertedRetirementTag === s.retirementTagCounter ? 1 : 0
-      const latestCap =
-        t.phase === "latest_captured_pre_validate" || t.phase === "latest_validated_pre_live_check"
-          ? `:lr=${liveRef}:lwg=${t.capturedWriterGen === (s.writerGenCounter ?? 0) ? 1 : 0}:ldag=${t.capturedDurableAuthGen === (s.durableAuthorityGen ?? 0) ? 1 : 0}:cs=${t.capturedLatestState === undefined ? "none" : vsKey(t.capturedLatestState)}@${r(t.capturedLatestStartSeq)}:lva=${t.latestValidatedAllowed === undefined ? "-" : t.latestValidatedAllowed ? 1 : 0}:ldv=${durableKey(t.durableAtLatestValidate)}`
-          : ""
-      const rollback =
-        t.phase === "published_pre_post_recheck" || t.phase === "fresh_validated_pre_live_check"
-          ? `:lr=${liveRef}:lret=${liveRet}:fwg=${t.capturedWriterGen === (s.writerGenCounter ?? 0) ? 1 : 0}:fdag=${t.capturedDurableAuthGen === (s.durableAuthorityGen ?? 0) ? 1 : 0}:fva=${t.freshValidatedAllowed === undefined ? "-" : t.freshValidatedAllowed ? 1 : 0}:fvi=${t.freshValidatedIndeterminate === undefined ? "-" : t.freshValidatedIndeterminate ? 1 : 0}:fdv=${durableKey(t.durableAtFreshValidate)}:pe=${entryKey(t.prevEntry)}:pr=${retKey(t.prevRetirement)}`
-          : ""
-      return `${t.id}:${t.phase}:${r(t.startSeq)}-${r(t.endSeq)}:su=${t.sampledUnder ?? "-"}:rw=${t.registeredWriterId !== undefined ? 1 : 0}:pw=${pw}:dp=${dp}:pm=${permKey(t.permission)}${rollback}${latestCap}`
-    })
-    .join(";")
-  const oracleResKey = [...s.oracle.restrictions]
-    .map((or) => `${specRestrictionDedupKey(or)}@${r(or.barrierSeq)}`)
-    .sort()
-    .join(",")
-  const oracleWritersKey = [...s.oracle.activeWriterFloors]
-    .map((w) => `${r(w.startSeq)}:${specFloorKey(w.floor)}`)
-    .sort()
-    .join(",")
-  const oracleValidFloorsKey = [...s.oracle.validatedProducerFloors]
-    .map((vf) => `${r(vf.startSeq)}:${specValidatedFloorKey(vf)}`)
-    .sort()
-    .join(",")
+  // Insertion sort small seq list in place (typically 0..10 elements) and populate dense ranks 1..k.
+  const seqCount = seqListBuf.length
+  for (let i = 1; i < seqCount; i += 1) {
+    const cur = seqListBuf[i]
+    if (cur === undefined) continue
+    let j = i - 1
+    while (j >= 0) {
+      const prev = seqListBuf[j]
+      if (prev === undefined || prev <= cur) break
+      seqListBuf[j + 1] = prev
+      j -= 1
+    }
+    seqListBuf[j + 1] = cur
+  }
+  for (let i = 0; i < seqCount; i += 1) {
+    const v = seqListBuf[i]
+    if (v !== undefined) {
+      seqRankBuf[v] = i + 1
+      seqSeenBuf[v] = 0
+    }
+  }
+
+  let writersKey = ""
+  if (activeWriters.length === 1) {
+    const w0 = activeWriters[0]
+    if (w0 !== undefined) writersKey = `${seqRankOf(w0.startSeq)}:${snapIdOf(w0.snap)}`
+  } else if (activeWriters.length > 1) {
+    writersKey = activeWriters
+      .map((w) => `${seqRankOf(w.startSeq)}:${snapIdOf(w.snap)}`)
+      .sort()
+      .join(",")
+  }
+
+  let tasksKey = ""
+  const wGen = s.writerGenCounter ?? 0
+  const dAuthGen = s.durableAuthorityGen ?? 0
+  for (let i = 0; i < tasks.length; i += 1) {
+    const t = tasks[i]
+    if (t === undefined) continue
+    const pw = t.preWriterSnap === undefined ? 0 : snapIdOf(t.preWriterSnap)
+    const dp = durableKeyOf(t.durableAtPermission)
+    const liveRef = t.insertedAnswerRef !== undefined && t.insertedAnswerRef === s.answerTagCounter ? 1 : 0
+    const liveRet = t.insertedRetirementTag !== undefined && t.insertedRetirementTag === s.retirementTagCounter ? 1 : 0
+    const su = t.sampledUnder === undefined ? 0 : t.sampledUnder === "A" ? 1 : t.sampledUnder === "B" ? 2 : 3
+    const latestCap =
+      t.phase === "latest_captured_pre_validate" || t.phase === "latest_validated_pre_live_check"
+        ? `|${liveRef},${t.capturedWriterGen === wGen ? 1 : 0},${t.capturedDurableAuthGen === dAuthGen ? 1 : 0},${t.capturedLatestState === undefined ? 0 : vsKeyOf(t.capturedLatestState)}@${seqRankOf(t.capturedLatestStartSeq)},${t.latestValidatedAllowed === undefined ? 2 : t.latestValidatedAllowed ? 1 : 0},${durableKeyOf(t.durableAtLatestValidate)}`
+        : ""
+    const rollback =
+      t.phase === "published_pre_post_recheck" || t.phase === "fresh_validated_pre_live_check"
+        ? `~${liveRef},${liveRet},${t.capturedWriterGen === wGen ? 1 : 0},${t.capturedDurableAuthGen === dAuthGen ? 1 : 0},${t.freshValidatedAllowed === undefined ? 2 : t.freshValidatedAllowed ? 1 : 0},${t.freshValidatedIndeterminate === undefined ? 2 : t.freshValidatedIndeterminate ? 1 : 0},${durableKeyOf(t.durableAtFreshValidate)},${entryKeyOf(t.prevEntry)},${retKeyOf(t.prevRetirement)}`
+        : ""
+    const part = `${internTaskId(t.id)}:${internTaskPhase(t.phase)}:${seqRankOf(t.startSeq)}-${seqRankOf(t.endSeq)}:${su}:${t.registeredWriterId !== undefined ? 1 : 0}:${pw}:${dp}:${permKeyOf(t.permission)}${rollback}${latestCap}`
+    tasksKey = i === 0 ? part : `${tasksKey};${part}`
+  }
+
+  let oracleResKey = ""
+  if (restrictions.length === 1) {
+    const r0 = restrictions[0]
+    if (r0 !== undefined) oracleResKey = `${restrictionIdOf(r0)}@${seqRankOf(r0.barrierSeq)}`
+  } else if (restrictions.length > 1) {
+    oracleResKey = restrictions
+      .map((or) => `${restrictionIdOf(or)}@${seqRankOf(or.barrierSeq)}`)
+      .sort()
+      .join(",")
+  }
+
+  let oracleWritersKey = ""
+  if (oracleWriters.length === 1) {
+    const w0 = oracleWriters[0]
+    if (w0 !== undefined) oracleWritersKey = `${seqRankOf(w0.startSeq)}:${floorIdOf(w0.floor)}`
+  } else if (oracleWriters.length > 1) {
+    oracleWritersKey = oracleWriters
+      .map((w) => `${seqRankOf(w.startSeq)}:${floorIdOf(w.floor)}`)
+      .sort()
+      .join(",")
+  }
+
+  let oracleValidFloorsKey = ""
+  if (validFloors.length === 1) {
+    const vf0 = validFloors[0]
+    if (vf0 !== undefined) oracleValidFloorsKey = `${seqRankOf(vf0.startSeq)}:${validFloorIdOf(vf0)}`
+  } else if (validFloors.length > 1) {
+    oracleValidFloorsKey = validFloors
+      .map((vf) => `${seqRankOf(vf.startSeq)}:${validFloorIdOf(vf)}`)
+      .sort()
+      .join(",")
+  }
+
   const oracleOpenKey =
-    s.oracle.lastAcceptedOpen === undefined
-      ? "none"
-      : `${s.oracle.lastAcceptedOpen.vault}:${s.oracle.lastAcceptedOpen.gen}:${s.oracle.lastAcceptedOpen.epoch}:${s.oracle.lastAcceptedOpen.fence ?? ""}:${s.oracle.lastAcceptedOpen.blocksRev ?? ""}:${r(s.oracle.lastAcceptedOpen.startSeq)}-${r(s.oracle.lastAcceptedOpen.endSeq)}`
-  const oracleKey = `or=[${oracleResKey}]|ow=[${oracleWritersKey}]|ov=[${oracleValidFloorsKey}]|oo=${oracleOpenKey}|bc=${s.oracle.bootedClean ? 1 : 0}`
+    lastOpen === undefined
+      ? "0"
+      : `${lastOpen.vault}:${lastOpen.gen}:${lastOpen.epoch}:${lastOpen.fence ?? ""}:${lastOpen.blocksRev ?? ""}:${seqRankOf(lastOpen.startSeq)}-${seqRankOf(lastOpen.endSeq)}`
+  const out = `${durableKeyOf(s.durable)}||${entryKeyOf(s.stored.entry)}||${retKeyOf(s.stored.retirement)}||${writersKey}||${tasksKey}||${oracleResKey}|${oracleWritersKey}|${oracleValidFloorsKey}|${oracleOpenKey}|${s.oracle.bootedClean ? 1 : 0}||${s.restartDone ? 1 : 0}|${s.faultBudget}|${s.lastOutputOpen ? 1 : 0}`
 
-  return `${durableKey(s.durable)}||${entryKey(s.stored.entry)}||${retKey(s.stored.retirement)}||w=[${writersKey}]||t=[${tasksKey}]||${oracleKey}||rst=${s.restartDone ? 1 : 0}||fb=${s.faultBudget}||lo=${s.lastOutputOpen ? 1 : 0}`
+  for (let i = 0; i < seqCount; i += 1) {
+    const v = seqListBuf[i]
+    if (v !== undefined) seqRankBuf[v] = 0
+  }
+  return out
 }
 
 interface CoverageMatrix {
@@ -1596,8 +1856,19 @@ interface CoverageMatrix {
   readonly adapterHits: Map<string, number>
 }
 
+const coverageKeyCache = new Map<TableRowId, Map<FaultKind, string>>()
+
 const recordCoverage = (map: Map<string, number>, row: TableRowId, fault: FaultKind) => {
-  const k = `${row}::${fault}`
+  let byFault = coverageKeyCache.get(row)
+  if (byFault === undefined) {
+    byFault = new Map<FaultKind, string>()
+    coverageKeyCache.set(row, byFault)
+  }
+  let k = byFault.get(fault)
+  if (k === undefined) {
+    k = `${row}::${fault}`
+    byFault.set(fault, k)
+  }
   map.set(k, (map.get(k) ?? 0) + 1)
 }
 
@@ -1637,6 +1908,16 @@ const vaultStateToSpecObs = (v: VaultState): ProducerObs => {
   return { kind: "active_c_foreign", gen, epoch, fence, blocksRev, sampleOrigin: "current" }
 }
 
+const replaceTaskAt = (
+  tasks: ReadonlyArray<ModelTask>,
+  idx: number,
+  nextT: ModelTask,
+): ReadonlyArray<ModelTask> => {
+  const copy = tasks.slice()
+  copy[idx] = nextT
+  return copy
+}
+
 const exploreSlice = (
   name: string,
   initial: ModelState,
@@ -1652,11 +1933,19 @@ const exploreSlice = (
 ): SliceReport => {
   const activeUpdater: UpdaterFn = options.updaterOverride ?? updateVaultStateEntry
   const visited = new Set<string>()
-  interface QueueItem {
-    readonly state: ModelState
-    readonly trace: ReadonlyArray<string>
+  const queueStates: Array<ModelState | undefined> = [initial]
+  const parentIndices: Array<number> = [-1]
+  const edgeLabels: Array<string> = [`INIT(${name})`]
+  const formatTrace = (idx: number, extraLabel?: string): string => {
+    const parts: Array<string> = []
+    for (let p = idx; p >= 0; p = parentIndices[p] ?? -1) {
+      const lbl = edgeLabels[p]
+      if (lbl !== undefined) parts.push(lbl)
+    }
+    parts.reverse()
+    if (extraLabel !== undefined) parts.push(extraLabel)
+    return parts.join("\n  -> ")
   }
-  const queue: Array<QueueItem> = [{ state: initial, trace: [`INIT(${name})`] }]
   visited.add(canonicalizeStateKey(initial))
   let transitionsExplored = 0
   let maxChainDepth = initial.stored.retirement?.chain.length ?? 0
@@ -1665,7 +1954,7 @@ const exploreSlice = (
   const enqueue = (
     next: ModelState,
     label: string,
-    parentTrace: ReadonlyArray<string>,
+    parentIdx: number,
     opts?: { readonly linearizedAtReadableValidate?: boolean },
   ) => {
     transitionsExplored += 1
@@ -1673,51 +1962,54 @@ const exploreSlice = (
     if (depth > maxChainDepth) maxChainDepth = depth
     if (depth > MAX_RETIREMENT_CHAIN_BOUND) {
       throw new Error(
-        `Bounded history invariant violated in ${name}: retirement chain depth ${depth} > ${MAX_RETIREMENT_CHAIN_BOUND}\nTrace:\n${[...parentTrace, label].join("\n  -> ")}`,
+        `Bounded history invariant violated in ${name}: retirement chain depth ${depth} > ${MAX_RETIREMENT_CHAIN_BOUND}\nTrace:\n${formatTrace(parentIdx, label)}`,
       )
     }
     if (next.durable.adoptionConsumeCount > 1 || next.durable.cleanupCount > 1) {
       throw new Error(
-        `Single-use adoption invariant violated in ${name}: consume=${next.durable.adoptionConsumeCount}, cleanup=${next.durable.cleanupCount}\nTrace:\n${[...parentTrace, label].join("\n  -> ")}`,
+        `Single-use adoption invariant violated in ${name}: consume=${next.durable.adoptionConsumeCount}, cleanup=${next.durable.cleanupCount}\nTrace:\n${formatTrace(parentIdx, label)}`,
       )
     }
     if (next.durable.activeBlocks !== undefined && next.durable.activeBlocks !== "none") {
       if (next.durable.kind === "B" && next.durable.activeBlocks !== "block_b") {
         throw new Error(
-          `Durable block projection invariant violated in ${name}: adopted B must retain block_b, got ${next.durable.activeBlocks}\nTrace:\n${[...parentTrace, label].join("\n  -> ")}`,
+          `Durable block projection invariant violated in ${name}: adopted B must retain block_b, got ${next.durable.activeBlocks}\nTrace:\n${formatTrace(parentIdx, label)}`,
         )
       }
       if (next.durable.kind === "A" && next.durable.adoptionEvidence === "pending_ab" && next.durable.activeBlocks !== "block_a") {
         throw new Error(
-          `Durable block projection invariant violated in ${name}: pre-adoption A must retain block_a, got ${next.durable.activeBlocks}\nTrace:\n${[...parentTrace, label].join("\n  -> ")}`,
+          `Durable block projection invariant violated in ${name}: pre-adoption A must retain block_a, got ${next.durable.activeBlocks}\nTrace:\n${formatTrace(parentIdx, label)}`,
         )
       }
     }
     if (next.lastOutputOpen) {
       if (next.durable.sqlHealth !== "readable" && opts?.linearizedAtReadableValidate !== true) {
         throw new Error(
-          `Oracle safety violation in ${name}: published open state while SQLite=${next.durable.sqlHealth}\nTrace:\n${[...parentTrace, label].join("\n  -> ")}`,
+          `Oracle safety violation in ${name}: published open state while SQLite=${next.durable.sqlHealth}\nTrace:\n${formatTrace(parentIdx, label)}`,
         )
       }
       if (next.durable.posture === "reset_pending" || next.durable.posture === "fenced" || next.durable.pendingReconcile) {
         throw new Error(
-          `Oracle safety violation in ${name}: published open state while durable posture=${next.durable.posture} pendingReconcile=${next.durable.pendingReconcile}\nTrace:\n${[...parentTrace, label].join("\n  -> ")}`,
+          `Oracle safety violation in ${name}: published open state while durable posture=${next.durable.posture} pendingReconcile=${next.durable.pendingReconcile}\nTrace:\n${formatTrace(parentIdx, label)}`,
         )
       }
     }
     const key = canonicalizeStateKey(next)
     if (!visited.has(key)) {
       visited.add(key)
-      queue.push({ state: next, trace: [...parentTrace, label] })
+      queueStates.push(next)
+      parentIndices.push(parentIdx)
+      edgeLabels.push(label)
     }
   }
 
   let headIdx = 0
-  while (headIdx < queue.length) {
-    const item = queue[headIdx]
+  while (headIdx < queueStates.length) {
+    const curIdx = headIdx
+    const cur = queueStates[curIdx]
+    queueStates[curIdx] = undefined
     headIdx += 1
-    if (item === undefined) break
-    const cur = item.state
+    if (cur === undefined) break
 
     // 1. Check `latest` read from this state against the independent SpecOracle!
     if (Option.isSome(cur.stored.entry.answer)) {
@@ -1733,7 +2025,7 @@ const exploreSlice = (
             cur.durable.pendingReconcile
           ) {
             throw new Error(
-              `Oracle latest-read violation in ${name}: latest revalidated open answer under ${cur.durable.posture}/${cur.durable.sqlHealth}\nTrace:\n${item.trace.join("\n  -> ")}`,
+              `Oracle latest-read violation in ${name}: latest revalidated open answer under ${cur.durable.posture}/${cur.durable.sqlHealth}\nTrace:\n${formatTrace(curIdx)}`,
             )
           }
           // Independent check: verify the open answer served by `latest` against `specCheckOpenPublication`
@@ -1746,7 +2038,7 @@ const exploreSlice = (
           )
           if (latestVerdict.mustRefuse) {
             throw new Error(
-              `Oracle latest-read violation in ${name}: latest returned forbidden open answer: ${latestVerdict.reason}\nTrace:\n${item.trace.join("\n  -> ")}`,
+              `Oracle latest-read violation in ${name}: latest returned forbidden open answer: ${latestVerdict.reason}\nTrace:\n${formatTrace(curIdx)}`,
             )
           }
         }
@@ -1764,7 +2056,7 @@ const exploreSlice = (
           )
           if (cur.durable.sqlHealth !== "readable" && st._tag !== "indeterminate") {
             throw new Error(
-              `Oracle violation in ${name}: retirement revalidation under ${cur.durable.sqlHealth} returned ${st._tag} instead of indeterminate\nTrace:\n${item.trace.join("\n  -> ")}`,
+              `Oracle violation in ${name}: retirement revalidation under ${cur.durable.sqlHealth} returned ${st._tag} instead of indeterminate\nTrace:\n${formatTrace(curIdx)}`,
             )
           }
           if (cur.durable.sqlHealth !== "readable") {
@@ -1783,7 +2075,7 @@ const exploreSlice = (
       const t = cur.tasks[ti]
       if (t === undefined || t.phase === "done") continue
       const replaceTask = (nextT: ModelTask): ReadonlyArray<ModelTask> =>
-        cur.tasks.map((x, idx) => (idx === ti ? nextT : x))
+        replaceTaskAt(cur.tasks, ti, nextT)
 
       if (t.phase === "not_started") {
         // Scheduled `latest_reader` (Repo #4 / Repo bc8ce618 #2):
@@ -1806,7 +2098,7 @@ const exploreSlice = (
               }),
             },
             `LATEST_CAPTURE(${t.id},ref=${cur.answerTagCounter})`,
-            item.trace,
+            curIdx,
           )
           continue
         }
@@ -1848,7 +2140,7 @@ const exploreSlice = (
                 tasks: replaceTask({ ...t, phase: "done" }),
               },
               `FOREGROUND_ADOPT(${t.id},B)`,
-              item.trace,
+              curIdx,
             )
           }
           continue
@@ -1912,7 +2204,7 @@ const exploreSlice = (
                 tasks: replaceTask({ ...t, phase: "done" }),
               },
               `DIRECT_SYNC_VAULT_BLOCKS(${t.id},f=${eff.fence},rev=${eff.blocksRev})`,
-              item.trace,
+              curIdx,
             )
           }
           continue
@@ -1926,7 +2218,7 @@ const exploreSlice = (
             tasks: replaceTask({ ...t, phase: "started_waiting_sample", startSeq }),
           },
           `START(${t.id},s=${startSeq})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -1953,7 +2245,7 @@ const exploreSlice = (
             }),
           },
           `LATEST_VALIDATE(${t.id},allowed=${stillAllowed ? 1 : 0},durable=${cur.durable.kind})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -2028,7 +2320,7 @@ const exploreSlice = (
               )
               if (pausedVerdict.mustRefuse) {
                 throw new Error(
-                  `ORACLE PAUSED-LATEST VIOLATION in ${name}: paused latest returned forbidden open answer: ${pausedVerdict.reason}\nTrace:\n${[...item.trace, `LATEST_LIVE_CHECK(${t.id})`].join("\n  -> ")}`,
+                  `ORACLE PAUSED-LATEST VIOLATION in ${name}: paused latest returned forbidden open answer: ${pausedVerdict.reason}\nTrace:\n${formatTrace(curIdx, `LATEST_LIVE_CHECK(${t.id})`)}`,
                 )
               }
               returnedOpen = true
@@ -2045,7 +2337,7 @@ const exploreSlice = (
             )
             if (pausedVerdict.mustRefuse) {
               throw new Error(
-                `ORACLE PAUSED-LATEST VIOLATION in ${name}: paused latest returned forbidden open answer: ${pausedVerdict.reason}\nTrace:\n${[...item.trace, `LATEST_LIVE_CHECK(${t.id})`].join("\n  -> ")}`,
+                `ORACLE PAUSED-LATEST VIOLATION in ${name}: paused latest returned forbidden open answer: ${pausedVerdict.reason}\nTrace:\n${formatTrace(curIdx, `LATEST_LIVE_CHECK(${t.id})`)}`,
               )
             }
             returnedOpen = true
@@ -2061,7 +2353,7 @@ const exploreSlice = (
             tasks: replaceTask({ ...t, phase: "done" }),
           },
           `LATEST_LIVE_CHECK(${t.id},stillAllowed=${stillAllowed ? 1 : 0},stillLive=${stillLive ? 1 : 0},wFlight=${writerInFlight ? 1 : 0},wGenChg=${writerGenChanged ? 1 : 0},dAuthChg=${durableAuthGenChanged ? 1 : 0},open=${returnedOpen ? 1 : 0})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -2084,7 +2376,7 @@ const exploreSlice = (
             tasks: replaceTask({ ...t, phase: "sampled_in_flight", sampledUnder }),
           },
           `SAMPLE_PRODUCER(${t.id},under=${sampledUnder},${t.obs.kind})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -2111,7 +2403,7 @@ const exploreSlice = (
               tasks: replaceTask({ ...t, phase: "sampled_pre_writer", endSeq }),
             },
             `DELIVER_POLL(${t.id},e=${endSeq},durable=${cur.durable.kind})`,
-            item.trace,
+            curIdx,
           )
           continue
         }
@@ -2173,7 +2465,7 @@ const exploreSlice = (
             }),
           },
           `DELIVER_AND_PERM(${t.id},e=${endSeq},sampledUnder=${t.sampledUnder ?? "-"},durable=${cur.durable.kind},sql=${cur.durable.sqlHealth})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -2202,7 +2494,7 @@ const exploreSlice = (
                 }),
               },
               `PRE_WRITER_INDET_SKIP_TO_FENCE(${t.id})`,
-              item.trace,
+              curIdx,
             )
           } else {
             enqueue(
@@ -2212,7 +2504,7 @@ const exploreSlice = (
                 tasks: replaceTask({ ...t, phase: "done" }),
               },
               `PRE_WRITER_INDET_WITHHOLD(${t.id})`,
-              item.trace,
+              curIdx,
             )
           }
           continue
@@ -2258,7 +2550,7 @@ const exploreSlice = (
             }),
           },
           `WRITER_REGISTER(${t.id})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -2290,7 +2582,7 @@ const exploreSlice = (
               tasks: replaceTask({ ...t, phase: "done", registeredWriterId: undefined }),
             },
             `CANCEL_BEFORE_COMMIT(${t.id})`,
-            item.trace,
+            curIdx,
           )
         }
         let nextDurable = cur.durable
@@ -2381,7 +2673,7 @@ const exploreSlice = (
             tasks: replaceTask({ ...t, phase: "committed_before_callback_return" }),
           },
           `DURABLE_COMMIT(${t.id},committed=${committed ? 1 : 0})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -2414,7 +2706,7 @@ const exploreSlice = (
               tasks: replaceTask({ ...t, phase: "done", registeredWriterId: undefined }),
             },
             `INTERRUPT_AFTER_COMMIT_BEFORE_RETURN(${t.id})`,
-            item.trace,
+            curIdx,
           )
         }
         enqueue(
@@ -2425,7 +2717,7 @@ const exploreSlice = (
             tasks: replaceTask({ ...t, phase: "returned_pre_recheck" }),
           },
           `CALLBACK_RETURN(${t.id})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -2499,7 +2791,7 @@ const exploreSlice = (
             }),
           },
           `POST_WRITER_RECHECK_AND_UNREG(${t.id},sql=${cur.durable.sqlHealth})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -2534,7 +2826,7 @@ const exploreSlice = (
                 tasks: replaceTask({ ...t, phase: "done" }),
               },
               `PRE_COMMIT_RETIRE_INVALID(${t.id})`,
-              item.trace,
+              curIdx,
             )
             continue
           }
@@ -2577,7 +2869,7 @@ const exploreSlice = (
             )
             if (prevVerdict.mustRefuse) {
               throw new Error(
-                `ORACLE DROPPED-FENCE MISMATCH in ${name}: production rejected required fence ${t.obs.kind} and left forbidden open answer cached: ${prevVerdict.reason}\nTrace:\n${[...item.trace, `PUBLISH_REJECTED(${t.id})`].join("\n  -> ")}`,
+                `ORACLE DROPPED-FENCE MISMATCH in ${name}: production rejected required fence ${t.obs.kind} and left forbidden open answer cached: ${prevVerdict.reason}\nTrace:\n${formatTrace(curIdx, `PUBLISH_REJECTED(${t.id})`)}`,
               )
             }
           }
@@ -2621,7 +2913,7 @@ const exploreSlice = (
               tasks: replaceTask({ ...t, phase: "done" }),
             },
             `PUBLISH_REJECTED(${t.id})`,
-            item.trace,
+            curIdx,
           )
           continue
         }
@@ -2699,7 +2991,7 @@ const exploreSlice = (
             }),
           },
           `PUBLISH_REF(${t.id},synthRetire=${isSynthRetire ? 1 : 0})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -2743,7 +3035,7 @@ const exploreSlice = (
               }),
             },
             `FRESH_POST_VALIDATE(${t.id},allowed=${stillAllowed ? 1 : 0},indet=${isIndeterminateRestricted ? 1 : 0},durable=${cur.durable.kind})`,
-            item.trace,
+            curIdx,
           )
           continue
         }
@@ -2794,7 +3086,7 @@ const exploreSlice = (
             tasks: replaceTask({ ...t, phase: "done" }),
           },
           `POST_RECHECK_RETIRE_DONE(${t.id})`,
-          item.trace,
+          curIdx,
         )
         continue
       }
@@ -2830,7 +3122,7 @@ const exploreSlice = (
           const verdict = specCheckOpenPublication(checkDurable, oracle, t.obs, t.startSeq)
           if (verdict.mustRefuse) {
             throw new Error(
-              `ORACLE SAFETY MISMATCH in ${name}: production published OPEN ${t.obs.kind} (g=${t.obs.gen},e=${t.obs.epoch},f=${t.obs.fence},r=${t.obs.blocksRev ?? "-"}) when independent SpecOracle FORBIDS it: ${verdict.reason}\nTrace:\n${[...item.trace, `FRESH_LIVE_CHECK(${t.id})`].join("\n  -> ")}`,
+              `ORACLE SAFETY MISMATCH in ${name}: production published OPEN ${t.obs.kind} (g=${t.obs.gen},e=${t.obs.epoch},f=${t.obs.fence},r=${t.obs.blocksRev ?? "-"}) when independent SpecOracle FORBIDS it: ${verdict.reason}\nTrace:\n${formatTrace(curIdx, `FRESH_LIVE_CHECK(${t.id})`)}`,
             )
           }
           publishedOpenNow = true
@@ -2943,7 +3235,7 @@ const exploreSlice = (
             tasks: replaceTask({ ...t, phase: "done" }),
           },
           `FRESH_LIVE_CHECK(${t.id},stillAllowed=${stillAllowed ? 1 : 0},stillLive=${stillLive ? 1 : 0},wFlight=${writerInFlight ? 1 : 0},wGenChg=${writerGenChanged ? 1 : 0},dAuthChg=${durableAuthGenChanged ? 1 : 0},open=${publishedOpenNow ? 1 : 0})`,
-          item.trace,
+          curIdx,
           { linearizedAtReadableValidate },
         )
         continue
@@ -2961,7 +3253,7 @@ const exploreSlice = (
             lastOutputOpen: false,
           },
           "FAULT_SQL_UNREADABLE",
-          item.trace,
+          curIdx,
         )
         if (options.allowCorruptEmptyId) {
           enqueue(
@@ -2972,7 +3264,7 @@ const exploreSlice = (
               lastOutputOpen: false,
             },
             "FAULT_SQL_CORRUPT_EMPTY_ID",
-            item.trace,
+            curIdx,
           )
         }
       } else if (cur.durable.sqlHealth !== "readable") {
@@ -3010,7 +3302,7 @@ const exploreSlice = (
             lastOutputOpen: false,
           },
           "SQL_RECOVER_READABLE",
-          item.trace,
+          curIdx,
         )
       }
     }
@@ -3027,7 +3319,7 @@ const exploreSlice = (
           lastOutputOpen: false,
         },
         `RECONCILE_REOPEN(${cur.durable.kind})`,
-        item.trace,
+        curIdx,
       )
     }
 
@@ -3062,7 +3354,7 @@ const exploreSlice = (
           lastOutputOpen: false,
         },
         `PROCESS_RESTART(wasEnforced=${wasEnforced ? 1 : 0},volatileFence=${hadVolatileFence ? 1 : 0})`,
-        item.trace,
+        curIdx,
       )
     }
 
@@ -3127,12 +3419,12 @@ const exploreSlice = (
           const oracleVerdict = specCheckOpenPublication(reconciledDurable, cur.oracle, recObs, recStart)
           if (oracleVerdict.mustRefuse && prodAcceptedOpen) {
             throw new Error(
-              `ORACLE SAFETY MISMATCH ON RECOVERY PROBE in ${name}: production accepted forbidden open ${recObs.kind}(g=${recObs.gen},e=${recObs.epoch},f=${recObs.fence},r=${recObs.blocksRev ?? "-"}): ${oracleVerdict.reason}\nTrace:\n${item.trace.join("\n  -> ")}`,
+              `ORACLE SAFETY MISMATCH ON RECOVERY PROBE in ${name}: production accepted forbidden open ${recObs.kind}(g=${recObs.gen},e=${recObs.epoch},f=${recObs.fence},r=${recObs.blocksRev ?? "-"}): ${oracleVerdict.reason}\nTrace:\n${formatTrace(curIdx)}`,
             )
           }
           if (!oracleVerdict.mustRefuse && !prodAcceptedOpen) {
             throw new Error(
-              `LIVENESS / ORDERED RECOVERY FAILURE in ${name}: eligible non-overlapping recovery ${recObs.kind}(g=${recObs.gen},e=${recObs.epoch},f=${recObs.fence},r=${recObs.blocksRev ?? "-"}) failed to reopen from durable=${reconciledDurable.kind}/${reconciledDurable.posture}!\nTrace:\n${item.trace.join("\n  -> ")}`,
+              `LIVENESS / ORDERED RECOVERY FAILURE in ${name}: eligible non-overlapping recovery ${recObs.kind}(g=${recObs.gen},e=${recObs.epoch},f=${recObs.fence},r=${recObs.blocksRev ?? "-"}) failed to reopen from durable=${reconciledDurable.kind}/${reconciledDurable.posture}!\nTrace:\n${formatTrace(curIdx)}`,
             )
           }
           if (!oracleVerdict.mustRefuse && prodAcceptedOpen) {
@@ -3149,7 +3441,7 @@ const exploreSlice = (
     canonicalStates: visited.size,
     transitionsExplored,
     maxRetirementChainDepth: maxChainDepth,
-    queueDrainedToFixedPoint: headIdx === queue.length,
+    queueDrainedToFixedPoint: headIdx === queueStates.length,
     recoveryVerified,
   }
 }

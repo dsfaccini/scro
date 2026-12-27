@@ -198,6 +198,8 @@ export const flyGrantOffer = (policy: FlyPolicy, intent: FlyIntent): GrantOffer 
 }
 
 export const flyNoGrantReason = (policy: FlyPolicy, intent: FlyIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = flyAskedAction(intent)
   if (action === undefined) return undefined
   if (flyGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

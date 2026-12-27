@@ -1,14 +1,31 @@
 import { assert, describe, it } from "@effect/vitest"
 import { createHash } from "node:crypto"
 import type { AuthorizeRequest } from "@scro/core"
-import { canonicalJson, sentenceText } from "@scro/core"
-import { evaluateLlm, llmDefaultPolicy, type LlmPolicy, parseLlmIntent } from "@scro/core/llm"
-import { Effect, Result, Schema } from "effect"
+import { canonicalJson, decodeRenderModel, sentenceText } from "@scro/core"
+import { evaluateLlm, llmDefaultPolicy, llmGrantOffer, type LlmPolicy, parseLlmIntent } from "@scro/core/llm"
+import { Effect, Fiber, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
+import {
+  brokerPost,
+  brokerSecret,
+  decode,
+  holding,
+  pendingApprovals,
+  runOutHold,
+  setUpPhone,
+  signDraft,
+  signIn,
+  TestBrowser,
+  testLayer,
+  vaultCall,
+} from "../../../test/harness"
+import { chooseRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
+import { createPolicyDraft } from "../policy/handlers"
 import { llmGate } from "./gate"
 import { llmApprovalPages, llmTargetChips } from "./pages"
 
+let llmReqSeq = 0
 const makeCall = (input: {
   readonly method: string
   readonly url: string
@@ -17,7 +34,7 @@ const makeCall = (input: {
 }): AuthorizeRequest => {
   const bytes = new TextEncoder().encode(input.body ?? "")
   return {
-    request_id: `req-${Math.random().toString(36).slice(2, 10)}`,
+    request_id: `req_llm${String(++llmReqSeq).padStart(19, "0")}`,
     gate: "llm",
     agent_id: "laptop",
     agent_addr: "127.0.0.1",
@@ -225,5 +242,100 @@ describe("llm gate server wiring & approval options", () => {
       assert.deepStrictEqual(toolOpts?.forAWhile?.widths.map((w) => w.key), ["exact", "anyOperation"])
       assert.deepStrictEqual(toolOpts?.stopAsking?.reaches.map((r) => r.reach), ["exact"])
     }),
+  )
+
+  it.effect("populates per-width cap on llm.invoke anyModel, preserves Vault preview lines, and carries chosen uses", () =>
+    Effect.gen(function* () {
+      const { phone } = yield* setUpPhone
+      const browser = new TestBrowser()
+      yield* signIn(browser, phone)
+      const askPolicy: LlmPolicy = {
+        rules: llmDefaultPolicy.rules.map((r) => (r.action === "llm.invoke" ? { ...r, mode: "ask" as const } : r)),
+        grantCaps: [],
+      }
+      const draft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "llm", base: null, policy: askPolicy })
+      assert.strictEqual(draft.status, 200)
+      const signed = yield* signDraft(phone, draft, true)
+      assert.strictEqual(signed.status, 200)
+
+      const callA = makeCall({
+        method: "POST",
+        url: "https://api.openai.com/v1/chat/completions",
+        body: JSON.stringify({ model: "gpt-4o", messages: [{ role: "user", content: "first" }] }),
+      })
+      const callB = makeCall({
+        method: "POST",
+        url: "https://api.openai.com/v1/chat/completions",
+        body: JSON.stringify({ model: "gpt-4o-mini", messages: [{ role: "user", content: "second" }] }),
+      })
+      const heldA = yield* Effect.forkChild(brokerPost(JSON.stringify(callA), brokerSecret))
+      const heldB = yield* Effect.forkChild(brokerPost(JSON.stringify(callB), brokerSecret))
+      yield* holding(2)
+      const pending = yield* pendingApprovals(browser)
+      assert.isAtLeast(pending.length, 2)
+      const idA = pending[0]
+      if (idA === undefined) return assert.fail("expected pending LLM approvals")
+
+      const beginApproval = (approvalId: string) =>
+        Effect.gen(function* () {
+          const reply = yield* vaultCall("approval.begin", { approval_id: approvalId })
+          assert.strictEqual(reply.status, 200)
+          const payload = yield* decode(Schema.Struct({ ceremony_id: Schema.String, model: Schema.Unknown }))(reply)
+          const model = Result.getOrThrow(decodeRenderModel(payload.model))
+          if (model.ceremony !== "approval") return yield* Effect.die("expected approval ceremony")
+          return model
+        })
+
+      // Choose anyModel with omitted uses (defaults to anyModel's 10,000 cap, not offer's 50,000).
+      const chosenReply = yield* browser.post(chooseRoute, "/api/approvals/choose", {
+        approvalId: idA,
+        chosen: { width: "anyModel", minutes: 240 },
+      })
+      assert.strictEqual(chosenReply.status, 200)
+
+      const model = yield* beginApproval(idA)
+      const grant = model.grant
+      if (grant === null) return assert.fail("expected grant offer")
+      assert.deepStrictEqual(grant.cap, { minutes: 480, uses: 50_000 })
+      const anyModelChoice = grant.choices.find((c) => c.width === "anyModel")
+      assert.deepStrictEqual(anyModelChoice?.cap, { minutes: 240, uses: 10_000 })
+      assert.deepStrictEqual(grant.chosen, { width: "anyModel", minutes: 240 })
+      assert.isTrue(
+        model.context.some((line) => line.label === "The grant you chose also lets through, waiting now"),
+        "Vault preview lines must not be dropped for llm.invoke anyModel",
+      )
+
+      // Choosing explicit custom uses preserves chosen.uses in RenderModel and keeps preview lines.
+      const customUsesReply = yield* browser.post(chooseRoute, "/api/approvals/choose", {
+        approvalId: idA,
+        chosen: { width: "anyModel", minutes: 120, uses: 5 },
+      })
+      assert.strictEqual(customUsesReply.status, 200)
+      const modelCustom = yield* beginApproval(idA)
+      assert.deepStrictEqual(modelCustom.grant?.chosen, { width: "anyModel", minutes: 120, uses: 5 })
+      assert.isTrue(
+        modelCustom.context.some((line) => line.label === "The grant you chose also lets through, waiting now"),
+      )
+
+      // Direct pure llmGrantOffer check.
+      const classified = yield* llmGate.module.classify(callA, askPolicy)
+      const decision = evaluateLlm(askPolicy, { agentId: callA.agent_id, actions: classified.actions })
+      const gathered = yield* llmGate.module.gatherIntent(callA, decision, askPolicy)
+      const intent = llmGate.module.buildIntent({
+        call: callA,
+        url: classified.url,
+        decision,
+        gathered,
+        credential: { id: "llm-cred" },
+        bodyHmac: "0".repeat(64),
+      })
+      const pureOffer = llmGrantOffer(askPolicy, intent)
+      assert.deepStrictEqual(pureOffer?.choices.find((c) => c.width === "anyModel")?.cap, { minutes: 240, uses: 10_000 })
+      assert.isUndefined(pureOffer?.choices.find((c) => c.width === "exact")?.cap)
+
+      yield* runOutHold(2)
+      yield* Fiber.await(heldA)
+      yield* Fiber.await(heldB)
+    }).pipe(Effect.provide(testLayer)),
   )
 })

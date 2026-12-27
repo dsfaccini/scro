@@ -16,8 +16,8 @@ import {
   boundText,
   type ContextLine,
   contextLine,
-  type GrantChoice,
   type GrantOffer,
+  offerWithChoiceCaps,
   operationWords,
   renderBounds,
   requestBodyItem,
@@ -239,23 +239,24 @@ export const llmAskedAction = (intent: LlmIntent): LlmCallAction | undefined => 
 export const llmGrantOffer = (policy: LlmPolicy, intent: LlmIntent): GrantOffer | null => {
   const action = llmAskedAction(intent)
   if (action === undefined) return null
-  const cap = llmGrantCapFor(policy, action.action)
-  if (cap === "none") return null
-  const choices = llmGrantWidthsFor(action).flatMap((width): ReadonlyArray<GrantChoice> => {
-    if (llmGrantCapFor(policy, action.action, width) === "none") return []
+  if (llmGrantCapFor(policy, action.action) === "none") return null
+  const choices = llmGrantWidthsFor(action).flatMap((width) => {
+    const widthCap = llmGrantCapFor(policy, action.action, width)
+    if (widthCap === "none") return []
     const scope = llmGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grant(intent, width, scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: widthCap }]
   })
-  const group = grantOfferGroup(intent.instanceId)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })
 }
 
 export const llmNoGrantReason = (policy: LlmPolicy, intent: LlmIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = llmAskedAction(intent)
   if (action === undefined) return undefined
   if (llmGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`
