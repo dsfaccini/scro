@@ -626,7 +626,7 @@ Linux steps. Per setup:
 |---|---|---|---|---|
 | dockerd on Linux | an `EnvironmentFile=` drop-in, or `daemon.json` `proxies` ([daemon proxy](https://docs.docker.com/engine/daemon/proxy/)) | `SSL_CERT_FILE` in the same file: the system roots plus the proxy CA | root | dockerd; running containers stop unless `live-restore` is on |
 | rootless dockerd | the same, under `~/.config/systemd/user/` | the same | none | the user's dockerd |
-| a BuildKit container | `-e HTTPS_PROXY`, as built for Fly (skill, "Work on Fly.io") | a mounted copy of the bundle | none | none |
+| a BuildKit container | `-e HTTPS_PROXY`, as built for Fly (`gate/skills/scro/references/fly.md`) | a mounted copy of the bundle | none | none |
 | podman, crane, oras, skopeo on Linux | the env file, under `scro run` | the env file | none | none |
 | Docker Desktop | Settings, Resources, Proxies, "Containers proxy", manual `https://host:port`; for Basic proxy auth Desktop "prompts for credentials and caches them in the OS credential store" ([settings](https://docs.docker.com/desktop/settings-and-maintenance/settings/)) | the proxy CA in the System keychain, set to "Always Trust" ([CA certificates](https://docs.docker.com/engine/network/ca-certs/)) | an admin password | Desktop |
 

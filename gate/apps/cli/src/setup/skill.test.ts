@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
@@ -70,6 +70,51 @@ describe("scro setup skill (C244)", () => {
       assert.include(result.err.join("\n"), "~/.agents/skills/scro/references is a symlink, and a write or a delete in it would change files outside the skill directory: nothing written there. Remove it, then run scro setup skill again.")
       assert.deepStrictEqual(readdirSync(join(mine, "..")), ["mine.md"])
       assert.isFalse(existsSync(join(f.home, ".agents", "skills", "scro", "SKILL.md")))
+    }),
+  )
+
+  it.effect("writes and deletes nothing through a symlinked skill directory unless it already matches", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const external = join(f.root, "external-skill")
+      f.write("external-skill/SKILL.md", "my own skill\n", 0o644)
+      f.write("external-skill/references/mine.md", "my own notes\n", 0o644)
+      mkdirSync(join(f.home, ".agents", "skills"), { recursive: true })
+      symlinkSync(external, join(f.home, ".agents", "skills", "scro"))
+      const refused = yield* run(f, {}, "setup", "skill")
+      assert.strictEqual(refused.code, 1)
+      assert.include(refused.err.join("\n"), "~/.agents/skills/scro is a symlink, and a write or a delete in it would change files outside the skill directory: nothing written there. Remove it, then run scro setup skill again.")
+      assert.strictEqual(readFileSync(join(external, "SKILL.md"), "utf8"), "my own skill\n")
+      assert.deepStrictEqual(readdirSync(join(external, "references")), ["mine.md"])
+      // A symlinked directory that already holds the exact current skill stays unchanged.
+      rmSync(external, { recursive: true })
+      cpSync(skillDir, external, { recursive: true })
+      const ok = yield* run(f, {}, "setup", "skill")
+      assert.strictEqual(ok.code, 0)
+      assert.strictEqual(ok.out[0], `~/.agents/skills/scro/SKILL.md, for ${shared}, holds the skill of scro v${version} already. Nothing changed.`)
+      assert.isTrue(lstatSync(join(f.home, ".agents", "skills", "scro")).isSymbolicLink())
+    }),
+  )
+
+  it.effect("reports unreadable references/ in doctor and fails setup skill instead of claiming success", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const dir = join(f.home, ".agents", "skills", "scro")
+      const refsDir = join(dir, "references")
+      assert.strictEqual((yield* run(f, {}, "setup", "skill")).code, 0)
+      // Execute-only (0o111) lets readFile read known references while readdir fails with EACCES.
+      chmodSync(refsDir, 0o111)
+      try {
+        const doctor = yield* run(f, {}, "doctor", "--json")
+        assert.deepStrictEqual(JSON.parse(doctor.out.join("\n")).skills, [
+          { path: "~/.agents/skills/scro/SKILL.md", readBy: shared, state: "unreadable", fix: "Run scro setup skill." },
+        ])
+        const setup = yield* run(f, {}, "setup", "skill")
+        assert.strictEqual(setup.code, 1)
+        assert.include(setup.err.join("\n"), "~/.agents/skills/scro/references could not be written.")
+      } finally {
+        chmodSync(refsDir, 0o755)
+      }
     }),
   )
 

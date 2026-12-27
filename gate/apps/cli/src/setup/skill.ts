@@ -59,28 +59,38 @@ const inspectFile = async (path: string, text: string) => {
 /**
  * A skill directory against this CLI's skill: `SKILL.md`, each reference,
  * and the stale `.md` files that an earlier version left in `references/`.
- * `linked` says that `references/` is a symlink, so a write or a delete in
- * it would change files outside the skill directory.
+ * `dirLinked` and `linked` say that the skill directory or `references/` is a
+ * symlink, so a write or a delete in it would change files outside the skill
+ * directory.
  */
 const inspect = (skillFile: string) =>
   Effect.promise(async () => {
     const dir = dirname(skillFile)
+    const dirLinked = await lstat(dir).then((s) => s.isSymbolicLink(), () => false)
     const references = join(dir, "references")
     const linked = await lstat(references).then((s) => s.isSymbolicLink(), () => false)
     const main = await inspectFile(skillFile, skillText)
     const files = await Promise.all(Object.entries(referenceFiles).map(([path, text]) => inspectFile(join(dir, path), text)))
-    const stale = (await readdir(references).catch((): ReadonlyArray<string> => []))
-      .filter((name) => name.endsWith(".md") && referenceFiles[`references/${name}`] === undefined)
-      .map((name) => join(references, name))
+    const entries = await readdir(references).then(
+      (names): ReadonlyArray<string> | "missing" | "unreadable" => names,
+      (error: unknown): "missing" | "unreadable" => (errorCode(error) === "ENOENT" ? "missing" : "unreadable"),
+    )
+    const referencesUnreadable = entries === "unreadable"
+    const stale =
+      entries === "missing" || entries === "unreadable"
+        ? []
+        : entries
+            .filter((name) => name.endsWith(".md") && referenceFiles[`references/${name}`] === undefined)
+            .map((name) => join(references, name))
     const held: Held =
       main.held !== "matches"
         ? main.held
-        : files.some((file) => file.held === "unreadable")
+        : referencesUnreadable || files.some((file) => file.held === "unreadable")
           ? "unreadable"
           : stale.length > 0 || files.some((file) => file.held !== "matches")
             ? "differs"
             : "matches"
-    return { held, main, files, stale, references, linked }
+    return { held, main, files, stale, dir, dirLinked, references, linked, referencesUnreadable }
   })
 
 export interface SkillWrite {
@@ -120,17 +130,19 @@ export const setupSkill = Effect.gen(function* () {
   const { machine, places, noClaude } = yield* skillPlaces
   const writes = yield* Effect.forEach(places, (place) =>
     Effect.gen(function* () {
-      const { held, main, files, stale, references, linked } = yield* inspect(place.path)
+      const { held, main, files, stale, dir, dirLinked, references, linked, referencesUnreadable } = yield* inspect(place.path)
       const result = (path: string, outcome: SkillWrite["outcome"]): SkillWrite => ({
         path: displayPath(path, machine.home),
         readBy: place.readBy,
         outcome,
       })
       if (held === "matches") return result(place.path, "unchanged")
+      if (dirLinked) return result(dir, "linked directory")
       // The references first, so no SKILL.md names a file that is not there yet.
       const outdated = [...files, main].filter((file) => file.held !== "matches")
-      const referencesChange = stale.length > 0 || outdated.some((file) => file !== main)
+      const referencesChange = referencesUnreadable || stale.length > 0 || outdated.some((file) => file !== main)
       if (linked && referencesChange) return result(references, "linked directory")
+      if (referencesUnreadable) return result(references, "failed")
       const symlink = outdated.find((file) => file.link)
       if (symlink !== undefined) return result(symlink.path, "symlink")
       for (const file of outdated) {
