@@ -159,6 +159,7 @@ export {
   cloudflareAccountId,
   cloudflareAccountsPath,
   cloudflareStoreChoiceActions,
+  cloudflareStoreChoiceAllowed,
   cloudflareStoreChoiceDenied,
   cloudflareStoreChoiceRules,
   readCloudflareAccounts,

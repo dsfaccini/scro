@@ -12,7 +12,7 @@ import {
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
-  STORE_CHOICE_GATES, storeChoicePath, unknownMethod, upgradeRules, wipe,
+  STORE_CHOICE_GATES, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, unknownMethod, upgradeRules, wipe,
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
 
@@ -2804,8 +2804,11 @@ async function addCredential(form, { id, label, secret, rules, gate, group, env,
   clearDraft(credentialDraft);
   $("credential-dialog").close();
   const named = label ? `${id} (${label})` : id;
-  const next = letAgents ? storeChoiceNext(gate, id) : null;
-  const policyNote = next ? " Default asks stay in force until you sign the policy on scro (one more passkey tap)." : "";
+  const alreadyAllows = gate === "cloudflare" && cloudflarePolicyAllows(check && check.cloudflare_policy);
+  const next = !alreadyAllows && letAgents ? storeChoiceNext(gate, id) : null;
+  const policyNote = alreadyAllows
+    ? ` ${cloudflarePolicyStatusText(check.cloudflare_policy)}`
+    : next ? " Default asks stay in force until you sign the policy on scro (one more passkey tap)." : "";
   if (res.tokens.length) return notice(`Stored as ${named}. ${pickUp(res.tokens, env)}${policyNote}`, next);
   notice(`Stored as ${named}. No machine uses it yet.${policyNote}`,
     next, h("button", { type: "button", class: next ? "secondary" : null, onclick: () => mintFor([id]) }, `Add a machine for ${id}`));
@@ -2830,12 +2833,14 @@ function addAction({ id, sealed_sha256, allow, ask, deny, inject, gate, group, e
 // storeChoiceField is the store screen's choice for a key whose gate is in
 // STORE_CHOICE_GATES: "Ask me before changes", the default, which signs
 // nothing more, or "Let agents do what this token allows", whose policy
-// version the gate app signs once the key is stored (storeChoiceNext). null
-// for another gate, or with no UI origin to go on to.
-function storeChoiceField(gate, name, onPick) {
+// version the gate app signs once the key is stored (storeChoiceNext). For
+// Cloudflare, when the gate confirms the active policy already allows actions
+// on the account, it shows that state and a link to narrow rules instead of
+// offering a no-op sign choice. null for another gate, or with no UI origin.
+function storeChoiceField(gate, name, onPick, { policy = null, selected = "ask" } = {}) {
   if (!STORE_CHOICE_GATES.has(gate) || !status || !status.ui_origin) return null;
-  const option = (value, text) => h("label", { class: "check choice" },
-    h("input", { type: "radio", name, value, checked: value === "ask", onchange: () => onPick && onPick(value) }), h("span", null, text));
+  const option = (value, text, extra = {}) => h("label", { class: "check choice" },
+    h("input", { type: "radio", name, value, checked: value === selected, onchange: () => onPick && onPick(value), ...extra }), h("span", null, text));
   if (gate === "mcp") {
     return h("fieldset", { class: "choices" }, h("legend", null, "What agents may do"),
       option("ask", "Ask me before tool calls"),
@@ -2843,18 +2848,65 @@ function storeChoiceField(gate, name, onPick) {
         h("p", null, "Allow all tools on this MCP server: once the key is stored, scro opens the policy version that allows every MCP tool call on this server credential without pinning tool inputSchemas, and you sign it there with one more tap."),
         h("p", null, "Warning: new or modified tools run without asking. To keep schema drift checks, leave Ask me before tool calls selected and use Stop asking per tool."))));
   }
-  return h("fieldset", { class: "choices" }, h("legend", null, "What agents may do"),
+  const policyHref = cloudflarePolicyHref(status.ui_origin);
+  const policyStatus = cloudflarePolicyStatusText(policy);
+  const accountTarget = policy ? `account ${cloudflareAccountLabel(policy)}` : "that account";
+  if (cloudflarePolicyAllows(policy)) {
+    return h("fieldset", { class: "choices", "data-cloudflare-policy": "allows" },
+      h("legend", null, "What agents may do"),
+      h("p", { class: "choice-state ok-text", role: "status" }, policyStatus),
+      h("p", { class: "hint choice-scope-full" },
+        `Every Cloudflare action on ${accountTarget} runs without asking for every machine holding a key there. Locked actions, deleting an Access app, billing, and user profile writes stay denied. `,
+        policyHref ? ["To narrow to one machine or read-only rules, edit the ", h("a", { class: "dashboard-link", href: policyHref, rel: "noreferrer" }, "Cloudflare policy"), "."] : null));
+  }
+  const scopeId = `${name}-allow-scope`;
+  return h("fieldset", { class: "choices", "data-cloudflare-policy": policy ? "asks" : "unknown" },
+    h("legend", null, "What agents may do"),
+    policyStatus ? h("p", { class: "choice-state hint", role: "status" }, policyStatus) : null,
     option("ask", "Ask me before changes"),
-    h("div", { class: "choice-about" }, option("allow", "Let agents do what this token allows"), aboutHint("About what agents may do",
-      h("p", null, "Let agents do what this token allows: once the key is stored, scro opens the policy version that allows every Cloudflare action on the token's account, and you sign it there with one more tap. Agents' requests on that account then stop asking."),
-      h("p", null, "Locked actions stay denied, and so do deleting an Access app, billing and the user profile. A GraphQL analytics query without a single readable target, and any call outside the account, still asks."))));
+    h("div", { class: "choice-about" },
+      option("allow", "Let agents do what this token allows", { "aria-describedby": scopeId }),
+      aboutHint("About what agents may do",
+        h("p", null, "Once the key is stored, scro opens the policy version for you to sign with one more passkey tap."),
+        h("p", null, "A GraphQL analytics query without a single readable target, and any call outside the account, still asks."))),
+    h("p", { class: "hint choice-scope", id: scopeId },
+      `Allows every Cloudflare action on ${accountTarget} for every machine holding a key there. Locked actions, deleting an Access app, billing, and user profile writes stay denied. `,
+      policyHref ? ["For machine-scoped or read-only rules, edit the ", h("a", { class: "dashboard-link", href: policyHref, rel: "noreferrer" }, "Cloudflare policy"), "."] : null));
 }
+
+let credChoicePolicy = null;
+let credChoiceCheckSeq = 0;
 
 // showStoreChoice puts the choice for gate on the credential form, or hides
 // its place.
-function showStoreChoice(gate) {
-  const field = storeChoiceField(gate, "store_choice");
+function showStoreChoice(gate, policy = null) {
+  credChoicePolicy = gate === "cloudflare" ? policy : null;
+  const form = $("credential-form");
+  const selected = form && form.store_choice instanceof RadioNodeList && form.store_choice.value === "allow" ? "allow" : "ask";
+  const field = storeChoiceField(gate, "store_choice", null, { policy: credChoicePolicy, selected });
   fill($("cred-choice"), field).hidden = !field;
+}
+
+// checkManualCloudflarePolicy reads the Cloudflare account policy state once a
+// token is entered in the manual credential form so the store choice reflects
+// the active policy before storing.
+async function checkManualCloudflarePolicy() {
+  const form = $("credential-form");
+  if (!form || form.hidden || credentialReplacing || credentialChoice !== "cloudflare" || !status || !status.seal_key) return;
+  const secret = form.secret.value.trim();
+  if (!secret) return;
+  const id = form.credential_id.value.trim();
+  if (!v.CREDENTIAL_ID.test(id)) return;
+  const seq = ++credChoiceCheckSeq;
+  try {
+    const sealed = await v.sealForAdd(v.fromB64u(status.seal_key), id, secret);
+    const sealedBody = { enc: v.b64u(sealed.enc), ciphertext: v.b64u(sealed.ciphertext) };
+    const res = await checkSealedKey({ preset: "cloudflare", id, sealed: sealedBody, env: words(form.env.value) });
+    if (seq !== credChoiceCheckSeq || form.hidden || credentialReplacing || credentialChoice !== "cloudflare") return;
+    showStoreChoice("cloudflare", res && res.cloudflare_policy ? res.cloudflare_policy : null);
+  } catch {
+    // Non-blocking: the form still submits and runs checkSealedKey before tap.
+  }
 }
 
 // storeChoiceNext goes on to the gate app's page that signs "Let agents do
@@ -3763,6 +3815,7 @@ function fillCredentialDialog(c) {
     updateRulesSummary();
   }
   showAgents(c, !c && draft ? words(str(draft.fields.agents)) : []);
+  credChoiceCheckSeq++;
   showStoreChoice(c ? "" : presetGate(credentialChoice));
   if (credentialChoice) setChosenText(credentialChoice);
   else setSecretPage(null);
@@ -3840,6 +3893,7 @@ function chooseCredential(p) {
   syncLlmOptin();
   setChosenText(credentialChoice);
   showAgents(null);
+  credChoiceCheckSeq++;
   showStoreChoice(p ? p.gate || "" : "");
   $("rules-details").open = !p;
   showCredentialStep("form");
@@ -9241,6 +9295,18 @@ async function renderKeyFold(k) {
   if (ak && ak.data === k) fill($("key-fold-rows"), factList(rows));
 }
 
+function renderKeyChoice(k) {
+  const box = $("key-choice");
+  if (!box) return;
+  const field = storeChoiceField(k.preset.gate, "key-choice", (value) => {
+    k.choice = value;
+  }, { policy: k.cfPolicy || null, selected: k.choice === "allow" ? "allow" : "ask" });
+  fill(box, field).hidden = !field;
+  if (k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy)) {
+    k.choice = "ask";
+  }
+}
+
 // runKeyCheck verifies the offer or pasted key against its service before the
 // store tap; a failure warns without blocking store.
 async function runKeyCheck(k) {
@@ -9255,7 +9321,16 @@ async function runKeyCheck(k) {
     ? { preset: k.preset.name, id: k.id, sealed: k.offer.sealed, env: keyEnv(k), ...(k.source.requestId ? { request: k.source.requestId } : {}) }
     : { offer: k.offer.offer_id };
   const res = await checkSealedKey(body);
-  if (!ak || ak.data !== k || ak.state !== "ready") return;
+  if (!ak || ak.data !== k) return;
+  if (k.preset.gate === "cloudflare") {
+    k.cfPolicy = res && res.cloudflare_policy ? res.cloudflare_policy : null;
+  }
+  if (ak.state === "done" && k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy)) {
+    ADD_KEY_VIEWS.done(k);
+    return;
+  }
+  if (ak.state !== "ready") return;
+  if (k.preset.gate === "cloudflare") renderKeyChoice(k);
   if (res.status === "ok") fill(box, h("p", { class: "hint ok-text" }, res.summary));
   else if (res.status === "not_checked") fill(box, h("p", { class: "hint" }, res.summary || "Not checked for this service."));
   else fill(box, h("p", { class: "banner warn" }, h("strong", null, "Key check failed. "), res.summary, " You can still store it."));
@@ -9463,9 +9538,10 @@ function renderKeyReady(k) {
       : h("p", { class: "hint" }, setCredentialsOn() ? "No machines yet: store the key, then add a machine for it." : "Changing a machine's credentials is off on this proxy process, so this stores the key alone; add a machine for it after."),
     h("div", { class: "field" }, h("label", { for: "key-label" }, "Label"), label,
       h("p", { class: "hint", id: "key-label-hint" }, "Shown beside the credential id, ", mono(k.id), ", on this page.")),
-    storeChoiceField(k.preset.gate, "key-choice", (value) => {
-      k.choice = value;
-    }),
+    h("div", { id: "key-choice", hidden: !STORE_CHOICE_GATES.has(k.preset.gate) || !status || !status.ui_origin },
+      storeChoiceField(k.preset.gate, "key-choice", (value) => {
+        k.choice = value;
+      }, { policy: k.cfPolicy || null, selected: k.choice === "allow" ? "allow" : "ask" })),
     h("details", { class: "more", open: Boolean(k.folder) }, h("summary", null, "More: folder"),
       h("div", { class: "field" }, h("label", { for: "key-folder" }, "Folder"), folder)),
     foldDialog("key-signed", "Everything the passkey signs", h("div", { id: "key-fold-rows" })),
@@ -9600,12 +9676,15 @@ const ADD_KEY_VIEWS = {
       return;
     }
     const env = keyAction(k).env;
-    const next = k.choice === "allow" ? storeChoiceNext(k.preset.gate, id) : null;
+    const alreadyAllows = k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy);
+    const next = !alreadyAllows && k.choice === "allow" ? storeChoiceNext(k.preset.gate, id) : null;
+    const alreadyAllowsNote = alreadyAllows ? cloudflarePolicyStatusText(k.cfPolicy) : null;
     const oauthReturn = safeOAuthReturnHref(k.res && k.res.redirect_url);
     fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
       h("p", null, h("strong", null, `Stored as ${id}.`)),
       h("p", null, k.res.tokens.length ? pickUp(k.res.tokens, env) : "No machine uses it yet."),
-      next ? h("p", null, "Default asks stay in force until you sign the policy on scro (one more passkey tap).") : null,
+      alreadyAllowsNote ? h("p", null, alreadyAllowsNote)
+        : next ? h("p", null, "Default asks stay in force until you sign the policy on scro (one more passkey tap).") : null,
       h("div", { class: "row" },
         oauthReturn ? h("a", { class: "button", id: "key-oauth-return", href: oauthReturn, rel: "noreferrer" }, "Return to app") : null,
         next,
@@ -16754,7 +16833,16 @@ function init() {
   });
   $("cred-agents-list").addEventListener("change", () => updateSecondGithubWarning($("cred-github-warning"), credentialReplacing ? "" : credentialGate, agentsPicked($("cred-agents-list"))));
   $("credential-form").key_id.addEventListener("input", () => checkKeyID(false));
-  $("credential-form").secret.addEventListener("input", () => markField($("credential-form").secret, "cred-secret-error", ""));
+  $("credential-form").secret.addEventListener("input", () => {
+    markField($("credential-form").secret, "cred-secret-error", "");
+    if (credentialChoice === "cloudflare" && !credentialReplacing) {
+      credChoiceCheckSeq++;
+      if (credChoicePolicy !== null) showStoreChoice("cloudflare", null);
+    }
+  });
+  $("credential-form").secret.addEventListener("change", () => {
+    checkManualCloudflarePolicy().catch(() => {});
+  });
   $("credential-form").secret_key.addEventListener("input", () => markField($("credential-form").secret_key, "cred-secret-key-error", ""));
   $("token-add").addEventListener("click", openTokenDialog);
   $("passkey-add").addEventListener("click", openPasskeyDialog);

@@ -125,3 +125,123 @@ func TestCheckKey(t *testing.T) {
 		t.Fatalf("secret leaked into logs: %s", logs)
 	}
 }
+
+type stubCFPolicyRelay struct {
+	gotAccount string
+	calls      int
+	allows     bool
+	version    *int
+	ok         bool
+}
+
+func (s *stubCFPolicyRelay) Relay(_ context.Context, _, _ string, _ []byte) (int, []byte, error) {
+	return 200, []byte(`{}`), nil
+}
+
+func (s *stubCFPolicyRelay) CloudflareStoreChoice(_ context.Context, accountID string) (bool, *int, bool) {
+	s.calls++
+	s.gotAccount = accountID
+	return s.allows, s.version, s.ok
+}
+
+// TestCheckKeyCloudflarePolicy verifies that POST /v1/check-key reads the
+// account's current Cloudflare policy state from the gate for single-account
+// Cloudflare keys, distinguishes policy-allows from policy-asks, and omits
+// policy state when unavailable or when a token reaches multiple accounts.
+func TestCheckKeyCloudflarePolicy(t *testing.T) {
+	t.Parallel()
+	const acc1 = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+	const acc2 = "9a7806061c88ada191ed06f989cc3dac"
+	v4 := 4
+	v2 := 2
+
+	e := newEnv(t)
+	stub := &stubKeyChecker{}
+	relay := &stubCFPolicyRelay{}
+	e.keyChecker = stub
+	e.relay = relay
+	e.open()
+	first, _ := e.setUp()
+	e.unlock(first, 3600)
+	pk := e.sealKey()
+
+	pEnc, pCT, err := vault.SealToKey(pk, vault.AddInfo("cloudflare-k3n9x2ab"), []byte("cf_token_policy_test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := map[string]any{
+		"preset": "cloudflare",
+		"id":     "cloudflare-k3n9x2ab",
+		"sealed": map[string]any{"enc": webauthn.Base64URL(pEnc), "ciphertext": webauthn.Base64URL(pCT)},
+	}
+
+	// Policy already allows (policy v4).
+	stub.res = keycheck.Result{
+		Status:   keycheck.StatusOK,
+		Summary:  "Active Cloudflare token on Acme.",
+		Accounts: []keycheck.CloudflareAccount{{ID: acc1, Name: "Acme"}},
+	}
+	relay.allows, relay.version, relay.ok = true, &v4, true
+	status, resp := e.do("POST", "/v1/check-key", body)
+	if status != 200 {
+		t.Fatalf("allows check = %d %v", status, resp)
+	}
+	if relay.gotAccount != acc1 || relay.calls != 1 {
+		t.Fatalf("relay saw account=%q calls=%d", relay.gotAccount, relay.calls)
+	}
+	cfPol, ok := resp["cloudflare_policy"].(map[string]any)
+	if !ok || cfPol["account_id"] != acc1 || cfPol["account_name"] != "Acme" || cfPol["allows"] != true || cfPol["policy_version"] != float64(4) {
+		t.Fatalf("cloudflare_policy = %#v", resp["cloudflare_policy"])
+	}
+
+	// Policy asks (default policy: policy_version null).
+	relay.allows, relay.version, relay.ok = false, nil, true
+	status, resp = e.do("POST", "/v1/check-key", body)
+	if status != 200 {
+		t.Fatalf("asks default check = %d %v", status, resp)
+	}
+	cfPol, ok = resp["cloudflare_policy"].(map[string]any)
+	if !ok || cfPol["allows"] != false || cfPol["policy_version"] != nil {
+		t.Fatalf("cloudflare_policy (default asks) = %#v", resp["cloudflare_policy"])
+	}
+
+	// Policy asks (narrower signed policy v2).
+	relay.allows, relay.version, relay.ok = false, &v2, true
+	status, resp = e.do("POST", "/v1/check-key", body)
+	if status != 200 {
+		t.Fatalf("asks v2 check = %d %v", status, resp)
+	}
+	cfPol, ok = resp["cloudflare_policy"].(map[string]any)
+	if !ok || cfPol["allows"] != false || cfPol["policy_version"] != float64(2) {
+		t.Fatalf("cloudflare_policy (asks v2) = %#v", resp["cloudflare_policy"])
+	}
+
+	// Gate unavailable / older gate -> omits cloudflare_policy, check still succeeds.
+	relay.ok = false
+	status, resp = e.do("POST", "/v1/check-key", body)
+	if status != 200 {
+		t.Fatalf("gate unavailable check = %d %v", status, resp)
+	}
+	if _, exists := resp["cloudflare_policy"]; exists {
+		t.Fatalf("expected cloudflare_policy omitted when gate unavailable, got %#v", resp["cloudflare_policy"])
+	}
+
+	// Multi-account token -> does not call gate or report a single account policy.
+	callsBefore := relay.calls
+	relay.allows, relay.version, relay.ok = true, &v4, true
+	stub.res = keycheck.Result{
+		Status:   keycheck.StatusOK,
+		Summary:  "Active Cloudflare token on Acme.",
+		Accounts: []keycheck.CloudflareAccount{{ID: acc1, Name: "Acme"}, {ID: acc2, Name: "Staging"}},
+	}
+	status, resp = e.do("POST", "/v1/check-key", body)
+	if status != 200 {
+		t.Fatalf("multi-account check = %d %v", status, resp)
+	}
+	if relay.calls != callsBefore {
+		t.Fatalf("multi-account token called gate %d times, want 0", relay.calls-callsBefore)
+	}
+	if _, exists := resp["cloudflare_policy"]; exists {
+		t.Fatalf("expected cloudflare_policy omitted for multi-account token, got %#v", resp["cloudflare_policy"])
+	}
+}

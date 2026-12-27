@@ -1350,7 +1350,10 @@ credential offers and credential requests in memory only.
   offer) or a key the vault page sealed to a seal key, runs
   the preset's read-only service check (`internal/keycheck`, never following
   redirects and never logging the secret or response body), and returns `ok`,
-  `failed` or `not_checked` before the store tap.
+  `failed` or `not_checked` before the store tap; for a single-account
+  Cloudflare key, it also reads the account's active Cloudflare policy state
+  from the gate (`docs/seam.md`, "Cloudflare store-choice policy read") when
+  available.
 - `credential.add` (`docs/formats.md`) stores the credential and adds it to
   the tokens it names with one commit and one audit record; `credential.replace`
   rotates a stored credential's secret in place, keeping its id, rules,

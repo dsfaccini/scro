@@ -103,6 +103,14 @@ func TestCloudflareWorkersAI(t *testing.T) {
 				_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000}]}`))
 				return
 			}
+			if auth == "Bearer cf_multi" {
+				_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","name":"Acme"},{"id":"9a7806061c88ada191ed06f989cc3dac","name":"Staging"}]}`))
+				return
+			}
+			if auth == "Bearer cf_truncated" {
+				_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","name":"Acme"}],"result_info":{"total_count":2}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","name":"Acme"}]}`))
 		case "/client/v4/accounts/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4/tokens/verify":
 			_, _ = w.Write([]byte(`{"success":true,"result":{"status":"active"}}`))
@@ -134,22 +142,35 @@ func TestCloudflareWorkersAI(t *testing.T) {
 	if good.Status != keycheck.StatusOK || !strings.Contains(good.Summary, "Acme") || !strings.Contains(good.Summary, "Workers AI") {
 		t.Fatalf("good cloudflare = %+v", good)
 	}
+	if len(good.Accounts) != 1 || good.Accounts[0].ID != "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4" || good.Accounts[0].Name != "Acme" {
+		t.Fatalf("good cloudflare accounts = %+v", good.Accounts)
+	}
 
-	// Missing Workers AI permission fails and names Workers AI + code 10000.
+	// Missing Workers AI permission fails and names Workers AI + code 10000, still reporting its account.
 	noAI := c.Check(context.Background(), keycheck.Input{Preset: "cloudflare", Secret: []byte("cf_no_ai"), Env: []string{"CLOUDFLARE_WORKERS_AI_API_TOKEN"}})
-	if noAI.Status != keycheck.StatusFailed || !strings.Contains(noAI.Summary, "Workers AI") || !strings.Contains(noAI.Summary, "code 10000") {
+	if noAI.Status != keycheck.StatusFailed || !strings.Contains(noAI.Summary, "Workers AI") || !strings.Contains(noAI.Summary, "code 10000") || len(noAI.Accounts) != 1 {
 		t.Fatalf("noAI cloudflare = %+v", noAI)
+	}
+
+	// Multi-account token returns all accounts; truncated single-item page clears Accounts.
+	multi := c.Check(context.Background(), keycheck.Input{Preset: "cloudflare", Secret: []byte("cf_multi")})
+	if multi.Status != keycheck.StatusOK || len(multi.Accounts) != 2 {
+		t.Fatalf("multi cloudflare = %+v", multi)
+	}
+	trunc := c.Check(context.Background(), keycheck.Input{Preset: "cloudflare", Secret: []byte("cf_truncated")})
+	if trunc.Status != keycheck.StatusOK || len(trunc.Accounts) != 0 {
+		t.Fatalf("truncated cloudflare = %+v", trunc)
 	}
 
 	// User-owned token verified via /user/tokens/verify.
 	userTok := c.Check(context.Background(), keycheck.Input{Preset: "cloudflare", Secret: []byte("cf_user_only")})
-	if userTok.Status != keycheck.StatusOK {
+	if userTok.Status != keycheck.StatusOK || len(userTok.Accounts) != 0 {
 		t.Fatalf("user cloudflare = %+v", userTok)
 	}
 
-	// Invalid token fails.
+	// Invalid token fails with no accounts.
 	bad := c.Check(context.Background(), keycheck.Input{Preset: "cloudflare", Secret: []byte("cf_bad")})
-	if bad.Status != keycheck.StatusFailed || !strings.Contains(bad.Summary, "code 10000") {
+	if bad.Status != keycheck.StatusFailed || !strings.Contains(bad.Summary, "code 10000") || len(bad.Accounts) != 0 {
 		t.Fatalf("bad cloudflare = %+v", bad)
 	}
 }

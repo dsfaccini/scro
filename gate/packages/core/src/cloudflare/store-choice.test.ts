@@ -16,6 +16,7 @@ import { account, api, authorize, envelope, errorEnvelope, fakeCloudflare, realR
 import {
   cloudflareAccountsPath,
   cloudflareStoreChoiceActions,
+  cloudflareStoreChoiceAllowed,
   cloudflareStoreChoiceDenied,
   cloudflareStoreChoiceRules,
   readCloudflareAccounts,
@@ -95,6 +96,32 @@ describe("the store choice's policy version", () => {
       assert.strictEqual(loosened.has(action), cloudflareActions[action].defaultMode === "ask", action)
     }
     assert.deepStrictEqual(cloudflareStoreChoiceRules(account)[0], { action: "read", account, mode: "allow" })
+  })
+
+  it("reports whether an active policy already allows the store choice on an account", () => {
+    assert.isFalse(cloudflareStoreChoiceAllowed(cloudflareDefaultPolicy, account))
+    assert.isTrue(cloudflareStoreChoiceAllowed(chosen, account))
+    assert.isFalse(cloudflareStoreChoiceAllowed(chosen, other))
+    // Machine-scoped rules do not cover every machine on the account.
+    const machineScoped: CloudflarePolicy = {
+      ...cloudflareDefaultPolicy,
+      rules: [
+        ...cloudflareDefaultPolicy.rules,
+        ...cloudflareStoreChoiceActions.map((action) => ({ action, account, when: { agent: "buildbox" }, mode: "allow" }) satisfies CloudflarePolicy["rules"][number]),
+      ],
+    }
+    assert.isFalse(cloudflareStoreChoiceAllowed(machineScoped, account))
+    // Global per-action allow rules replacing ask defaults cover every account with no diff left to sign.
+    const choiceSet: ReadonlySet<string> = new Set(cloudflareStoreChoiceActions)
+    const globalAllow: CloudflarePolicy = {
+      ...cloudflareDefaultPolicy,
+      rules: [
+        ...cloudflareDefaultPolicy.rules.filter((r) => !choiceSet.has(r.action)),
+        ...cloudflareStoreChoiceActions.map((action) => ({ action, mode: "allow" }) satisfies CloudflarePolicy["rules"][number]),
+      ],
+    }
+    assert.isTrue(cloudflareStoreChoiceAllowed(globalAllow, account))
+    assert.isTrue(cloudflareStoreChoiceAllowed(globalAllow, other))
   })
 })
 

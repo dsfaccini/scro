@@ -1028,11 +1028,20 @@ report.
   (C311).
 - **The proxy's host table** gains the pass routes (§7.3), the declared and
   refused headers (§7.6) and `EncodedSlash` (§7.7).
-- **The vault page:** the store screen and the credential form offer the
-  store choice for a new Cloudflare key: **Ask me before changes**, the
-  default, which leaves gate setup to the defaults and real asks (§8.7),
-  or **Let agents do what this token allows** (C365). With the second, once
-  the key is stored, the page goes on to the gate app's
+- **The vault page:** before showing the store choice for a new Cloudflare
+  key, `POST /v1/check-key` reads the token's account and, for a single-account
+  token when a gate process is configured, queries
+  `GET /v1/internal/cloudflare/store-choice` for the account's active policy
+  state (C-cloudflare-store-choice-policy-state). When the active policy
+  already allows every store-choice action on that account, the store screen
+  and credential form state that directly with a link to `/policy?gate=cloudflare`
+  to narrow rules, omit the radio choice, and skip the post-store asks warning
+  and sign button. Otherwise they show the current policy state when known and
+  offer **Ask me before changes**, the default, which leaves gate setup to the
+  defaults and real asks (§8.7), or **Let agents do what this token allows**
+  (C365), with its account-wide, all-machines scope, denied exceptions, and
+  `/policy?gate=cloudflare` link stated directly on the choice. With the
+  second, once the key is stored, the page goes on to the gate app's
   `/onboarding/cloudflare/<credential id>`, which reads the token's
   accounts with `GET /accounts`, has the person pick one when it lists
   several, and hands off the version that adds one `allow` rule per action

@@ -819,6 +819,9 @@ label.choice { padding: var(--space-1-5) 0; }
 .choice-title { font-weight: 500; }
 .choice-about { position: relative; display: flex; align-items: center; }
 .choice-about > label { flex: 1 1 auto; min-width: 0; }
+.choice-state { margin: var(--space-1) 0 var(--space-1-5); font-size: var(--text-sm); }
+.choice-scope { margin: var(--space-1) 0 0 calc(1.25rem + var(--space-2)); overflow-wrap: anywhere; }
+.choice-scope-full { margin: var(--space-1) 0 0; overflow-wrap: anywhere; }
 
 fieldset {
   margin: 0;

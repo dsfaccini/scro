@@ -22,6 +22,7 @@ import { decodeUtf8, isJsonObject, parseStrictJsonText } from "../github/classif
 import { type CloudflareActionName, cloudflareActionNames, cloudflareActions } from "./actions"
 import { CloudflareLookupFailed, CloudflareResolver } from "./lookup"
 import type { CloudflarePolicy, CloudflareRule } from "./policy"
+import { cloudflarePolicyDiff } from "./policy-diff"
 import { cloudflareHost } from "./read"
 
 /** The actions the choice allows: every one neither locked nor `deny` by default. */
@@ -48,6 +49,18 @@ const isChoiceRule = (rule: CloudflareRule, account: string) =>
 export const withCloudflareStoreChoice = (policy: CloudflarePolicy, account: string): CloudflarePolicy => {
   const held = new Set(policy.rules.filter((r) => isChoiceRule(r, account)).map((r) => r.action))
   return { ...policy, rules: [...policy.rules, ...cloudflareStoreChoiceRules(account).filter((r) => !held.has(r.action))] }
+}
+
+/**
+ * Whether `policy` already allows everything the store choice would allow on
+ * `account`: either every choice rule is already present, or comparing `policy`
+ * with `withCloudflareStoreChoice(policy, account)` produces no mode changes.
+ */
+export const cloudflareStoreChoiceAllowed = (policy: CloudflarePolicy, account: string): boolean => {
+  const next = withCloudflareStoreChoice(policy, account)
+  if (next.rules.length === policy.rules.length) return true
+  const diff = cloudflarePolicyDiff(policy, next)
+  return !diff.tooLargeToCompare && diff.modes.length === 0
 }
 
 /** One account a token reaches, as `GET /accounts` names it. */
