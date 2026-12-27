@@ -593,55 +593,59 @@ func TestServicesAskRoutes(t *testing.T) {
 	}
 }
 
-// TestPolarPolicy walks the production policy of issue 105: what runs alone,
-// what asks and what is denied, and that a route neither names is refused.
+// TestPolarPolicy walks the production policy of issue 105: what reaches the
+// gate polar, what is denied before it, and that a route neither names is
+// refused. The preset carries no ask rule: the gate decides what asks.
 func TestPolarPolicy(t *testing.T) {
-	const alone, ask, deny, refused = "alone", "ask", "deny", "refused"
+	const gated, deny, refused = "gated", "deny", "refused"
 	p := Polar()
+	if p.Gate != "polar" || len(p.Ask) != 0 {
+		t.Errorf("Polar gate=%q ask=%v, want gate=\"polar\" ask=[]", p.Gate, p.Ask)
+	}
 	for _, tc := range []struct{ method, path, want string }{
-		{"GET", "/v1/orders/", alone}, {"GET", "/v1/customers/c1/state", alone}, {"GET", "/v1/webhooks/deliveries", alone},
-		{"GET", "/v1/config/", alone}, {"GET", "/v1/cli/listen/org1", alone}, {"GET", "/v1/refunds/", alone},
+		{"GET", "/v1/orders/", gated}, {"GET", "/v1/customers/c1/state", gated}, {"GET", "/v1/webhooks/deliveries", gated},
+		{"GET", "/v1/config/", gated}, {"GET", "/v1/cli/listen/org1", gated}, {"GET", "/v1/refunds/", gated},
 		{"GET", "/v1/organization-access-tokens/", deny}, {"POST", "/v1/organization-access-tokens/", deny},
 		{"GET", "/v1/personal_access_tokens/", deny}, {"POST", "/v1/oauth2/token", deny}, {"GET", "/v1/oauth2/userinfo", deny},
 		{"POST", "/v1/cli/identity-token", deny},
-		{"POST", "/v1/payouts/", deny}, {"PATCH", "/v1/payout-accounts/a1", deny}, {"GET", "/v1/payouts/", alone},
-		{"PATCH", "/v1/organizations/o1", ask}, {"PATCH", "/v1/organizations/external/x", ask},
-		{"POST", "/v1/organizations/o1/domains/", ask}, {"DELETE", "/v1/organizations/o1/embed-hosts", ask},
-		{"POST", "/v1/merchant-migrations/", ask}, {"POST", "/v1/merchant-migrations/m1/cutover", ask},
+		{"POST", "/v1/payouts/", deny}, {"PATCH", "/v1/payout-accounts/a1", deny}, {"GET", "/v1/payouts/", gated},
+		{"PATCH", "/v1/organizations/o1", gated}, {"PATCH", "/v1/organizations/external/x", gated},
+		{"POST", "/v1/organizations/o1/domains/", gated}, {"DELETE", "/v1/organizations/o1/embed-hosts", gated},
+		{"POST", "/v1/merchant-migrations/", gated}, {"POST", "/v1/merchant-migrations/m1/cutover", gated},
 		{"POST", "/v1/organizations/", refused},
-		{"POST", "/v1/products/", alone}, {"POST", "/v1/benefits/", alone}, {"POST", "/v1/meters/", alone},
-		{"POST", "/v1/custom-fields/", alone}, {"PATCH", "/v1/custom-fields/f1", alone},
-		{"PATCH", "/v1/products/p1", ask}, {"DELETE", "/v1/products/p1", ask}, {"POST", "/v1/products/p1/benefits", ask},
-		{"PATCH", "/v1/benefits/b1", ask}, {"DELETE", "/v1/benefits/b1", ask}, {"PATCH", "/v1/meters/m1", ask}, {"DELETE", "/v1/custom-fields/f1", ask},
-		{"POST", "/v1/discounts/", ask}, {"PATCH", "/v1/discounts/d1", ask}, {"DELETE", "/v1/discounts/d1", ask},
-		{"POST", "/v1/checkouts/", alone}, {"POST", "/v1/checkout-links/", alone}, {"PATCH", "/v1/checkouts/c1", alone},
-		{"PATCH", "/v1/checkout-links/l1", ask}, {"DELETE", "/v1/checkout-links/l1", ask},
+		{"POST", "/v1/products/", gated}, {"POST", "/v1/benefits/", gated}, {"POST", "/v1/meters/", gated},
+		{"POST", "/v1/custom-fields/", gated}, {"PATCH", "/v1/custom-fields/f1", gated},
+		{"PATCH", "/v1/products/p1", gated}, {"DELETE", "/v1/products/p1", gated}, {"POST", "/v1/products/p1/benefits", gated},
+		{"PATCH", "/v1/benefits/b1", gated}, {"DELETE", "/v1/benefits/b1", gated}, {"PATCH", "/v1/meters/m1", gated}, {"DELETE", "/v1/custom-fields/f1", gated},
+		{"POST", "/v1/discounts/", gated}, {"PATCH", "/v1/discounts/d1", gated}, {"DELETE", "/v1/discounts/d1", gated},
+		{"POST", "/v1/checkouts/", gated}, {"POST", "/v1/checkout-links/", gated}, {"PATCH", "/v1/checkouts/c1", gated},
+		{"PATCH", "/v1/checkout-links/l1", gated}, {"DELETE", "/v1/checkout-links/l1", gated},
 		{"POST", "/v1/checkouts/client/s1/confirm", refused},
-		{"POST", "/v1/orders/", alone}, {"PATCH", "/v1/orders/o1", alone}, {"POST", "/v1/orders/o1/invoice", alone},
-		{"POST", "/v1/orders/o1/finalize", ask},
-		{"POST", "/v1/refunds/", deny}, {"POST", "/v1/refunds", deny},
-		{"POST", "/v1/disputes/d1/accept", ask},
-		{"DELETE", "/v1/subscriptions/s1", ask}, {"POST", "/v1/subscriptions/", ask}, {"PATCH", "/v1/subscriptions/s1", deny},
-		{"POST", "/v1/customers/", alone},
-		{"PATCH", "/v1/customers/c1", ask}, {"DELETE", "/v1/customers/c1", ask},
-		{"PATCH", "/v1/customers/external/x", ask}, {"DELETE", "/v1/customers/external/x", ask},
-		{"POST", "/v1/customers/c1/members", ask}, {"DELETE", "/v1/customers/c1/members/m1", ask},
-		{"POST", "/v1/customers/external/x/members", ask}, {"PATCH", "/v1/customers/external/x/members/m1", ask},
+		{"POST", "/v1/orders/", gated}, {"PATCH", "/v1/orders/o1", gated}, {"POST", "/v1/orders/o1/invoice", gated},
+		{"POST", "/v1/orders/o1/finalize", gated},
+		{"POST", "/v1/refunds/", gated}, {"POST", "/v1/refunds", gated},
+		{"POST", "/v1/disputes/d1/accept", gated},
+		{"DELETE", "/v1/subscriptions/s1", gated}, {"POST", "/v1/subscriptions/", gated}, {"PATCH", "/v1/subscriptions/s1", gated},
+		{"POST", "/v1/customers/", gated},
+		{"PATCH", "/v1/customers/c1", gated}, {"DELETE", "/v1/customers/c1", gated},
+		{"PATCH", "/v1/customers/external/x", gated}, {"DELETE", "/v1/customers/external/x", gated},
+		{"POST", "/v1/customers/c1/members", gated}, {"DELETE", "/v1/customers/c1/members/m1", gated},
+		{"POST", "/v1/customers/external/x/members", gated}, {"PATCH", "/v1/customers/external/x/members/m1", gated},
 		{"POST", "/v1/customer-sessions/", deny}, {"POST", "/v1/organizations/o1/customer-session", deny},
-		{"POST", "/v1/customer-seats", alone}, {"POST", "/v1/customer-seats/s1/resend", alone},
-		{"DELETE", "/v1/customer-seats/s1", ask}, {"POST", "/v1/customer-seats/claim", refused},
-		{"POST", "/v1/license-keys/validate", alone}, {"POST", "/v1/license-keys/activate", alone}, {"POST", "/v1/license-keys/deactivate", alone},
-		{"PATCH", "/v1/license-keys/k1", ask}, {"POST", "/v1/license-keys/k1/rotate", ask},
-		{"POST", "/v1/benefit-grants/", ask}, {"PATCH", "/v1/benefit-grants/g1", ask}, {"DELETE", "/v1/benefit-grants/g1", ask},
-		{"POST", "/v1/customer-meters/credits", ask}, {"POST", "/v1/customer-meters/credits/c1/reverse", ask},
-		{"POST", "/v1/events/ingest", alone}, {"PATCH", "/v1/event-types/e1", alone},
-		{"POST", "/v1/files/", alone}, {"POST", "/v1/files/f1/uploaded", alone}, {"PATCH", "/v1/files/f1", alone}, {"DELETE", "/v1/files/f1", ask},
-		{"POST", "/v1/webhooks/events/e1/redeliver", alone},
-		{"GET", "/v1/webhooks/endpoints", deny}, {"POST", "/v1/webhooks/endpoints", deny},
-		{"PATCH", "/v1/webhooks/endpoints/w1/secret", deny}, {"GET", "/v1/platforms/webhooks/endpoints", deny},
-		{"POST", "/v1/config/validate", alone}, {"POST", "/v1/config/draft", alone}, {"POST", "/v1/config/prune", alone},
-		{"POST", "/v1/config/init", ask}, {"POST", "/v1/config/disable", ask},
-		{"POST", "/v1/catalogs/c1/publish", ask}, {"POST", "/v1/catalogs/migrations/", ask},
+		{"POST", "/v1/customer-seats", gated}, {"POST", "/v1/customer-seats/s1/resend", gated},
+		{"DELETE", "/v1/customer-seats/s1", gated}, {"POST", "/v1/customer-seats/claim", refused},
+		{"POST", "/v1/license-keys/validate", gated}, {"POST", "/v1/license-keys/activate", gated}, {"POST", "/v1/license-keys/deactivate", gated},
+		{"PATCH", "/v1/license-keys/k1", gated}, {"POST", "/v1/license-keys/k1/rotate", gated},
+		{"POST", "/v1/benefit-grants/", gated}, {"PATCH", "/v1/benefit-grants/g1", gated}, {"DELETE", "/v1/benefit-grants/g1", gated},
+		{"POST", "/v1/customer-meters/credits", gated}, {"POST", "/v1/customer-meters/credits/c1/reverse", gated},
+		{"POST", "/v1/events/ingest", gated}, {"PATCH", "/v1/event-types/e1", gated},
+		{"POST", "/v1/files/", gated}, {"POST", "/v1/files/f1/uploaded", gated}, {"PATCH", "/v1/files/f1", gated}, {"DELETE", "/v1/files/f1", gated},
+		{"POST", "/v1/webhooks/events/e1/redeliver", gated},
+		{"GET", "/v1/webhooks/endpoints", gated}, {"GET", "/v1/webhooks/endpoints/w1", gated}, {"POST", "/v1/webhooks/endpoints", deny},
+		{"PATCH", "/v1/webhooks/endpoints/w1/secret", deny}, {"GET", "/v1/platforms/webhooks/endpoints", gated}, {"PATCH", "/v1/platforms/webhooks/endpoints/w1/secret", deny},
+		{"POST", "/v1/config/validate", gated}, {"POST", "/v1/config/draft", gated}, {"POST", "/v1/config/prune", gated},
+		{"POST", "/v1/config/init", gated}, {"POST", "/v1/config/disable", gated},
+		{"POST", "/v1/catalogs/c1/publish", gated}, {"POST", "/v1/catalogs/migrations/", gated},
 		{"POST", "/v1/something-new", refused}, {"DELETE", "/v1/orders/o1", refused},
 	} {
 		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: polarAPI, Path: tc.path}, p.Allow, p.Ask, p.Deny)
@@ -649,10 +653,8 @@ func TestPolarPolicy(t *testing.T) {
 		switch {
 		case d.DenyRule:
 			got = deny
-		case d.AskRule:
-			got = ask
 		case d.Allowed:
-			got = alone
+			got = gated
 		}
 		if got != tc.want {
 			t.Errorf("%s %s = %s, want %s (%s)", tc.method, tc.path, got, tc.want, d.Reason)

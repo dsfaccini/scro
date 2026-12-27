@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/route"
 	"log/slog"
 	"slices"
@@ -91,7 +92,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatalf("gates: %+v", c.Gates)
 	}
 	g, ok := c.Gates["github"]
-	if len(c.Gates) != 13 || !ok || g.ID != "github" || len(g.FetchQueries) != 0 || len(g.FetchPaths) != 0 || g.FetchGetPerMinute != DefaultFetchGetPerMinute {
+	if len(c.Gates) != 14 || !ok || g.ID != "github" || len(g.FetchQueries) != 0 || len(g.FetchPaths) != 0 || g.FetchGetPerMinute != DefaultFetchGetPerMinute {
 		t.Fatalf("gates: %+v", c.Gates)
 	}
 	if _, ok := c.Gates["llm"]; !ok {
@@ -108,6 +109,9 @@ func TestDefaults(t *testing.T) {
 	}
 	if hg, ok := c.Gates["hetzner"]; !ok || len(hg.FetchPaths) != 1 || hg.FetchPaths[0] != "/v1/servers/*" || hg.FetchGetPerMinute != DefaultFetchGetPerMinute {
 		t.Fatalf("hetzner gate: %+v", hg)
+	}
+	if pg, ok := c.Gates["polar"]; !ok || !slices.Equal(pg.FetchPaths, polar.DefaultFetchPaths) || pg.FetchGetPerMinute != DefaultFetchGetPerMinute {
+		t.Fatalf("polar gate: %+v", pg)
 	}
 }
 
@@ -359,7 +363,7 @@ func TestGateProcess(t *testing.T) {
 		t.Fatalf("gate process: %+v", p)
 	}
 	g := c.Gates["github"]
-	if len(c.Gates) != 13 || g.ID != "github" || len(g.FetchQueries) != 2 || len(g.FetchPaths) != 2 || g.FetchPaths[1] != "/repos/*/*/pulls/*" || g.FetchGetPerMinute != 120 {
+	if len(c.Gates) != 14 || g.ID != "github" || len(g.FetchQueries) != 2 || len(g.FetchPaths) != 2 || g.FetchPaths[1] != "/repos/*/*/pulls/*" || g.FetchGetPerMinute != 120 {
 		t.Fatalf("github: %+v", g)
 	}
 	if cf := c.Gates["cloudflare"]; len(cf.FetchPaths) != 2 || cf.FetchPaths[1] != "/client/v4/zones/*/dns_records/*" {

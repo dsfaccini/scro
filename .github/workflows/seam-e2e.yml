@@ -14,7 +14,7 @@ name: seam e2e
 # the railway gate, its vendored schema and the proxy's Railway envelopes,
 # the fly gate, its vendored models and the proxy's Fly injection, deny
 # shapes and stream routes, the slack gate and the proxy's Slack deny
-# shapes, the shared request hash vectors, the e2e and the
+# shapes, the polar gate and the proxy's Polar deny shape, the shared request hash vectors, the e2e and the
 # fakes, and what both sides build from. The contract docs are not listed,
 # since the e2e reads none of them. A change that moves seam code updates
 # this list in the same commit.
@@ -42,6 +42,7 @@ on:
       - gate/packages/core/vendor/fly/**
       - gate/apps/web/src/server/hetzner/**
       - gate/apps/web/src/server/slack/**
+      - gate/apps/web/src/server/polar/**
       - gate/apps/web/src/server/mcp/**
       - gate/apps/web/src/server/pg/**
       - gate/apps/web/src/routes/v1/authorize-action.ts
@@ -97,6 +98,7 @@ on:
       - proxy/internal/gate/railwaydeny.go
       - proxy/internal/gate/flydeny.go
       - proxy/internal/gate/slackdeny.go
+      - proxy/internal/gate/polardeny.go
       - proxy/internal/gate/relay.go
       - proxy/internal/admin/actions.go
       - proxy/internal/admin/admin.go
@@ -140,6 +142,7 @@ on:
       - proxy/internal/railway/**
       - proxy/internal/fly/**
       - proxy/internal/slack/**
+      - proxy/internal/polar/**
       - proxy/internal/streamroute/**
       - proxy/internal/passroute/**
       - proxy/internal/proxy/agent.go

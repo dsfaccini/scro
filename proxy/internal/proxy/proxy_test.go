@@ -33,6 +33,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -2158,7 +2159,7 @@ func TestRefusalTable(t *testing.T) {
 
 // TestSkillProxyMessages: each phrase the agent skill's table "Act on every
 // proxy message" quotes is in a refusal reason, a lifetime cap or SIP call
-// reason, a deny note refusal, a carried socket's close reason or a 407 text,
+// reason, a lost Polar answer, a deny note refusal, a carried socket's close reason or a 407 text,
 // so a reworded message fails here, not in an agent that no longer recognizes
 // it. A phrase with "…" holds its parts in that order.
 func TestSkillProxyMessages(t *testing.T) {
@@ -2176,6 +2177,7 @@ func TestSkillProxyMessages(t *testing.T) {
 	for _, spec := range refusals {
 		texts = append(texts, spec.reason)
 	}
+	texts = append(texts, polar.LostAnswer("/v1/refunds"))
 	for _, reason := range lifetimeCapReasons {
 		texts = append(texts, reason)
 	}

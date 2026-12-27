@@ -7,6 +7,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -15,7 +16,8 @@ import (
 // Presets for API services an agent calls besides model providers. Like the
 // LLM presets they allow the service's API and deny the routes that return a
 // credential or manage keys, members, billing or the organization. They have
-// no gate, but Cloudflare's, Railway's, Fly.io's, Hetzner Cloud's and Slack's.
+// no gate, but Cloudflare's, Railway's, Fly.io's, Hetzner Cloud's, Slack's and
+// Polar's.
 
 const (
 	logfireUS      = "logfire-us.pydantic.dev"
@@ -930,12 +932,12 @@ func E2B() Preset {
 }
 
 // Polar returns the preset for Polar production, api.polar.sh, with an
-// organization access token as a bearer token. Reads and writes that add
-// without moving money run alone, each write that changes or removes something
-// is named by an ask rule, and every other route is refused until it is
+// organization access token as a bearer token and the gate polar, which reads
+// each request's body and looks up what it changes. Reads and every write the
+// gate classifies reach it, and every other route is refused until it is
 // classified. It denies the routes that answer a credential that works without
-// scro, payout writes, and the two writes whose body alone says how much money
-// moves: a refund and a subscription change. Each call returns fresh slices.
+// scro, webhook endpoint writes and payout writes. Each call returns fresh
+// slices.
 // https://api.polar.sh/openapi.json
 // https://polar.sh/docs/integrate/oat
 func Polar() Preset {
@@ -955,16 +957,12 @@ func Polar() Preset {
 		{at(anyMethod, "/personal_access_tokens/**"), noToken, newToken},
 		{at(anyMethod, "/oauth2/**"), noToken, newToken},
 		{at(post, "/cli/identity-token"), noToken, newToken},
-		{at(anyMethod, "/webhooks/endpoints/**"), noEndpoints, endpointsInstead},
-		{at(anyMethod, "/platforms/webhooks/endpoints/**"), noEndpoints, endpointsInstead},
+		{at(writes, "/webhooks/endpoints/**"), noEndpoints, endpointsInstead},
+		{at(writes, "/platforms/webhooks/endpoints/**"), noEndpoints, endpointsInstead},
 		{at(post, "/customer-sessions/**"), noSession, sessionInstead},
 		{at(post, "/organizations/*/customer-session"), noSession, sessionInstead},
 		{at(writes, "/payouts/**"), "it moves money out of the organization's balance", inDashboard},
 		{at(writes, "/payout-accounts/**"), "it changes where the organization's money is paid out", inDashboard},
-		{at(post, "/refunds/**"), "the approval cannot show the order or amount yet",
-			"ask the person to refund in the dashboard, or use the sandbox"},
-		{at(patch, "/subscriptions/*"), "the approval cannot show if it cancels or charges",
-			"DELETE asks and ends it now, else use the dashboard"},
 	}
 	denyRules := make([]allowlist.Rule, len(denyNotes))
 	for i, n := range denyNotes {
@@ -973,6 +971,7 @@ func Polar() Preset {
 	return Preset{
 		Name:  "polar",
 		Title: "Polar",
+		Gate:  polar.Gate,
 		Allow: []allowlist.Rule{
 			at(post, "/products"),
 			at(get, "/**"),
@@ -1005,8 +1004,6 @@ func Polar() Preset {
 			at(post, "/config/validate"),
 			at(post, "/config/draft"),
 			at(post, "/config/prune"),
-		},
-		Ask: []allowlist.Rule{
 			at(patch, "/organizations/*"),
 			at(patch, "/organizations/external/*"),
 			at(post, "/organizations/*/domains"),
@@ -1025,10 +1022,11 @@ func Polar() Preset {
 			at(change, "/checkout-links/*"),
 			// Charges the customer's saved card.
 			at(post, "/orders/*/finalize"),
+			at(post, "/refunds"),
 			at(post, "/disputes/*/accept"),
 			// Creating one grants benefits for free.
 			at(post, "/subscriptions"),
-			at(del, "/subscriptions/*"),
+			at(change, "/subscriptions/*"),
 			// A new email hands the customer's portal to someone else.
 			at(change, "/customers/*"),
 			at(change, "/customers/external/*"),

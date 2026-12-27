@@ -18,6 +18,7 @@ export type LazyGateId =
   | "fly"
   | "hetzner"
   | "slack"
+  | "polar"
   | "llm"
   | "mcp"
   | "pg"
@@ -32,6 +33,7 @@ export const lazyGateIds: ReadonlyArray<LazyGateId> = [
   "fly",
   "hetzner",
   "slack",
+  "polar",
   "llm",
   "mcp",
   "pg",
@@ -99,6 +101,7 @@ const defaultRegistry = createGatePanelRegistry({
   fly: () => import("../components/FlyPolicyPanel").then((m) => ({ default: m.FlyPolicyPanel })),
   hetzner: () => import("../components/HetznerPolicyPanel").then((m) => ({ default: m.HetznerPolicyPanel })),
   slack: () => import("../components/SlackPolicyPanel").then((m) => ({ default: m.SlackPolicyPanel })),
+  polar: () => import("../components/PolarPolicyPanel").then((m) => ({ default: m.PolarPolicyPanel })),
   llm: () => import("../components/LlmPolicyPanel").then((m) => ({ default: m.LlmPolicyPanel })),
   mcp: () => import("../components/McpPolicyPanel").then((m) => ({ default: m.McpPolicyPanel })),
   pg: () => import("../components/PgPolicyPanel").then((m) => ({ default: m.PgPolicyPanel })),

@@ -70,6 +70,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/fly` | What the proxy process knows of Fly.io's hosts, `api.fly.io`, `api.machines.dev`, `registry.fly.io` and `fly.io`: the surface each route takes (`SurfaceOf`), the envelopes flyctl prints on each (`GraphQLErrorBody`, `RESTErrorBody`, `RegistryErrorBody`), the declared headers and the form of a stored Fly token (`CheckToken`), `docs/design/fly.md` §5. Pure. |
 | `internal/hetzner` | What the proxy process knows of `api.hetzner.cloud`: its gate id (`hetzner`), default read-through fetch path (`/v1/servers/*`), and Hetzner Cloud's v1 error envelope (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/slack` | What the proxy process knows of Slack's hosts, `slack.com` and `files.slack.com`: the Web API's error shape (`ErrorBody`, `RefusalBody`), the form of a stored token and the placeholders that tell a bot token's credential from a user token's (`CheckToken`, `KindOfPlaceholder`), and the gate `slack`'s closed list of lookups (`IsLookup`). Pure. |
+| `internal/polar` | What the proxy process knows of `api.polar.sh`: its gate id (`polar`), the declared header `polar-version`, the default read-through fetch paths of single items (`DefaultFetchPaths`), and Polar's error shape (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/e2b` | The E2B sandbox-create check on `api.e2b.app` (`POST /sandboxes`, `POST /v2/sandboxes`): refuses `iam`, `network.rules`, `network.egressProxy`, alternate spellings, duplicate keys, encodings and malformed bodies fail-closed while allowing ordinary sandbox creation (`LookupCreate`, `Check`, C-e2b-preset). Pure. |
 | `internal/streamroute` | The stream route table: the methods and paths on a gated host whose body the proxy listener streams upstream after the gate decides them without it (`Lookup`), `docs/design/fly.md` §7. Pure. |
 | `internal/passroute` | The pass route table: the methods and paths the proxy listener forwards with no credential and no gate call (`Lookup`). Pure. |
@@ -77,7 +78,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/lifetimecap` | The lifetime cap table: the routes that mint a client secret whose JSON body names its lifetime (`Lookup`), and the check that the body asks for at most the cap (`Check`), `docs/design/websocket.md` §8.1. Pure. |
 | `internal/sipcall` | The SIP call table: the routes whose JSON body may ask the provider to place a phone call over SIP (`Lookup`), and the check that the body names a transport the provider documents as other than SIP (`Check`), `docs/design/websocket.md` §8.4. Pure. |
 | `internal/wsframe` | The provider's half of a carried socket: reads its RFC 6455 frames, refuses the shapes `docs/design/websocket.md` §5 names, scrubs each message and writes it to the client as frames of at most 32 KiB (`Pump`), and writes the proxy process's own close frame (`Writer`). Pure. |
-| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `google-workspace`'s `googleworkspace`, `azure`'s `azure`, `cloudflare`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
+| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `google-workspace`'s `googleworkspace`, `azure`'s `azure`, `cloudflare`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`, `polar`'s `polar`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
 | `internal/azure` | What the proxy process knows about Azure: the host and audience table, the Azure root (`ParseRoot`), the exchange for Entra access tokens, held in memory only, the answer at `login.microsoftonline.com`, the checks before the gate, the gate's fetch paths and the mint guard. |
 | `internal/testing/softpasskey` | Software authenticator with PRF. Tests only. |
 | `internal/testing/brokeradmin` | Admin API client that does what the vault page does, with `softpasskey`. Tests and testkit only. |
@@ -252,7 +253,7 @@ For each HTTP request inside a terminated connection:
    `pg`, which routes on `pg.scro.agent` by target contract and operation
    kind) selects one candidate in the proxy process before calling the gate
    (`docs/design/credential-selection.md`) (C-placeholder-selection-default):
-   Cloudflare, Fly.io, Hetzner Cloud, Slack, direct LLM, remote MCP, generic
+   Cloudflare, Fly.io, Hetzner Cloud, Slack, Polar, direct LLM, remote MCP, generic
    ask-rule (`route`) and ungated credentials pick by placeholder when several
    match; Railway picks by placeholder and falls back to `RAILWAY_TOKEN` then
    `RAILWAY_API_TOKEN` when neither header is sent (`docs/design/railway.md`
@@ -304,8 +305,9 @@ For each HTTP request inside a terminated connection:
    `cloudflare` only Cloudflare's envelope, one of the gate `railway`
    only the shape the Railway CLI prints on its route, one of the gate
    `fly` only the shape flyctl prints on its route, one of the gate
-   `hetzner` only Hetzner Cloud's v1 error envelope, and one of the gate
-   `slack` only the Web API's error shape, and every
+   `hetzner` only Hetzner Cloud's v1 error envelope, one of the gate
+   `slack` only the Web API's error shape, and one of the gate `polar` only
+   Polar's error shape, and every
    deny carries `pending_approval` (`docs/seam.md` §1); any other deny →
    `503`. An
    unreachable gate process denies reads too: there is no degraded pass-through
@@ -417,7 +419,12 @@ refusal's own status (`docs/formats.md` "Deny shapes"). On `slack.com` and
 `files.slack.com` every refusal is the Web API's error shape with `error`
 `scro_denied`: with status `200` on `slack.com`, since Slack's Node SDK drops
 the body of any other status, and with the refusal's own status on
-`files.slack.com`, so no client saves a refusal as the file. A gate's own
+`files.slack.com`, so no client saves a refusal as the file. On
+`api.polar.sh` every refusal is Polar's error shape,
+`{"error": "ScroDenied", "detail": "scro: …"}`, with the refusal's own
+status; when Polar's answer to a write was lost, the status is `403`, since a
+client may resend after a 5xx by itself, and `detail` says what to read before
+sending it again. A gate's own
 deny passes through verbatim, and the `407` on the proxy listener stays plain
 text.
 
@@ -606,7 +613,7 @@ provider headers (D143), a second fixed list: `anthropic-version`,
 `x-goog-upload-header-content-length`, `x-goog-upload-header-content-type`,
 `x-goog-upload-file-name`, `http-referer`, `x-title`, `x-openrouter-title`,
 `x-openrouter-categories`, `x-hf-bill-to` (D158), `x-pinecone-api-version` (D166),
-and `typesafe-danger-zone-images`. With a gate they are dropped, so upstream
+`polar-version`, and `typesafe-danger-zone-images`. With a gate they are dropped, so upstream
 still sees exactly what the gate saw (D23). Neither list names a header
 that carries a credential. An own login (Request path, step 4) keeps every
 header but those for this hop, `Expect` and `Accept-Encoding`, and skips
@@ -710,7 +717,7 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `slack`, `slack-user` | `slack.com`, `files.slack.com` | `bearer` | `slack.com/api/*`; `GET` `files.slack.com/files-pri/**` | `slack.com/api/` + `admin`, `oauth`, `openid`, `tooling`, `apps.manifest`, `apps.auth`, `apps.connections`, `rtm`, each with every method below it, such as `admin.users.list` |
 | `vultr` | `api.vultr.com` | `bearer` | `/v2/**` | `/v2/` + `users/**`, `apikeys/**`, `organizations/**`, `invitation/**`, `groups/**`, `roles/**`, `policies/**`, `role-trusts/**`, `assumed-roles/**`, `oidc/**`, `subaccounts/**`, `object-storage/*/regenerate-keys`, `registry/*/docker-credentials`, `registry/*/robots`, `registry/*/robot/**`, `kubernetes/clusters/*/config`, `databases/*/users/**`, `inference/**`, `vpns/*/endpoints/**`, `bare-metals/*/vnc`, `instances/*/reinstall`, `bare-metals/*/reinstall` |
 | `e2b` | `api.e2b.app` | `header` `X-API-Key` | Verified `ApiKeyAuth` routes under `/sandboxes`, `/v2/sandboxes`, `/snapshots`, `/templates`, `/default-templates`, `/v2/templates`, `/v3/templates`, `/volumes`, `/events/sandboxes`, `/teams/*/metrics`, `/unstable/templates/search`, `/unstable/builds` | `/api-keys/**`, `/secrets/**`, `/events/webhooks/**`, `PATCH` `/templates/*`, `PATCH` `/v2/templates/*`, `PUT` `/sandboxes/*/network`, `/admin/**`, `/nodes/**`, `/clusters/**`, `/unstable/admin/**`, `/unstable/management/**` |
-| `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; the writes that add without moving money, such as `POST` `/v1/products`, `/v1/checkouts`, `/v1/customers`, `/v1/events/ingest` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`, `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`, `refunds/**`; `PATCH` `subscriptions/*`; `POST` `PUT` `PATCH` `DELETE` `payouts/**`, `payout-accounts/**` |
+| `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; each write the gate `polar` classifies, by name, such as `POST` `/v1/products`, `/v1/refunds`, `PATCH` `/v1/subscriptions/*` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`; `POST` `PUT` `PATCH` `DELETE` `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`, `payouts/**`, `payout-accounts/**` |
 | `polar-sandbox` | `sandbox-api.polar.sh` | `bearer` | `/v1/**` | none |
 | `fal` | `fal.run`, `queue.fal.run`, `rest.alpha.fal.ai`, `api.fal.ai` | `key` | `fal.run/**`, `queue.fal.run/**`, `POST` `GET` `rest.alpha.fal.ai/storage/upload/**`, `GET` `api.fal.ai/v1/models/**`, `GET` `api.fal.ai/v1/openapi.json`, `GET` `api.fal.ai/v1/meta` | `api.fal.ai/v1/` + `keys/**`, `auth/**`, `secrets/**`, `admin/**`, `account/**`, `billing/**` |
 | `vercel` | `api.vercel.com` | `bearer` | `GET` reads across user, teams, projects (masked `v9`/`v10` env lists only), deployments, aliases, domains, DNS records, and webhooks; ask rules cover promotes, alias mutations, env var writes/deletes, DNS record mutations, webhook writes, and deployment creates/cancels/deletes | `POST` `PUT` `PATCH` `DELETE` `/*/user/tokens/**`, `/*/teams/*/members/**`, `/*/teams/*/invites/**`, `/*/access-groups/**`; `/*/oauth/**`; `GET` `/*/projects/*/env/*`, `/*/env/*`, `/*/registrar/domains/*/auth-code`; `POST` `/*/registrar/domains/*/buy`, `/*/registrar/domains/*/transfer`; `DELETE` `/*/teams/*`, `/*/projects/*`, `/*/domains/*` |
@@ -794,12 +801,11 @@ with token rotation off (`slack.CheckToken`). `www.slack.com`,
 `api.slack.com`, a workspace's own host and `hooks.slack.com` are in neither
 preset.
 
-Polar's two presets have no gate (C-polar-preset). `polar` names each write
-that changes or removes something with an ask rule, which the generic gate
-holds; a route that no allow, ask or deny rule names is refused. It denies a
-refund and a subscription change, since their bodies alone say how much money
-moves and the generic gate shows no body. `polar-sandbox` has no ask or deny
-rule.
+The preset `polar` carries the gate `polar` (C-polar-gate), which reads each
+write's body and looks up the order, subscription or customer it changes. The
+preset names each write the gate classifies; a route that no allow or deny
+rule names is refused. `polar-sandbox` has no gate and no ask or deny rule
+(C-polar-preset).
 
 Clients that do not go through the proxy process (D165, D166): `xai_sdk`, which
 pydantic-ai's `XaiProvider` uses, speaks gRPC over HTTP/2 and ignores an
@@ -2509,7 +2515,8 @@ together with the gate PM.
   injection off the table gets `403` too.
 - A fetch `GET` path must match the gate's `SCRO_PROXY_GATE_{ID}_FETCH_PATHS`
   (segment globs, comma-separated) as well as the allowlist. When the variable
-  is unset, `hetzner` defaults to `/v1/servers/*` and `route` defaults to
+  is unset, `hetzner` defaults to `/v1/servers/*`, `polar` to
+  `polar.DefaultFetchPaths` and `route` defaults to
   `/api/v2/device/*,/v1/servers/*` and the Polar item paths in
   `route.DefaultFetchPaths`, and `azure` to `azure.DefaultFetchPaths`; for any other gate an empty list denies
   every fetch `GET`. `GET /graphql` is refused, and so is a fetch `GET` URL

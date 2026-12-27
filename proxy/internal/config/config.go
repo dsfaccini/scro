@@ -26,6 +26,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/claim"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/llm"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/route"
@@ -1052,6 +1053,8 @@ func parseGates(env map[string]string) (map[string]Gate, error) {
 					g.FetchPaths = slices.Clone(azure.DefaultFetchPaths)
 				case hetzner.Gate:
 					g.FetchPaths = slices.Clone(hetzner.DefaultFetchPaths)
+				case polar.Gate:
+					g.FetchPaths = slices.Clone(polar.DefaultFetchPaths)
 				}
 			}
 		}

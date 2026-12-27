@@ -479,7 +479,7 @@ vault names.
 
 ### 4.3 Approvals
 
-GitHub, Google Cloud, Google Workspace, Azure, Fly.io, Hetzner Cloud and the generic
+GitHub, Google Cloud, Google Workspace, Azure, Fly.io, Hetzner Cloud, Polar and the generic
 gate hold a request up to 90 seconds. Cloudflare and Railway hold up to 50 seconds,
 and Slack up to 25.
 AWS returns a pending approval immediately. The gate modules set

@@ -1,13 +1,13 @@
 ---
 name: scro
-description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud) or Slack (Slack SDKs, Bolt, slack.com/api) calls on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS ScroApprovalPending, Azure ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
+description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud), Polar (polar CLI, Polar SDKs) or Slack (Slack SDKs, Bolt, slack.com/api) calls on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS, Azure or Polar ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
 ---
 
 # Working under scro
 
 scro decides what you may do on GitHub, on AWS, on Azure, on Google Cloud, on Google
 Workspace (Gmail, Drive and Calendar), on Cloudflare, on Railway, on Fly.io, on Hetzner
-Cloud and on Slack. Every request to
+Cloud, on Slack and on Polar. Every request to
 them from this machine goes through the scro proxy. The proxy asks the scro
 gate first and attaches the GitHub token, signs with the AWS key, or
 attaches a Google access token or the service's token only when the gate
@@ -18,7 +18,7 @@ the person about that one request. The gate gives one of three answers:
 - **allow**: the request goes through.
 - **ask**: the person must approve the request with a passkey, on their
   phone or another device of theirs. On GitHub, Azure, Google Cloud, Google
-  Workspace, Fly.io and Hetzner Cloud, and at the generic gate, scro holds the request for up to
+  Workspace, Fly.io, Hetzner Cloud and Polar, and at the generic gate, scro holds the request for up to
   90 seconds; approved in time, your command completes as usual. On
   Cloudflare and Railway it holds for up to 50 seconds ("Work on Cloudflare", "Work on
   Railway"), and on Slack for up to 25 seconds ("Work on Slack"). On AWS, scro never holds: the request fails at once, and you
@@ -419,12 +419,31 @@ least 100000.
 - Work in the sandbox unless the task needs production. With the preset
   `polar-sandbox` every `/v1` route runs; `POLAR_ENVIRONMENT=sandbox` points
   the CLI there. In an SDK, pick the sandbox environment.
-- In production, a write that changes or removes something asks the person.
-  Run it with a timeout of at least 100 seconds, then follow "When the person
-  must approve".
-- Production denies refunds, subscription changes, webhook endpoints, customer
-  sessions, tokens and payout writes. Each refusal says what to do instead.
-  `DELETE /v1/subscriptions/{id}` asks and ends the subscription at once.
+- In production, reads, usage events and most writes that only add go through.
+  Other writes ask the person: refunds, charges, discounts, subscriptions,
+  customers, benefits, the organization, and changes to what is on sale. Run
+  every write with a timeout of at least 100 seconds.
+- A refused request fails with `error` `ScroDenied` or `ScroApprovalPending`
+  and the reason in `detail`. On `ScroApprovalPending`, follow "When the
+  person must approve".
+- Name customers, products and benefits by their Polar id in a body, not by an
+  external id: scro looks each one up before it asks.
+- Send `amount` of a refund in the currency's smallest unit, without tax. scro
+  refuses one over the order's `refundable_amount` and says the maximum.
+- Leave `revoke_benefits` out of a refund on a subscription's order. The refund
+  does not end the subscription: cancel it with its own request.
+- One approval covers one refund. When you will send several refunds or
+  charges, tell the person: the approval page can allow more for up to 60
+  minutes and 10 uses, for that customer or any, each up to the approved
+  amount. When a refund's answer is lost, read
+  `GET /v1/refunds/?order_id=…` before you send the refund again.
+- On `PATCH /v1/subscriptions/{id}`, send only the keys of one change:
+  scro asks about each kind of change in the body. `metadata` alone runs
+  without asking.
+- Read webhook endpoints with the header `Polar-Version: 2027-01`: earlier
+  versions answer the signing secret, so scro refuses them.
+- Tokens, customer sessions, payout writes and webhook endpoint writes are
+  locked in production. Each refusal says what to do instead.
 - A route the preset does not name, such as `polar webhook trigger`, is
   refused in production.
 
@@ -542,6 +561,7 @@ Do what the message says:
 | `denied a call with several Google Workspace credentials` | Send the placeholder of one credential as the bearer token. `scro key list` names each credential's placeholder variables. |
 | `could not read … on Cloudflare` | scro could not look up what the request names on Cloudflare, such as the zone, the DNS record or the Worker. Check that it exists. If it does, send the same request again once, after a minute; if it fails again, tell the person. The message names the token permission the vaulted token needs. |
 | `could not read … on Fly.io` | scro could not look up the app or the volume the request names on Fly.io. Check that it exists. If it does, send the same request again once, after a minute; if it fails again, tell the person. |
+| `could not read … on Polar` | scro could not look up what the request names. Do what the message says: check the id, wait until the time it names, or tell the person the missing scope. |
 | `could not tell whether a snapshot restores the volume` | scro could not read the volume's snapshots, so it counts the delete as destroying the volume, which no policy allows. Check that the volume exists, and send the same request again once, after a minute. If it fails again, hand the step to the person. |
 | `could not tell whether it destroys a Durable Object` | scro could not read the Worker's settings, so it counts the delete as destroying a Durable Object, which no policy allows. Check that the Worker exists, and send the same request again once, after a minute. If it fails again, hand the step to the person. |
 | `the policy denies it`, `… by policy` | Do not retry. If the work needs it, propose a policy change ("Change the policy only by proposal"). |
@@ -586,6 +606,7 @@ token where these rows say machine token:
 | `the proxy process is restarting` | Nothing went upstream. Run `scro vault wait`, then resend. A request that asked the person joins its approval. |
 | `the gate process did not answer` | scro may be restarting. Run `scro vault wait`, which exits 0 once scro answers again; on exit 2, run it again. Then send the same request again; if it fails the same way again, tell the person. A request that asked the person joins its approval. |
 | `changed while this request waited`, `the window closed while this request waited`, `the request body stopped arriving` | Send the same request again once; if it fails the same way again, tell the person. |
+| `Polar may have done it` | Read what the message names. Send the request again only when Polar did not do it. |
 | `the upstream request failed` | GitHub did not answer. Retry once after a minute; if it fails again, tell the person. |
 | `GitHub refused the vaulted token` | The vaulted fine-grained GitHub token lacks the permission the message names (or repository access). Do not retry. Tell the person which credential id and permission to add at the link the message names (`https://github.com/settings/personal-access-tokens`), and retry only once they confirm. |
 | `request body over the proxy process's limit` | Send a smaller body, such as fewer files per request. |
@@ -672,7 +693,7 @@ to check.
 ## Check before you act
 
 `scro policy check` checks GitHub requests only. It has no AWS, Azure, Google Cloud,
-Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, MCP or generic gate support yet.
+Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Polar, MCP or generic gate support yet.
 
 Run `scro policy check` before a GitHub step whose answer you do not know:
 
@@ -714,12 +735,13 @@ When scro answers that approval `apr_…` is pending:
 
 Each service has its own policy. `--gate <gate>` names it: `github`, the
 default, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`,
-`fly`, `hetzner`, `slack`, `llm` or `mcp`. The MCP tools take it as `gate`.
+`fly`, `hetzner`, `slack`, `polar`, `llm` or `mcp`. The MCP tools take it as `gate`.
 
 When the same kind of request keeps asking on a service other than GitHub,
 tell the person they can pick "from now on" on its approval page. It stops
 asking for that resource, zone or target, or for the whole account, project,
-app or org, with no proposal.
+app or org, with no proposal. A Polar refund, charge, plan change or resume
+never offers it ("Work on Polar").
 
 When a policy blocks work the person wants done, propose the narrowest change
 that unblocks it:

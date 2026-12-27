@@ -155,7 +155,8 @@ export const StopAskingReach = Schema.Struct({
    * then `org`; on Hetzner `resource`, then `namePrefix`; on Google Workspace a send's `exact` to
    * `internalDomainAnyAttachments`, or `file`, `folder`, `calendar` or
    * `action`; on Slack `conversation` or `conversationBroadcast`, then
-   * `anyPublic`, or `workspace` for an action in no conversation.
+   * `anyPublic`, or `workspace` for an action in no conversation; on Polar
+   * `customer`, `product`, `benefit` or `action`.
    */
   reach: Schema.Literals([
     "repo",
@@ -193,6 +194,9 @@ export const StopAskingReach = Schema.Struct({
     "conversationBroadcast",
     "anyPublic",
     "workspace",
+    "customer",
+    "product",
+    "benefit",
   ]),
   /** The chip: `acme/web`, `all of acme`, `worker/api`, `any model, any region`. */
   chip: Schema.String,
