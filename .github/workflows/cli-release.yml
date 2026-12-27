@@ -102,6 +102,7 @@ jobs:
           REQUIRED_IMAGE_JOBS = (
               "publish (proxy)",
               "publish (gate)",
+              "deploy-bundle",
           )
           LEGACY_JOB_ALIASES: dict[str, tuple[str, ...]] = {
               "registry (linux-x64)": ("registry (linux-x64, ubuntu-latest)",),
@@ -701,6 +702,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # images-release.yml's deploy-bundle job adds to the same release.
+    concurrency:
+      group: github-release-${{ github.ref }}
+      cancel-in-progress: false
     env:
       VERSION: ${{ needs.build.outputs.version }}
       IS_RC: ${{ needs.verify-rc-gate.outputs.is_rc }}
@@ -736,15 +741,19 @@ jobs:
             echo "CHANGELOG.md is missing a non-empty ## v$VERSION section" >&2
             exit 1
           fi
-      - name: Create the release, or replace its assets on a rerun
+      - name: Create the release, publish its draft, or replace its assets on a rerun
         run: |
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+          flags=(--latest)
+          if [ "$IS_RC" = 'true' ]; then
+            flags=(--prerelease --latest=false)
+          fi
+          if is_draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2> /dev/null)"; then
             gh release upload "$GITHUB_REF_NAME" release/github/* --clobber
-          else
-            flags=(--latest)
-            if [ "$IS_RC" = 'true' ]; then
-              flags=(--prerelease --latest=false)
+            # images-release.yml drafted it to hold the deploy bundle.
+            if [ "$is_draft" = 'true' ]; then
+              gh release edit "$GITHUB_REF_NAME" --draft=false --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
             fi
+          else
             gh release create "$GITHUB_REF_NAME" release/github/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
           fi
       - name: Verify latest.json stays stable on prerelease tags

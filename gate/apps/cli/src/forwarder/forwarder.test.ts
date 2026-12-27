@@ -26,6 +26,7 @@ import {
   agentIdOf,
   capabilityTokenAgentsOf,
   capabilityTokenPairsOf,
+  capabilityTokenUrlOf,
   envFileText,
   gitCredentialLines,
   hasCapabilityTokenLine,
@@ -39,6 +40,7 @@ import {
 import { subjectHash } from "../keys/cert-dir"
 import { setupFromLine } from "../keys/setup-proxy"
 import { serveProxyTLS, testProxyCA } from "../keys/test-proxy-listener"
+import type { MachineTokenStatus } from "../proxy-refusal"
 import { fakeClipboard, runCli, scriptedKeys } from "../run-cli"
 import { serviceLogCapBytes, type StartWait } from "../service-log"
 import { canBindIPv6Loopback, resolveActivatedFds, socketActivatedEnv, systemdActivatedFds } from "../socket-activation"
@@ -50,11 +52,13 @@ import {
   ForwarderSystem,
   groupNamesOf,
   type OsUserInfo,
+  hasTouchIdSudo,
   parseSudoRights,
   pickFreeDarwinRoleUid,
   renderForwarderLaunchDaemon,
   renderForwarderSystemdSocket,
   renderForwarderSystemdUnit,
+  separateUserSteps,
   validateExistingForwarderUser,
 } from "./setup"
 import {
@@ -971,6 +975,11 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
     /** The service manager shows the forwarder running only once its start was waited for, as launchd may. */
     readonly runsOnlyOnceStarted?: boolean
     readonly enrollFetch?: EnrollFetch | undefined
+    readonly sudoUser?: string
+    /** System config files by path; any other is missing. */
+    readonly systemFiles?: Readonly<Record<string, string>>
+    /** What the proxy listener says of an old machine token (default: nothing). */
+    readonly tokenStatus?: (proxyUrl: URL) => MachineTokenStatus
   }) => {
     const root = mkdtempSync(join(tmpdir(), "scro-fw-sys-"))
     const paths = {
@@ -1100,11 +1109,169 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
             return start
           }),
         fetchSetupLines: () => Effect.succeed(options.servedLines),
+        sudoUser: () => options.sudoUser,
+        readSystemFile: (path) => Effect.succeed(options.systemFiles?.[path]),
+        tokenStatus: (proxyUrl) => Effect.succeed(options.tokenStatus?.(proxyUrl) ?? "unknown"),
         ...(options.enrollFetch === undefined ? {} : { enrollFetch: options.enrollFetch }),
       }),
     )
     return { root, paths, calls, starts, users, faults, layer }
   }
+
+  /** Runs a setup with a pasted setup line for the OS user `agent`, on a machine that answers as `options` says. */
+  const pasteSetup = (
+    options: Parameters<typeof makeTestForwarderSystem>[0] & {
+      readonly groups?: ReadonlyArray<string>
+      readonly faults?: Readonly<Record<string, string>>
+      /** The machine token the env file holds before setup. */
+      readonly oldToken?: string
+      /** The old token's proxy, when it is not the new one's. */
+      readonly oldProxy?: string
+      readonly json?: boolean
+    },
+  ) =>
+    Effect.gen(function* () {
+      const ca = testProxyCA(["IP:127.0.0.1"])
+      const leaf = ca.leaves[0]
+      if (leaf === undefined) return assert.fail("no leaf")
+      const listener = yield* serveProxyTLS(leaf, ca.pem)
+      const home = mkdtempSync(join(tmpdir(), "scro-fw-weak-"))
+      const asked: Array<string> = []
+      const sys = makeTestForwarderSystem({
+        users: { agent: { name: "agent", group: "staff", uid: 1001, gid: 1001, groups: options.groups ?? ["staff"], home } },
+        ...options,
+        tokenStatus: (url) => {
+          asked.push(url.password)
+          return options.tokenStatus?.(url) ?? "unknown"
+        },
+      })
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const dir of [home, sys.root]) rmSync(dir, { recursive: true, force: true })
+        }),
+      )
+      for (const [command, stdout] of Object.entries(options.faults ?? {})) sys.faults.set(command, { code: 0, stdout, stderr: "" })
+      if (options.oldToken !== undefined) {
+        mkdirSync(join(home, ".config", "scro"), { recursive: true, mode: 0o700 })
+        const proxy = options.oldProxy ?? `127.0.0.1:${listener.port}`
+        writeFileSync(join(home, ".config", "scro", "env"), `export HTTPS_PROXY=https://box1-claude:${options.oldToken}@${proxy}\n`, { mode: 0o600 })
+      }
+      const line = `https://box1-claude:${tokenB}@127.0.0.1:${listener.port} ca-sha256=${ca.sha256}`
+      const result = yield* runCli(
+        { url: "http://127.0.0.1:9", forwarderSystem: sys.layer, keys: scriptedKeys({ stdin: line }).layer },
+        ...(options.json === true ? ["--json"] : []),
+        "setup",
+        "forwarder",
+        "--user",
+        "agent",
+        "--stdin",
+      )
+      assert.strictEqual(result.code, 0, result.err.join("\n"))
+      return { out: result.out.join("\n"), err: result.err.join("\n"), asked }
+    })
+
+  const passwordSudo = { code: 0, stdout: "User agent may run the following commands:\n    (ALL) ALL\n", stderr: "" }
+
+  it.effect("warns that the forwarder protects little for an administrator or the person's own login, and names the steps to a user of the agents' own", () =>
+    Effect.gen(function* () {
+      const consoleOwner = "stat -f %Su /dev/console"
+      const touchId = "# sudo_local\nauth       sufficient     pam_tid.so\n"
+
+      const mac = yield* pasteSetup({
+        sudoOut: passwordSudo,
+        groups: ["staff", "admin"],
+        faults: { [consoleOwner]: "agent\n" },
+        systemFiles: { "/etc/pam.d/sudo_local": touchId },
+      })
+      assert.include(
+        mac.err,
+        "the token forwarder protects little here: agent is your own login user and has sudo with a password or Touch ID, so one prompt you approve lets an agent running as agent read the token store.",
+      )
+      assert.include(mac.err, "sudo sysadminctl -addUser agents -password -")
+      assert.include(mac.err, "sudo scro setup forwarder --user agents")
+
+      // An administrator without a sudo rule still becomes root through a system dialog.
+      const group = yield* pasteSetup({ groups: ["staff", "admin"], faults: { [consoleOwner]: "root\n" } })
+      assert.include(group.err, "agent is an administrator (group admin), so")
+
+      const graphical = yield* pasteSetup({
+        platform: "linux",
+        faults: {
+          "loginctl show-user agent --property=Display --value": "c2\n",
+          "loginctl show-session c2 --property=Type --value": "wayland\n",
+        },
+      })
+      assert.include(graphical.err, "agent is your own login user, so an agent running as agent shares your login session and can act as you there.")
+      assert.include(graphical.err, "sudo useradd --create-home --shell /bin/bash agents")
+
+      const ranSudo = yield* pasteSetup({ platform: "linux", sudoUser: "agent", sudoOut: passwordSudo, json: true })
+      assert.notInclude(ranSudo.err, "protects little")
+      assert.include(ranSudo.out, "agent is your own login user and has sudo with a password, so")
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("warns of nothing for an unprivileged user of the agents' own", () =>
+    Effect.gen(function* () {
+      const mac = yield* pasteSetup({
+        sudoUser: "alice",
+        faults: { "stat -f %Su /dev/console": "alice\n" },
+        systemFiles: { "/etc/pam.d/sudo": "auth sufficient pam_tid.so\n" },
+      })
+      const linux = yield* pasteSetup({
+        platform: "linux",
+        sudoUser: "alice",
+        faults: {
+          "loginctl show-user agent --property=Display --value": "7\n",
+          "loginctl show-session 7 --property=Type --value": "tty\n",
+        },
+      })
+      for (const run of [mac, linux]) assert.notInclude(run.err, "warning:")
+    }).pipe(Effect.scoped),
+  )
+
+  it("reads an active pam_tid line only", () => {
+    assert.isTrue(hasTouchIdSudo("auth       sufficient     pam_tid.so"))
+    assert.isTrue(hasTouchIdSudo("auth include sudo_local\nauth sufficient /usr/lib/pam/pam_tid.so.2 # Touch ID"))
+    assert.isFalse(hasTouchIdSudo("#auth       sufficient     pam_tid.so\nauth required pam_opendirectory.so"))
+  })
+
+  it("prints enroll or paste setup steps for an isolated agents user on macOS and Linux", () => {
+    assert.include(separateUserSteps("darwin", true), "sudo sysadminctl -addUser agents -password -")
+    assert.include(separateUserSteps("darwin", true), "sudo scro setup forwarder --enroll --user agents --vault URL")
+    assert.include(separateUserSteps("linux", true), "sudo useradd --create-home --shell /bin/bash agents")
+    assert.include(separateUserSteps("linux", false), "sudo scro setup forwarder --user agents")
+  })
+
+  it("capabilityTokenUrlOf skips malformed percent-encoding without throwing", () => {
+    const text = [
+      "export HTTPS_PROXY=https://box1-claude:scro_%ZZ@proxy.example.com:8080",
+      `export HTTPS_PROXY=https://box1-claude:${tokenA}@proxy.example.com:8080`,
+    ].join("\n")
+    const found = capabilityTokenUrlOf(text, tokenA)
+    assert.strictEqual(found?.hostname, "proxy.example.com")
+    assert.strictEqual(capabilityTokenUrlOf(text, "scro_missing"), undefined)
+  })
+
+  it.effect("asks to revoke the old direct token only while it still works, and says how to tell when it cannot check", () =>
+    Effect.gen(function* () {
+      const active = yield* pasteSetup({ oldToken: tokenA, tokenStatus: () => "active" })
+      assert.include(active.err, "previously held a direct machine token for box1-claude, which is still active. Once forwarding works, revoke that old token on the vault page")
+      assert.deepStrictEqual(active.asked, [tokenA])
+
+      const revoked = yield* pasteSetup({ oldToken: tokenA, tokenStatus: () => "inactive" })
+      assert.notInclude(revoked.err, "revoke")
+
+      const unknown = yield* pasteSetup({ oldToken: tokenA })
+      assert.include(unknown.err, "scro could not check whether it is still active. If you chose Revoke it with the same tap on the vault page, it is already revoked. If you chose Keep it,")
+
+      // The new proxy CA vouches for no other endpoint, so the old token never goes to one.
+      const elsewhere = yield* pasteSetup({ oldToken: tokenA, oldProxy: "old.example.com:8080", tokenStatus: () => "active" })
+      assert.include(elsewhere.err, "scro could not check whether it is still active.")
+      assert.deepStrictEqual(elsewhere.asked, [])
+
+      for (const run of [active, revoked, unknown, elsewhere]) assert.notInclude(run.out + run.err, tokenA)
+    }).pipe(Effect.scoped),
+  )
 
   /** A store that forwards each agent id for its OS user, as setup leaves it. */
   const writeTestStore = (paths: { readonly storeDir: string }, agents: Readonly<Record<string, string>>) =>

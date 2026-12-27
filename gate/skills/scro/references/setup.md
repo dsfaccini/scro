@@ -60,7 +60,8 @@ https://scro.dev/docs/llms.txt lists every page.
 - **Bypasses left on this machine.** Run `scro doctor`: it lists each
   bypass it finds, such as a real token, a GitHub SSH remote or a remote MCP
   server for GitHub, where each is and what to do, never a value. It exits 2 when it
-  finds one. It also prints doctor notes, such as a remote MCP server for a
+  finds one. An MCP login that a harness stored for a service scro gates is a
+  bypass too, even after the server left the harness's config. It also prints doctor notes, such as a remote MCP server for a
   service scro does not gate, which leave the exit code at 0: tell the
   person about each. Run it in each project folder
   the agents work in: it reads the `.env` files, git config and MCP configs of

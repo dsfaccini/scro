@@ -12,9 +12,9 @@ explains what each piece is for.
 
 A rehearsal on 2026-11-25 ran it in a KVM VM with Ubuntu 24.04, 2 vCPU and
 4 GB, behind NAT, from scro `12276ab` plus the host kit. Steps 3 to 6 ran,
-once with the kit and once by hand ("By hand on another Linux"), with an
-archive of that commit in place of step 3's clone of the release, and with
-that day's setup command in place of step 6's `scro setup env --connect`.
+once with the kit and once by hand ("By hand on another Linux"), with a
+source archive of that commit, whose images the VM built, in place of step
+3's deploy bundle, and with that day's setup command in place of step 6's `scro setup env --connect`.
 Not in the rehearsal: the skill's archive in step 6, and step 7's repo
 label; step 7 ran with a push to `main` instead.
 What stood in for the real thing:
@@ -63,7 +63,8 @@ https://console.hetzner.com/projects/<project id>:
   host Caddy. Docker publishes TCP 8080 for agents. The provider firewall
   can limit it to your machines' addresses. Keep all other ports private.
 - A server with Ubuntu 24.04, 2 vCPU and 4 GB, the firewall attached.
-- User data: `deploy/host/cloud-init.yaml` with your admin key's public half
+- User data: [`deploy/host/cloud-init.yaml`](../../deploy/host/cloud-init.yaml)
+  with your admin key's public half
   in place of `ADMIN_PUBLIC_KEY`. It creates the admin user `scroadmin`, the
   only account that logs in, with sudo and no password.
 
@@ -103,24 +104,34 @@ records. Caddy gets each certificate once its name resolves.
 
 ## 3. Install
 
-On your machine, clone scro at the release:
+On your machine, download the release's deploy bundle and check its SHA-256.
+The bundle holds the deployment files, and names the release's two images by
+digest:
 
 ```sh
-SCRO_VERSION=v0.12.1
-git clone --branch "$SCRO_VERSION" https://github.com/dsfaccini/scro ~/scro
+SCRO_VERSION=v0.14.0
+BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
+URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
+curl -fL --remote-name-all "$URL" "$URL.sha256"
+shasum -a 256 -c "$BUNDLE.sha256" || rm -f "$BUNDLE"
 ```
 
-Then copy the tag's tree to `/opt/scro` on the VM and run the kit. Set
-`VM_IP` to the VM's public IPv4, and `GATE_HOST` and `VAULT_HOST` to the
-names from step 2:
+`OK` means the bundle is whole. A bundle that fails the check is deleted, so
+download it again. v0.14.0 is the first release with a deploy bundle; for an
+older one, follow this guide at its tag.
+
+Then, in the same directory, copy the bundle's tree to `/opt/scro` on the VM
+and run the kit. Set `VM_IP` to the VM's public IPv4, and `GATE_HOST` and `VAULT_HOST` to the
+names from step 2. On a VM that already has `/opt/scro`, upgrade instead
+("Operate"): unpacking over a tree mixes two releases.
 
 ```sh
-SCRO_VERSION=v0.12.1
+SCRO_VERSION=v0.14.0
 VM_IP=203.0.113.10
 GATE_HOST=scro.example.com
 VAULT_HOST=vault.example.com
 H="scroadmin@$VM_IP"
-git -C ~/scro --no-replace-objects archive --prefix=scro/ "$SCRO_VERSION" | ssh "$H" sudo tar -x -C /opt
+gzip -dc "scro-deploy-$SCRO_VERSION.tar.gz" | ssh "$H" sudo tar -x -C /opt
 ssh -t "$H" sudo /opt/scro/gate/deploy/host/scro-host install --network public \
   --gate-host "$GATE_HOST" --vault-host "$VAULT_HOST"
 ssh "$H" sudo scro-host check
@@ -131,10 +142,10 @@ user first, then run the block above. Set `ADMIN_KEY` to the file that holds
 your admin key's public half:
 
 ```sh
-SCRO_VERSION=v0.12.1
+SCRO_VERSION=v0.14.0
 VM_IP=203.0.113.10
 ADMIN_KEY="$HOME/.ssh/id_ed25519_sk.pub"
-git -C ~/scro --no-replace-objects archive --prefix=scro/ "$SCRO_VERSION" | ssh "root@$VM_IP" tar -x -C /opt
+gzip -dc "scro-deploy-$SCRO_VERSION.tar.gz" | ssh "root@$VM_IP" tar -x -C /opt
 ssh "root@$VM_IP" /opt/scro/gate/deploy/host/scro-host set-admin-key < "$ADMIN_KEY"
 ```
 
@@ -147,12 +158,13 @@ and empties root's key list.
 `install` hardens the VM (`README.md`, "What install hardens"), installs
 Docker Engine and the compose plugin from Docker's repository, writes
 `deploy/.env` with a fresh seam secret and every interface address of the VM
-in `SCRO_PROXY_SELF_ADDRS`, builds both images and starts the gate process,
-the proxy process and Caddy. On a 2 vCPU VM it took about two minutes. A
-second run needs no flags: `deploy/.env` keeps them. A second run builds
-only an image whose source changed since the kit built it, and says
+in `SCRO_PROXY_SELF_ADDRS`, pulls both images from `ghcr.io` and starts the
+gate process, the proxy process and Caddy. A
+second run needs no flags: `deploy/.env` keeps them. It pulls only an image
+the VM lacks, and says
 beforehand when the proxy process restarts, which locks the vault: when its
-image or its compose settings changed.
+image or its compose settings changed. To run a commit that is not released,
+see "Build from source".
 
 - Behind NAT, such as on AWS or GCP, the public address is not an interface
   address. Add it with `--self-addrs <public IP>`, so the proxy process
@@ -551,38 +563,48 @@ overlays included.
   `proxy/docs/deploy.md`, "Lost passkeys", which keeps the gate process's
   database and says what to sign again. Starting over ends the old vault's
   grants and its pending and unused approved approvals.
-- Upgrade: fetch the release tags into `~/scro`, set `SCRO_VERSION` to the
-  new release's tag and `VM_IP` as in step 3, and pipe the tag's archive
-  into `upgrade`, which stages it, prints what changes, and says whether
-  `--apply` restarts the proxy process, which locks the vault: when its
-  source or its compose settings change, such as the fetch lists in
-  `deploy/proxy-gate.env.example`. Apply it when you can tap.
+- Upgrade: set `SCRO_VERSION` to the new release's tag and `VM_IP` as in
+  step 3, download and check that release's deploy bundle, and pipe it
+  into `upgrade`, which stages it and prints what changes and what
+  `--apply` restarts. Each release has its own images, so an upgrade to
+  another release restarts the proxy process, which locks the vault, and the
+  gate process. Apply it when you can tap.
   A request that waited for your approval when the proxy process restarted
   ends once you unlock, marked as ended by the restart; its agent sends it
   again, and you approve the new one.
-  `upgrade` builds the staged images, so a failed build changes nothing;
-  `--apply` builds any still missing, then swaps the tree in with `deploy/.env` and `deploy/compose.local.yml`, and
+  `upgrade` pulls the new images, so a failed pull changes nothing;
+  `--apply` pulls any still missing, then swaps the tree in with `deploy/.env` and `deploy/compose.local.yml`, and
   leaves the previous tree, without its `.env`, in `/opt/scro.old`. When
   `upgrade` says the host kit changes, run `install` again after `--apply`. A
-  new scro version can ship new read-through queries; the rebuild hands them
-  to the proxy process. The gate app's header then names the version the
-  archive's commit is: its tag, such as `v0.3.1`, or the tag and the commits
-  after it. Every upgrade rebuilds and restarts the gate process, since the
-  version is part of its build. `--apply` stops the old gate process before
-  the new one starts, and when the proxy process restarts, the new gate
-  starts after it. Never run an older gate or proxy process beside the new
+  new scro version can ship new read-through queries; the upgrade hands them
+  to the proxy process. The gate app's header then names the release, such as
+  `v0.14.0`. `--apply` stops the old gate process before
+  the new one starts, and the new gate starts after the new proxy process. Never run an older gate or proxy process beside the new
   gate.
 
   ```sh
-  SCRO_VERSION=v0.12.1
+  SCRO_VERSION=v0.14.0
   VM_IP=203.0.113.10
   H="scroadmin@$VM_IP"
-  git -C ~/scro fetch --tags
-  git -C ~/scro --no-replace-objects archive --prefix=scro/ "$SCRO_VERSION" | ssh "$H" sudo scro-host upgrade
+  BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
+  URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
+  curl -fL --remote-name-all "$URL" "$URL.sha256"
+  shasum -a 256 -c "$BUNDLE.sha256" || rm -f "$BUNDLE"
+  ```
+
+  After `OK`, in the same shell, stage it, read the plan, then apply it:
+
+  ```sh
+  gzip -dc "$BUNDLE" | ssh "$H" sudo scro-host upgrade
   ssh -t "$H" sudo scro-host upgrade --apply
   ```
+
+  A VM installed from a git clone upgrades to the deploy bundle the same way.
+  On a VM still running a release older than v0.14.0, that first `--apply`
+  pulls the images after it swaps the tree, while the old containers keep
+  running.
 - Roll back: `ssh -t "$H" sudo scro-host upgrade --rollback` puts
-  `/opt/scro.old` and the `:previous` images back with no build, moves the
+  `/opt/scro.old` and its images back with no build, moves the
   newer tree, without its `.env`, to `/opt/scro.rolled-back`, and restarts
   what changed, as an upgrade does. Run it when you can tap: it nearly
   always restarts the proxy process, which locks the vault. It refuses
@@ -700,17 +722,45 @@ into it instead of the copy. `reset` and `rotate` refuse while that file
 exists. By hand, add `-f deploy/small-vm.yml` after `-f deploy/compose.yml`
 in every `docker compose` command.
 
+## Build from source
+
+For a commit that is not released, or when the VM must not pull from
+`ghcr.io`. A source tree holds `deploy/compose.build.yml`, which the deploy
+bundle leaves out, so the kit builds both images on the VM instead of pulling
+them. In a scro checkout, set `REF` to the commit and pipe its archive where a
+step above pipes the bundle:
+
+```sh
+REF=main
+VM_IP=203.0.113.10
+H="scroadmin@$VM_IP"
+git --no-replace-objects archive --prefix=scro/ "$REF" | ssh "$H" sudo tar -x -C /opt
+```
+
+An upgrade pipes the same archive into `sudo scro-host upgrade`. The kit builds
+only an image whose source changed since it built it, so the proxy process keeps
+running, with the vault unlocked, when neither its source nor its compose
+settings changed: new fetch lists alone are reloaded. A failed build changes
+nothing. When the VM still runs a release older than v0.14.0, apply
+the first such upgrade with the staged kit,
+`sudo /opt/scro.new/gate/deploy/host/scro-host upgrade --apply`, which builds
+before it swaps the tree. The gate app's header names the tag and the commits
+after it. You can go from a bundle to a source tree, or back, with any upgrade.
+
 ## By hand on another Linux
 
 Without the kit, on any Linux VM with Docker Engine and the compose plugin
 (Docker's install guide: https://docs.docker.com/engine/install/). You
-harden the VM yourself. This path ran in the rehearsal, from scro `12276ab`
-in place of the clone, with Docker 29.10 and Compose 5.8 from Docker's
-repository.
+harden the VM yourself. This path ran in the rehearsal, from the source of
+scro `12276ab` in place of the deploy bundle, with Docker 29.10 and Compose
+5.8 from Docker's repository.
+
+On the VM, download the deploy bundle and check it as in step 3, with
+`sha256sum` in place of `shasum -a 256` when the VM lacks `shasum`. Then:
 
 ```sh
-SCRO_VERSION=v0.12.1
-git clone --branch "$SCRO_VERSION" https://github.com/dsfaccini/scro scro
+SCRO_VERSION=v0.14.0
+tar -xzf "scro-deploy-$SCRO_VERSION.tar.gz"
 cd scro/gate
 cp deploy/.env.example deploy/.env
 chmod 600 deploy/.env
@@ -730,14 +780,14 @@ printf 'SCRO_GATE_SEAM_SECRET=%s\n' "$(openssl rand -hex 32)" >> deploy/.env
 ```
 
 Base Compose bind-mounts `deploy/proxy-gate.env.example`. The Proxy runs
-as UID 65532 and must be able to read that file. If you cloned with
+as UID 65532 and must be able to read that file. If you unpacked with
 `umask 077`, run `chmod 644 deploy/proxy-gate.env.example` before
 `docker compose up`.
 
 For an unfenced install, start with `deploy/compose.yml` alone:
 
 ```sh
-docker compose -f deploy/compose.yml up -d --build
+docker compose -f deploy/compose.yml up -d
 docker compose -f deploy/compose.yml ps
 docker compose -f deploy/compose.yml logs proxy | grep setup_code
 ```
@@ -751,13 +801,17 @@ a custom host layout. Setting those paths in `deploy/.env` has no effect
 on the base file.
 
 Steps 4 to 7 are the same, with `docker compose -f deploy/compose.yml` in
-place of `sudo scro-host compose`. To upgrade, run `git fetch --tags` in
-the checkout, check out the new release's tag, and run
-`docker compose -f deploy/compose.yml up -d --build` with your existing
-overlay flags. Use the base Compose file from the new tag. A stale file
-that fills unset Fence or admission-key paths with empty strings will
-still fail startup. A checkout is not an archive, so the gate app's header
-names the version `dev`.
+place of `sudo scro-host compose`. To upgrade, download and check the new
+release's deploy bundle, unpack it over the same directory, which leaves
+`deploy/.env` as it is, and run `docker compose -f deploy/compose.yml up -d`
+with your existing overlay flags. Use the base Compose file from the new
+bundle. A stale file that fills unset Fence or admission-key paths with empty
+strings will still fail startup.
+
+To build from a checkout instead, add `-f deploy/compose.build.yml` after
+`-f deploy/compose.yml` in every command, and `--build` to `up`. Without it
+Compose looks for an image tagged `unreleased`, which does not exist. A
+checkout is not an archive, so the gate app's header names the version `dev`.
 
 ## The strictest vault listener setup
 

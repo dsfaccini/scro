@@ -54,18 +54,23 @@ export const refusalIn = (data: Buffer): string | null | undefined => {
 }
 
 /**
- * The reason the proxy listener at `proxy` gives for refusing a CONNECT to
- * `target` (`host:port`), or `undefined` when it gives none, cannot be
- * reached, or does not refuse with `407`. `cas` are the CAs trusted besides
- * the system roots.
+ * Sends one CONNECT to `target` (`host:port`) through `proxy`, over TLS that
+ * trusts only `ca`, and gives the answer to `parse`: `undefined` waits for
+ * more of it, `null` gives up. Succeeds with `undefined` when `parse` gives up
+ * or the proxy cannot be reached.
  */
-export const proxyRefusal = (proxy: URL, target: string, cas: ReadonlyArray<string> = extraCAs()) =>
-  Effect.callback<string | undefined>((resume) => {
+const sendConnect = <A>(proxy: URL, target: string, ca: ReadonlyArray<string>, parse: (data: Buffer) => A | null | undefined) =>
+  Effect.callback<A | undefined>((resume) => {
     const tls = proxy.protocol === "https:"
     if (!tls && proxy.protocol !== "http:") return resume(Effect.succeed(undefined))
     const host = proxy.hostname.replace(/^\[(.*)\]$/, "$1")
     const port = proxy.port === "" ? (tls ? 443 : 80) : Number(proxy.port)
-    const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`
+    let credentials: string
+    try {
+      credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`
+    } catch {
+      return resume(Effect.succeed(undefined))
+    }
     const request = [
       `CONNECT ${target} HTTP/1.1`,
       `Host: ${target}`,
@@ -78,26 +83,64 @@ export const proxyRefusal = (proxy: URL, target: string, cas: ReadonlyArray<stri
           host,
           port,
           ...(isIP(host) === 0 ? { servername: host } : {}),
-          ca: [...rootCertificates, ...cas],
+          ca: [...ca],
           ALPNProtocols: ["http/1.1"],
         })
       : connectTcp({ host, port })
     let data = Buffer.alloc(0)
     let settled = false
-    const done = (reason: string | undefined) => {
+    const done = (answer: A | undefined) => {
       if (settled) return
       settled = true
       socket.destroy()
-      resume(Effect.succeed(reason))
+      resume(Effect.succeed(answer))
     }
     socket.setTimeout(timeoutMillis, () => done(undefined))
     socket.on("error", () => done(undefined))
     socket.once(tls ? "secureConnect" : "connect", () => socket.write(request))
     socket.on("data", (chunk: Buffer) => {
       data = Buffer.concat([data, chunk])
-      const reason = refusalIn(data)
-      if (reason !== undefined || data.length > maxBytes) done(reason ?? undefined)
+      const answer = parse(data)
+      if (answer !== undefined || data.length > maxBytes) done(answer ?? undefined)
     })
-    socket.on("end", () => done(refusalIn(data) ?? undefined))
+    socket.on("end", () => done(parse(data) ?? undefined))
     return Effect.sync(() => socket.destroy())
   })
+
+/**
+ * The reason the proxy listener at `proxy` gives for refusing a CONNECT to
+ * `target` (`host:port`), or `undefined` when it gives none, cannot be
+ * reached, or does not refuse with `407`. `cas` are the CAs trusted besides
+ * the system roots.
+ */
+export const proxyRefusal = (proxy: URL, target: string, cas: ReadonlyArray<string> = extraCAs()) =>
+  sendConnect(proxy, target, [...rootCertificates, ...cas], refusalIn)
+
+/** Whether the vault still lists a machine token as unexpired: `unknown` when the proxy listener did not say. */
+export type MachineTokenStatus = "active" | "inactive" | "unknown"
+
+/** The refusals of a token that is revoked, replaced or expired (`tokenRefusal` and `refTokenExpired`, `proxy/internal/proxy/`). */
+const inactiveToken = /^scro: machine token (?:missing, unknown or expired|expired at )/
+
+/** The refusals of a token that is on the vault's list, but not usable from here or yet (`authenticate`, `verifyConnectKeyProofDetailed`). */
+const listedToken = /^scro: machine token (?:not valid from this address|waits for its first use|requires its enrolled machine key)/
+
+/** What a CONNECT's answer says of the machine token it carried; `null` when nothing, `undefined` while it is incomplete. */
+export const tokenStatusIn = (data: Buffer): MachineTokenStatus | null | undefined => {
+  const end = data.indexOf("\r\n\r\n")
+  if (end < 0) return undefined
+  if (/^HTTP\/1\.[01] 200(?: |\r)/.test(data.subarray(0, end + 2).toString("latin1"))) return "active"
+  const refusal = refusalIn(data)
+  if (refusal === undefined || refusal === null) return refusal
+  return inactiveToken.test(refusal) ? "inactive" : listedToken.test(refusal) ? "active" : null
+}
+
+/**
+ * Asks the proxy listener of `proxyUrl` (`https://AGENT:TOKEN@HOST:PORT`)
+ * whether its machine token is still active, over TLS that trusts only the proxy
+ * CA `caPem`.
+ */
+export const machineTokenStatus = (proxyUrl: URL, caPem: string): Effect.Effect<MachineTokenStatus> =>
+  proxyUrl.protocol !== "https:"
+    ? Effect.succeed("unknown")
+    : Effect.map(sendConnect(proxyUrl, "scro.agent:443", [caPem], tokenStatusIn), (answer) => answer ?? "unknown")

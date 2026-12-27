@@ -292,7 +292,8 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
   `approval-signing.ts` the D50 challenge the page computes, `push.ts` the
   browser's Web Push subscribe and `sweepNotifications`, which the root
   route calls when a page opens, comes back into view and leaves it, `time.ts` how the pages show times, `version.ts` the scro version, which
-  `git archive` fills in (`export-subst` in the root `.gitattributes`). Pages
+  `git archive` fills in (`export-subst` in the root `.gitattributes`), or a
+  release's image build with its tag (`VERSION` in `apps/web/Dockerfile`). Pages
   import `@scro/core/github` directly: the UI is the GitHub gate's.
 - `src/lib/reads.ts`: the pages' reads in one query cache (TanStack Query,
   C238). `reads` names each read's key and fetch; a 401 sends the person to

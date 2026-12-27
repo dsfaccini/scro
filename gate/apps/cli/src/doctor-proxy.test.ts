@@ -209,7 +209,7 @@ describe("scro doctor on the proxy password and the proxy CA", () => {
       assert.notInclude(out, "corp.example.com")
       assert.include(
         r.out,
-        "  ~/Library/Keychains/login.keychain-db: laptop@vault.example.com:8080: a keychain item that may hold a copy of the machine token. Verify the item belongs to scro in Keychain Access before deleting it. If the helper synced it elsewhere, replace and revoke this machine token on the vault page.",
+        "  ~/Library/Keychains/login.keychain-db: laptop@vault.example.com:8080: a keychain item that may hold a copy of the machine token. Verify the item belongs to scro in Keychain Access before deleting it with security delete-internet-password -a laptop -s vault.example.com -P 8080 -r htps. If the helper synced it elsewhere, replace and revoke this machine token on the vault page.",
       )
       assert.include(out, "laptop+active@vault.example.com:8080: a keychain item that may hold a copy of the machine token.")
       assert.include(out, "laptop+review@vault.example.com:8080: a keychain item that may hold a copy of the machine token.")

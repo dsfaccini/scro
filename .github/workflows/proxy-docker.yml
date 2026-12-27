@@ -54,6 +54,16 @@ jobs:
           docker cp scro-proxy-binary:/scro-proxy ./scro-proxy-image
           docker rm scro-proxy-binary
           scripts/check-release-build.sh ./scro-proxy-image
+      # The host kit copies it out of the image and runs it on the VM.
+      - name: The image carries the host's ingress binary
+        run: |
+          docker create --name scro-proxy-fence scro-proxy:ci
+          docker cp scro-proxy-fence:/scro-ingress-fence ./scro-ingress-fence
+          docker rm scro-proxy-fence
+          mv scro-ingress-fence "$RUNNER_TEMP/"
+          # Outside proxy/, so go.mod's toolchain is not downloaded to read a file.
+          cd "$RUNNER_TEMP"
+          test "$(go version -m ./scro-ingress-fence | awk '$1 == "path" { print $2 }')" = github.com/dsfaccini/scro/proxy/cmd/scro-ingress-fence
       - name: Start the container
         run: |
           docker volume create proxy-data
