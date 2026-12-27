@@ -929,7 +929,7 @@ func checkSSBroker(rules []allowlist.Rule, inject []store.Injection, gate string
 		return nil
 	}
 	host := rules[0].Host
-	if !ssbrokerHost.MatchString(host) {
+	if !ssbroker.ValidHost(host) {
 		return fmt.Errorf("gate %s takes a broker's admin host as a lowercase DNS name with no port, such as broker-admin.example.com", ssbroker.Gate)
 	}
 	for _, r := range rules {
@@ -947,8 +947,6 @@ func checkSSBroker(rules []allowlist.Rule, inject []store.Injection, gate string
 	}
 	return nil
 }
-
-var ssbrokerHost = regexp.MustCompile(ssbroker.HostPattern)
 
 func checkMCPOAuthBinding(inject []store.Injection, gate string, oauth *store.MCPOAuth) error {
 	hasOAuth := slices.ContainsFunc(inject, func(i store.Injection) bool { return i.Scheme == store.SchemeMCPOAuth })

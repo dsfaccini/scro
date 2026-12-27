@@ -96,6 +96,8 @@ const badBody = (message: string): Result.Result<never, SsbrokerUnclassified> =>
 
 /** A broker's admin host: a lowercase DNS name of two labels or more, never an IP address. The proxy process checks the same shape. */
 export const ssbrokerHostPattern = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.){1,8}[a-z]([a-z0-9-]{0,61}[a-z0-9])$/
+export const ssbrokerMaxHostLength = 253
+export const isSsbrokerHost = (host: string): boolean => host.length <= ssbrokerMaxHostLength && ssbrokerHostPattern.test(host)
 const hostId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const deviceId = /^dev-[0-9a-f]{8}$/
 const base64Url = /^[A-Za-z0-9_-]{16,8192}$/
@@ -286,7 +288,7 @@ const readRoute = (call: AuthorizeRequest): Read<SsbrokerRoute> => {
   const m = /^https:\/\/([^/?#]+)(\/[^?#]*)?(?:[?#].*)?$/.exec(call.url)
   if (m === null || m[1] === undefined) return Result.fail({ code: "bad_url", message: "the request URL is not a valid https URL" })
   const broker = m[1].toLowerCase().replace(/:443$/, "")
-  if (!ssbrokerHostPattern.test(broker)) return Result.fail({ code: "wrong_host", message: "the ssbroker gate takes a broker's admin host by its DNS name, with no port" })
+  if (!isSsbrokerHost(broker)) return Result.fail({ code: "wrong_host", message: "the ssbroker gate takes a broker's admin host by its DNS name, with no port" })
   const read = readPath(m[2] ?? "/", false)
   if (Result.isFailure(read)) return Result.fail({ code: "bad_path", message: read.failure.message })
   const [version, admin, resource, id, ...rest] = read.success

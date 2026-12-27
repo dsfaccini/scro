@@ -4,7 +4,10 @@
  * the latest expiry the person read; the machine's keys may change.
  */
 import { Result, Schema } from "effect"
+import { utf8 } from "../digest"
 import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse } from "../grant"
+import { canonicalJson } from "../intent"
+import { renderBounds } from "../render-model"
 import type { SsbrokerCallAction } from "./classify"
 import { type SsbrokerDecision, ssbrokerGrantCapFor, type SsbrokerPolicy } from "./policy"
 
@@ -41,15 +44,34 @@ export type SsbrokerGrant = typeof SsbrokerGrant.Type
 const sameProjects = (a: ReadonlyArray<string> | undefined, b: ReadonlyArray<string> | undefined): boolean =>
   a === undefined || b === undefined ? a === b : a.length === b.length && a.every((p, i) => p === b[i])
 
-/** Why `action` gets no grant, or `undefined` when it can. The cap is checked apart. */
+/**
+ * Non-project rows in `grantView` for `broker.machine.enroll` (Action, Broker
+ * machine, Tier, Latest expiry, Broker, Machine name, Width, Minutes, Uses),
+ * so an enroll grant never exceeds `renderBounds.choiceItems`.
+ */
+const fixedEnrollGrantViewItems = 9
+export const maxSsbrokerGrantProjects = renderBounds.choiceItems - fixedEnrollGrantViewItems
+export const ssbrokerGrantTooLargeMessage = "the enrollment names too many projects to fit a grant"
+
+const grantScopeFitsBounds = (scope: SsbrokerGrantScope): boolean => {
+  if (scope.action === "broker.machine.enroll" && (scope.projects?.length ?? 0) > maxSsbrokerGrantProjects) return false
+  const bounded = canonicalJson({
+    ...scope,
+    limit: { minutes: Math.max(scope.limit.minutes, 999_999), uses: Math.max(scope.limit.uses, 999_999) },
+  })
+  return Result.isSuccess(bounded) && utf8(bounded.success).length <= renderBounds.grantScope
+}
+
+/** Why `action` gets no grant, or `undefined` when it can. The cap and render bounds are checked apart. */
 export const ssbrokerGrantIssue = (action: SsbrokerCallAction): string | undefined => {
   if (action.action !== "broker.machine.enroll" && action.action !== "broker.machine.revoke") {
     return `${action.action} gets no grant: each request needs its own approval`
   }
   if (action.unshown.length > 0) return "the request sends fields this page does not show, so it gets no grant"
-  return action.action === "broker.machine.enroll" && action.enrollment?.tier !== "ephemeral"
-    ? "only an ephemeral machine's enrollment gets a grant"
-    : undefined
+  if (action.action === "broker.machine.enroll" && action.enrollment?.tier !== "ephemeral") {
+    return "only an ephemeral machine's enrollment gets a grant"
+  }
+  return undefined
 }
 
 /** The grant's scope for `action`; none where it gets no grant. */
@@ -62,16 +84,20 @@ export const ssbrokerGrantScopeOf = (options: {
   const { action, agentId, groupId, limit } = options
   if (action.host === undefined || ssbrokerGrantIssue(action) !== undefined) return undefined
   const scope = { agentId, ...(groupId === undefined ? {} : { groupId }), width: "host" as const, broker: action.broker, host: action.host, limit }
-  if (action.action === "broker.machine.revoke") return { ...scope, action: action.action }
+  if (action.action === "broker.machine.revoke") {
+    const revokeScope: SsbrokerGrantScope = { ...scope, action: action.action }
+    return grantScopeFitsBounds(revokeScope) ? revokeScope : undefined
+  }
   const enrollment = action.enrollment
   if (action.action !== "broker.machine.enroll" || enrollment?.tier !== "ephemeral" || enrollment.expiresAtMs === undefined) return undefined
-  return {
+  const enrollScope: SsbrokerGrantScope = {
     ...scope,
     action: action.action,
     tier: enrollment.tier,
     ...(enrollment.projects === undefined ? {} : { projects: enrollment.projects }),
     expiresAtMs: enrollment.expiresAtMs,
   }
+  return grantScopeFitsBounds(enrollScope) ? enrollScope : undefined
 }
 
 export const ssbrokerGrantContains = (a: SsbrokerGrantScope, b: SsbrokerGrantScope): boolean => {
@@ -96,7 +122,8 @@ export const ssbrokerGrantScopeFor = (
     return Result.fail(new GrantError({ reason: "cap-exceeded", message: `${action.action} grants are capped at ${cap.minutes} min and ${cap.uses} uses` }))
   }
   const scope = ssbrokerGrantScopeOf(options)
-  return scope === undefined ? refuse(`${action.action} cannot be granted`) : Result.succeed(scope)
+  if (scope !== undefined) return Result.succeed(scope)
+  return refuse(action.action === "broker.machine.enroll" ? ssbrokerGrantTooLargeMessage : `${action.action} cannot be granted`)
 }
 
 export const ssbrokerGrantCovers = (

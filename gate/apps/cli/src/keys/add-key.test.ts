@@ -141,6 +141,7 @@ describe("scro add-key", () => {
         [["--host", "a.example.com:8443"], /needs one --host/],
         [["--host", "192.0.2.1"], /needs one --host/],
         [["--host", "*.example.com"], /needs one --host/],
+        [["--host", `${"a".repeat(60)}.`.repeat(4) + "example.com"], /needs one --host/],
         [["--host", "a.example.com", "--region", "us-east-1"], /takes --host, not --region/],
         [["--host", "a.example.com", "--ask", "GET a.example.com/**"], /--ask and --deny go with scro key add custom/],
       ] as const) {

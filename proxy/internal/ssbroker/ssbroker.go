@@ -7,16 +7,28 @@ package ssbroker
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 )
 
 // Gate is the gate id of the broker admin gate, which the ss-broker preset
 // carries.
 const Gate = "ssbroker"
 
+// MaxHostLen is the DNS maximum length of a broker's admin host.
+const MaxHostLen = 253
+
 // HostPattern is a broker's admin host: a lowercase DNS name of two labels or
 // more, with no port. Its last label starts with a letter, so no IP address
 // matches. Go and JavaScript read it alike.
 const HostPattern = `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.){1,8}[a-z]([a-z0-9-]{0,61}[a-z0-9])$`
+
+var hostRe = regexp.MustCompile(HostPattern)
+
+// ValidHost reports whether host is a broker's admin host: lowercase DNS name
+// of two labels or more, no port, at most MaxHostLen bytes.
+func ValidHost(host string) bool {
+	return len(host) > 0 && len(host) <= MaxHostLen && hostRe.MatchString(host)
+}
 
 // AdminPrefix is what the path of every admin route starts with.
 const AdminPrefix = "/v1/admin/"

@@ -3277,9 +3277,9 @@ let credentialTemplate = null;
 // words splits a field into its values, separated by spaces or commas, each once.
 const words = (text) => [...new Set(String(text).split(/[\s,]+/).filter(Boolean))];
 
-// templateOf returns the served preset with fields of its own that names one of
-// rules' hosts, or null.
-const templateOf = (rules) => (presetCache || []).find((p) => ownFields(p) && serviceRules(rules).some((r) => namesHost(p, r.host))) || null;
+// templateOf returns the served preset with fields of its own for credential c:
+// by its gate when the preset takes any host, else by one of its hosts, or null.
+const templateOf = (c) => (presetCache || []).find((p) => ownFields(p) && (anyHost(p) ? Boolean(c.gate && p.gate === c.gate) : serviceRules(c.allow).some((r) => namesHost(p, r.host)))) || null;
 
 // showTemplateFields shows the regions, services and bucket fields for p, a
 // preset with host templates, filled from values and with services ticked
@@ -3849,7 +3849,7 @@ function fillCredentialDialog(c) {
   syncLlmOptin();
   // A credential that fills a preset's host templates shows that preset's
   // fields, from its own hosts.
-  const template = c ? templateOf(c.allow) : (presetCache || []).find((p) => p.name === credentialChoice && ownFields(p)) || null;
+  const template = c ? templateOf(c) : (presetCache || []).find((p) => p.name === credentialChoice && ownFields(p)) || null;
   showTemplateFields(template, c && template ? paramValues(template, c.allow) : {}, c && template ? namedServices(template, c.allow) : null);
   for (const f of ["allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
   if (draft) {

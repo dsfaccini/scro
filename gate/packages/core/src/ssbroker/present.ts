@@ -1,12 +1,13 @@
 /** The broker gate's presentation, grant offer and stop-asking drafts. */
 import { Result, Schema } from "effect"
+import { utf8 } from "../digest"
 import type { GatePresenter } from "../gate-module"
 import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { boundText, type ContextLine, contextLine, type GrantOffer, offerWithChoiceCaps, renderBounds, type ViewItem } from "../render-model"
 import { letsThroughWith, policyEndsWith, type RuleDraft, ruleDraftsWith } from "../stop-asking"
 import { unshownContext } from "../unshown"
-import { coveringSsbrokerGrants, type SsbrokerGrant, ssbrokerGrantIssue, type SsbrokerGrantScope, ssbrokerGrantScopeOf } from "./grant"
+import { coveringSsbrokerGrants, type SsbrokerGrant, ssbrokerGrantIssue, type SsbrokerGrantScope, ssbrokerGrantScopeOf, ssbrokerGrantTooLargeMessage } from "./grant"
 import type { SsbrokerGateTypes } from "./index"
 import { isSsbrokerFinding, ssbrokerAskedAction, ssbrokerFactValue, type SsbrokerIntent, ssbrokerIntentActions, ssbrokerRequestFactKeys } from "./intent"
 import { evaluateSsbroker, ssbrokerGrantCapFor, SsbrokerPolicy, ssbrokerPolicyChangePresentation, ssbrokerPolicyRules, type SsbrokerRule } from "./policy"
@@ -74,8 +75,9 @@ export const ssbrokerGrantOffer = (policy: SsbrokerPolicy, intent: SsbrokerInten
   if (scope === undefined) return null
   const { limit: _limit, ...withoutLimit } = scope
   const text = canonicalJson(withoutLimit)
-  if (Result.isFailure(text)) return null
+  if (Result.isFailure(text) || utf8(text.success).length > renderBounds.grantScope) return null
   const shown = grantView(scope)
+  if (shown.items.length > renderBounds.choiceItems) return null
   return offerWithChoiceCaps({
     action: action.action,
     choices: [{ choice: { width: scope.width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap }],
@@ -86,9 +88,15 @@ export const ssbrokerGrantOffer = (policy: SsbrokerPolicy, intent: SsbrokerInten
 export const ssbrokerNoGrantReason = (policy: SsbrokerPolicy, intent: SsbrokerIntent): string | undefined => {
   const action = ssbrokerAskedAction(intent)
   if (action === undefined) return undefined
-  return ssbrokerGrantCapFor(policy, action.action) === "none"
-    ? `${action.action} gets no grant: each request needs its own approval`
-    : ssbrokerGrantIssue(action)
+  const cap = ssbrokerGrantCapFor(policy, action.action)
+  if (cap === "none") return `${action.action} gets no grant: each request needs its own approval`
+  const issue = ssbrokerGrantIssue(action)
+  if (issue !== undefined) return issue
+  return ssbrokerGrantScopeOf({ agentId: intent.agentId, action, limit: cap }) === undefined
+    ? action.action === "broker.machine.enroll"
+      ? ssbrokerGrantTooLargeMessage
+      : `${action.action} cannot be granted`
+    : undefined
 }
 
 /** The unsigned lines. A red finding repeats here word for word, which gives its signed row its color on the vault page. */

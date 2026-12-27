@@ -1,7 +1,7 @@
 import { Clock, Console, Effect, FileSystem, Option, Ref, Result, Runtime, Schema } from "effect"
 import { Argument, CliConfig, Command, Flag, GlobalFlag, Param, Prompt, TerminalCapabilities } from "effect/cli"
 import { type AgentApproval, conditionTokens, editGuide } from "@scro/core/github"
-import { ssbrokerHostPattern } from "@scro/core/ssbroker"
+import { isSsbrokerHost } from "@scro/core/ssbroker"
 import packageJson from "../package.json" with { type: "json" }
 import { VerificationError } from "./attestation/encoding"
 import {
@@ -1844,7 +1844,7 @@ const customOffer = (input: {
     const usage = (message: string) => new UsageError({ message })
     if (input.preset === "ss-broker") {
       const [host] = input.host
-      if (host === undefined || input.host.length > 1 || !ssbrokerHostPattern.test(host.toLowerCase())) {
+      if (host === undefined || input.host.length > 1 || !isSsbrokerHost(host.toLowerCase())) {
         return yield* usage("scro key add ss-broker needs one --host: the DNS name of the broker's admin host, such as broker-admin.example.com, with no scheme, port or path")
       }
       if (input.region.length > 0) return yield* usage("scro key add ss-broker takes --host, not --region")

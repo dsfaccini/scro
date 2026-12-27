@@ -135,6 +135,21 @@ describe("the broker gate", () => {
     }).pipe(Effect.provide(layer())),
   )
 
+  it.effect("still opens a valid approval with no timed grant when an ephemeral enroll names too many projects for a grant", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const manyProjects = Array.from({ length: 60 }, (_, i) => `acme/project-${String(i).padStart(2, "0")}`)
+      const hugeProjects = Array.from({ length: 25 }, (_, i) => `acme/${String(i).padStart(2, "0")}-${"p".repeat(180)}`)
+      for (const projects of [manyProjects, hugeProjects]) {
+        const answer = yield* refused(enroll({ allowed_projects: projects }))
+        assert.strictEqual(answer.error, "scro_approval_pending")
+        const ids = yield* pendingApprovals(browser)
+        const detail = yield* approvalDetail(browser, ids.at(-1) ?? "")
+        assert.isNull(detail.options?.forAWhile ?? null)
+      }
+    }).pipe(Effect.provide(layer())),
+  )
+
   it("lets a grant bundle hold a revoke, which the policy asks about", () => {
     const revoke = { broker: "broker-admin.example.com", action: "broker.machine.revoke", width: "host", host: "buildbox" }
     const mode = (rules: ReadonlyArray<SsbrokerRule>) =>

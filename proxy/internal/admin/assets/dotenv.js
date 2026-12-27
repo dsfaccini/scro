@@ -871,6 +871,7 @@ export const presetServices = (p) => [...new Set(p.allow.map((r) => templateServ
 export function paramError(p, param, value) {
   const pattern = p.host_params && p.host_params[param];
   if (!pattern || !new RegExp(pattern).test(value)) return "not a value this field takes";
+  if (param === HOST && value.length > 253) return "not a value this field takes";
   if (param === BUCKET && RESERVED_BUCKET_SUFFIXES.some((x) => value.toLowerCase().endsWith(x))) return "a suffix S3 reserves for another kind of resource";
   return null;
 }
@@ -880,7 +881,7 @@ export function paramError(p, param, value) {
 function bind(p, template, host) {
   if (template === `{${HOST}}`) {
     const name = String(host).toLowerCase().replace(/:443$/, "");
-    return anyHost(p) && new RegExp(p.host_params[HOST]).test(name) ? { [HOST]: name } : null;
+    return anyHost(p) && name.length <= 253 && new RegExp(p.host_params[HOST]).test(name) ? { [HOST]: name } : null;
   }
   const tl = template.split(".");
   const hl = String(host).toLowerCase().replace(/:443$/, "").split(".");

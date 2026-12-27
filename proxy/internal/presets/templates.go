@@ -111,7 +111,7 @@ func (p Preset) bind(template, host string) (map[string]string, bool) {
 	if template == hostTemplate {
 		name := strings.TrimSuffix(strings.ToLower(host), ":443")
 		re, err := regexp.Compile(p.HostParams[HostParam])
-		if !p.AnyHost() || err != nil || !re.MatchString(name) {
+		if !p.AnyHost() || len(name) > 253 || err != nil || !re.MatchString(name) {
 			return nil, false
 		}
 		return map[string]string{HostParam: name}, true

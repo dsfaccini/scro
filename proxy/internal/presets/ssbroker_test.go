@@ -66,15 +66,22 @@ func TestSSBrokerRoutes(t *testing.T) {
 
 func TestSSBrokerHostPattern(t *testing.T) {
 	re := regexp.MustCompile(ssbroker.HostPattern)
+	tooLong := strings.Repeat(strings.Repeat("a", 60)+".", 4) + "example.com" // 255 bytes
 	for host, want := range map[string]bool{
 		"broker-admin.example.com": true, "a.example.com": true, "example.com": true, "x1.y2.xn--p1ai": true,
 		"": false, "localhost": false, "Broker.example.com": false, "example.com:443": false, "example.com:8443": false, "example.com.": false,
 		"10.0.0.1": false, "192.168.1.20": false, "*.example.com": false, "-a.example.com": false, "a-.example.com": false, "a..example.com": false,
 		"https://example.com": false, "example.com/v1": false, "user@example.com": false, "example.com\n": false, "ex ample.com": false, "a_b.example.com": false,
 	} {
-		if re.MatchString(host) != want {
-			t.Errorf("host pattern on %q = %v, want %v", host, !want, want)
+		if re.MatchString(host) != want || ssbroker.ValidHost(host) != want {
+			t.Errorf("host pattern on %q = (%v, %v), want %v", host, re.MatchString(host), ssbroker.ValidHost(host), want)
 		}
+	}
+	if ssbroker.ValidHost(tooLong) {
+		t.Errorf("ValidHost accepted %d-byte host", len(tooLong))
+	}
+	if _, ok := SSBroker().bind("{h}", tooLong); ok {
+		t.Errorf("bind accepted %d-byte host", len(tooLong))
 	}
 }
 

@@ -11,7 +11,7 @@ import axe from "axe-core"
 import { Schema } from "effect"
 import { type Browser, chromium, type Page } from "playwright-core"
 import { afterAll, assert, beforeAll, describe, it } from "vitest"
-import { checkNoHorizontalOverflow, checkNoNestedInteractive, checkTouchTargets } from "../../../../scripts/browser-a11y-checks.mjs"
+import { checkDecisionScreen, checkNoHorizontalOverflow, checkNoNestedInteractive, checkTouchTargets } from "../../../../scripts/browser-a11y-checks.mjs"
 import { directoryBody, enrollBody } from "../../../packages/core/src/ssbroker/requests.fixture"
 import { authorizeCall, freePort, holdAuthorize, signIn, startServer, stopServer, type VaultPlayer } from "./app"
 import { pickWord, says } from "./ask"
@@ -71,6 +71,7 @@ describe("the broker gate on a phone", () => {
     assert.deepStrictEqual((await checkTouchTargets(page, { waivers: inlineLinks })).failures, [], `touch targets on ${name}`)
     for (const colorScheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" })
+      assert.deepStrictEqual(await checkDecisionScreen(page), [], `decision screen on ${name}, ${colorScheme}`)
       await page.evaluate(axe.source)
       const results = Schema.decodeUnknownSync(AxeResults)(await page.evaluate(`axe.run(document, { runOnly: { type: "tag", values: ${JSON.stringify(wcag)} } })`))
       assert.deepStrictEqual(results.violations, [], `axe on ${name}, ${colorScheme}`)

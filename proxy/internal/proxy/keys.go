@@ -19,6 +19,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -328,7 +329,7 @@ func checkOffer(in offerBody, p presets.Preset) ([]string, []string, string) {
 		shape = regexp.MustCompile(p.HostParams[param])
 	}
 	for _, r := range in.Regions {
-		if !shape.MatchString(r) {
+		if !shape.MatchString(r) || (param == presets.HostParam && len(r) > ssbroker.MaxHostLen) {
 			switch param {
 			case presets.LocationParam:
 				return nil, nil, "regions holds a value that is not a Google Cloud location, such as us-central1"

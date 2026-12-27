@@ -3787,6 +3787,11 @@ expect("Broker preset: stored with gate ssbroker, a bearer token on its host alo
   && JSON.stringify(brokerStored.inject) === JSON.stringify([{ host: "broker-admin.example.com", scheme: "bearer" }])
   && JSON.stringify(brokerStored.env) === JSON.stringify(["SS_BROKER_ADMIN_TOKEN"]), [brokerStored, await text("#error")]);
 await page.keyboard.press("Escape");
+await rowAction(credRow(brokerId), "Edit secret");
+await page.waitForSelector("#credential-form:not([hidden]) #host-fields:not([hidden])");
+checks.brokerReplace = { host: await page.inputValue("#cred-host"), focused: await page.evaluate(() => document.activeElement && document.activeElement.id) };
+expect("Broker preset: Replace keeps the Admin host field filled and focuses the secret", checks.brokerReplace.host === "broker-admin.example.com" && checks.brokerReplace.focused === "cred-secret", checks.brokerReplace);
+await page.keyboard.press("Escape");
 
 // ---- the preset azure: the service principal's JSON field, Key Vault names ----
 const AZURE_CLIENT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";

@@ -1339,7 +1339,8 @@ test("ss-broker takes the one host the person names, and only its gate tells a c
   assert.deepEqual([...new Set(filled.allow.map((r) => r.host))], [host]);
   assert.deepEqual(filled.inject, [{ host, scheme: "bearer" }]);
   assert.equal(paramError(p, "h", host), null);
-  for (const bad of ["localhost", "Broker.example.com", "a.example.com:8443", "192.0.2.1", "*.example.com", "https://a.example.com"]) assert.ok(paramError(p, "h", bad), bad);
+  const tooLong = `${"a".repeat(60)}.`.repeat(4) + "example.com";
+  for (const bad of ["localhost", "Broker.example.com", "a.example.com:8443", "192.0.2.1", "*.example.com", "https://a.example.com", tooLong]) assert.ok(paramError(p, "h", bad), bad);
   // Every host fits its template, so a host alone names no ss-broker preset.
   assert.equal(namesHost(p, host), false);
   const stored = { allow: filled.allow, inject: filled.inject };

@@ -155,11 +155,13 @@ describe("the broker classifier", () => {
   it.effect("refuses every other host, path and method", () =>
     Effect.gen(function* () {
       const at = (url: string) => ({ ...adminCall("GET", "machines"), url })
+      const tooLongHost = `${"a".repeat(60)}.`.repeat(4) + "example.com"
       const bad: ReadonlyArray<readonly [AuthorizeRequest, string]> = [
         [at(`http://${broker}/v1/admin/machines`), "bad_url"],
         [at("https://192.0.2.1/v1/admin/machines"), "wrong_host"],
         [at(`https://${broker}:8443/v1/admin/machines`), "wrong_host"],
         [at(`https://user@${broker}/v1/admin/machines`), "wrong_host"],
+        [at(`https://${tooLongHost}/v1/admin/machines`), "wrong_host"],
         [at(`https://${broker}/v1/directory`), "bad_path"],
         [at(`https://${broker}/v1/admin/../machines`), "bad_path"],
         [adminCall("GET", "enroll"), "bad_path"],
@@ -389,6 +391,20 @@ describe("the broker grants", () => {
       const intent = yield* intentOf(adminCall("POST", "revoke", { host_id: "ci-runner-01", reason: "x" }))
       assert.isTrue(intent.facts.some((f) => f.key === unshownKey))
       assert.isNull(ssbrokerGrantOffer(ssbrokerDefaultPolicy, intent))
+    }),
+  )
+
+  it.effect("omits the grant offer when an ephemeral enroll's projects exceed render bounds", () =>
+    Effect.gen(function* () {
+      const manyProjects = Array.from({ length: 60 }, (_, i) => `acme/project-${String(i).padStart(2, "0")}`)
+      const manyIntent = yield* intentOf(adminCall("POST", "enroll", enrollBody({ allowed_projects: manyProjects })))
+      assert.isNull(ssbrokerGrantOffer(ssbrokerDefaultPolicy, manyIntent))
+      assert.match(ssbrokerNoGrantReason(ssbrokerDefaultPolicy, manyIntent) ?? "", /too many projects/)
+
+      const hugeProjects = Array.from({ length: 25 }, (_, i) => `acme/${String(i).padStart(2, "0")}-${"p".repeat(180)}`)
+      const hugeIntent = yield* intentOf(adminCall("POST", "enroll", enrollBody({ allowed_projects: hugeProjects })))
+      assert.isNull(ssbrokerGrantOffer(ssbrokerDefaultPolicy, hugeIntent))
+      assert.match(ssbrokerNoGrantReason(ssbrokerDefaultPolicy, hugeIntent) ?? "", /too many projects/)
     }),
   )
 })

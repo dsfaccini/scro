@@ -151,6 +151,7 @@ func TestSSBrokerOffer(t *testing.T) {
 	if got := offer("broker-admin.example.com"); got != "" {
 		t.Fatalf("one host refused: %s", got)
 	}
+	tooLong := strings.Repeat(strings.Repeat("a", 60)+".", 4) + "example.com"
 	for want, regions := range map[string][]string{
 		"the preset ss-broker needs exactly one host: pass --host":                                                  {"a.example.com", "b.example.com"},
 		"regions holds a value that is not a host name in lowercase with no port, such as broker-admin.example.com": {"a.example.com:8443"},
@@ -158,6 +159,9 @@ func TestSSBrokerOffer(t *testing.T) {
 		if got := offer(regions...); got != want {
 			t.Errorf("%v = %q, want %q", regions, got, want)
 		}
+	}
+	if got := offer(tooLong); got != "regions holds a value that is not a host name in lowercase with no port, such as broker-admin.example.com" {
+		t.Errorf("tooLong (%d bytes) = %q", len(tooLong), got)
 	}
 	if got := offer(); got != "the preset ss-broker needs exactly one host: pass --host" {
 		t.Errorf("no host = %q", got)
