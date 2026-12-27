@@ -83,6 +83,7 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
       : (approvalFlow.next(loading, { _tag: "Read", detail: cached, readable: readableApproval(cached) }) ?? loading)
   })
   const { state: page, send, peek, root } = useUiFlow(approvalFlow, start)
+  const [readSeq, setReadSeq] = useState(0)
   const [desktop, setDesktop] = useState(false)
   const [endGrantError, setEndGrantError] = useState<string | null>(null)
   const navigate = useNavigate()
@@ -148,7 +149,9 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
 
   const read = useCallback(async () => {
     const detail = await fetchDetail()
-    if (detail !== undefined) send({ _tag: "Read", detail, readable: readableApproval(detail) })
+    if (detail !== undefined && send({ _tag: "Read", detail, readable: readableApproval(detail) })) {
+      setReadSeq((seq) => seq + 1)
+    }
     return detail
   }, [fetchDetail, send])
 
@@ -308,7 +311,7 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
       <div {...lift.root} className="flow">
         <LiftStatus lift={lift.state} onCheck={lift.check} />
       </div>
-      <div {...root} className="flow">
+      <div {...root} data-read-seq={readSeq} className="flow">
         {refreshFailed && page._tag !== "Loading" && page._tag !== "Failed" && page._tag !== "MovingOn" && (
           <ErrorBanner>Couldn’t refresh this approval. Reload to try again.</ErrorBanner>
         )}

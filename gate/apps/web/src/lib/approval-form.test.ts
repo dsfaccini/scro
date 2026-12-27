@@ -4,6 +4,7 @@ import { reachedPicks, wrongSelections } from "../../test/approval-picks"
 import type { ApprovalPick } from "../ui-flows/approval"
 import type { ApprovalOptions, ForAWhileWidth } from "./approval-api"
 import { countChoices, type FormDetail, formParts, isPairedDeleteWidth, notOffered, pickParts, pickWidth, stillAsksOf, timeChoices, whoChoices, widthCapOf } from "./approval-form"
+import { endsAbout } from "./duration"
 
 const once: ApprovalPick = { _tag: "Once" }
 const width = (key: string, parts: Sentence, extra: Partial<ForAWhileWidth> = {}): ForAWhileWidth => ({ key, chip: key, reach: sentenceText(parts), parts, stillAsks: [], ...extra })
@@ -162,7 +163,16 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
 
   it("lists a typed time with the others", () => {
     const typed: ApprovalPick = { _tag: "ForAWhile", key: "anyPr", minutes: 37 }
-    assert.match(timeChoices(merge, typed).choices.find((c) => c.selected)?.text ?? "", /^for 37 min, until /)
+    const midday = new Date(2026, 5, 15, 12, 0, 0).getTime()
+    assert.strictEqual(
+      timeChoices(merge, typed, midday).choices.find((c) => c.selected)?.text,
+      `for 37 min, until ${endsAbout(37, midday)}`,
+    )
+    const crossMidnight = new Date(2026, 11, 26, 23, 30, 0).getTime()
+    assert.strictEqual(
+      timeChoices(merge, typed, crossMidnight).choices.find((c) => c.selected)?.text,
+      `for 37 min, until ${endsAbout(37, crossMidnight)}`,
+    )
   })
 
   it("moves one word at a time across two axes, and clamps the time and the count to the new cap", () => {

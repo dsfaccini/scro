@@ -22,6 +22,7 @@ import { commitChainGenesis } from "../src/server/device-proof"
 import type { ProxyPasskey } from "../src/server/proxy-passkeys"
 import { nextSecond } from "../test/next-second"
 import { SoftwareAuthenticator } from "../test/software-authenticator"
+import { clearRoute, setRoute } from "./route"
 
 export const secret = "browser-test-authorizer-secret-0123456789"
 export const webDir = join(import.meta.dirname, "..")
@@ -505,7 +506,7 @@ export const signIn = async (page: Page, origin: string, vault: VaultPlayer, nex
 
 /** Serves the vault origin a blank page in `context`, so a hand-off lands and its fragment can be read. */
 export const serveVault = (context: BrowserContext) =>
-  context.route(`${vaultOrigin}/**`, (route) =>
+  setRoute(context, `${vaultOrigin}/**`, (route) =>
     route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html lang=en><title>vault</title></html>" }),
   )
 
@@ -516,11 +517,14 @@ export const serveVault = (context: BrowserContext) =>
  * `closeSheet` shows it again. Both dispatch `visibilitychange`.
  */
 export const openSheet = async (page: Page, tap: () => Promise<void>): Promise<void> => {
-  await page.route(`${vaultOrigin}/**`, (route) => route.abort("aborted"))
-  const leaving = page.waitForEvent("requestfailed", (request) => request.url().startsWith(vaultOrigin))
-  await tap()
-  await leaving
-  await page.unroute(`${vaultOrigin}/**`)
+  await setRoute(page, `${vaultOrigin}/**`, (route) => route.abort("aborted"))
+  try {
+    const leaving = page.waitForEvent("requestfailed", (request) => request.url().startsWith(vaultOrigin))
+    await tap()
+    await leaving
+  } finally {
+    await clearRoute(page, `${vaultOrigin}/**`)
+  }
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" })
     document.dispatchEvent(new Event("visibilitychange"))
@@ -765,33 +769,85 @@ export const awsAsk = async (origin: string, call: ReturnType<typeof awsAuthoriz
   return id
 }
 
+const PendingApprovalList = Schema.Struct({
+  approvals: Schema.Array(Schema.Struct({ id: Schema.String })),
+})
+
+let pendingPollSeq = 0
+
 /**
- * Sends an authorize call and does not wait: scro holds it while the
- * approval is pending. `signal` ends the hold.
+ * Sends an authorize call and waits until the gate persists the resulting
+ * pending approval, resolving with its approval id while keeping the
+ * authorize request held open until `signal` aborts or the person decides.
  */
-export const holdAuthorize = (origin: string, call: object, signal: AbortSignal) => {
-  fetch(`${origin}/v1/authorize`, {
+export const holdAuthorize = async (
+  origin: string,
+  call: { readonly agent_id: string; readonly instance_id?: string | null },
+  signal: AbortSignal,
+): Promise<string> => {
+  const instanceId = call.instance_id ?? undefined
+  const listPending = async (): Promise<ReadonlyArray<string>> => {
+    const reply = await agentCall(
+      origin,
+      call.agent_id,
+      "GET",
+      `/v1/agent/approvals?status=pending&limit=200&_=${++pendingPollSeq}`,
+      undefined,
+      instanceId,
+    )
+    return Schema.decodeUnknownSync(PendingApprovalList)(reply).approvals.map((a) => a.id)
+  }
+  const before = new Set(await listPending())
+  let earlySettlement: string | undefined
+  void fetch(`${origin}/v1/authorize`, {
     method: "POST",
     headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
     body: JSON.stringify(call),
     signal,
-  }).catch(() => undefined)
+  })
+    .then(async (response) => {
+      earlySettlement = `${response.status} ${await response.text().catch(() => "")}`
+    })
+    .catch((cause: unknown) => {
+      if (!signal.aborted) earlySettlement = cause instanceof Error ? cause.message : String(cause)
+    })
+  const deadline = Date.now() + 15_000
+  while (Date.now() < deadline) {
+    if (signal.aborted) throw new Error(`holdAuthorize aborted before pending approval persisted for ${call.agent_id}`)
+    const ids = await listPending()
+    const created = ids.find((id) => !before.has(id))
+    if (created !== undefined) return created
+    if (earlySettlement !== undefined) {
+      throw new Error(`holdAuthorize settled before creating a pending approval for ${call.agent_id}: ${earlySettlement}`)
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 40))
+  }
+  throw new Error(`holdAuthorize timed out waiting for pending approval for ${call.agent_id}`)
 }
 
 /** Calls the agent API the way the proxy process's agent host forwards an agent's call. */
-export const agentCall = async (origin: string, agentId: string, method: string, path: string, body: unknown) => {
-  const bytes = Buffer.from(JSON.stringify(body), "utf8")
+export const agentCall = async (
+  origin: string,
+  agentId: string,
+  method: string,
+  path: string,
+  body?: unknown,
+  instanceId?: string,
+) => {
+  const bytes = body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body), "utf8")
   const timestamp = String(Math.floor(Date.now() / 1000))
   const response = await fetch(`${origin}${path}`, {
     method,
     headers: {
-      "content-type": "application/json",
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
       "x-scro-agent-id": agentId,
+      ...(instanceId === undefined ? {} : { "x-scro-instance-id": instanceId }),
       "x-scro-agent-addr": agentAddr,
       "x-scro-agent-credentials": "github:github-main",
       "x-scro-timestamp": timestamp,
       "x-scro-signature": agentSignature(secret, {
         agentId,
+        ...(instanceId === undefined ? {} : { instanceId }),
         agentAddr,
         agentCredentials: "github:github-main",
         timestamp,
@@ -800,7 +856,7 @@ export const agentCall = async (origin: string, agentId: string, method: string,
         body: bytes,
       }),
     },
-    body: bytes,
+    ...(body === undefined ? {} : { body: bytes }),
   })
   if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`)
   const reply: unknown = await response.json()

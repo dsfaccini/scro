@@ -17,6 +17,7 @@ import {
   checkThemeColorMatchesTopEdge,
   checkTouchTargets,
 } from "../../../scripts/browser-a11y-checks.mjs";
+import { clearAllTargetRoutes, clearTargetRoute, setTargetRoute } from "./route.mjs";
 
 const [work, vectorsPath] = process.argv.slice(2);
 const out = `${work}/shots`;
@@ -59,87 +60,8 @@ const vaultRead = async (path) => {
   const cookie = (await context.cookies("https://broker.test")).map((c) => `${c.name}=${c.value}`).join("; ");
   return (await fetch(`http://127.0.0.1:62081${path}`, { headers: cookie ? { cookie } : {} })).json();
 };
-const isAlreadyHandled = (err) => String(err).includes("Route is already handled");
-const safeFulfill = (route, response) =>
-  route.fulfill(response).catch((err) => {
-    if (!isAlreadyHandled(err)) throw err;
-  });
-const safeContinue = (route, overrides) =>
-  (overrides ? route.continue(overrides) : route.continue()).catch((err) => {
-    if (!isAlreadyHandled(err)) throw err;
-  });
-const safeFallback = (route, overrides) =>
-  (overrides ? route.fallback(overrides) : route.fallback()).catch((err) => {
-    if (!isAlreadyHandled(err)) throw err;
-  });
-const safeAbort = (route, code) =>
-  route.abort(code).catch((err) => {
-    if (!isAlreadyHandled(err)) throw err;
-  });
-const activeRoutes = new Map();
-const routeKey = (url) => (url instanceof RegExp ? `re:${url.source}/${url.flags}` : `str:${String(url)}`);
-// setRoute replaces any active handler for url on page, tracks in-flight async
-// invocations so clearRoute drains them, and guards each route against double
-// fulfillment or fulfillment after unroute.
-async function setRoute(url, handler) {
-  await clearRoute(url);
-  const key = routeKey(url);
-  const entry = { url, active: true, inFlight: new Set(), wrapped: null };
-  entry.wrapped = (route) => {
-    if (!entry.active) return safeFallback(route);
-    let settled = false;
-    let settlePromise = null;
-    const guarded = {
-      request: () => route.request(),
-      fulfill: (res) => {
-        if (settled) return Promise.resolve();
-        settled = true;
-        settlePromise = entry.active ? safeFulfill(route, res) : safeFallback(route);
-        return settlePromise;
-      },
-      continue: (overrides) => {
-        if (settled) return Promise.resolve();
-        settled = true;
-        settlePromise = safeContinue(route, overrides);
-        return settlePromise;
-      },
-      fallback: (overrides) => {
-        if (settled) return Promise.resolve();
-        settled = true;
-        settlePromise = safeFallback(route, overrides);
-        return settlePromise;
-      },
-      abort: (code) => {
-        if (settled) return Promise.resolve();
-        settled = true;
-        settlePromise = entry.active ? safeAbort(route, code) : safeFallback(route);
-        return settlePromise;
-      },
-    };
-    const p = Promise.resolve()
-      .then(() => handler(guarded))
-      .then(() => (settled ? settlePromise : safeFallback(route)))
-      .finally(() => entry.inFlight.delete(p));
-    entry.inFlight.add(p);
-    return p;
-  };
-  activeRoutes.set(key, entry);
-  await page.route(url, entry.wrapped);
-}
-async function clearRoute(url) {
-  const key = routeKey(url);
-  const entry = activeRoutes.get(key);
-  if (!entry) {
-    await page.unroute(url);
-    return;
-  }
-  entry.active = false;
-  activeRoutes.delete(key);
-  await page.unroute(url, entry.wrapped);
-  while (entry.inFlight.size > 0) {
-    await Promise.allSettled([...entry.inFlight]);
-  }
-}
+const setRoute = (url, handler, options) => setTargetRoute(page, url, handler, options);
+const clearRoute = (url) => clearTargetRoute(page, url);
 // assigned matches a vault-assigned credential id of the preset (C149): its
 // name, "-" and 8 of the suffix alphabet, which has no 0, 1, l or o.
 const assigned = (preset) => new RegExp(`^${preset}-[a-kmnp-z2-9]{8}$`);
@@ -223,7 +145,7 @@ async function waitAuthorize(url, after) {
 
 const browser = await chromium.launch({ args: ["--host-resolver-rules=MAP broker.test 127.0.0.1:62443"] });
 const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
-await context.route("https://scro.example/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>scro</title><p>the UI origin</p>" }));
+await setTargetRoute(context, "https://scro.example/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>scro</title><p>the UI origin</p>" }));
 // Chrome's virtual authenticator keeps its own hmac-secret, which CDP cannot
 // set, and the testkit's passkey wraps the vault key under softpasskey's PRF:
 // HMAC-SHA256(PRF secret, SHA-256("WebAuthn PRF" ‖ 0x00 ‖ salt)). So the check
@@ -558,12 +480,24 @@ const statusWithChange = (s, name) => ({ ...s, security_changes: [{ kind: "passk
   latest_finish_at: new Date(Date.now() + 3600000).toISOString() }] });
 const { promise: statusMayResume, resolve: resumeStatus } = Promise.withResolvers();
 const { promise: statusCaptured, resolve: capturedStatus } = Promise.withResolvers();
-await page.route(statusURL, async (route) => {
-  const real = await vaultRead("/v1/status");
-  capturedStatus(real);
-  await statusMayResume;
-  await route.fulfill({ json: statusWithChange(real, "Previous vault status"), headers: { "x-fixture-status": "old" } });
-}, { times: 1 });
+let capturedOldStatus = false;
+let serveFreshStatus = false;
+await setRoute(statusURL, async (route) => {
+  if (!capturedOldStatus) {
+    capturedOldStatus = true;
+    const real = await vaultRead("/v1/status");
+    capturedStatus(real);
+    await statusMayResume;
+    await route.fulfill({ json: statusWithChange(real, "Previous vault status"), headers: { "x-fixture-status": "old" } });
+    return;
+  }
+  if (serveFreshStatus) {
+    const real = await vaultRead("/v1/status");
+    await route.fulfill({ json: Object.hasOwn(real, "state_seq") ? statusWithChange(real, "Fresh vault status") : real });
+    return;
+  }
+  await route.fallback();
+});
 const oldStatus = await Promise.race([statusCaptured, sleep(20000).then(() => { throw new Error("no authenticated status poll"); })]);
 expect("approval after session loss: the delayed response was authenticated", Object.hasOwn(oldStatus, "state_seq"), null);
 await page.evaluate(() => {
@@ -587,23 +521,20 @@ expect("approval after session loss: the outcome has focus",
 await capture("approval-signin-expired");
 await page.setViewportSize({ width: 390, height: 844 });
 const finishesAfterRefusal = approvalFinishes;
-await page.route(statusURL, async (route) => {
-  const real = await vaultRead("/v1/status");
-  await route.fulfill({ json: Object.hasOwn(real, "state_seq") ? statusWithChange(real, "Fresh vault status") : real });
-});
+serveFreshStatus = true;
 await page.click("#ceremony-signin");
 await page.waitForSelector("#ceremony-approve", { timeout: 15000 });
 await page.locator("#security-changes").getByText(/Fresh vault status/).waitFor({ timeout: 15000 });
 const oldStatusDelivered = page.waitForResponse((res) => res.headers()["x-fixture-status"] === "old", { timeout: 15000 });
 resumeStatus();
 await (await oldStatusDelivered).finished();
-await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+await nextPaint();
 const reauthorizedStatus = (await text("#security-changes"))[0];
 const reauthorizedTree = await page.locator("body").ariaSnapshot();
 expect("approval after session loss: only the fresh authenticated response renders protected banners",
   reauthorizedStatus.includes("Fresh vault status") && !reauthorizedStatus.includes("Previous vault status")
   && !reauthorizedTree.includes("Previous vault status"), reauthorizedStatus);
-await page.unrouteAll({ behavior: "wait" });
+await clearRoute(statusURL);
 expect("approval after session loss: the read tap fetches a fresh review for the same link and waits for approval",
   new URL(page.url()).hash === firstApproval && approvalBegins() === beginsBeforeReauth + 1
   && approvalFinishes === finishesAfterRefusal && fakeLog().filter((e) => e.event === "finish").length === finishesBeforeSignIn
@@ -1397,13 +1328,14 @@ expect("R6: a cancelled prompt says so under the button, which stays to try agai
   && checks.cancelledTap.tap && checks.cancelledTap.below, checks.cancelledTap);
 await capture("tap-cancelled");
 // A finish whose connection dropped may have landed: No answer, never Not done.
-await page.route("**/v1/relay/*.finish", (route) => safeFulfill(route, {
+await setRoute("**/v1/relay/*.finish", (route) => route.fulfill({
   status: 502,
   contentType: "application/json",
   body: JSON.stringify({ error: "fence_upstream_closed", message: "the connection to scro closed before it answered. A change you made may be stored: check before you try again" }),
 }), { times: 1 });
 await page.click("#ceremony-approve");
 await page.waitForSelector("#ceremony-restart", { timeout: 15000 });
+await clearRoute("**/v1/relay/*.finish");
 checks.droppedFinish = (await text("#ceremony-error > p"))[0];
 expect("a finish whose connection dropped says No answer", /^No answer: .*may be stored: check before you try again/i.test(checks.droppedFinish), checks.droppedFinish);
 await page.click("#ceremony-restart");
@@ -4554,8 +4486,8 @@ await capture("credential-agents-tap");
 await page.check("#tap label.confirm input");
 await page.click("#tap-approve");
 await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
-// The browser sends a closed dialog's close event, which drops the draft from the view, with the next frame.
-await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done())));
+// The browser sends a closed dialog's close event asynchronously, which drops the draft from the view.
+await page.locator(`#credential-drafts button:has-text("Resume choosing the machines for ${SHARED}")`).waitFor({ state: "detached", timeout: 5000 });
 checks.agentsAdded = { notice: (await text("#notice"))[0], users: await usersOf(),
   drafts: await page.locator(`#credential-drafts button:has-text("Resume choosing the machines for ${SHARED}")`).count() };
 expect("machines: one tap gives the credential to both tokens, and the notice says when they get its placeholder names",
@@ -5166,7 +5098,7 @@ await capture("token-menu");
   expect("row menu: open, its backdrop covers the cards' icons, the add button and the header", checks.menuCovers.every((c) => c === "row-menu-backdrop"), checks.menuCovers);
   // The backdrop spans the document, sized again on each resize: after the shots' resizes, the next frame,
   // and a scroll to the end of the page, it still covers the window's corners and the last card's icon.
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done())));
+  await nextPaint();
   checks.menuCoversScrolled = await page.evaluate(() => {
     scrollTo(0, document.documentElement.scrollHeight);
     const doc = document.documentElement;
@@ -5642,7 +5574,7 @@ const jobBlockRoute = async (route) => {
   jobBlockHandlers.add(pending);
   return pending.finally(() => jobBlockHandlers.delete(pending));
 };
-await page.route(jobBlockURL, jobBlockRoute);
+await setRoute(jobBlockURL, jobBlockRoute);
 await openLink("#cloud-jobs");
 await page.waitForSelector(trustRow);
 checks.jobBlock = { heights: [await cardHeights(trustRow)] };
@@ -5759,7 +5691,7 @@ expect("cloud jobs: a late GET passes through the closing interceptor",
   lateJobRouteContinued && lateJobReply.ok && typeof lateJobReply.body === "string",
   { continued: lateJobRouteContinued, ok: lateJobReply.ok, error: lateJobReply.error });
 while (jobBlockHandlers.size > 0) await Promise.all(jobBlockHandlers);
-await page.unroute(jobBlockURL, jobBlockRoute);
+await clearRoute(jobBlockURL);
 await openLink("#audit");
 checks.blockAudit = await settle(() => text("#audit-list .audit-what"), (t) => t.includes("Block started") && t.includes("Block lifted"));
 expect("audit: a block's start and lift", checks.blockAudit.ok, checks.blockAudit.last);
@@ -6776,10 +6708,10 @@ await page.click('#nav a[href="#vault"]');
   const waitPage = await context.newPage();
   try {
     let attempts = 0;
-    await waitPage.route("**/v1/passkey-offers", (route) => {
+    await setTargetRoute(waitPage, "**/v1/passkey-offers", (route) => {
       attempts += 1;
       if (attempts <= 2) {
-        return safeFulfill(route, {
+        return route.fulfill({
           status: 503,
           contentType: "application/json",
           body: JSON.stringify({ error: "fence_admission_blocked", message: stagedMsg }),
@@ -6814,6 +6746,7 @@ await page.click('#nav a[href="#vault"]');
       attempts >= 3 && recovered.errorHidden && /Credentials/.test(recovered.overviewText),
       { attempts, ...recovered });
   } finally {
+    await clearAllTargetRoutes(waitPage);
     await waitPage.close();
   }
 
@@ -6824,7 +6757,7 @@ await page.click('#nav a[href="#vault"]');
     let attempts = 0;
     let resolveNextAttempt = null;
     await retryPage.clock.install();
-    await retryPage.route("**/v1/passkey-offers", (route) => {
+    await setTargetRoute(retryPage, "**/v1/passkey-offers", (route) => {
       attempts += 1;
       if (resolveNextAttempt) {
         const done = resolveNextAttempt;
@@ -6832,7 +6765,7 @@ await page.click('#nav a[href="#vault"]');
         done();
       }
       if (blockOffers) {
-        return safeFulfill(route, {
+        return route.fulfill({
           status: 503,
           contentType: "application/json",
           body: JSON.stringify({ error: "fence_admission_blocked", message: stagedMsg }),
@@ -6876,6 +6809,7 @@ await page.click('#nav a[href="#vault"]');
     await retryPage.waitForSelector("#overview li", { timeout: 10000 });
     expect("startup wait exhausted: Retry recovers cleanly", /Credentials/.test(await retryPage.textContent("#overview") || ""), attempts);
   } finally {
+    await clearAllTargetRoutes(retryPage);
     await retryPage.close();
   }
 
@@ -6887,9 +6821,9 @@ await page.click('#nav a[href="#vault"]');
     const denyPage = await context.newPage();
     try {
       let hits = 0;
-      await denyPage.route("**/v1/passkey-offers", (route) => {
+      await setTargetRoute(denyPage, "**/v1/passkey-offers", (route) => {
         hits += 1;
-        return safeFulfill(route, {
+        return route.fulfill({
           status: statusCode,
           contentType: "application/json",
           body: JSON.stringify({ error: "fence_admission_blocked", message }),
@@ -6904,6 +6838,7 @@ await page.click('#nav a[href="#vault"]');
       }));
       expect(`startup wait skips retry on ${label}`, hits === 1 && state.waitHidden && !state.hasRetry, { hits, ...state });
     } finally {
+      await clearAllTargetRoutes(denyPage);
       await denyPage.close();
     }
   }
@@ -6930,16 +6865,16 @@ await page.click('#nav a[href="#vault"]');
     const p = await context.newPage();
     const net = { down: new Set(down), hits: {}, dismissed: false };
     if (clock) await p.clock.install();
-    await p.route("**/v1/**", (route) => {
+    await setTargetRoute(p, "**/v1/**", (route) => {
       const path = new URL(route.request().url()).pathname;
       net.hits[path] = (net.hits[path] || 0) + 1;
       if (route.request().method() === "DELETE") {
         net.dismissed = dismiss.status === 200;
-        return safeFulfill(route, dismiss);
+        return route.fulfill(dismiss);
       }
-      if (net.down.has(path)) return safeFulfill(route, blocked);
+      if (net.down.has(path)) return route.fulfill(blocked);
       if (path === "/v1/machine-offers") {
-        return safeFulfill(route, { status: 200, contentType: "application/json", body: JSON.stringify({ offers: net.dismissed ? [] : [waitingMachine] }) });
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ offers: net.dismissed ? [] : [waitingMachine] }) });
       }
       return route.continue();
     });
@@ -7005,6 +6940,7 @@ await page.click('#nav a[href="#vault"]');
         recovered && /^Not done: /.test(after.error || "") && after.wait === null && !startupWords.test(after.error), { recovered, ...after });
       await bothSizes(p, "startup-action-recovered");
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -7026,6 +6962,7 @@ await page.click('#nav a[href="#vault"]');
         /^No answer: .*may be stored: check before you try again/.test(dropped.error || "") && buttons === 0, { ...dropped, buttons });
       await bothSizes(p, "action-dropped-after-send");
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -7044,6 +6981,7 @@ await page.click('#nav a[href="#vault"]');
       const { ok, last } = await settle(() => p.locator("#audit-list > li").count(), (n) => n > 0);
       expect("startup wait: the late read's retry fills the page", ok, last);
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -7063,6 +7001,7 @@ await page.click('#nav a[href="#vault"]');
       const { ok, last } = await settle(async () => ({ ...(await boxes(p)), audit: await p.locator("#audit-list > li").count() }), (b) => b.audit > 0 && b.error === null && b.wait === null);
       expect("startup wait: Retry on a loaded page refreshes it and clears the message", ok, last);
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -7093,6 +7032,7 @@ await page.click('#nav a[href="#vault"]');
       const { ok, last } = await settle(() => boxes(p), (b) => b.machines > 0);
       expect("startup wait: the page loads and the unrelated error stays", ok && /already answered/.test(last.error || "") && last.wait === null, last);
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -7100,11 +7040,11 @@ await page.click('#nav a[href="#vault"]');
   // A retry whose status read a newer one overtakes still ends the wait.
   {
     const { p, net } = await startupPage(["/v1/credentials"], { clock: true });
+    let release = null;
     try {
       await p.waitForSelector("#startup-wait:not([hidden])");
       net.down.clear();
-      let release = null;
-      await p.route("**/v1/status", async (route) => {
+      await setTargetRoute(p, "**/v1/status", async (route) => {
         if (release) return route.fallback();
         await new Promise((resolve) => { release = resolve; });
         return route.fallback();
@@ -7125,6 +7065,8 @@ await page.click('#nav a[href="#vault"]');
       expect("startup wait: a retry overtaken by a newer status read is tried again", held.ok && after.machines > 0 && after.wait === null && after.error === null, after);
       await bothSizes(p, "startup-overtaken");
     } finally {
+      release?.();
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -7132,11 +7074,11 @@ await page.click('#nav a[href="#vault"]');
   // The same, for the read that the person's Retry starts.
   {
     const { p, net } = await startupPage(["/v1/audit"], { clock: true });
+    let release = null;
     try {
       await p.waitForSelector("#token-list > li");
       await retries(p, async () => (await boxes(p)).error !== null);
-      let release = null;
-      await p.route("**/v1/status", async (route) => {
+      await setTargetRoute(p, "**/v1/status", async (route) => {
         if (release) return route.fallback();
         await new Promise((resolve) => { release = resolve; });
         return route.fallback();
@@ -7154,6 +7096,8 @@ await page.click('#nav a[href="#vault"]');
       const { ok, last } = await settle(async () => ({ ...(await boxes(p)), audit: await p.locator("#audit-list > li").count() }), (b) => b.audit > 0 && b.wait === null);
       expect("startup wait: a Retry overtaken by a newer status read is tried again", held.ok && ok, last);
     } finally {
+      release?.();
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }
@@ -7181,6 +7125,7 @@ await page.click('#nav a[href="#vault"]');
       const { ok, last } = await settle(() => boxes(p), (b) => b.error === null && b.wait === null);
       expect("startup wait: after the last retry its Retry refreshes and never repeats the action", /^Not up to date: /.test(spent.error || "") && ok && deletes === 1, { spent, last, deletes });
     } finally {
+      await clearAllTargetRoutes(p);
       await p.close();
     }
   }

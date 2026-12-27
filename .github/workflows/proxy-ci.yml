@@ -10,6 +10,7 @@ on:
       - proxy/**
       - .github/workflows/proxy-ci.yml
       - scripts/check-ui-static.mjs
+      - scripts/check-ui-static.test.mjs
       - scripts/browser-a11y-checks.mjs
       - docs/design/tokens.json
       - gate/scripts/headless-chromium.sh

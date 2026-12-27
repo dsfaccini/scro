@@ -86,7 +86,8 @@ export function useUiFlow<S extends Tagged, E extends Tagged>(
   initial: S,
 ): {
   readonly state: S
-  readonly send: (event: E) => void
+  /** Moves the flow by `next`; returns `true` when the move was legal and scheduled a render. */
+  readonly send: (event: E) => boolean
   /** The state now, for a read that resolves after a render: `state` is the one this render shows. */
   readonly peek: () => S
   readonly root: FlowRoot
@@ -95,11 +96,11 @@ export function useUiFlow<S extends Tagged, E extends Tagged>(
   const current = useRef(initial)
   const element = useRef<HTMLElement | null>(null)
   const send = useCallback(
-    (event: E) => {
+    (event: E): boolean => {
       const to = flow.next(current.current, event)
       if (to === undefined) {
         console.error(illegalMove(flow.name, current.current._tag, event._tag))
-        return
+        return false
       }
       current.current = to
       if (element.current !== null) {
@@ -107,6 +108,7 @@ export function useUiFlow<S extends Tagged, E extends Tagged>(
         element.current.dataset["state"] = to._tag
       }
       setState(to)
+      return true
     },
     [flow],
   )

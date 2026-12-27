@@ -304,7 +304,7 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
         ],
         tools: [{ functionDeclarations: [{ name: "GCP_TOOL_SENTINEL_83" }] }, { codeExecution: {} }],
       })
-      holdAuthorize(origin, redactedCall, heldRedacted.signal)
+      await holdAuthorize(origin, redactedCall, heldRedacted.signal)
       await page.goto(`${origin}/approvals`)
       const redactedLink = page.locator("a[href^='/approvals/apr_']", { hasText: /vertex\.invoke/ }).first()
       await redactedLink.waitFor()
@@ -348,7 +348,7 @@ describe("LLM payload reader and payloadVisibility on phone (390×844)", () => {
         ],
         tools: [{ functionDeclarations: [{ name: "query_metrics" }] }, { codeExecution: {} }],
       })
-      holdAuthorize(origin, summaryCall, heldSummary.signal)
+      await holdAuthorize(origin, summaryCall, heldSummary.signal)
       await page.goto(`${origin}/approvals`)
       const summaryLink = page.locator(`a[href^='/approvals/apr_']:not([href='${redactedHref ?? ""}'])`, { hasText: /vertex\.invoke/ }).first()
       await summaryLink.waitFor()

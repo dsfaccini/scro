@@ -315,17 +315,24 @@ describe("approval page components", () => {
   })
 
   it("C-sentence-approval-form: Deny's own screen says what is denied, with Cancel where Deny was and the red button beside it", () => {
-    const html = denyForm({ parts: [{ kind: "word", text: "add the label " }, { kind: "fact", text: "lgtm" }] })
-    assert.include(said(html), "Don’t let laptop add the label lgtm this time")
-    assert.include(html, '<option value="hour">until ')
-    assert.include(html, "Tell it what to do instead (optional)")
-    assert.match(html, /<div class="ask-buttons"><button type="button" class="btn btn-secondary btn-lg ask-grey">Cancel<\/button><button type="button" class="btn btn-secondary btn-lg ask-red">Deny<\/button><\/div>/)
-    const hour = denyForm({}, { reach: "hour" })
-    assert.match(hour, />Deny until [^<]+<\/button>/)
-    assert.include(hour, "scro denies it without asking you.")
-    assert.match(denyForm({}, { busy: true }), /disabled="">Denying…<\/button>/)
-    assert.include(denyForm({}, { error: "scro did not answer." }), "scro did not answer.")
-    assert.include(denyForm({ group: ["apr_1", "apr_2", "apr_3"] }), "The other 2 requests like it keep waiting.")
+    const pinnedMidday = new Date(2026, 5, 15, 12, 0, 0)
+    vi.useFakeTimers()
+    vi.setSystemTime(pinnedMidday)
+    try {
+      const html = denyForm({ parts: [{ kind: "word", text: "add the label " }, { kind: "fact", text: "lgtm" }] })
+      assert.include(said(html), "Don’t let laptop add the label lgtm this time")
+      assert.include(html, `<option value="hour">until ${endsAbout(60, pinnedMidday.getTime())}`)
+      assert.include(html, "Tell it what to do instead (optional)")
+      assert.match(html, /<div class="ask-buttons"><button type="button" class="btn btn-secondary btn-lg ask-grey">Cancel<\/button><button type="button" class="btn btn-secondary btn-lg ask-red">Deny<\/button><\/div>/)
+      const hour = denyForm({}, { reach: "hour" })
+      assert.include(hour, `>Deny until ${endsAbout(60, pinnedMidday.getTime())}</button>`)
+      assert.include(hour, "scro denies it without asking you.")
+      assert.match(denyForm({}, { busy: true }), /disabled="">Denying…<\/button>/)
+      assert.include(denyForm({}, { error: "scro did not answer." }), "scro did not answer.")
+      assert.include(denyForm({ group: ["apr_1", "apr_2", "apr_3"] }), "The other 2 requests like it keep waiting.")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("C-sentence-approval-form: the block and the vault lock are ways to say no, on the vault page, and offer no deny here", () => {
