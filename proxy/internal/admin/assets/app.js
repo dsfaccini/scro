@@ -6771,18 +6771,19 @@ function setupChoice(name, box, start = false) {
 // icon clones one of index.html's icon templates.
 const icon = (id) => $(id).content.firstElementChild.cloneNode(true);
 
-// iconButton is a button that shows an icon, named by label and tip.
 // loader draws the brand's mark for a wait: one of three animations, picked at
 // random (C-brand-loaders). run, the data of a flow, keeps its pick, so the
 // finish is the one its wait began. state "done" plays the finish, and only a
-// view the vault's confirmed answer opened may show it.
+// view the vault's confirmed answer opened may show it. It plays once: a redraw
+// of that view shows the mark at rest.
 const LOADERS = ["turn", "trace", "relay"];
 const pickLoader = () => LOADERS[Math.floor(Math.random() * LOADERS.length)];
 function loader(run = null, state = "working") {
   const mark = icon("loader");
   if (run) run.loader ??= pickLoader();
   mark.dataset.kind = run ? run.loader : pickLoader();
-  mark.dataset.state = state;
+  mark.dataset.state = state === "done" && run?.finished ? "rest" : state;
+  if (run && state === "done") run.finished = true;
   return mark;
 }
 
@@ -6791,6 +6792,7 @@ function loader(run = null, state = "working") {
 const waitLine = (words, run) => h("span", { class: "wait" }, loader(run), h("span", null, words));
 const pageWait = (words, run) => h("p", { class: "hint wait-page", role: "status" }, loader(run), h("span", null, words));
 
+// iconButton is a button that shows an icon, named by label and tip.
 const iconButton = (id, label, tip, onclick, attrs = {}) => h("button", { type: "button", class: "icon-button", "aria-label": label, "data-tip": tip, onclick, ...attrs }, icon(id));
 
 // copyIcon copies text exactly and says so beside the icon for 3 s.
@@ -9601,8 +9603,10 @@ async function runKeyCheck(k) {
     ADD_KEY_VIEWS.done(k);
     return;
   }
-  if (ak.state !== "ready") return;
-  if (k.preset.gate === "cloudflare") renderKeyChoice(k);
+  if (ak.state === "ready" && k.preset.gate === "cloudflare") renderKeyChoice(k);
+  // The answer shows in every state that keeps the box, such as at the passkey
+  // prompt: a cancelled prompt runs no new check.
+  if (!box.isConnected) return;
   if (res.status === "ok") fill(box, h("p", { class: "hint ok-text" }, res.summary));
   else if (res.status === "not_checked") fill(box, h("p", { class: "hint" }, res.summary || "Not checked for this service."));
   else fill(box, h("p", { class: "banner warn" }, h("strong", null, "Key check failed. "), res.summary, " You can still store it."));
@@ -13200,7 +13204,7 @@ async function renderAuditExport(c, unlocked, rows) {
   let updating = false;
   const warnBox = h("div", { class: "banner warn", id: "audit-export-warn", role: "status", hidden: true });
   const summaryLine = h("p", { class: "audit-export-summary", id: "audit-export-summary" });
-  const updatingLine = h("p", { class: "hint", role: "status", hidden: true }, "Updating signed scope…");
+  const updatingLine = h("p", { class: "hint", role: "status", hidden: true }, waitLine("Updating signed scope…"));
 
   const isWidened = (scope) => scope.agents === "all" || scope.agents.some((a) => a !== reqAgent);
   const describeScope = (scope) => {

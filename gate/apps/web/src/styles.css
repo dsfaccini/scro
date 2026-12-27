@@ -4451,12 +4451,13 @@ html:has(.ask) {
 }
 
 /* Loader: begin. The same block in both stylesheets (C-brand-loaders, checked by check-ui-static.mjs). */
-.wait { display: inline-flex; align-items: center; gap: var(--space-2); }
-.wait-page { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-4); min-height: 12rem; text-align: center; }
+/* On the text's baseline the loader would make the line taller, and what is below it would move. */
+.wait { display: inline-flex; align-items: center; gap: var(--space-2); vertical-align: top; }
+.wait-page { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-4); max-width: none; min-height: 12rem; text-align: center; }
 .done-line { display: flex; align-items: flex-start; gap: var(--space-2); }
 .done-line > .loader { margin-block: 0; }
 .banner .loader { color: inherit; }
-/* The negative margin keeps a line of text its height, so nothing below it moves. */
+/* The negative margin keeps a line of text its height. */
 .loader { flex: none; display: block; width: 20px; height: 20px; margin-block: -4px; color: var(--accent); }
 .wait-page > .loader { width: 44px; height: 44px; margin-block: 0; }
 .loader svg { display: block; width: 100%; height: 100%; }

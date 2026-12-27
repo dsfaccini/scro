@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 import { Page } from "../components/Page"
+import { Loading } from "../components/Loader"
 import { Card, ErrorBanner } from "../components/ui"
 import { errorMessage, finishBoundSignIn, startBoundSignIn, vaultHref } from "../lib/client"
 import { parseSignInReturnFragment, parseUiBindFragment } from "../lib/device-proof"
@@ -59,7 +60,7 @@ function SignIn() {
       <Card className="auth">
         <div className="stack">
           <h1>Signing in</h1>
-          {error === null ? <p className="muted">One moment…</p> : <ErrorBanner>{error}</ErrorBanner>}
+          {error === null ? <Loading>One moment…</Loading> : <ErrorBanner>{error}</ErrorBanner>}
           {error !== null && (
             <p>
               <a className="btn btn-primary" href="/login">

@@ -64,7 +64,7 @@ function NowSettings() {
   const queries = useQueryClient()
   const settings = useQuery(reads.settings)
   useReads(onReturn, () => settings.refetch())
-  if (settings.data === undefined) return settings.error === null ? <Loading page /> : <ErrorBanner>{errorMessage(settings.error)}</ErrorBanner>
+  if (settings.data === undefined) return settings.error === null ? <Loading /> : <ErrorBanner>{errorMessage(settings.error)}</ErrorBanner>
   return (
     <AfterDecisionSetting
       value={settings.data.afterDecision}

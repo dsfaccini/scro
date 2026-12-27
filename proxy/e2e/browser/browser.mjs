@@ -588,6 +588,11 @@ await page.click("#ceremony-approve");
 await page.waitForSelector("#ceremony-note .loader[data-state=working]");
 expect("C-brand-loaders: while it signs, the line under the button is the one wait on screen",
   await page.evaluate(() => getComputedStyle(document.getElementById("busy-note")).visibility === "hidden"));
+checks.signingLine = await page.evaluate(() => {
+  const note = document.getElementById("ceremony-note");
+  return { height: note.getBoundingClientRect().height, line: parseFloat(getComputedStyle(note).lineHeight) };
+});
+expect("C-brand-loaders: the loader keeps its line of text its height", checks.signingLine.height <= checks.signingLine.line + 1, checks.signingLine);
 if (keepShots) for (const colorScheme of ["light", "dark"]) {
   await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
   await page.screenshot({ path: `${out}/approval-once-signing-phone-${colorScheme}.png`, fullPage: true });
@@ -6920,6 +6925,14 @@ await page.click('#nav a[href="#vault"]');
         await waitPage.screenshot({ path: `${out}/ceremony-reading-phone-${colorScheme}-${reducedMotion}.png` });
       }
     }
+    await waitPage.setViewportSize({ width: 1280, height: 900 });
+    const centers = await waitPage.evaluate(() => [".loader", ""].map((s) => {
+      const box = document.querySelector(`#ceremony-main ${s}`).getBoundingClientRect();
+      return Math.round(box.left + box.width / 2);
+    }));
+    expect("C-brand-loaders: on a desktop the loader stands in the middle of its view", Math.abs(centers[0] - centers[1]) <= 1, centers);
+    if (keepShots) await waitPage.screenshot({ path: `${out}/ceremony-reading-desktop.png` });
+    await waitPage.setViewportSize({ width: 390, height: 844 });
     releaseReads();
     await clearTargetRoute(waitPage, "**/v1/**");
     await waitPage.goto("about:blank");
@@ -6937,7 +6950,10 @@ await page.click('#nav a[href="#vault"]');
     });
     await waitPage.goto("https://broker.test/#vault");
     await waitPage.waitForSelector("#startup-wait:not([hidden]) .loader", { timeout: 10000 });
-    if (keepShots) await waitPage.screenshot({ path: `${out}/startup-wait.png` });
+    if (keepShots) {
+      await waitPage.evaluate(() => Promise.all(document.querySelector("#startup-wait .loader").getAnimations().map((a) => a.finished)).then(() => undefined));
+      await waitPage.screenshot({ path: `${out}/startup-wait.png` });
+    }
     const waitInfo = await waitPage.evaluate(() => {
       const el = document.querySelector("#startup-wait");
       const err = document.querySelector("#error");

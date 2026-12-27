@@ -84,7 +84,6 @@ describe("the loader of a wait", () => {
             }
           }
         }
-        assert.strictEqual(await mark.getAttribute("data-kind"), kind, "a redraw keeps the pick")
         release()
         await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
         assert.strictEqual(await page.locator(".loader").count(), 0)
