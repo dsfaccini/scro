@@ -27,6 +27,8 @@ export type FlyLookup =
   | { readonly kind: "app"; readonly app: string }
   /** `GET /v1/apps/{app_name}/volumes/{volume_id}`: whether its snapshots are on. */
   | { readonly kind: "volume"; readonly app: string; readonly volumeId: string }
+  /** `GET /v1/tokens/current`: the token's org slug, for resolving the `"personal"` alias. */
+  | { readonly kind: "personal-org" }
 
 /** One action of one call, as the policy and grants read it. */
 export interface FlyAction {
@@ -36,6 +38,8 @@ export interface FlyAction {
   /** The Machines `operationId`, `graphql:{root field}`, or the hand row's `scro:` id. */
   readonly operationId: string
   readonly org: string | undefined
+  /** Set when the request named Fly's `"personal"` alias and no real org slug replaced it. */
+  readonly orgAlias?: "personal"
   readonly app: string | undefined
   /** `{kind}/{id}`; `""` when the operation names none; `undefined` while unknown. */
   readonly resource: string | undefined
@@ -63,6 +67,7 @@ export type FlyFinding =
 
 export interface Targets {
   readonly org: string | undefined
+  readonly orgAlias?: "personal"
   readonly app: string | undefined
   readonly resource: string | undefined
   readonly unknown: ReadonlyArray<FlyTargetKind>
@@ -92,7 +97,12 @@ export const targetsFor = (action: FlyActionName, named: { readonly org?: string
   const resource = named.resource ?? ""
   const alias = named.org === personalOrgAlias
   if (named.org !== undefined && !alias) return { org: named.org, app, resource, unknown: [], unresolved: [], lookups: [] }
-  if (alias || named.orgUnknown === true || (app !== "" && carries(action))) return { org: undefined, app, resource, unknown: ["org"], unresolved: [], lookups: [] }
+  if (alias) {
+    return carries(action)
+      ? { org: undefined, orgAlias: personalOrgAlias, app, resource, unknown: ["org"], unresolved: [], lookups: [] }
+      : { org: undefined, orgAlias: personalOrgAlias, app, resource, unknown: [], unresolved: ["org"], lookups: [{ kind: "personal-org" }] }
+  }
+  if (named.orgUnknown === true || (app !== "" && carries(action))) return { org: undefined, app, resource, unknown: ["org"], unresolved: [], lookups: [] }
   if (app !== "") return { org: undefined, app, resource, unknown: [], unresolved: ["org"], lookups: [{ kind: "app", app }] }
   return { org: "", app, resource, unknown: [], unresolved: [], lookups: [] }
 }

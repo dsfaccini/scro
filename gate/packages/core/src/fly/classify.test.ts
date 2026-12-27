@@ -37,12 +37,12 @@ describe("Fly classifier", () => {
     assert.deepStrictEqual(a?.lookups, [])
   })
 
-  it("reads an app create's org and name from the body, and the org personal, an alias, as unknown", () => {
+  it("reads an app create's org and name from the body, and asks the token org lookup for the personal alias", () => {
     const named = classified({ method: "POST", url: `${M}/apps`, body: { name: app, org_slug: "acme" } }).actions[0]
     assert.deepStrictEqual([named?.org, named?.app, named?.unknown], ["acme", app, []])
-    // The dogfood (docs/design/fly.md §9): Fly answers this app's lookups with the personal org's own slug, so personal is no slug a rule can match.
+    // The dogfood (docs/design/fly.md §9): Fly answers this app's lookups with the personal org's own slug, so personal resolves via GET /v1/tokens/current.
     const alias = classified(realRequests["app.write"]).actions[0]
-    assert.deepStrictEqual([alias?.org, alias?.app, alias?.unknown, alias?.lookups], [undefined, app, ["org"], []])
+    assert.deepStrictEqual([alias?.org, alias?.orgAlias, alias?.app, alias?.unknown, alias?.unresolved, alias?.lookups], [undefined, "personal", app, [], ["org"], [{ kind: "personal-org" }]])
   })
 
   it("reads show_secrets: absent or false is a read, anything else reads the values", () => {

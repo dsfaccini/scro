@@ -70,7 +70,7 @@ describe("provider grant text formatters", () => {
     )
   })
 
-  it("railwayGrantText omits (unknown) and (none) sentinels", () => {
+  it("railwayGrantText omits (unknown) and (none) sentinels and avoids broken prepositions", () => {
     const base = { agentId: "laptop", action: "service.deploy" as const, width: "anyOperation" as const, limit: { minutes: 15, uses: 5 } }
     assert.strictEqual(
       railwayGrantText({ ...base, targets: { workspace: "ws1", project: "p1", environment: "(unknown)", service: "s1", resource: "(none)" } }),
@@ -79,6 +79,61 @@ describe("provider grant text formatters", () => {
     assert.strictEqual(
       railwayGrantText({ ...base, targets: { workspace: "(unknown)", project: "(unknown)", environment: "(unknown)", service: "(unknown)", resource: "(unknown)" } }),
       "service.deploy (any request)",
+    )
+    assert.strictEqual(
+      railwayGrantText({
+        agentId: "laptop",
+        action: "environment.write",
+        width: "exact",
+        field: "Mutation.environmentRename",
+        targets: { project: "prj_1", environment: "env_1", service: "(none)", resource: "(none)" },
+        limit: { minutes: 60, uses: 20 },
+      }),
+      "environment.write (Mutation.environmentRename) in environment env_1 of project prj_1",
+    )
+    assert.strictEqual(
+      railwayGrantText({
+        agentId: "laptop",
+        action: "project.write",
+        width: "exact",
+        field: "Mutation.projectUpdate",
+        targets: { project: "prj_1", environment: "(none)", service: "(none)", resource: "(none)" },
+        limit: { minutes: 60, uses: 20 },
+      }),
+      "project.write (Mutation.projectUpdate) in project prj_1",
+    )
+    assert.strictEqual(
+      railwayGrantText({
+        agentId: "laptop",
+        action: "workspace.write",
+        width: "exact",
+        field: "Mutation.workspaceUpdate",
+        targets: { workspace: "ws_1", project: "(none)", environment: "(none)", service: "(none)", resource: "(none)" },
+        limit: { minutes: 60, uses: 5 },
+      }),
+      "workspace.write (Mutation.workspaceUpdate) in workspace ws_1",
+    )
+    assert.strictEqual(
+      railwayGrantText({
+        agentId: "laptop",
+        action: "volume.write",
+        width: "exact",
+        field: "Mutation.volumeCreate",
+        targets: { project: "prj_1", environment: "*", service: "(none)", resource: "(none)" },
+        limit: { minutes: 60, uses: 20 },
+      }),
+      "volume.write (Mutation.volumeCreate) in every environment of project prj_1",
+    )
+    assert.strictEqual(
+      railwayGrantText({
+        agentId: "laptop",
+        action: "service.settings_write",
+        width: "exact",
+        field: "Mutation.serviceInstanceUpdate",
+        targets: { project: "prj_1", environment: "*", service: "svc_1", resource: "(none)" },
+        limit: { minutes: 60, uses: 20 },
+      }),
+      "service.settings_write (Mutation.serviceInstanceUpdate) on service svc_1 in every environment of project prj_1",
     )
   })
 })

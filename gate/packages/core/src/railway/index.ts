@@ -129,6 +129,7 @@ export {
   type RailwayGateTypes,
   railwayGrantOffer,
   railwayNoGrantReason,
+  railwayOperationWords,
   railwayPreselectedWidth,
   railwayPresenter,
 } from "./present"
