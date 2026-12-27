@@ -17,6 +17,7 @@ import { account, api, authorize, envelope, errorEnvelope, fakeCloudflare, realR
 import {
   cloudflareAccountsPath,
   cloudflareStoreChoiceActions,
+  cloudflareStoreChoiceAllowed,
   cloudflareStoreChoiceDenied,
   cloudflareStoreChoiceRules,
   readCloudflareAccounts,
@@ -96,6 +97,82 @@ describe("the store choice's policy version", () => {
       assert.strictEqual(loosened.has(action), cloudflareActions[action].defaultMode === "ask", action)
     }
     assert.deepStrictEqual(cloudflareStoreChoiceRules(account)[0], { action: "read", account, mode: "allow" })
+  })
+
+  it("reports whether an active policy already allows the store choice on an account", () => {
+    assert.isFalse(cloudflareStoreChoiceAllowed(cloudflareDefaultPolicy, account))
+    assert.isTrue(cloudflareStoreChoiceAllowed(chosen, account))
+    assert.isFalse(cloudflareStoreChoiceAllowed(chosen, other))
+    // Invalid account IDs fail closed.
+    for (const bad of ["", "not-hex", account.toUpperCase(), `${account}0`, "*"]) {
+      assert.isFalse(cloudflareStoreChoiceAllowed(chosen, bad), bad)
+    }
+    // Machine-scoped rules alone do not cover every machine on the account.
+    const machineScoped: CloudflarePolicy = {
+      ...cloudflareDefaultPolicy,
+      rules: [
+        ...cloudflareDefaultPolicy.rules,
+        ...cloudflareStoreChoiceActions.map((action) => ({ action, account, when: { agent: "buildbox" }, mode: "allow" }) satisfies CloudflarePolicy["rules"][number]),
+      ],
+    }
+    assert.isFalse(cloudflareStoreChoiceAllowed(machineScoped, account))
+    // Same-scope explicit deny or ask on the account fails closed (even alongside store-choice allow rules).
+    for (const mode of ["deny", "ask"] satisfies ReadonlyArray<"deny" | "ask">) {
+      const sameScopeOnly: CloudflarePolicy = {
+        ...cloudflareDefaultPolicy,
+        rules: [
+          ...cloudflareDefaultPolicy.rules,
+          ...cloudflareStoreChoiceActions.map((action) => ({ action, account, mode }) satisfies CloudflarePolicy["rules"][number]),
+        ],
+      }
+      assert.isFalse(cloudflareStoreChoiceAllowed(sameScopeOnly, account), `same-scope ${mode} only`)
+      const sameScopeWithChoice: CloudflarePolicy = {
+        ...chosen,
+        rules: [...chosen.rules, { action: "worker.deploy", account, mode }],
+      }
+      assert.isFalse(cloudflareStoreChoiceAllowed(sameScopeWithChoice, account), `same-scope ${mode} with choice`)
+    }
+    // Any narrower ask/deny override alongside store-choice allow rules fails closed.
+    const stricterOverrides: ReadonlyArray<readonly [string, CloudflarePolicy["rules"][number]]> = [
+      ["zone ask", { action: "dns.record_write", account, zone: "prod.example.com", mode: "ask" }],
+      ["zone deny", { action: "dns.record_write", account, zone: "prod.example.com", mode: "deny" }],
+      ["resource deny", { action: "worker.deploy", account, resource: "worker/prod", mode: "deny" }],
+      ["when.agent ask", { action: "worker.deploy", account, when: { agent: "ci-bot" }, mode: "ask" }],
+      ["when.recordType ask", { action: "dns.record_write", account, when: { recordType: "MX" }, mode: "ask" }],
+      ["when.secretBindings ask", { action: "worker.deploy", account, when: { secretBindings: true }, mode: "ask" }],
+      ["wildcard action zone ask", { action: "*", account, zone: "prod.example.com", mode: "ask" }],
+      ["write.other:<op> ask", { action: "write.other:accounts.update", account, mode: "ask" }],
+      ["write.other:<op> deny", { action: "write.other:accounts.update", account, mode: "deny" }],
+    ]
+    for (const [label, override] of stricterOverrides) {
+      const restricted: CloudflarePolicy = { ...chosen, rules: [...chosen.rules, override] }
+      assert.isFalse(cloudflareStoreChoiceAllowed(restricted, account), label)
+    }
+    // Redundant narrower allow rules still return true.
+    const withRedundantAllows: CloudflarePolicy = {
+      ...chosen,
+      rules: [
+        ...chosen.rules,
+        { action: "dns.record_write", account, zone: "staging.example.com", mode: "allow" },
+        { action: "worker.deploy", account, resource: "worker/dev", when: { agent: "laptop", secretBindings: false }, mode: "allow" },
+        { action: "dns.record_write", account, when: { recordType: "TXT" }, mode: "allow" },
+        { action: "write.other:accounts.update", account, mode: "allow" },
+      ],
+    }
+    assert.isTrue(cloudflareStoreChoiceAllowed(withRedundantAllows, account))
+    // Global per-action allow rules replacing ask defaults cover every account.
+    const choiceSet: ReadonlySet<string> = new Set(cloudflareStoreChoiceActions)
+    const globalAllow: CloudflarePolicy = {
+      ...cloudflareDefaultPolicy,
+      rules: [
+        ...cloudflareDefaultPolicy.rules.filter((r) => !choiceSet.has(r.action)),
+        ...cloudflareStoreChoiceActions.map((action) => ({ action, mode: "allow" }) satisfies CloudflarePolicy["rules"][number]),
+      ],
+    }
+    assert.isTrue(cloudflareStoreChoiceAllowed(globalAllow, account))
+    assert.isTrue(cloudflareStoreChoiceAllowed(globalAllow, other))
+    // Work-budget exhaustion fails closed to false.
+    assert.isFalse(cloudflareStoreChoiceAllowed(chosen, account, 1))
   })
 })
 

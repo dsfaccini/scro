@@ -830,6 +830,10 @@ func (h *Handler) credentialOfferRead(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, viewCredentialOffer(o))
 }
 
+type cloudflareStoreChoiceReader interface {
+	CloudflareStoreChoice(ctx context.Context, accountID string) (allows bool, policyVersion *int, ok bool)
+}
+
 type checkKeyRequest struct {
 	Offer   webauthn.Base64URL `json:"offer,omitempty"`
 	Preset  string             `json:"preset,omitempty"`
@@ -934,6 +938,18 @@ func (h *Handler) checkKey(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			h.writeError(w, err)
 			return
+		}
+	}
+	if preset == "cloudflare" && len(res.Accounts) == 1 && h.o.Relay != nil {
+		if reader, ok := h.o.Relay.(cloudflareStoreChoiceReader); ok {
+			if allows, policyVersion, ok := reader.CloudflareStoreChoice(r.Context(), res.Accounts[0].ID); ok {
+				res.CloudflarePolicy = &keycheck.CloudflarePolicyState{
+					AccountID:     res.Accounts[0].ID,
+					AccountName:   res.Accounts[0].Name,
+					Allows:        allows,
+					PolicyVersion: policyVersion,
+				}
+			}
 		}
 	}
 	h.o.Logger.Info("key check", "preset", preset, "status", res.Status)

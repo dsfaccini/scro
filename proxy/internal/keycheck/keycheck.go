@@ -54,11 +54,29 @@ type Item struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// CloudflareAccount is one account returned by GET /client/v4/accounts during
+// a Cloudflare key check.
+type CloudflareAccount struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+// CloudflarePolicyState reports whether the active Cloudflare gate policy
+// already allows every store-choice action on the token's account.
+type CloudflarePolicyState struct {
+	AccountID     string `json:"account_id"`
+	AccountName   string `json:"account_name,omitempty"`
+	Allows        bool   `json:"allows"`
+	PolicyVersion *int   `json:"policy_version"`
+}
+
 // Result is the answer returned to the vault page before the store tap.
 type Result struct {
-	Status  Status `json:"status"`
-	Summary string `json:"summary"`
-	Checks  []Item `json:"checks,omitempty"`
+	Status           Status                 `json:"status"`
+	Summary          string                 `json:"summary"`
+	Checks           []Item                 `json:"checks,omitempty"`
+	Accounts         []CloudflareAccount    `json:"accounts,omitempty"`
+	CloudflarePolicy *CloudflarePolicyState `json:"cloudflare_policy,omitempty"`
 }
 
 // Input describes the candidate key to check. Secret is plaintext and is owned
@@ -701,6 +719,7 @@ func (c *Checker) checkCloudflare(ctx context.Context, in Input) Result {
 		return Result{Status: StatusFailed, Summary: "Could not reach Cloudflare."}
 	}
 	var accID, accName string
+	var accounts []CloudflareAccount
 	if accStatus >= 200 && accStatus < 300 {
 		var accs struct {
 			Success bool `json:"success"`
@@ -708,9 +727,31 @@ func (c *Checker) checkCloudflare(ctx context.Context, in Input) Result {
 				ID   string `json:"id"`
 				Name string `json:"name"`
 			} `json:"result"`
+			ResultInfo struct {
+				TotalCount int `json:"total_count"`
+			} `json:"result_info"`
 		}
-		if json.Unmarshal(accBody, &accs) == nil && accs.Success && len(accs.Result) > 0 && validHexID(accs.Result[0].ID) {
-			accID, accName = accs.Result[0].ID, accs.Result[0].Name
+		if json.Unmarshal(accBody, &accs) == nil && accs.Success && len(accs.Result) > 0 {
+			if validHexID(accs.Result[0].ID) {
+				accID, accName = accs.Result[0].ID, accs.Result[0].Name
+			}
+			for _, a := range accs.Result {
+				id := strings.ToLower(a.ID)
+				if len(id) != 32 || !validHexID(id) {
+					continue
+				}
+				name := ""
+				if validLabel(a.Name) {
+					name = a.Name
+				}
+				accounts = append(accounts, CloudflareAccount{ID: id, Name: name})
+			}
+			// If Cloudflare returned multiple entries (even if some were malformed)
+			// or reports more accounts than this page returned, do not misrepresent
+			// a multi-account token as reaching only one account.
+			if len(accounts) == 1 && (len(accs.Result) > 1 || accs.ResultInfo.TotalCount > 1) {
+				accounts = nil
+			}
 		}
 	}
 	verifyOK := false
@@ -796,9 +837,10 @@ func (c *Checker) checkCloudflare(ctx context.Context, in Input) Result {
 	}
 	if len(failed) > 0 {
 		return Result{
-			Status:  StatusFailed,
-			Summary: fmt.Sprintf("Token is active, but Cloudflare refused %s.", strings.Join(failed, ", ")),
-			Checks:  items,
+			Status:   StatusFailed,
+			Summary:  fmt.Sprintf("Token is active, but Cloudflare refused %s.", strings.Join(failed, ", ")),
+			Checks:   items,
+			Accounts: accounts,
 		}
 	}
 	base := "Active Cloudflare token"
@@ -806,9 +848,9 @@ func (c *Checker) checkCloudflare(ctx context.Context, in Input) Result {
 		base += " on " + accName
 	}
 	if len(passed) > 0 {
-		return Result{Status: StatusOK, Summary: fmt.Sprintf("%s; checked %s.", base, strings.Join(passed, ", ")), Checks: items}
+		return Result{Status: StatusOK, Summary: fmt.Sprintf("%s; checked %s.", base, strings.Join(passed, ", ")), Checks: items, Accounts: accounts}
 	}
-	return Result{Status: StatusOK, Summary: base + "."}
+	return Result{Status: StatusOK, Summary: base + ".", Accounts: accounts}
 }
 
 func checkCFVerify(status int, body []byte, truncated bool) (bool, string) {
