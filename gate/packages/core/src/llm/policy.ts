@@ -16,6 +16,7 @@ import { CredentialId } from "../credential"
 import { GrantCap } from "../grant"
 import { defaultLlmPayloadVisibility, PayloadVisibility } from "../llm-payload"
 import { Mode } from "../mode"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { Glob, globMatches, globRank } from "../pattern"
 import {
   type ActionDecisionOf,
@@ -179,3 +180,25 @@ export const llmDefaultPolicy: LlmPolicy = {
     .map((name): LlmRule => ({ action: name, mode: llmActions[name].defaultMode })),
   grantCaps: [],
 }
+
+const llmShadowRuleText = (rule: LlmRule): string => {
+  const scope = [
+    ...(rule.provider === undefined ? [] : [`provider ${rule.provider}`]),
+    ...(rule.model === undefined ? [] : [`model ${rule.model}`]),
+    ...(rule.when?.agent === undefined ? [] : [`agent ${rule.when.agent}`]),
+  ].join(", ")
+  return `${rule.mode} ${rule.action}${scope === "" ? "" : ` (${scope})`}`
+}
+
+const llmShadows = makeShadowChecker(
+  llmPolicyRules,
+  [
+    { field: "provider", read: (r) => r.provider, rankIndex: 1 },
+    agentDimension<LlmRule>(),
+    { field: "model", read: (r) => r.model, rankIndex: 3 },
+  ],
+  llmShadowRuleText,
+)
+
+export const llmShadowWarnings = llmShadows.shadowWarnings
+export const llmShadowedAddedRules = llmShadows.shadowedAddedRules

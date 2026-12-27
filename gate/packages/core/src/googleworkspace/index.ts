@@ -165,6 +165,8 @@ export {
   WorkspacePolicyEdit,
   WorkspaceProposalChange,
   workspaceRuleText,
+  workspaceShadowedAddedRules,
+  workspaceShadowWarnings,
 } from "./proposal"
 export {
   workspaceReachWords,

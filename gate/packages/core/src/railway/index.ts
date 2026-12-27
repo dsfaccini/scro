@@ -132,7 +132,17 @@ export {
   railwayPreselectedWidth,
   railwayPresenter,
 } from "./present"
-export { applyRailwayEdits, railwayEditsWithoutEffect, railwayEditGuide, railwayEditText, RailwayPolicyEdit, RailwayProposalChange, railwayRuleText } from "./proposal"
+export {
+  applyRailwayEdits,
+  railwayEditGuide,
+  railwayEditsWithoutEffect,
+  railwayEditText,
+  RailwayPolicyEdit,
+  RailwayProposalChange,
+  railwayRuleText,
+  railwayShadowedAddedRules,
+  railwayShadowWarnings,
+} from "./proposal"
 export {
   railwayRecheckDifference,
   railwayRecheckRules,

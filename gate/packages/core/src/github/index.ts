@@ -160,7 +160,15 @@ export {
 } from "./agent-words"
 export { githubRecheckRules, recheckDifference, recheckedTargets, type SignedAction, standingDenyKey } from "./recheck"
 export { gitmodulesPaths, isSensitivePath } from "./sensitive-paths"
-export { type RuleBlocker, ruleBlockers, ruleFixes, type SpecificityDimension, specificityDimensions } from "./rule-reach"
+export {
+  githubShadowedAddedRules,
+  githubShadowWarnings,
+  type RuleBlocker,
+  ruleBlockers,
+  ruleFixes,
+  type SpecificityDimension,
+  specificityDimensions,
+} from "./rule-reach"
 export { sha256, utf8 } from "../digest"
 export { fold } from "../fold"
 export { Glob, globMatches, globMatchesFolded, globRank } from "../pattern"

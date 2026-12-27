@@ -1,3 +1,4 @@
+import { EmptyDiffReason, ShadowedRule, ShadowWarning } from "@scro/core"
 import {
   ActionName,
   ChatopsFinding,
@@ -164,6 +165,8 @@ export const PolicyReview = Schema.Struct({
   beyondDefaults: Schema.optionalKey(Schema.Boolean),
   /** The standing denies the version would override: it cannot be signed until each is lifted (C273). */
   standingDenies: Schema.Array(StandingDeny),
+  /** Incomparable stricter-rule shadow warnings in the draft policy. */
+  shadowWarnings: Schema.optionalKey(Schema.Array(ShadowWarning)),
 })
 export type PolicyReview = typeof PolicyReview.Type
 
@@ -270,6 +273,12 @@ export const GateReview = Schema.Struct({
   lines: Schema.Array(Schema.Struct({ text: Schema.String, loosens: Schema.Boolean, loopholes: Schema.Array(ReviewLoophole) })),
   /** Each rule the draft adds that widens nothing but carries its own loophole warning: the rule in a few words and the warning. */
   ruleWarnings: Schema.Array(Schema.Struct({ change: Schema.String, loophole: ReviewLoophole.fields.loophole })),
+  /** Incomparable stricter-rule shadow warnings in the draft policy (`#158`). */
+  shadowWarnings: Schema.optionalKey(Schema.Array(ShadowWarning)),
+  /** Why an empty effective diff (`lines.length === 0 && !tooLarge`) changes nothing (`#159`). */
+  emptyReason: Schema.optionalKey(EmptyDiffReason),
+  /** Added/edited rules shadowed by a stricter covering rule when not already listed in `shadowWarnings`. */
+  shadowedRules: Schema.optionalKey(Schema.Array(ShadowedRule)),
   beyondDefaults: Schema.optionalKey(Schema.Boolean),
 })
 export type GateReview = typeof GateReview.Type

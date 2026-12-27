@@ -777,6 +777,13 @@ Every policy:
   never loosens a narrower `ask`, and two rules each narrower in a different
   part tie, where the stricter one decides. To loosen a rule, add one with
   the same conditions and a narrower target or action.
+- An omitted field ranks below `"*"`: for example, an `allow` with
+  `"account": "<id>"` and no `resource` ties with a `deny` carrying
+  `"account": "*"` and `"resource": "*"`, so the `deny` always wins until you
+  add `"resource": "*"` to the `allow`. `scro policy show` emits a shadow
+  warning for any rule in the policy that can never win against an incomparable
+  stricter rule, and `scro policy propose` warns whenever a proposal introduces
+  one, naming the shadowing rule and the missing `"*"` field(s) to add.
 - `RemoveRule` names the rule exactly as `scro policy show --gate <gate> --json`
   prints it.
 - `SetGrantCap` takes `{"minutes", "uses"}` within the action's
@@ -1114,7 +1121,7 @@ names and seals what they keep with their passkey.
 | `scro approval wait <approval-id> [--timeout 90s]` | Wait for the person's decision on a pending approval, through a restart of scro. |
 | `scro approval withdraw <approval-id>` | Withdraw a pending approval request, or an approved one not yet sent, when you rerouted or no longer need it. |
 | `scro vault wait [--timeout 90s]` | Wait until scro answers again and the vault is unlocked. |
-| `scro policy show [--gate GATE]` | A service's policy in force, GitHub's without `--gate`, read-only, with its rules' loophole warnings: see "Explain and narrow loophole warnings". |
+| `scro policy show [--gate GATE]` | A service's policy in force, GitHub's without `--gate`, read-only, with its rules' loophole warnings ("Explain and narrow loophole warnings") and shadow warnings. |
 | `scro policy actions [--gate GATE]` | A service's actions, GitHub's without `--gate`. For GitHub it shows each action's mode under the policy in force; for another service it shows no mode, since that service's rules set the mode per target. |
 | `scro policy check …` | Dry run for a GitHub action or a raw GitHub request. |
 | `scro policy propose (<edits.json> \| --json-file <path\|-> [--base-version V]) --reason … [--gate GATE]` | Propose a policy change, to GitHub's policy without `--gate`, as an edit array or a desired policy JSON document (edited from `scro policy show --json`). `--help` shows each GitHub edit kind; `scro policy actions --gate GATE --json` each of another service. |

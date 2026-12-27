@@ -19,6 +19,8 @@ import {
   flyEditGuide,
   flyEditsWithoutEffect,
   flyEditText,
+  flyShadowedAddedRules,
+  flyShadowWarnings,
   type FlyGateTypes,
   flyGrantContains,
   flyGrantOffer,
@@ -223,6 +225,8 @@ export const flyPolicyPages: PolicyPages<FlyGateTypes> = {
   lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: flyEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(flyPolicyRules, rule),
+  shadowWarnings: flyShadowWarnings,
+  shadowedAddedRules: flyShadowedAddedRules,
   changeNamesGate: true,
   // A Fly policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => flyDefaultPolicy,

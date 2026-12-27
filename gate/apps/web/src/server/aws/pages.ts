@@ -19,6 +19,8 @@ import {
   awsEditGuide,
   awsEditsWithoutEffect,
   awsEditText,
+  awsShadowedAddedRules,
+  awsShadowWarnings,
   type AwsGateTypes,
   awsGrantCapFor,
   awsGrantContains,
@@ -408,6 +410,8 @@ export const awsPolicyPages: PolicyPages<AwsGateTypes> = {
     ]),
   editText: awsEditText,
   ruleLoopholes: awsRuleLoopholes,
+  shadowWarnings: awsShadowWarnings,
+  shadowedAddedRules: awsShadowedAddedRules,
   changeNamesGate: true,
   checkDraft: (inForce, next, regions) => withAwsLookups(awsCheckDraft(inForce, next, regions)),
   credentialRegions: Effect.gen(function* () {

@@ -18,6 +18,8 @@ import {
   azureEditGuide,
   azureEditsWithoutEffect,
   azureEditText,
+  azureShadowedAddedRules,
+  azureShadowWarnings,
   type AzureGateTypes,
   azureGrantContains,
   azureGrantOffer,
@@ -205,6 +207,8 @@ export const azurePolicyPages: PolicyPages<AzureGateTypes> = {
   lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: azureEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(azurePolicyRules, rule),
+  shadowWarnings: azureShadowWarnings,
+  shadowedAddedRules: azureShadowedAddedRules,
   changeNamesGate: true,
   // An Azure policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => azureDefaultPolicy,

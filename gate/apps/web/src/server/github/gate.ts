@@ -63,6 +63,8 @@ import {
   type TargetKey,
   targetKeys,
   targetLabel,
+  githubShadowedAddedRules,
+  githubShadowWarnings,
 } from "@scro/core/github"
 import { Effect, Option, Result, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
@@ -323,6 +325,8 @@ export const githubGate: ServedGate<GithubGateTypes, GithubGateServices> = {
     editText,
     agentGuide: { highImpact: isHighImpact, edits: editGuide },
     ruleLoopholes,
+    shadowWarnings: githubShadowWarnings,
+    shadowedAddedRules: githubShadowedAddedRules,
     changeNamesGate: false,
     signingContext: (policy) =>
       Effect.gen(function* () {

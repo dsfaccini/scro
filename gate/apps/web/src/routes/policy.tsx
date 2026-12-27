@@ -528,6 +528,9 @@ function PolicyPage() {
             )}
             <ReviewAndSign
               review={reviewing.review.review}
+              shadowWarnings={(reviewing.review.review.shadowWarnings ?? []).filter(
+                (w) => !ruleNotes(inForce.policy, reviewing.review.draft).some((n) => n.index === w.rule && n.blockers.length > 0),
+              )}
               busy={busy}
               opening={opening}
               signLabel="Sign on the vault page"

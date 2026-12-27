@@ -211,6 +211,7 @@ export function CloudflareStoreChoice({ credential }: { readonly credential: str
             lines={gateChangeLines(reviewing.review.review)}
             loosens={reviewing.review.review.loosens}
             ruleWarnings={gateRuleWarnings(reviewing.review.review)}
+            shadowWarnings={reviewing.review.review.shadowWarnings ?? []}
             busy={busy}
             opening={opening}
             signLabel="Sign on the vault page"

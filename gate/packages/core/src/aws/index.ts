@@ -186,6 +186,8 @@ export {
   AwsPolicyEdit,
   AwsProposalChange,
   awsRuleText,
+  awsShadowedAddedRules,
+  awsShadowWarnings,
 } from "./proposal"
 export {
   accountCheckBackoffMillis,

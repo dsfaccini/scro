@@ -9,7 +9,9 @@ import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { EditConflict } from "../proposal"
-import { AwsActionNameSchema, AwsGrantCapOverride, AwsPolicy, AwsRule } from "./policy"
+import { agentDimension, makeShadowChecker, type RuleDimension } from "../shadow"
+import { awsConditionKeys } from "./actions"
+import { AwsActionNameSchema, AwsGrantCapOverride, AwsPolicy, awsPolicyRules, AwsRule } from "./policy"
 import { diffAwsCredentials, diffAwsGrantCaps, diffAwsModes, maxAwsDiffWork } from "./policy-diff"
 
 export const AwsPolicyEdit = Schema.Union([
@@ -142,3 +144,28 @@ export const awsEditsWithoutEffect = (
     return modes !== undefined && modes.length === 0 ? [index] : []
   })
 }
+
+const awsFoldedConditions: ReadonlySet<string> = new Set(["role", "user", "group", "policy"])
+
+const awsShadows = makeShadowChecker(
+  awsPolicyRules,
+  [
+    { field: "account", read: (r) => r.account, rankIndex: 1 },
+    agentDimension<AwsRule>(),
+    { field: "region", read: (r) => r.region, rankIndex: 3 },
+    { field: "resource", read: (r) => r.resource, rankIndex: 4 },
+    ...awsConditionKeys.map(
+      (key, idx): RuleDimension<AwsRule> => ({
+        field: `when.${key}`,
+        read: (r) => r.when?.[key],
+        rankIndex: 5 + idx,
+        caseInsensitive: awsFoldedConditions.has(key),
+      }),
+    ),
+    { field: "when.baseModel", read: (r) => r.when?.baseModel, rankIndex: 5 + awsConditionKeys.length, starCoversUndefined: false },
+  ],
+  awsRuleText,
+)
+
+export const awsShadowWarnings = awsShadows.shadowWarnings
+export const awsShadowedAddedRules = awsShadows.shadowedAddedRules

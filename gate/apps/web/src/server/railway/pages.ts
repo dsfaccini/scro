@@ -21,6 +21,8 @@ import {
   railwayEditGuide,
   railwayEditsWithoutEffect,
   railwayEditText,
+  railwayShadowedAddedRules,
+  railwayShadowWarnings,
   type RailwayGateTypes,
   railwayGrantContains,
   railwayGrantOffer,
@@ -217,6 +219,8 @@ export const railwayPolicyPages: PolicyPages<RailwayGateTypes> = {
   lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: railwayEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(railwayPolicyRules, rule),
+  shadowWarnings: railwayShadowWarnings,
+  shadowedAddedRules: railwayShadowedAddedRules,
   changeNamesGate: true,
   // A Railway policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => railwayDefaultPolicy,

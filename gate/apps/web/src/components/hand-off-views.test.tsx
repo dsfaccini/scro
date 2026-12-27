@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { renderToStaticMarkup } from "react-dom/server"
+import type { GateReview } from "../lib/api"
+import { gateEmptyMessage } from "../lib/policy-view"
 import { LiftStatus } from "./Lift"
 import { ChangesAndSign } from "./ReviewAndSign"
 
@@ -37,6 +39,73 @@ describe("a review's sign button through its hand-off", () => {
       <ChangesAndSign lines={lines} loosens busy={false} signLabel="Sign on the vault page" onSign={noop} error="scro did not answer." />,
     )
     assert.isBelow(failed.indexOf("Sign on the vault page</button>"), failed.indexOf("scro did not answer."))
+  })
+
+  it("#158/#159: empty-diff reviews distinguish matches-in-force, shadowed rules (with fix), and first-ever signing", () => {
+    const matchesV2: GateReview = { loosens: false, tooLarge: false, lines: [], ruleWarnings: [], emptyReason: "matches_in_force" }
+    const v2Html = renderToStaticMarkup(
+      <ChangesAndSign
+        lines={[]}
+        loosens={false}
+        empty={gateEmptyMessage("Fly.io", 2, matchesV2)}
+        busy={false}
+        signLabel="Sign on the vault page"
+        onSign={noop}
+        onClose={noop}
+      />,
+    )
+    assert.include(v2Html, "No change in effect: matches policy version 2 already in force.")
+    assert.include(v2Html, "Close: no change in effect")
+
+    const firstSignHtml = renderToStaticMarkup(
+      <ChangesAndSign
+        lines={[]}
+        loosens={false}
+        empty={gateEmptyMessage("Fly.io", null, matchesV2)}
+        allowPrimarySignWhenEmpty
+        busy={false}
+        signLabel="Sign on the vault page"
+        onSign={noop}
+        onClose={noop}
+      />,
+    )
+    assert.include(firstSignHtml, "No change in effect: matches the Fly.io defaults already in force. Sign to record version 1.")
+    assert.include(firstSignHtml, ">Sign on the vault page</button>")
+    assert.notInclude(firstSignHtml, "Sign it anyway")
+
+    const shadowed: GateReview = {
+      loosens: false,
+      tooLarge: false,
+      lines: [],
+      ruleWarnings: [],
+      emptyReason: "shadowed",
+      shadowWarnings: [
+        {
+          rule: 0,
+          ruleText: "allow read on account acc1, agent A",
+          shadowedBy: 1,
+          shadowedByText: "deny read on account *, resource *, agent A",
+          addFields: [{ field: "resource", value: "*" }],
+          message: 'Never takes effect: shadowed by deny read on account *, resource *, agent A (rule 2). An omitted field ranks below "*"; add "resource": "*" to this allow rule.',
+        },
+      ],
+    }
+    const shadowedHtml = renderToStaticMarkup(
+      <ChangesAndSign
+        lines={[]}
+        loosens={false}
+        empty={gateEmptyMessage("Cloudflare", 1, shadowed)}
+        shadowWarnings={shadowed.shadowWarnings}
+        busy={false}
+        signLabel="Sign on the vault page"
+        onSign={noop}
+        onClose={noop}
+      />,
+    )
+    assert.include(shadowedHtml, "No change in effect: new or edited rules never take effect because existing rules shadow them.")
+    assert.include(shadowedHtml, "Rule 1 never takes effect:")
+    assert.include(shadowedHtml, "deny read on account *, resource *, agent A")
+    assert.include(shadowedHtml, "&quot;resource&quot;: &quot;*&quot;")
   })
 })
 

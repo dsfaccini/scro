@@ -19,6 +19,8 @@ import {
   cloudflareEditGuide,
   cloudflareEditsWithoutEffect,
   cloudflareEditText,
+  cloudflareShadowedAddedRules,
+  cloudflareShadowWarnings,
   type CloudflareGateTypes,
   cloudflareGrantCapFor,
   cloudflareGrantContains,
@@ -369,6 +371,8 @@ export const cloudflarePolicyPages: PolicyPages<CloudflareGateTypes> = {
   lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: cloudflareEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(cloudflarePolicyRules, rule),
+  shadowWarnings: cloudflareShadowWarnings,
+  shadowedAddedRules: cloudflareShadowedAddedRules,
   changeNamesGate: true,
   // A Cloudflare policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => cloudflareDefaultPolicy,
