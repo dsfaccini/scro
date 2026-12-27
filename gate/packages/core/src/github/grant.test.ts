@@ -689,6 +689,10 @@ describe("repo-scaffolding grant caps (C-repo-scaffolding-grant-caps)", () => {
       assert.strictEqual(reasonOf(grantScopeFor(askSettings, { agentId: "laptop", action, limit: { minutes: 15, uses: 6 }, width: "exact" })), "cap-exceeded", action.action)
       assert.strictEqual(reasonOf(grantScopeFor(askSettings, { agentId: "laptop", action, limit: limit15, width: "wholeRepo" })), "not-grantable", action.action)
     }
+
+    // Missing repo target on repo.create must fail closed (no-repo), never widen to owner/*.
+    const sluglessCreate: ClassifiedAction = { action: "repo.create", targets: { owner: "acme" }, unresolved: [] }
+    assert.strictEqual(reasonOf(grantScopeFor(askSettings, { agentId: "laptop", action: sluglessCreate, limit: limit15, width: "exact" })), "no-repo")
   })
 
   it("scopes repo.create grants to explicit owner, repo prefix, or exact repo and rejects wildcards on other actions", () => {

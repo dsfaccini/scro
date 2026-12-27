@@ -510,15 +510,12 @@ export const grantScopeOf = (options: {
   readonly letThrough?: ReadonlyArray<ExclusionKey>
 }): GrantScope | undefined => {
   const { agentId, groupId, action, limit, width } = options
-  const repo =
-    action.targets.repo ??
-    (action.action === "repo.create" && action.targets.owner !== undefined ? `${action.targets.owner}/*` : undefined)
-  if (repo === undefined) return undefined
+  if (action.targets.repo === undefined) return undefined
   return {
     agentId,
     ...(groupId === undefined ? {} : { groupId }),
     action: action.action,
-    repo,
+    repo: action.targets.repo,
     wholeRepo: width === "wholeRepo",
     ...(width === "anyCommit" ? { anyCommit: true } : {}),
     ...(width === "anyWorkflow" ? { anyWorkflow: true } : {}),

@@ -584,3 +584,55 @@ func TestCredentialAddLlmOfferGate(t *testing.T) {
 		t.Fatalf("stored credential = %+v, ok=%v", cred, ok)
 	}
 }
+
+func TestCredentialAddCustomOfferAsk(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	first, _ := e.setUp()
+	e.unlock(first, 3600)
+	offerID := []byte("0123456789abcdef")
+	enc, ct, err := vault.SealToKey(e.sealKey(), vault.OfferInfo(offerID, presets.Custom), []byte("tok-custom-ask"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := vault.SealedSHA256(enc, ct)
+	allowRules := []allowlist.Rule{{Host: "team.example.com", Methods: []string{"GET"}, Path: "/api/**"}}
+	askRules := []allowlist.Rule{{Host: "team.example.com", Methods: []string{"DELETE"}, Path: "/api/devices/*"}}
+	denyRules := []allowlist.Rule{{Host: "team.example.com", Methods: []string{"*"}, Path: "/api/admin/**"}}
+	inject := []store.Injection{{Host: "team.example.com", Scheme: "bearer"}}
+	if _, err := e.keys.Send(keybox.Offer{
+		ID: offerID, Preset: presets.Custom, Label: "team",
+		Hosts: []string{"team.example.com"}, Allow: allowRules, Ask: askRules, Deny: denyRules,
+		Inject: inject, Env: []string{"TEAM_API_KEY"},
+		Enc: enc, Ciphertext: ct, SealedSHA256: sum,
+		Sender: keybox.Sender{AgentID: "mac", TokenID: "AAAAAAAAAAA"},
+	}, vault.OfferCode); err != nil {
+		t.Fatal(err)
+	}
+	status, list := e.do("GET", "/v1/credential-offers", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /v1/credential-offers = %d %v", status, list)
+	}
+	offers := list["offers"].([]any)
+	if len(offers) != 1 {
+		t.Fatalf("offers = %v", offers)
+	}
+	offerView := offers[0].(map[string]any)
+	gotAsk, ok := offerView["ask"].([]any)
+	if !ok || len(gotAsk) != 1 {
+		t.Fatalf("offer view missing ask rules: %v", offerView)
+	}
+
+	const id = "custom-ask12345"
+	act := map[string]any{
+		"kind": admin.KindCredentialAdd, "id": id, "sealed_sha256": hex.EncodeToString(sum[:]),
+		"allow": allowRules, "ask": askRules, "deny": denyRules, "inject": inject,
+		"gate": "", "group": "", "env": []string{"TEAM_API_KEY"},
+		"placeholder": "scro-" + id, "offer": webauthn.Base64URL(offerID),
+	}
+	e.mustAct(act, first.cred, nil, nil)
+	cred, ok := e.store.Credential(id)
+	if !ok || len(cred.Ask) != 1 || cred.Ask[0].Path != "/api/devices/*" {
+		t.Fatalf("stored credential = %+v, ok=%v", cred, ok)
+	}
+}

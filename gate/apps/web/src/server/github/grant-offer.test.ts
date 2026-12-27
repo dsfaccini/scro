@@ -153,4 +153,19 @@ describe("the vault page's grant passes checkedGrant", () => {
     const forcedLeftOut = Result.getOrThrow(canonicalJson({ ...scope, targets: {}, limit }))
     assert.strictEqual(Result.getOrUndefined(Result.flip(checkedGrant(policy, intent, forcedLeftOut))), "The policy in force does not allow this grant.")
   })
+
+  it("rejects single-request repo.create grants in both grantOffer and checkedGrant", () => {
+    const createWithRepo = intentOf("repo.create", { owner: "octo", repo: "octo/fresh" })
+    const createWithoutRepo = intentOf("repo.create", { owner: "octo" })
+    assert.isNull(grantOffer(policy, createWithRepo))
+    assert.isNull(grantOffer(policy, createWithoutRepo))
+    const exactGrant = Result.getOrThrow(
+      canonicalJson({ agentId: "laptop", action: "repo.create", repo: "octo/fresh", wholeRepo: false, targets: {}, limit: { minutes: 15, uses: 5 } }),
+    )
+    const ownerGrant = Result.getOrThrow(
+      canonicalJson({ agentId: "laptop", action: "repo.create", repo: "octo/*", wholeRepo: false, targets: {}, limit: { minutes: 15, uses: 5 } }),
+    )
+    assert.strictEqual(Result.getOrUndefined(Result.flip(checkedGrant(policy, createWithRepo, exactGrant))), "This approval cannot create a grant.")
+    assert.strictEqual(Result.getOrUndefined(Result.flip(checkedGrant(policy, createWithoutRepo, ownerGrant))), "This approval cannot create a grant.")
+  })
 })

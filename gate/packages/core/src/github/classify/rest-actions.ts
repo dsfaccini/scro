@@ -920,17 +920,16 @@ const updateRepo: Handler = (ctx) =>
 
 const repoSlugShape = /^[a-z0-9_.-]+$/
 
-const repoSlugFromBody = (body: JsonValue | undefined): string | undefined => {
-  if (!isJsonObject(body)) return undefined
-  const raw = body["name"]
-  if (typeof raw !== "string") return undefined
-  const slug = raw.trim().toLowerCase()
+const repoSlugFromName = (name: string | undefined): string | undefined => {
+  if (name === undefined) return undefined
+  const slug = name.toLowerCase()
+  if (slug === "." || slug === "..") return undefined
   return repoSlugShape.test(slug) ? slug : undefined
 }
 
-const withCreatedRepo = (action: ClassifiedAction, body: JsonValue | undefined): ClassifiedAction => {
+const withCreatedRepo = (action: ClassifiedAction, name: string | undefined): ClassifiedAction => {
   const owner = action.targets.owner
-  const slug = repoSlugFromBody(body)
+  const slug = repoSlugFromName(name)
   if (owner === undefined || slug === undefined) return action
   return { ...action, targets: { ...action.targets, repo: `${owner}/${slug}` } }
 }
@@ -948,13 +947,29 @@ const ownerFromBody =
     })
 
 const createForViewer: Handler = (ctx) =>
-  Effect.map(viewerOwner("repo.create"), (action) => one(withCreatedRepo(action, ctx.body)))
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["name"]))
+    const name = yield* fromResult(optionalString(body, "name"))
+    const base = yield* viewerOwner("repo.create")
+    return one(withCreatedRepo(base, name))
+  })
 
 const createInOrg: Handler = (ctx) =>
-  Effect.succeed(one(withCreatedRepo(act("repo.create", ctx.targets), ctx.body)))
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["name"]))
+    const name = yield* fromResult(optionalString(body, "name"))
+    return one(withCreatedRepo(act("repo.create", ctx.targets), name))
+  })
 
 const createUsingTemplate: Handler = (ctx) =>
-  Effect.map(ownerFromBody("repo.create", "owner")(ctx), (list) => list.map((action) => withCreatedRepo(action, ctx.body)))
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["owner", "name"]))
+    const owner = (yield* fromResult(optionalString(body, "owner")))?.toLowerCase()
+    const name = yield* fromResult(optionalString(body, "name"))
+    if (owner === undefined) return one(withCreatedRepo(yield* viewerOwner("repo.create"), name))
+    if (!/^[a-z0-9_.-]+$/.test(owner)) return yield* denied("bad-owner", "the owner is not a valid login")
+    return one(withCreatedRepo(act("repo.create", { owner }), name))
+  })
 
 // ------------------------------------------------------------------- tables
 

@@ -395,6 +395,27 @@ const ghCases: ReadonlyArray<Case> = [
     expect: [a("repo.create", { owner: "acme" })],
   },
   {
+    name: "gh repo create with leading ASCII or Unicode whitespace or dot names omits repo target",
+    method: "POST",
+    url: `${api}/orgs/acme/repos`,
+    body: { name: " proj", visibility: "private" },
+    expect: [a("repo.create", { owner: "acme" })],
+  },
+  {
+    name: "gh repo create with NBSP omits repo target",
+    method: "POST",
+    url: `${api}/user/repos`,
+    body: { name: "\u00a0proj", private: true },
+    expect: [a("repo.create", { owner: "octocat" })],
+  },
+  {
+    name: "gh repo create with dot-dot name omits repo target",
+    method: "POST",
+    url: `${api}/orgs/acme/repos`,
+    body: { name: "..", visibility: "private" },
+    expect: [a("repo.create", { owner: "acme" })],
+  },
+  {
     name: "gh repo delete",
     method: "DELETE",
     url: r,
@@ -1437,6 +1458,17 @@ describe("C223: security advisories under the default policy", () => {
       assert.strictEqual(yield* failed({ state: true }), "body field state must be a string")
       assert.strictEqual(yield* failed({ State: "published" }), "a body field is spelled in a case GitHub may not read")
       assert.strictEqual(yield* failed({ Collaborating_Users: ["ada"] }), "a body field is spelled in a case GitHub may not read")
+    }),
+  )
+
+  it.effect("repo.create REST handlers reject case-variant name fields", () =>
+    Effect.gen(function* () {
+      for (const url of [`${api}/user/repos`, `${api}/orgs/acme/repos`, `${api}/repos/acme/tpl/generate`]) {
+        const variant = yield* Effect.flip(classified("POST", url, { Name: "other" }))
+        assert.strictEqual(variant.message, "a body field is spelled in a case GitHub may not read", url)
+        const dup = yield* Effect.flip(classified("POST", url, { name: "proj-ok", Name: "other" }))
+        assert.strictEqual(dup.message, "the body is not strict JSON: duplicate key", url)
+      }
     }),
   )
 })

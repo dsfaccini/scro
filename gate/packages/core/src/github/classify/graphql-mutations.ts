@@ -858,10 +858,10 @@ const createRepository = (key: string): MutationRule => ({
     ownerScope(get(input, key), ownerTypes).pipe(
       Effect.map((s) => {
         const rawName = get(input, "name")
-        const slug = typeof rawName === "string" ? rawName.trim().toLowerCase() : undefined
+        const slug = typeof rawName === "string" ? rawName.toLowerCase() : undefined
         const owner = s.targets.owner
         const next =
-          owner !== undefined && slug !== undefined && repoSlugShape.test(slug)
+          owner !== undefined && slug !== undefined && slug !== "." && slug !== ".." && repoSlugShape.test(slug)
             ? extend(s, { repo: `${owner}/${slug}` })
             : s
         return [act("repo.create", next)]

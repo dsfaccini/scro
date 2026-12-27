@@ -1940,7 +1940,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       // Left out at a terminal, and with --wizard, a list that narrows as you type.
       preset: Argument.Literals("preset", addKeyPresets).pipe(
         Argument.withDescription(
-          "The key's preset, such as openai, anthropic, aws, gcp or typesafe, or custom for a service with no preset: --host, --allow and --inject then say where it goes. Left out at a terminal, pick it from a list that narrows as you type.",
+          "The key's preset, such as openai, anthropic, aws, gcp or typesafe, or custom for a service with no preset: --host, --allow (or --ask) and --inject then say where it goes. Left out at a terminal, pick it from a list that narrows as you type.",
         ),
         orAsk(Prompt.AutoComplete({ message: "Preset (type to narrow)", choices: addKeyPresets.map((p) => ({ title: p, value: p })) })),
       ),
