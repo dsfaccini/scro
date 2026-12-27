@@ -39,6 +39,10 @@ func (k testKeys) SealKeyPQ() ([]byte, error) { return k.pkPQ, nil }
 
 func (k testKeys) CheckCustomOffer(o keybox.Offer) error { return admin.CheckCustomOffer(o) }
 
+func (k testKeys) CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject []store.Injection) error {
+	return admin.CheckSetRules(c, allow, ask, deny, inject)
+}
+
 func (k testKeys) CheckOfferOverlap(preset string, env, forAgents []string) (code, credentialID, message string) {
 	if k.overlap != nil {
 		return k.overlap(preset, env, forAgents)

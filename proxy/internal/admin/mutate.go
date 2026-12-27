@@ -1370,14 +1370,20 @@ func (h *Handler) credentialSetRules(a parsedAction, body *credentialSetRulesAct
 	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
 		return err
 	}
-	return h.commit(func(st *store.State) error {
+	if err := h.commit(func(st *store.State) error {
 		setSignCount(st, signer)
 		if !slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == cred.ID }) {
 			return &apiError{http.StatusNotFound, "not_found", "no credential with this id"}
 		}
 		st.Credentials = putCredentials(st.Credentials, cred)
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if h.o.Keys != nil {
+		h.o.Keys.DecideRulesRequests(cred.ID, cred.Allow, cred.Ask, cred.Deny, cred.Inject)
+	}
+	return nil
 }
 
 // setEnv returns the stored credential with body's id holding body's

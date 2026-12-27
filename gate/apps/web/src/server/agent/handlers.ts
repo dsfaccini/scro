@@ -3,7 +3,7 @@
  * (`signature.ts`) and answers only about that agent: its proposals, its
  * approvals, its dry runs. `api.ts` routes calls to them.
  */
-import { type GateActionsReply, type GateTypes, grantCapForWith, grantExpiresAt, groupOf } from "@scro/core"
+import { type GateActionsReply, type GateTypes, grantCapForWith, grantExpiresAt, groupOf, type ShadowWarning } from "@scro/core"
 import {
   type ActionsReply,
   type AgentBlockInfo,
@@ -227,7 +227,8 @@ export const getPolicy = (call: AgentCall) =>
         const loopholes = policy.rules.flatMap((rule, index) =>
           g.policyPages.ruleLoopholes(rule).map(({ action, loophole }) => ({ rule: index, action, loophole })),
         )
-        return agentJson({ gate: g.module.id, version, signedAt, policy, loopholes })
+        const shadowWarnings = g.policyPages.shadowWarnings?.(policy) ?? []
+        return agentJson({ gate: g.module.id, version, signedAt, policy, loopholes, shadowWarnings })
       }),
     )
   })
@@ -253,7 +254,12 @@ const PolicyProposalBody = Schema.Struct({
 const notifyAndReplyProposal = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
   call: AgentCall,
-  created: { readonly id: string; readonly base: number | null; readonly noEffect: ReadonlyArray<number> },
+  created: {
+    readonly id: string
+    readonly base: number | null
+    readonly noEffect: ReadonlyArray<number>
+    readonly shadowWarnings: ReadonlyArray<ShadowWarning>
+  },
   edits: ReadonlyArray<T["edit"]>,
 ) =>
   Effect.gen(function* () {
@@ -276,10 +282,19 @@ const notifyAndReplyProposal = <T extends GateTypes>(
         ? []
         : [`edit ${index + 1} (${gate.policyPages.editText(edit)}) changes nothing: the policy decides every request the same without it`]
     })
-    return agentJson({ id: created.id, base: created.base, url, noEffect } satisfies ProposalCreated, {
-      status: 201,
-      headers: { location: url },
-    })
+    return agentJson(
+      {
+        id: created.id,
+        base: created.base,
+        url,
+        noEffect,
+        ...(created.shadowWarnings.length === 0 ? {} : { shadowWarnings: created.shadowWarnings }),
+      } satisfies ProposalCreated,
+      {
+        status: 201,
+        headers: { location: url },
+      },
+    )
   })
 
 const proposeEditsTo = <T extends GateTypes>(gate: ServedGate<T, GateServices>, call: AgentCall, body: typeof EditProposalBody.Type) =>

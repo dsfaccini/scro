@@ -215,6 +215,49 @@ describe("policy view", () => {
     )
   })
 
+  it("C-chatops-word-repos: renders wordRepos loosening and tightening lines", () => {
+    const lines = changeLines({
+      tooLargeToCompare: false,
+      modes: [],
+      grantCaps: [],
+      chatops: [
+        {
+          command: "/deploy",
+          before: "deployment.create",
+          after: "deployment.create",
+          beforeMatch: "anywhere",
+          afterMatch: "anywhere",
+          afterWordRepos: ["acme/docs"],
+          loosens: true,
+        },
+        {
+          command: "/merge",
+          before: "pr.merge",
+          after: "pr.merge",
+          beforeMatch: "anywhere",
+          afterMatch: "anywhere",
+          beforeWordRepos: ["acme/docs"],
+          loosens: false,
+        },
+      ],
+      mergeLabels: [],
+      credentials: [],
+    })
+    assert.deepStrictEqual(
+      lines.map((line) => [line.text, line.loosens]),
+      [
+        [
+          "chatops command “/deploy”: deployment.create → deployment.create (whole word in acme/docs): in acme/docs, a “/deploy” inside a path, URL or inline code no longer counts as deployment.create",
+          true,
+        ],
+        [
+          "chatops command “/merge”: pr.merge (whole word in acme/docs) → pr.merge: in acme/docs, a “/merge” inside a path, URL or inline code counts as pr.merge too",
+          false,
+        ],
+      ],
+    )
+  })
+
   it("spar-06 §1: a diff too large to compare is one loosening line", () => {
     const lines = changeLines({ tooLargeToCompare: true, modes: [], grantCaps: [], chatops: [], mergeLabels: [], credentials: [] })
     assert.deepStrictEqual(

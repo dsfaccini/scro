@@ -124,7 +124,7 @@ const actionsTool = Tool.make("actions", {
 
 const policyTool = Tool.make("policy", {
   description:
-    "A gate's policy in force, GitHub's without gate, read-only: its rules, grant caps and, for GitHub, listed owners, gate labels and chatops commands; and the loophole warnings the person sees beside its rules (loopholes: the rule's index, the action, the risk and a narrower alternative, which you can propose). Read it before you propose a change with propose_policy_change.",
+    "A gate's policy in force, GitHub's without gate, read-only: its rules, grant caps and, for GitHub, listed owners, gate labels and chatops commands; the loophole warnings beside its rules (loopholes: the rule's index, the action, the risk and a narrower alternative); and shadow warnings (shadowWarnings: rules that never take effect because an incomparable stricter rule matches every request they match, naming the shadowing rule and the missing \"*\" field to add). Read it before you propose a change with propose_policy_change.",
   parameters: Schema.Struct({ gate: gateParameter }),
   success: Schema.Union([PolicyReply, GatePolicyReply]),
   failure: ToolFailure,

@@ -7,8 +7,9 @@ import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { EditConflict } from "../proposal"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { diffCloudflareGrantCaps, diffCloudflareModes, maxCloudflareDiffWork } from "./policy-diff"
-import { CloudflareActionNameSchema, CloudflareGrantCapOverride, CloudflarePolicy, CloudflareRule } from "./policy"
+import { CloudflareActionNameSchema, CloudflareGrantCapOverride, CloudflarePolicy, cloudflarePolicyRules, CloudflareRule } from "./policy"
 
 export const CloudflarePolicyEdit = Schema.Union([
   Schema.TaggedStruct("AddRule", { rule: CloudflareRule }),
@@ -121,3 +122,19 @@ export const cloudflareEditsWithoutEffect = (
     return modes !== undefined && modes.length === 0 ? [index] : []
   })
 }
+
+const cloudflareShadows = makeShadowChecker(
+  cloudflarePolicyRules,
+  [
+    { field: "account", read: (r) => r.account, rankIndex: 1 },
+    agentDimension<CloudflareRule>(),
+    { field: "zone", read: (r) => r.zone, rankIndex: 3 },
+    { field: "resource", read: (r) => r.resource, rankIndex: 4 },
+    { field: "when.recordType", read: (r) => r.when?.recordType, rankIndex: 5 },
+    { field: "when.secretBindings", read: (r) => r.when?.secretBindings, rankIndex: 6, starCoversUndefined: false },
+  ],
+  cloudflareRuleText,
+)
+
+export const cloudflareShadowWarnings = cloudflareShadows.shadowWarnings
+export const cloudflareShadowedAddedRules = cloudflareShadows.shadowedAddedRules

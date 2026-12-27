@@ -13,6 +13,7 @@ import type { PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { Mode } from "../mode"
 import { Glob, globMatches, globRank } from "../pattern"
 import {
@@ -104,7 +105,7 @@ export const hetznerPolicyRules: PolicyRules<HetznerCallAction, HetznerRule, Het
   meta,
   otherAction: "api.call",
   scopeRank: (rule) => rank(rule.server),
-  conditionRanks: (rule) => [rank(rule.when?.agent)],
+  conditionRanks: () => [],
   matchRule,
 }
 
@@ -416,3 +417,12 @@ export const hetznerEditsWithoutEffect = (policy: HetznerPolicy, edits: Readonly
   }
   return out
 }
+
+const hetznerShadows = makeShadowChecker(
+  hetznerPolicyRules,
+  [{ field: "server", read: (r) => r.server, rankIndex: 1 }, agentDimension<HetznerRule>()],
+  hetznerRuleText,
+)
+
+export const hetznerShadowWarnings = hetznerShadows.shadowWarnings
+export const hetznerShadowedAddedRules = hetznerShadows.shadowedAddedRules

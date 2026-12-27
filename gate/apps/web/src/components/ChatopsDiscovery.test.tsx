@@ -39,4 +39,76 @@ describe("chatops discovery findings", () => {
       assert.notInclude(html, "Already in the policy.", command)
     }
   })
+
+  it("C-chatops-word-repos: offers whole-word /deploy scope with default-branch warning when no workflow tests /deploy", () => {
+    const acme = defaultPolicy(["acme"])
+    const html = renderToStaticMarkup(
+      <ChatopsFindings
+        policy={acme}
+        findings={[]}
+        repo="acme/docs"
+        onAdd={() => undefined}
+        onScopeDeployWord={() => undefined}
+      />,
+    )
+    assert.include(html, "No workflow on the default branch tests <code>/deploy</code>")
+    assert.include(html, "Discovery reads the default branch only")
+    assert.include(html, "PR branch workflow or an external GitHub App")
+    assert.include(html, "Match /deploy as whole word")
+
+    // Once scoped in policy, reports already scoped rather than offering again.
+    const scoped = {
+      ...acme,
+      chatops: acme.chatops.map((c) => (c.command === "/deploy" ? { ...c, wordRepos: ["acme/docs"] } : c)),
+    }
+    const alreadyHtml = renderToStaticMarkup(
+      <ChatopsFindings
+        policy={scoped}
+        findings={[]}
+        repo="acme/docs"
+        onAdd={() => undefined}
+        onScopeDeployWord={() => undefined}
+      />,
+    )
+    assert.include(alreadyHtml, "already matches as a whole word only in <code>acme/docs</code>")
+    assert.notInclude(alreadyHtml, "Match /deploy as whole word")
+
+    // When a workflow tests /deploy in a scoped repo, hides the scope offer and offers tightening back.
+    const deployWorkflow = discoverChatops("acme/docs", [
+      {
+        path: ".github/workflows/deploy.yml",
+        text: "on: { issue_comment: { types: [created] } }\njobs: { a: { if: \"contains(github.event.comment.body, '/deploy')\" } }",
+      },
+    ])
+    const tightenHtml = renderToStaticMarkup(
+      <ChatopsFindings
+        policy={scoped}
+        findings={deployWorkflow}
+        repo="acme/docs"
+        onAdd={() => undefined}
+        onScopeDeployWord={() => undefined}
+      />,
+    )
+    assert.notInclude(tightenHtml, "Match /deploy as whole word")
+    assert.include(tightenHtml, "Add to the draft")
+    assert.notInclude(tightenHtml, "Already in the policy.")
+
+    // When a workflow fails closed on comment text, does not offer scoping /deploy.
+    const anyTextWorkflow = discoverChatops("acme/docs", [
+      {
+        path: ".github/workflows/any.yml",
+        text: "on: { issue_comment: { types: [created] } }\njobs: { a: { runs-on: ubuntu-latest } }",
+      },
+    ])
+    const blockedHtml = renderToStaticMarkup(
+      <ChatopsFindings
+        policy={acme}
+        findings={anyTextWorkflow}
+        repo="acme/docs"
+        onAdd={() => undefined}
+        onScopeDeployWord={() => undefined}
+      />,
+    )
+    assert.notInclude(blockedHtml, "Match /deploy as whole word")
+  })
 })

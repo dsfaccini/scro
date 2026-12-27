@@ -78,6 +78,8 @@ export {
   type LlmRuleFacts,
   llmRuleFacts,
   llmRuleText,
+  llmShadowedAddedRules,
+  llmShadowWarnings,
   llmSpecificity,
   llmDefaultPolicy,
   matchLlmFacts,

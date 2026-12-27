@@ -28,6 +28,10 @@ const FETCH = "http://127.0.0.1:62082";
 const VAULT = { host: "127.0.0.1", port: 62081 };
 
 const cases = Object.fromEntries(JSON.parse(readFileSync(vectorsPath, "utf8")).cases.map((c) => [c.name, c]));
+const providerFixtures = JSON.parse(readFileSync(new URL("../../docs/testdata/provider_responses.json", import.meta.url), "utf8"));
+const providerFixturesByToken = new Map(
+  Object.values(providerFixtures.scenarios).map((sc) => [sc.token, sc]),
+);
 const log = (event) => appendFileSync(logPath, JSON.stringify({ at: new Date().toISOString(), ...event }) + "\n");
 
 const b64u = (b) => Buffer.from(b).toString("base64url");
@@ -87,6 +91,8 @@ let skipApprovalDone = false;
 let passkeysUnavailableNext = false;
 // The next finish answers as a gate whose approval moved to another request since begin.
 let changedNext = false;
+// Active Cloudflare policy state answered by GET /v1/internal/cloudflare/store-choice.
+let cloudflarePolicyState = { allows: false, policy_version: null };
 const newID = () => b64u(crypto.randomBytes(16));
 
 // An approval of a security advisory's update whose gate lines say what
@@ -525,8 +531,22 @@ http.createServer((req, res) => {
       changedNext = true;
       return json(res, 200, {});
     }
+    if (req.url === "/fake/cloudflare-policy") {
+      const next = body ? JSON.parse(body) : {};
+      cloudflarePolicyState = {
+        allows: Boolean(next.allows),
+        policy_version: typeof next.policy_version === "number" ? next.policy_version : null,
+      };
+      return json(res, 200, cloudflarePolicyState);
+    }
     if (req.headers.authorization !== `Bearer ${SECRET}`) return json(res, 401, { error: "unauthorized", message: "bad bearer" });
     if (req.url === "/v1/authorize") return authorize(req, res, body);
+    if (req.method === "GET" && req.url.startsWith("/v1/internal/cloudflare/store-choice")) {
+      const u = new URL(req.url, "http://127.0.0.1");
+      const account = u.searchParams.get("account") || "";
+      if (!/^[0-9a-f]{32}$/.test(account)) return json(res, 400, { error: "bad_request" });
+      return json(res, 200, { account, allows: cloudflarePolicyState.allows, policy_version: cloudflarePolicyState.policy_version });
+    }
     const m = /^\/v1\/vault\/([a-z._]+)$/.exec(req.url);
     if (!m) return json(res, 404, { error: "not_found", message: "no such route" });
     const name = m[1];
@@ -588,6 +608,18 @@ https.createServer({ cert: readFileSync(`${tlsDir}/tls.crt`), key: readFileSync(
 https.createServer({ cert: readFileSync(`${tlsDir}/tls.crt`), key: readFileSync(`${tlsDir}/tls.key`) }, (req, res) => {
   const host = (req.headers.host || "").split(":")[0];
   const auth = req.headers.authorization || "";
+  const bearerToken = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
+  const fixtureToken = bearerToken || (typeof req.headers["xi-api-key"] === "string" ? req.headers["xi-api-key"] : "");
+  const fixtureScenario = fixtureToken ? providerFixturesByToken.get(fixtureToken) : undefined;
+  if (fixtureScenario) {
+    const key = `${req.method} https://${host}${req.url}`;
+    const rec = fixtureScenario.responses[key];
+    if (rec) {
+      res.writeHead(rec.status, { "Content-Type": rec.content_type || "application/json" });
+      return res.end(rec.body);
+    }
+    return json(res, 404, { error: "unrecorded_fixture_route", key });
+  }
   if (host === "api.github.com" && req.url === "/user") {
     return json(res, 200, { login: "octocat" });
   }

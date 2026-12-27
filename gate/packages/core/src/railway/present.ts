@@ -112,9 +112,43 @@ const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewS
 const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith("loophole:")
 
 /** The approval's view: the action that needs approval, where it acts and the credential; what scro found; the other actions; the request. */
-/** A mutation field's operation words: `Mutation.variableDelete` reads "Variable delete"; `undefined` for the upload and any other field. */
-export const railwayOperationWords = (field: string): string | undefined =>
-  field.startsWith("Mutation.") ? operationWords(field.slice("Mutation.".length)) : undefined
+const knownOperationWords: Readonly<Record<string, string>> = {
+  up: "Upload and deploy",
+  "Query.variables": "Read variables",
+  "Query.variablesForServiceDeployment": "Read deployment variables",
+  "Query.bucketS3Credentials": "Read bucket S3 credentials",
+  "Query.buildLogs": "Read build logs",
+  "Query.deploymentLogs": "Read deployment logs",
+  "Query.environmentLogs": "Read environment logs",
+  "Query.httpLogs": "Read HTTP logs",
+  "Query.dnsQueryLogs": "Read DNS query logs",
+  "Query.networkFlowLogs": "Read network flow logs",
+  "Query.trace": "Read trace",
+  "Query.traces": "Read traces",
+  "Query.railqlQuery": "Run RailQL query",
+  "Query.cloudAgentTask": "Read cloud agent task",
+  "Query.cloudAgentTasks": "Read cloud agent tasks",
+  "Query.projectInviteCode": "Read project invite code",
+  "Environment.config": "Read environment config",
+  "EnvironmentPatch.patch": "Read environment patch",
+  "DeploymentSnapshot.variables": "Read deployment snapshot variables",
+  "Deployment.diagnosis": "Read deployment diagnosis",
+  "CloudAgent.sessions": "Read cloud agent sessions",
+}
+
+const lowerFirst = (words: string): string =>
+  words.length >= 2 && words[0] === words[0]?.toUpperCase() && words[1] === words[1]?.toUpperCase()
+    ? words
+    : `${words.charAt(0).toLowerCase()}${words.slice(1)}`
+
+/** A field's operation words: `Mutation.variableDelete` reads "Variable delete", `Query.variables` "Read variables", `up` "Upload and deploy". */
+export const railwayOperationWords = (field: string): string | undefined => {
+  const known = knownOperationWords[field]
+  if (known !== undefined) return known
+  if (field.startsWith("Mutation.")) return operationWords(field.slice("Mutation.".length))
+  if (field.startsWith("Query.")) return `Read ${lowerFirst(operationWords(field.slice("Query.".length)))}`
+  return undefined
+}
 
 const approval = (intent: RailwayIntent): ReadonlyArray<ViewSection> => {
   const hero = Math.max(

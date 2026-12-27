@@ -164,5 +164,11 @@ export const ruleSentence = (action: string, may: string, phrase?: ReachPhrase, 
 }
 
 /** The sentence of a request to a model: the operation, the model and where it runs, each the person's to widen; `rest` follows. */
-export const modelSentence = (words: { readonly operation: string; readonly joins?: string; readonly model: string; readonly place?: string; readonly rest?: string }): Sentence =>
-  sentence`${choice("operation", words.operation.replace(/,+$/, ""))}${{ kind: "word", text: `${(words.joins ?? " on").replace(/,+$/, "")} ` }}${choice("model", words.model)}${words.place === undefined ? [] : sentence` ${choice("region", words.place)}`}${words.rest === undefined ? [] : [fact(words.rest)]}`
+export const modelSentence = (words: {
+  readonly operation: string
+  readonly joins?: string
+  readonly model: string
+  readonly place?: string
+  readonly rest?: string | Sentence
+}): Sentence =>
+  sentence`${choice("operation", words.operation.replace(/,+$/, ""))}${{ kind: "word", text: `${(words.joins ?? " on").replace(/,+$/, "")} ` }}${choice("model", words.model)}${words.place === undefined ? [] : sentence` ${choice("region", words.place)}`}${words.rest === undefined ? [] : typeof words.rest === "string" ? [fact(words.rest)] : words.rest}`

@@ -57,18 +57,29 @@ const formatCredentialEntry = (cred: TokenCredential): ReadonlyArray<string> => 
   ]
   const lines = [`  ${e(cred.id)}${meta.length === 0 ? "" : `  ${meta.join("  ")}`}`]
   if (cred.upstream !== undefined && cred.upstream !== null) {
+    const missingPerm = cred.upstream.last_401_missing_permission
+    const refusedReason =
+      missingPerm === undefined || missingPerm === ""
+        ? "the provider refused the key on that request (revoked, expired, or missing a permission for that route)"
+        : missingPerm === "missing_permissions"
+          ? "restricted key missing a permission for that route (key is valid)"
+          : `restricted key missing permission ${e(missingPerm)} (key is valid)`
     if (cred.upstream.last_status === 401) {
-      lines.push(
-        `    last upstream: 401 at ${e(cred.upstream.last_at)}: the provider refused the key on that request (revoked, expired, or missing a permission for that route)`,
-      )
+      lines.push(`    last upstream: 401 at ${e(cred.upstream.last_at)}: ${refusedReason}`)
     } else {
       lines.push(`    last upstream: ${cred.upstream.last_status} at ${e(cred.upstream.last_at)}`)
       if (cred.upstream.last_401_at !== null) {
-        lines.push(
-          upstreamSucceeded(cred.upstream.last_status)
-            ? `    last 401 at ${e(cred.upstream.last_401_at)}, later requests succeeded`
-            : `    last 401 at ${e(cred.upstream.last_401_at)}: the provider refused the key on that request (revoked, expired, or missing a permission for that route)`,
-        )
+        if (upstreamSucceeded(cred.upstream.last_status)) {
+          const note =
+            missingPerm === undefined || missingPerm === ""
+              ? ""
+              : missingPerm === "missing_permissions"
+                ? " (restricted key missing a permission)"
+                : ` (restricted key missing permission ${e(missingPerm)})`
+          lines.push(`    last 401 at ${e(cred.upstream.last_401_at)}${note}, later requests succeeded`)
+        } else {
+          lines.push(`    last 401 at ${e(cred.upstream.last_401_at)}: ${refusedReason}`)
+        }
       }
     }
   }
@@ -186,13 +197,30 @@ export const formatPolicy = (reply: PolicyReply): ReadonlyArray<string> => {
     `gate labels: ${list(policy.gateLabels)}`,
     `merge labels (adding one that is a gate label freezes the PR's head branch): ${list([...builtInMergeLabels, ...(policy.mergeLabels ?? [])])}`,
     `grant caps: ${policy.grantCaps.length === 0 ? "built-in" : policy.grantCaps.map((c) => `${c.action} ${capText(c.cap)}`).join(", ")}`,
-    `chatops: ${policy.chatops.length === 0 ? "none" : policy.chatops.map((c) => `${e(c.command)}${c.match === "word" ? " (whole word)" : ""} → ${c.action}`).join(", ")}`,
+    `chatops: ${
+      policy.chatops.length === 0
+        ? "none"
+        : policy.chatops
+            .map((c) => {
+              const parts = [
+                ...(c.match === "word" ? ["whole word"] : []),
+                ...(c.wordRepos !== undefined && c.wordRepos.length > 0
+                  ? [`whole word in ${c.wordRepos.map(e).join(", ")}`]
+                  : []),
+              ]
+              return `${e(c.command)}${parts.length === 0 ? "" : ` (${parts.join("; ")})`} → ${c.action}`
+            })
+            .join(", ")
+    }`,
     "rules (the most specific match wins; ties take the strictest mode):",
     ...policy.rules.flatMap((rule, i) => [
       `  ${i + 1}. ${ruleText(rule)}`,
       ...reply.loopholes
         .filter((l) => l.rule === i)
         .map(({ action, loophole }) => `     loophole warning, ${e(action)}: ${e(loopholeText(loophole))}`),
+      ...(reply.shadowWarnings ?? [])
+        .filter((w) => w.rule === i)
+        .map((w) => `     shadow warning: ${e(w.message)}`),
     ]),
   ]
 }
@@ -214,6 +242,9 @@ export const formatGatePolicy = (reply: GatePolicyReply): ReadonlyArray<string> 
       ...reply.loopholes
         .filter((l) => l.rule === i)
         .map(({ action, loophole }) => `     loophole warning, ${e(action)}: ${e(loopholeText(loophole))}`),
+      ...(reply.shadowWarnings ?? [])
+        .filter((w) => w.rule === i)
+        .map((w) => `     shadow warning: ${e(w.message)}`),
     ]),
   ]
 }
@@ -284,6 +315,7 @@ export const formatProposalCreated = (created: ProposalCreated): ReadonlyArray<s
   `proposal ${e(created.id)} is open. Nothing changes until the person signs it at`,
   `  ${e(created.url)}`,
   ...created.noEffect.map((line) => `warning: ${e(line)}`),
+  ...(created.shadowWarnings ?? []).map((w) => `warning: rule ${w.rule + 1} (${e(w.ruleText)}): ${e(w.message)}`),
 ]
 
 export const formatUnfreezeRequested = (asked: UnfreezeRequested): ReadonlyArray<string> => [e(asked.message)]

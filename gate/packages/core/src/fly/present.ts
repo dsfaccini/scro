@@ -69,6 +69,7 @@ const actionItems = (i: number, a: FlyIntentAction, prefix: string): ReadonlyArr
     code(`${at}/mode`, `${prefix}Mode`),
     ...(a.app === undefined || a.app === "" ? [] : [supplied(`${at}/app`, `${prefix}App`)]),
     ...(a.org === undefined || a.org === "" ? [] : [code(`${at}/org`, `${prefix}Org from the request or Fly.io`)]),
+    ...(a.orgAlias === undefined ? [] : [code(`${at}/orgAlias`, `${prefix}Org alias`)]),
     ...(a.resource === undefined || a.resource === "" ? [] : [supplied(`${at}/resource`, `${prefix}Resource`)]),
     ...a.unknown.map((_, j): ViewItem => code(`${at}/unknown/${j}`, `${prefix}Named in a part scro could not read`)),
   ]
@@ -90,8 +91,43 @@ const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewS
 
 const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith("loophole:")
 
-/** An operation's operation words: `Machines_update` reads "Machines update", `graphql:setSecrets` "Set secrets"; a `scro:` or `graphql:` prefix stays out. */
-export const flyOperationWords = (operationId: string): string => operationWords(operationId.replace(/^(scro|graphql):/, ""))
+const knownOperationWords: Readonly<Record<string, string>> = {
+  "scro:build-create": "Create build",
+  "scro:build-finish": "Finish build",
+  "scro:release-create": "Create release",
+  "scro:release-update": "Update release",
+  "scro:egress-ip-promote": "Promote egress IP",
+  "scro:registry-manifest-write": "Write image manifest",
+  "scro:registry-manifest-delete": "Delete image manifest",
+  "scro:registry-blob-delete": "Delete image blob",
+  "scro:registry-upload-start": "Start image upload",
+  "scro:registry-upload": "Upload image layer",
+  "scro:registry-upload-cancel": "Cancel image upload",
+  "scro:org-postgres-create": "Create Postgres cluster",
+  "scro:org-postgresv2-create": "Create Postgres cluster",
+  "scro:postgres-attach": "Attach Postgres cluster",
+  "scro:postgresv2-attach": "Attach Postgres cluster",
+  "scro:postgres-detach": "Detach Postgres cluster",
+  "scro:postgresv2-detach": "Detach Postgres cluster",
+  "scro:postgres-backup": "Backup Postgres cluster",
+  "scro:postgresv2-backup": "Backup Postgres cluster",
+  "scro:postgres-restore": "Restore Postgres cluster",
+  "scro:postgresv2-restore": "Restore Postgres cluster",
+  "scro:postgres-database-create": "Create Postgres database",
+  "scro:postgresv2-database-create": "Create Postgres database",
+  "scro:postgres-extension-enable": "Enable Postgres extension",
+  "scro:postgresv2-extension-enable": "Enable Postgres extension",
+  "scro:postgres-extension-disable": "Disable Postgres extension",
+  "scro:postgresv2-extension-disable": "Disable Postgres extension",
+  "scro:postgres-user-create": "Create Postgres user",
+  "scro:postgresv2-user-create": "Create Postgres user",
+  "scro:postgres-user": "Update or delete Postgres user",
+  "scro:postgresv2-user": "Update or delete Postgres user",
+}
+
+/** An operation's operation words: `Machines_update` reads "Machines update", `graphql:setSecrets` "Set secrets", `scro:release-create` "Create release"; a `scro:` or `graphql:` prefix stays out. */
+export const flyOperationWords = (operationId: string): string =>
+  knownOperationWords[operationId] ?? operationWords(operationId.replace(/^(scro|graphql):/, "")).replace(/\badd on\b/gi, "add-on")
 
 /** The approval's view: the action that needs approval, its app and resource, the operation and the credential; what scro found; the other actions; the request. */
 const approval = (intent: FlyIntent): ReadonlyArray<ViewSection> => {
@@ -126,11 +162,30 @@ const approval = (intent: FlyIntent): ReadonlyArray<ViewSection> => {
   ])
 }
 
+const isShownTarget = (value: string | undefined): value is string =>
+  value !== undefined && value !== "" && value !== "(none)" && value !== "(unknown)"
+
 /** A choice's label, from its scope only: what any request it covers does, in words. */
 const widthLabel = ({ action, width, targets }: FlyGrantScope): string => {
   if (width === "exact") return "This operation on these targets only"
-  const app = targets.app ?? "any app"
-  return sentenceLabel(anySentence(action, flyReachWords[action], width === "wholeApp" ? `anything in app ${app}` : `${namedTarget(flyTargetNames, targets.resource ?? "")} (${app})`))
+  const shownApp = isShownTarget(targets.app) ? targets.app : undefined
+  const shownOrg = isShownTarget(targets.org) ? targets.org : undefined
+  if (width === "wholeApp") {
+    const place = shownApp !== undefined ? `anything in app ${shownApp}` : shownOrg !== undefined ? `anything in org ${shownOrg}` : "any app"
+    return sentenceLabel(anySentence(action, flyReachWords[action], place))
+  }
+  const resource = isShownTarget(targets.resource) ? namedTarget(flyTargetNames, targets.resource) : ""
+  const target =
+    resource !== ""
+      ? shownApp !== undefined
+        ? `${resource} (${shownApp})`
+        : resource
+      : shownApp !== undefined
+        ? `app ${shownApp}`
+        : shownOrg !== undefined
+          ? `org ${shownOrg}`
+          : "any target"
+  return sentenceLabel(anySentence(action, flyReachWords[action], target))
 }
 
 /** One grant choice at `width`. */
@@ -165,10 +220,29 @@ export const flyAskedAction = (intent: FlyIntent): FlyCallAction | undefined => 
   return asked.length === 1 && only !== undefined ? flyIntentAction(intent, only) : undefined
 }
 
+/** `machine.write` operations that belong to a `fly deploy` sequence and preselect `wholeApp`. */
+const deployMachineWriteOperations: ReadonlySet<string> = new Set([
+  "Machines_create",
+  "Machines_update",
+  "Machines_start",
+  "Machines_restart",
+  "Machines_uncordon",
+  "scro:build-create",
+  "scro:build-finish",
+  "scro:release-create",
+  "scro:release-update",
+  "scro:registry-manifest-write",
+  "graphql:createBuild",
+  "graphql:startBuild",
+  "graphql:finishBuild",
+  "graphql:createRelease",
+  "graphql:updateRelease",
+])
+
 /** The width a Fly approval preselects for `action`, if any (§6.5). */
 export const flyPreselectedWidth = (action: FlyCallAction): FlyGrantWidth | undefined => {
   const widths = flyGrantWidthsFor(action)
-  if (action.action === "machine.write" && widths.includes("wholeApp")) return "wholeApp"
+  if (action.action === "machine.write" && deployMachineWriteOperations.has(action.operationId) && widths.includes("wholeApp")) return "wholeApp"
   if (action.action === "machine.exec" && widths.includes("anyOperation")) return "anyOperation"
   return undefined
 }
