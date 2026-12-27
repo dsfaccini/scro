@@ -588,6 +588,17 @@ export const authorizeAction = (request: Request) =>
               ),
             )
           }
+          if (grantOutcome === "aborted") {
+            return Response.json(
+              denyDecision(
+                action.operation.action_id,
+                action.operation.request_id,
+                403,
+                "abandoned",
+                "scro: caller disconnected before grant dispatch",
+              ),
+            )
+          }
         }
       }
 

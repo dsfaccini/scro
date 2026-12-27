@@ -27,7 +27,7 @@ import {
   PgPolicy,
   pgStandingDenyKey,
 } from "@scro/core/pg"
-import { Effect, Fiber, Layer, Option, Redacted, Result, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Option, Redacted, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterEach, assert, describe, it } from "vitest"
 import { appLayer } from "../app-layer"
@@ -798,16 +798,24 @@ describe("NamedActionCommit replay (TypeScript)", () => {
       action: ActionV1,
     ) => {
       const ac = new AbortController()
-      ac.abort()
       const res = await Effect.runPromise(
-        authorizeAction(
-          new Request("https://gate.example/v1/authorize-action", {
-            method: "POST",
-            headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
-            body: JSON.stringify(action),
-            signal: ac.signal,
-          }),
-        ).pipe(Effect.provide(layer)),
+        Effect.gen(function* () {
+          const signals = yield* ApprovalSignals
+          const listened = yield* signals.nextListen
+          const abortOnHold = yield* Effect.forkChild(
+            Deferred.await(listened).pipe(Effect.andThen(Effect.sync(() => ac.abort()))),
+          )
+          const response = yield* authorizeAction(
+            new Request("https://gate.example/v1/authorize-action", {
+              method: "POST",
+              headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
+              body: JSON.stringify(action),
+              signal: ac.signal,
+            }),
+          )
+          yield* Fiber.interrupt(abortOnHold)
+          return response
+        }).pipe(Effect.provide(layer)),
       )
       const body = Schema.decodeUnknownSync(
         Schema.Struct({ decision: Schema.String, reason: Schema.optionalKey(Schema.String) }),
@@ -823,6 +831,36 @@ describe("NamedActionCommit replay (TypeScript)", () => {
       )
       assert.strictEqual(used, 0)
     }
+
+    // 0. Positive control: openCapPolicy + policy_or_grant matches and debits the active grant.
+    const openCapPolicy = Schema.decodeUnknownSync(PgPolicy)({
+      targets: [readTarget],
+      rules: [],
+      grantCaps: [],
+    })
+    const positive = await seedWithGrant(openCapPolicy)
+    const posRes = await Effect.runPromise(
+      authorizeAction(
+        new Request("https://gate.example/v1/authorize-action", {
+          method: "POST",
+          headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
+          body: JSON.stringify(await makeReadAction({ actionId: "act_pos_read", requestId: "req_pos_read" })),
+        }),
+      ).pipe(Effect.provide(positive.layer)),
+    )
+    const posBody = Schema.decodeUnknownSync(
+      Schema.Struct({ decision: Schema.String, grant_id: Schema.optionalKey(Schema.String) }),
+    )(await posRes.json())
+    assert.strictEqual(posBody.decision, "allow")
+    assert.strictEqual(posBody.grant_id, positive.grantId)
+    const posUsed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const rows = yield* sql<{ readonly used: number }>`SELECT used FROM grants WHERE id = ${positive.grantId}`
+        return rows[0]?.used ?? -1
+      }).pipe(Effect.provide(positive.layer)),
+    )
+    assert.strictEqual(posUsed, 1)
 
     // 1. Tightened grantCaps (15 min cap < 30 min grant) stops matching the active grant.
     const tighterCapPolicy = Schema.decodeUnknownSync(PgPolicy)({
@@ -851,11 +889,6 @@ describe("NamedActionCommit replay (TypeScript)", () => {
     )
 
     // 3. grant_mode: "single_use_only" on pg.read skips grants even under default grantCaps.
-    const openCapPolicy = Schema.decodeUnknownSync(PgPolicy)({
-      targets: [readTarget],
-      rules: [],
-      grantCaps: [],
-    })
     const singleUse = await seedWithGrant(openCapPolicy)
     await assertNotGranted(
       singleUse.layer,
@@ -866,6 +899,36 @@ describe("NamedActionCommit replay (TypeScript)", () => {
         grantMode: "single_use_only",
       }),
     )
+
+    // 4. Aborted caller during grant dispatch returns 403 abandoned without debiting or opening a pending approval.
+    const aborted = await seedWithGrant(openCapPolicy)
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const abortRes = await Effect.runPromise(
+      authorizeAction(
+        new Request("https://gate.example/v1/authorize-action", {
+          method: "POST",
+          headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
+          body: JSON.stringify(await makeReadAction({ actionId: "act_aborted_grant", requestId: "req_aborted_grant" })),
+          signal: preAborted.signal,
+        }),
+      ).pipe(Effect.provide(aborted.layer)),
+    )
+    const abortBody = Schema.decodeUnknownSync(
+      Schema.Struct({ decision: Schema.String, status: Schema.Number, reason: Schema.String }),
+    )(await abortRes.json())
+    assert.strictEqual(abortBody.decision, "deny")
+    assert.strictEqual(abortBody.status, 403)
+    assert.strictEqual(abortBody.reason, "abandoned")
+    const abortCheck = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const grantRows = yield* sql<{ readonly used: number }>`SELECT used FROM grants WHERE id = ${aborted.grantId}`
+        const pendingRows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending'`
+        return { used: grantRows[0]?.used ?? -1, pending: pendingRows[0]?.n ?? -1 }
+      }).pipe(Effect.provide(aborted.layer)),
+    )
+    assert.deepStrictEqual(abortCheck, { used: 0, pending: 0 })
   })
 
   it("refuses post-hold target drift without consuming approval, blocks duplicate idempotency keys, and audits recordOutcome once", async () => {
