@@ -223,11 +223,14 @@ describe("the grants", () => {
         stopMachine(machine),
         { method: "POST", url: `${M}/apps/${app}/machines/${machine}/cordon`, body: {} },
         { method: "POST", url: `${M}/apps/${app}/machines/${machine}/signal`, body: { signal: 15 } },
+        { method: "DELETE", url: `${R}/v2/${app}/manifests/deployment-01` },
         { method: "DELETE", url: `${R}/v2/${app}/blobs/sha256:abc` },
         gql(`mutation { saveDeploymentSource(input: { appId: "${app}", provider: "github", repositoryId: "repo-1" }) { app { id } } }`),
       ] satisfies ReadonlyArray<Sent>) {
         assert.isUndefined(flyPreselectedWidth(one(yield* actionsOf(nonDeploy))), nonDeploy.url)
       }
+      const manifestDelete = one(yield* actionsOf({ method: "DELETE", url: `${R}/v2/${app}/manifests/deployment-01` }))
+      assert.strictEqual(manifestDelete.operationId, "scro:registry-manifest-delete")
     }),
   )
 
@@ -264,11 +267,17 @@ describe("the grants", () => {
         ],
       )
 
-      // Unresolved personal alias (missing lookup, multi-org token, or literal "personal" answer) stays askable with a clear noGrantReason.
+      // Unresolved personal alias (missing lookup, multi-org token, mixed/malformed entries, or literal "personal" answer) stays askable with a clear noGrantReason.
       for (const answers of [
         {},
+        { [tokenUrl]: json({ tokens: [] }) },
         { [tokenUrl]: json({ tokens: [{ org_slug: "org-a" }, { org_slug: "org-b" }] }) },
         { [tokenUrl]: json({ tokens: [{ org_slug: "personal" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "acme" }, { user: "u1" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "acme" }, { org_slug: "personal" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "acme" }, { org_slug: "" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "acme" }, { org_slug: "bad/slug" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "acme" }, null] }) },
       ]) {
         const unresolved = one(yield* actionsOf(realRequests["app.write"], fakeFly(answers)))
         assert.isUndefined(unresolved.org)
@@ -291,6 +300,16 @@ describe("the grants", () => {
         assert.deepStrictEqual(flyStopAskingDrafts(flyDefaultPolicy, unresolvedIntent), [])
         assert.include(flyNoGrantReason(flyDefaultPolicy, unresolvedIntent) ?? "", '"personal" org alias')
       }
+
+      // A cached personal-org lookup must never satisfy lookUpApp for an app named "personal-org:" or "personal-org".
+      const sharedFake = fakeFly({ [tokenUrl]: json({ tokens: [{ org_slug: "acme-personal" }] }) })
+      assert.strictEqual(one(yield* actionsOf(realRequests["app.write"], sharedFake)).org, "acme-personal")
+      const colonApp = one(yield* actionsOf({ method: "POST", url: `${M}/apps/personal-org:/machines/${machine}`, body: {} }, sharedFake))
+      assert.isUndefined(colonApp.org)
+      assert.include(colonApp.lookupFailed ?? "", "a name scro cannot send as it is")
+      const plainApp = one(yield* actionsOf({ method: "POST", url: `${M}/apps/personal-org/machines/${machine}`, body: {} }, sharedFake))
+      assert.isUndefined(plainApp.org)
+      assert.include(plainApp.lookupFailed ?? "", "scro could not read the app's org")
     }),
   )
 
@@ -329,6 +348,7 @@ describe("the grants", () => {
     assert.strictEqual(flyOperationWords("scro:release-create"), "Create release")
     assert.strictEqual(flyOperationWords("scro:release-update"), "Update release")
     assert.strictEqual(flyOperationWords("scro:build-create"), "Create build")
+    assert.strictEqual(flyOperationWords("scro:registry-manifest-delete"), "Delete image manifest")
     assert.strictEqual(flyOperationWords("graphql:createAddOn"), "Create add-on")
     assert.strictEqual(flyOperationWords("graphql:updateAddOn"), "Update add-on")
     assert.strictEqual(namedTarget(flyTargetNames, "certificate/app.example.com"), "the certificate app.example.com")

@@ -98,6 +98,7 @@ const knownOperationWords: Readonly<Record<string, string>> = {
   "scro:release-update": "Update release",
   "scro:egress-ip-promote": "Promote egress IP",
   "scro:registry-manifest-write": "Write image manifest",
+  "scro:registry-manifest-delete": "Delete image manifest",
   "scro:registry-blob-delete": "Delete image blob",
   "scro:registry-upload-start": "Start image upload",
   "scro:registry-upload": "Upload image layer",

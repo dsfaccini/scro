@@ -52,6 +52,15 @@ describe("Railway approval pages", () => {
         { tone: "b", label: "Environment", text: "staging" },
         { tone: "c", label: "Operation", text: "Mutation.variableUpsert" },
       ])
+      const blankNamed = {
+        ...intent,
+        actions: intent.actions.map((a) => ({ ...a, named: { project: "shop", service: "", environment: "(unknown)" } })),
+      }
+      assert.deepStrictEqual(railwayTargetChips(blankNamed), [
+        { tone: "a", label: "Service", text: ids.service },
+        { tone: "b", label: "Environment", text: ids.environment },
+        { tone: "c", label: "Operation", text: "Mutation.variableUpsert" },
+      ])
     }),
   )
 

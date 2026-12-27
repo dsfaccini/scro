@@ -115,8 +115,9 @@ const send = (what: string, credentialId: string, url: Result.Result<string, str
 
 const lookUpApp = (credentialId: string, stamp: string, app: string) =>
   Effect.gen(function* () {
+    if (!plainSegment.test(app)) return failed("the app lookup: a name scro cannot send as it is")
     const { apps, now } = yield* FlyResolver
-    const key = `${credentialId}\u0000${stamp}\u0000${app}`
+    const key = `${credentialId}\u0000${stamp}\u0000app\u0000${app}`
     const cached = apps.get(key, now())
     if (cached !== undefined) return found(cached)
     const answer = yield* send("the app lookup", credentialId, lookupUrl(["apps", app]))
@@ -138,18 +139,21 @@ const lookUpVolume = (credentialId: string, app: string, volumeId: string) =>
 const lookUpPersonalOrg = (credentialId: string, stamp: string) =>
   Effect.gen(function* () {
     const { apps, now } = yield* FlyResolver
-    const key = `${credentialId}\u0000${stamp}\u0000personal-org:`
+    const key = `${credentialId}\u0000${stamp}\u0000personal-org`
     const cached = apps.get(key, now())
     if (cached !== undefined) return found(cached)
     const answer = yield* send("the token org lookup", credentialId, Result.succeed(`${api}/v1/tokens/current`))
     if (answer._tag === "Failed") return answer
     const tokens = answer.value["tokens"]
-    if (!Array.isArray(tokens)) return failed("Fly.io's token answer names no tokens")
+    if (!Array.isArray(tokens) || tokens.length === 0) return failed("Fly.io's token answer names no tokens")
     const slugs = new Set<string>()
     for (const token of tokens) {
-      if (!isJsonObject(token)) continue
+      if (!isJsonObject(token)) return failed("Fly.io's token answer holds a non-object token entry")
       const slug = token["org_slug"]
-      if (typeof slug === "string" && slug !== "personal" && plainSegment.test(slug)) slugs.add(slug)
+      if (typeof slug !== "string" || slug === "personal" || !plainSegment.test(slug)) {
+        return failed("Fly.io's token answer holds a token without a single org slug")
+      }
+      slugs.add(slug)
     }
     const [only] = slugs
     if (slugs.size !== 1 || only === undefined) return failed("Fly.io's token answer names no single org slug")

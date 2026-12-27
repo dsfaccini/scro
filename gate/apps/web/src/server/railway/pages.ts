@@ -186,6 +186,9 @@ const railwayOptions = (policy: RailwayPolicy, intent: RailwayIntent) => {
   })
 }
 
+const visibleName = (value: string | undefined): string | undefined =>
+  value !== undefined && value !== "" && value !== "(none)" && value !== "(unknown)" ? value : undefined
+
 /** Scro-verified structured target chips for Railway approvals derived from `railwayScopeAxes` (D29). */
 export const railwayTargetChips = (intent: RailwayIntent) => {
   const action = railwayAskedAction(intent) ?? railwayUpNewServiceAction(intent)
@@ -199,7 +202,7 @@ export const railwayTargetChips = (intent: RailwayIntent) => {
           ? undefined
           : action.service === undefined || action.service === ""
             ? undefined
-            : (action.named?.service ?? action.service)
+            : (visibleName(action.named?.service) ?? action.service)
   const environment =
     action.environment === "*"
       ? "all environments"
@@ -207,7 +210,7 @@ export const railwayTargetChips = (intent: RailwayIntent) => {
         ? undefined
         : action.environment === undefined || action.environment === ""
           ? undefined
-          : (action.named?.environment ?? action.environment)
+          : (visibleName(action.named?.environment) ?? action.environment)
   return entityChipsFromAxes(railwayScopeAxes, {
     service,
     environment,

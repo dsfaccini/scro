@@ -91,6 +91,12 @@ describe("Fly approval pages", () => {
         `write image manifest on the image deployment-01 (${app})`,
       )
 
+      const manifestDelete = yield* intentFor({ method: "DELETE", url: `${R}/v2/${app}/manifests/deployment-01` })
+      assert.strictEqual(
+        sentenceText(flyApprovalPages.requestSentence?.(manifestDelete) ?? []),
+        `delete image manifest on the image deployment-01 (${app})`,
+      )
+
       const addOn = yield* intentFor(gql(`mutation { createAddOn(input: { appId: "${app}", type: upstash_redis }) { addOn { id } } }`))
       assert.strictEqual(sentenceText(flyApprovalPages.requestSentence?.(addOn) ?? []), `create add-on on app ${app}`)
     }),
@@ -105,6 +111,10 @@ describe("Fly approval pages", () => {
       const connect = yield* intentFor(gql(`mutation { saveDeploymentSource(input: { appId: "${app}", provider: "github", repositoryId: "repo-1" }) { app { id } } }`))
       const connectOptions = flyApprovalPages.options(flyDefaultPolicy, connect)
       assert.isNull(connectOptions?.forAWhile?.preselected)
+
+      const manifestDel = yield* intentFor({ method: "DELETE", url: `${R}/v2/${app}/manifests/deployment-01` })
+      const manifestDelOptions = flyApprovalPages.options(flyDefaultPolicy, manifestDel)
+      assert.isNull(manifestDelOptions?.forAWhile?.preselected)
     }),
   )
 
