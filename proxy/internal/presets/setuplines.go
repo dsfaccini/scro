@@ -7,13 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dsfaccini/scro/proxy/internal/azure"
-	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
-	"github.com/dsfaccini/scro/proxy/internal/fly"
-	"github.com/dsfaccini/scro/proxy/internal/railway"
-	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
-	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // The setup lines (D161, D163): the lines an agent machine's env file holds
@@ -521,10 +516,12 @@ func NameHolder(tok store.Token, creds []store.Credential, name string, of store
 }
 
 // GatePicks reports whether a and b carry a gate that allows shared
-// placeholder names. GitHub selects by owner. AWS keeps shared names for
-// compatibility with existing setup lines (C-aws-placeholder-selection).
+// placeholder names. New gates default to placeholder selection and require
+// distinct placeholder names; only GitHub (owner-based credential group) and
+// AWS (compatibility with existing setup lines, C-aws-placeholder-selection)
+// allow shared placeholder names.
 func GatePicks(a, b store.Credential) bool {
-	return a.Gate != "" && a.Gate == b.Gate && a.Gate != cloudflare.Gate && !workspace.SealsRoot(a.Gate) && a.Gate != azure.Gate && a.Gate != railway.Gate && a.Gate != fly.Gate && a.Gate != slack.Gate
+	return a.Gate == b.Gate && (a.Gate == "github" || a.Gate == sigv4.Gate)
 }
 
 // ForRegions is p as a credential offer with regions fills it: a preset with

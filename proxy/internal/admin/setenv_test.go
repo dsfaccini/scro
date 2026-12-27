@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/admin"
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/server"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -162,4 +163,58 @@ func TestNamesOnce(t *testing.T) {
 	gh2Replace := presetPut(gh2, gh, gh2ReplaceCT, []string{"GH_TOKEN"})
 	gh2Replace["group"], gh2Replace["replaces"] = "github", true
 	e.mustAct(gh2Replace, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(gh2ReplaceCT)})
+
+	// Hetzner Cloud, LLM, and MCP pick by placeholder, so sharing one env name on
+	// the same machine token is refused with 409 name_taken while distinct names pass.
+	hz := presets.HetznerCloud()
+	const hz1, hz2 = "hetzner-a1b2c3d4", "hetzner-e5f6g7h8"
+	hz1CT, _ := vault.SealCredential(vaultKey, hz1, []byte("hcloud-1"))
+	hz2CT, _ := vault.SealCredential(vaultKey, hz2, []byte("hcloud-2"))
+	e.mustAct(presetPut(hz1, hz, hz1CT, []string{"HCLOUD_TOKEN"}), first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(hz1CT)})
+	e.mustAct(presetPut(hz2, hz, hz2CT, []string{"HCLOUD_TOKEN"}), first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(hz2CT)})
+	hzMint := tokenMint()
+	hzMint["credentials"] = []string{hz1, hz2}
+	status, resp = e.do("POST", "/v1/challenges", map[string]any{"action": hzMint})
+	wantError(t, "two Hetzner credentials sharing HCLOUD_TOKEN", status, resp, 409, "name_taken")
+	e.mustAct(setEnv(hz2, []string{"HCLOUD_PROD_TOKEN"}), first.cred, nil, nil)
+	e.mustAct(hzMint, first.cred, nil, nil)
+
+	oa := presets.OpenAI()
+	const llm1, llm2 = "openai-llm11111", "openai-llm22222"
+	llm1CT, _ := vault.SealCredential(vaultKey, llm1, []byte("sk-llm-1"))
+	llm2CT, _ := vault.SealCredential(vaultKey, llm2, []byte("sk-llm-2"))
+	llm1Put := presetPut(llm1, oa, llm1CT, []string{"OPENAI_API_KEY"})
+	llm1Put["gate"], llm1Put["group"] = "llm", "llm"
+	llm2Put := presetPut(llm2, oa, llm2CT, []string{"OPENAI_API_KEY"})
+	llm2Put["gate"], llm2Put["group"] = "llm", "llm"
+	e.mustAct(llm1Put, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(llm1CT)})
+	e.mustAct(llm2Put, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(llm2CT)})
+	llmMint := tokenMint()
+	llmMint["credentials"] = []string{llm1, llm2}
+	status, resp = e.do("POST", "/v1/challenges", map[string]any{"action": llmMint})
+	wantError(t, "two LLM credentials sharing OPENAI_API_KEY", status, resp, 409, "name_taken")
+	e.mustAct(setEnv(llm2, []string{"OPENAI_WORK_KEY"}), first.cred, nil, nil)
+	e.mustAct(llmMint, first.cred, nil, nil)
+
+	const mcp1, mcp2 = "mcp-aaa11111", "mcp-bbb22222"
+	mcp1CT, _ := vault.SealCredential(vaultKey, mcp1, []byte("mcp-secret-1"))
+	mcp2CT, _ := vault.SealCredential(vaultKey, mcp2, []byte("mcp-secret-2"))
+	mcpPreset := presets.Preset{
+		Allow:  []allowlist.Rule{{Host: "mcp.example.com", Methods: []string{"*"}, Path: "/**"}},
+		Deny:   []allowlist.Rule{},
+		Inject: []store.Injection{{Host: "mcp.example.com", Scheme: store.SchemeBearer}},
+		Gate:   "mcp",
+	}
+	mcp1Put := presetPut(mcp1, mcpPreset, mcp1CT, []string{"MCP_TOKEN"})
+	mcp1Put["group"] = "mcp"
+	mcp2Put := presetPut(mcp2, mcpPreset, mcp2CT, []string{"MCP_TOKEN"})
+	mcp2Put["group"] = "mcp"
+	e.mustAct(mcp1Put, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(mcp1CT)})
+	e.mustAct(mcp2Put, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(mcp2CT)})
+	mcpMint := tokenMint()
+	mcpMint["credentials"] = []string{mcp1, mcp2}
+	status, resp = e.do("POST", "/v1/challenges", map[string]any{"action": mcpMint})
+	wantError(t, "two MCP credentials sharing MCP_TOKEN", status, resp, 409, "name_taken")
+	e.mustAct(setEnv(mcp2, []string{"MCP_ALT_TOKEN"}), first.cred, nil, nil)
+	e.mustAct(mcpMint, first.cred, nil, nil)
 }

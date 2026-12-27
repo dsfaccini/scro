@@ -417,6 +417,7 @@ export const consumeTrackedHetznerDelete = (input: {
   readonly policy: HetznerPolicy
   readonly agentId: string
   readonly instanceId: string | undefined
+  readonly credentialId: string
   readonly deleteRequestId: string
   readonly action: HetznerCallAction
   readonly now: number
@@ -438,9 +439,9 @@ export const consumeTrackedHetznerDelete = (input: {
 
     const sql = yield* SqlClient.SqlClient
     const rows = yield* SqlSchema.findAll({
-      Request: Schema.Struct({ serverId: Schema.String, agentId: Schema.String, now: Schema.Number }),
+      Request: Schema.Struct({ serverId: Schema.String, agentId: Schema.String, credentialId: Schema.String, now: Schema.Number }),
       Result: ActiveGrantJoinRow,
-      execute: ({ serverId, agentId, now }) =>
+      execute: ({ serverId, agentId, credentialId, now }) =>
         sql`SELECT s.request_id, s.grant_id, s.approval_id, s.agent_id, s.instance_id,
                    s.prefix, s.requested_name, s.pinned_server_type, s.pinned_location, s.pinned_location_kind,
                    s.server_id, g.created_at AS grant_created_at, g.expires_at AS grant_expires_at,
@@ -450,11 +451,12 @@ export const consumeTrackedHetznerDelete = (input: {
             WHERE s.server_id = ${serverId}
               AND s.status = 'tracked'
               AND s.agent_id = ${agentId}
+              AND s.credential_id = ${credentialId}
               AND g.gate = 'hetzner'
               AND g.revoked_at IS NULL
               AND g.expires_at > ${now}
             LIMIT 1`,
-    })({ serverId: action.serverId, agentId, now }).pipe(Effect.orDie)
+    })({ serverId: action.serverId, agentId, credentialId: input.credentialId, now }).pipe(Effect.orDie)
     const row = rows[0]
     if (row === undefined) return Option.none<{ readonly grantId: string; readonly approvalId: string }>()
 

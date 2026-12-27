@@ -445,7 +445,12 @@ describe("the credential map", () => {
     assert.isUndefined(callAccount(policy, ["aws-other"]))
     assert.deepStrictEqual(awsCredentialChoice(policy, ["aws-main"]), { _tag: "Chosen", credential: { id: "aws-main", account } })
     assert.deepStrictEqual(awsCredentialChoice(policy, ["aws-other"]), { _tag: "Chosen", credential: { id: "aws-other" } })
-    assert.strictEqual(awsCredentialChoice(policy, ["aws-main", "aws-other"])._tag, "Refused")
+    const refused = awsCredentialChoice(policy, ["aws-main", "aws-other"])
+    assert.strictEqual(refused._tag, "Refused")
+    if (refused._tag === "Refused") {
+      assert.include(refused.message, "access key ID placeholder")
+      assert.notInclude(refused.message, "own hosts")
+    }
   })
 
   it("maps each credential once", () => {

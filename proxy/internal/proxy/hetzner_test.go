@@ -250,3 +250,135 @@ func jsonInt(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+// TestHetznerPlaceholderSelection verifies that holding two Hetzner Cloud
+// credentials on one machine token selects deterministically by bearer
+// placeholder, sends exactly one candidate to gate "hetzner", attaches the
+// chosen secret, and refuses missing/unknown placeholders before calling the
+// gate.
+func TestHetznerPlaceholderSelection(t *testing.T) {
+	t.Parallel()
+	upCA := sharedUpstreamCA(t)
+	var upMu sync.Mutex
+	var auths []string
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upMu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		upMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"servers":[]}`)
+	}))
+	up.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return upCA.Leaf(hello.ServerName) }}
+	up.StartTLS()
+	defer up.Close()
+	upAddr := up.Listener.Addr().String()
+
+	var mu sync.Mutex
+	var gateCalls []map[string]any
+	h := newHarness(t, func(c *Config) {
+		c.UpstreamRoots.AddCert(upCA.Certificate())
+		c.Resolver = fakeResolver{hetzner.APIHost: netip.MustParseAddr("127.0.0.1")}
+		var d net.Dialer
+		c.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if _, port, _ := net.SplitHostPort(address); port == "443" {
+				address = upAddr
+			}
+			return d.DialContext(ctx, network, address)
+		}
+	})
+	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
+		mu.Lock()
+		gateCalls = append(gateCalls, body)
+		mu.Unlock()
+		ids := body["credential_ids"].([]any)
+		credID := ids[0].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"decision": "allow", "credential_id": credID,
+			"request_hash": expectedHash(credID, body),
+		})
+	})
+
+	hz := presets.HetznerCloud()
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds,
+		store.Credential{
+			ID: "hetzner-dev", Gate: hz.Gate, Group: hz.Gate,
+			Allow: hz.Allow, Deny: hz.Deny, Inject: hz.Inject,
+			Env: []string{"HCLOUD_TOKEN"}, Placeholder: "scro-hetzner-dev",
+		},
+		store.Credential{
+			ID: "hetzner-prod", Gate: hz.Gate, Group: hz.Gate,
+			Allow: hz.Allow, Deny: hz.Deny, Inject: hz.Inject,
+			Env: []string{"HCLOUD_PROD_TOKEN"}, Placeholder: "scro-hetzner-prod",
+		},
+	)
+	h.state.secrets["hetzner-dev"] = []byte("secret-hetzner-dev")
+	h.state.secrets["hetzner-prod"] = []byte("secret-hetzner-prod")
+	tok := h.state.tokens[h.tokenID]
+	tok.Credentials = append(tok.Credentials, "hetzner-dev", "hetzner-prod")
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+
+	send := func(auth string) (int, string) {
+		t.Helper()
+		tc, br := h.terminated(hetzner.APIHost + ":443")
+		defer tc.Close()
+		var hdr strings.Builder
+		if auth != "" {
+			hdr.WriteString("Authorization: " + auth + "\r\n")
+		}
+		_, err := io.WriteString(tc, "GET /v1/servers HTTP/1.1\r\nHost: "+hetzner.APIHost+"\r\n"+hdr.String()+"Connection: close\r\n\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	// 1. Placeholder A selects hetzner-dev.
+	if st, b := send("Bearer scro-hetzner-dev"); st != http.StatusOK {
+		t.Fatalf("dev placeholder: %d %s", st, b)
+	}
+	// 2. Placeholder B selects hetzner-prod.
+	if st, b := send("Bearer scro-hetzner-prod"); st != http.StatusOK {
+		t.Fatalf("prod placeholder: %d %s", st, b)
+	}
+
+	mu.Lock()
+	if len(gateCalls) != 2 {
+		t.Fatalf("gateCalls = %d, want 2", len(gateCalls))
+	}
+	if ids, _ := gateCalls[0]["credential_ids"].([]any); len(ids) != 1 || ids[0] != "hetzner-dev" {
+		t.Fatalf("gateCalls[0] credential_ids = %v, want [hetzner-dev]", gateCalls[0]["credential_ids"])
+	}
+	if ids, _ := gateCalls[1]["credential_ids"].([]any); len(ids) != 1 || ids[0] != "hetzner-prod" {
+		t.Fatalf("gateCalls[1] credential_ids = %v, want [hetzner-prod]", gateCalls[1]["credential_ids"])
+	}
+	mu.Unlock()
+
+	upMu.Lock()
+	if len(auths) != 2 || auths[0] != "Bearer secret-hetzner-dev" || auths[1] != "Bearer secret-hetzner-prod" {
+		t.Fatalf("upstream auths = %v", auths)
+	}
+	upMu.Unlock()
+
+	// 3. Missing or unknown placeholder refuses 403 in Hetzner error shape before calling the gate.
+	for _, bad := range []string{"", "Bearer unknown-placeholder"} {
+		st, b := send(bad)
+		if st != http.StatusForbidden || !strings.Contains(b, `"code":"scro_denied"`) || !strings.Contains(b, "several credentials match") {
+			t.Fatalf("bad auth %q = %d %s", bad, st, b)
+		}
+	}
+	mu.Lock()
+	if len(gateCalls) != 2 {
+		t.Fatalf("refused requests hit gate: gateCalls=%d, want 2", len(gateCalls))
+	}
+	mu.Unlock()
+}

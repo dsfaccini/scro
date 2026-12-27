@@ -88,7 +88,7 @@ export const mcpCredentialChoice = (candidates: ReadonlyArray<string>): McpCrede
     ? { _tag: "Chosen", credential: { id: only } }
     : {
         _tag: "Refused",
-        message: `scro: denied an MCP call with several credentials (${candidates.join(", ")})`,
+        message: `scro: denied an MCP call with several credentials (${candidates.join(", ")}): the proxy process chooses one by its placeholder\nSend the placeholder of one credential.`,
       }
 }
 
