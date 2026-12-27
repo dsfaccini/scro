@@ -61,4 +61,4 @@ jobs:
       - name: Check shell scripts
         run: |
           sh -n initrd/init rootfs/sbin/scro-init
-          bash -n build.sh build-image.sh test/boot.sh
+          bash -n build.sh build-image.sh test/boot.sh azure-encfs/build.sh azure-encfs/encfs-init.sh azure-encfs/test.sh
