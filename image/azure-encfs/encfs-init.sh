@@ -44,7 +44,8 @@ if [ ! -f "$share/.scro-init" ]; then
     fi
     for svc in proxy gate; do
       tmp="$share/seam/.${svc}.tmp.$$"
-      (umask 377; printf '%s' "$seam" > "$tmp")
+      (umask 177; printf '%s' "$seam" > "$tmp")
+      chmod 0600 "$tmp"
       if [ "$svc" = "proxy" ]; then
         chown 65532:65532 "$tmp"
       else

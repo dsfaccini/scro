@@ -36,7 +36,7 @@ runtime RPMs are updated with `tdnf` at image build time.
 `encfs-init.sh` validates `EncfsSideCarArgs`, runs `remotefs`, and on first boot
 creates the data directories (`proxy`, `gate`, `caddy/data`, `caddy/config`,
 `seam`) and writes a matching 32-byte hex seam secret atomically to
-`seam/proxy` (mode `0400`, UID `65532`) and `seam/gate` (mode `0400`, UID `1000`)
+`seam/proxy` (mode `0600`, UID `65532`) and `seam/gate` (mode `0600`, UID `1000`)
 before atomically creating `.scro-init`. On `SIGTERM`/`SIGINT` it syncs,
 unmounts the filesystem, closes `remote-crypt-0`, and exits.
 

@@ -411,8 +411,8 @@ func TestEncfsInit_FirstBootAndIdempotency(t *testing.T) {
 		"caddy/data":   0o700,
 		"caddy/config": 0o700,
 		"seam":         0o755,
-		"seam/proxy":   0o400,
-		"seam/gate":    0o400,
+		"seam/proxy":   0o600,
+		"seam/gate":    0o600,
 	}
 	for rel, want := range wantModes {
 		info, err := os.Stat(filepath.Join(e.share, rel))
@@ -491,7 +491,7 @@ func TestEncfsInit_PartialSeamRegeneratesMatchingPair(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldProxy := strings.Repeat("00", 32)
-	if err := os.WriteFile(filepath.Join(e.share, "seam/proxy"), []byte(oldProxy), 0o400); err != nil {
+	if err := os.WriteFile(filepath.Join(e.share, "seam/proxy"), []byte(oldProxy), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -504,6 +504,15 @@ func TestEncfsInit_PartialSeamRegeneratesMatchingPair(t *testing.T) {
 	gateSeam, err := os.ReadFile(filepath.Join(e.share, "seam/gate"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, rel := range []string{"seam/proxy", "seam/gate"} {
+		info, err := os.Stat(filepath.Join(e.share, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Errorf("%s mode = %04o, want 0600", rel, got)
+		}
 	}
 	if !seamHexRe.Match(proxySeam) || !bytes.Equal(proxySeam, gateSeam) {
 		t.Fatalf("expected matching regenerated seam pair")
