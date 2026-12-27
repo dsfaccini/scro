@@ -509,6 +509,8 @@ log adds the internal detail without header values.
 | 400 | the proxy process cannot read this message the way every recipient would, so the person cannot decide it; {what} |
 | 403 | Google refused the stored sign-in of credential {credential}: a changed Google password ends a sign-in with Gmail access, as does removing the app from the Google account, and a sign-in to an app in Testing ends after 7 days; ask the person to reconnect it with scro key replace {credential} --client FILE |
 | 403 | the matching credential does not fit this host: a Google Workspace host takes only a credential with the gate googleworkspace, google_oauth injections and a recorded Google account; ask the person to add the preset google-workspace again |
+| 401 | this Google Search Console host takes only the placeholder of a google-search-console credential this token may use, as the bearer token; send the value of GOOGLE_SEARCH_CONSOLE_ACCESS_TOKEN |
+| 403 | the matching credential does not fit this host: searchconsole.googleapis.com takes only an ungated google-search-console credential with google_oauth injections; ask the person to add the preset google-search-console |
 | 403 | this Azure host takes only a scro placeholder as the bearer token; run scro setup azure, which logs az in with the placeholder, and do not run az login yourself |
 | 403 | the URL carries a credential in its query (an access_token or a shared access signature); send the request without it, and the proxy process attaches the credential |
 | 400 | the request carries bearer tokens for other tenants (x-ms-authorization-auxiliary), which the proxy process never forwards; send it without that header and work in one tenant at a time |
@@ -573,10 +575,14 @@ in snake case.
 - Matching is case-insensitive and ignores duplicate and trailing slashes. A
   request path with a `.` or `..` segment, or a percent-encoded `/`, `\` or `.`,
   matches nothing. On the rest-json rows of the sigv4 host table, on Cloud
-  Storage and on `api.cloudflare.com` a `%2F` inside one segment passes and
-  matches as part of that segment (C40, C336, C345); there a deny rule also
-  matches the path with each `%2F` read as a `/`, so it holds however the
-  server decodes one.
+  Storage, on `api.cloudflare.com`, and on `searchconsole.googleapis.com` a
+  `%2F` inside one segment passes and matches as part of that segment (C40,
+  C336, C345, C-presets-fishaudio-scaleway-meta-gsc); on
+  `searchconsole.googleapis.com` a percent-encoded `http://` or `https://` URL
+  segment (including `://` and an optional single trailing `/`, with no dot
+  segments or other empty segments) also passes for `{siteUrl}` and
+  `{feedpath}`. On all of those hosts a deny or ask rule also matches the path
+  with each `%2F` read as a `/`, so it holds however the server decodes one.
 - Deny rules win over allow rules. Presets ship deny rules for every route whose
   response contains a new credential. A literal segment in a deny rule also matches
   it followed by `.suffix` or `:suffix` (D31, D146). On AWS one route, `POST /`,
@@ -649,7 +655,7 @@ Each credential has one injection per credentialed host:
 | `basic` | `Authorization: Basic base64({name}:{secret})` |
 | `flyv1` | `Authorization: FlyV1 {secret}`: a Fly.io token, whose secret is its macaroons without the scheme word. A credential with a `flyv1` injection stores only such a secret (`fly.CheckToken`): its `basic` injection on `registry.fly.io` sends it as it is, as flyctl does. The placeholder is read after `FlyV1` or `Bearer`, since flyctl sends a token that is no macaroon as a bearer token (`docs/design/fly.md` §5.1). The scrub also takes each macaroon of the comma-separated secret. |
 | `header` | `{name}: {secret}` |
-| `google_oauth` | `Authorization: Bearer {access token}`: the secret is a Google root, which the proxy process exchanges for an access token at Google and never sends to the host. Only on a host of the Google host table (`docs/design/google-cloud.md`) or of Google Workspace, and on their shared token host. |
+| `google_oauth` | `Authorization: Bearer {access token}`: the secret is a Google root, which the proxy process exchanges for an access token at Google and never sends to the host. Only on a host of the Google host table (`docs/design/google-cloud.md`), Google Workspace, Google Search Console (`searchconsole.googleapis.com`), and their shared token host. |
 | `sigv4` | `Authorization: AWS4-HMAC-SHA256 …` and `X-Amz-Date`, plus `X-Amz-Content-Sha256` on S3: the request signed as sent, after the gate's `allow`, with the client's `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256` dropped. It signs every header sent but `User-Agent`, the URL as sent and the SHA-256 of the body, at one reading of the proxy process's clock (`docs/design/aws-proxy.md` §4, §5, C51). The secret is `{access key id}:{secret access key}`, a long-term `AKIA` key (C33). Only on a host of the sigv4 host table; the read-through fetch refuses it until the AWS fetch is built (C51). |
 
 The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
@@ -685,6 +691,7 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `pydantic-ai-gateway` | `gateway-us.pydantic.dev`, `gateway-eu.pydantic.dev` | `bearer` | `/proxy/**` | none |
 | `refuseless` | `api.refuseless.com` | `bearer` | `/v1/**` | `/v1/top-ups/**` |
 | `orcarouter` | `api.orcarouter.ai` | `bearer` | `/v1/**`, `/v1beta/**` | none |
+| `meta` | `api.meta.ai` | `bearer` | `POST` `/v1/responses`, `/v1/chat/completions`; `GET` `/v1/models`, `/muse-code/models` | `/muse-code/key/**` |
 | `logfire` | `logfire-us.pydantic.dev`, `logfire-eu.pydantic.dev` | `header` `Authorization` | `POST` `/v1/traces`, `/v1/metrics`, `/v1/logs`; `GET` `/v1/info` | none |
 | `logfire-read` | `logfire-us.pydantic.dev`, `logfire-eu.pydantic.dev` | `header` `Authorization` | `POST` `/v2/query`; `GET` `/v1/read-token-info`, `/v1/schemas` | none |
 | `tavily` | `api.tavily.com` | `bearer` | `/**` | `/org-usage/**`, `/logs/**` |
@@ -693,6 +700,8 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `elevenlabs` | `api.elevenlabs.io` | `header` `xi-api-key` | `/**`; `WEBSOCKET` `/v1/` + `convai/realtime`, `convai/conversation`, `text-to-speech/*/stream-input`, `text-to-speech/*/multi-stream-input`, `speech-to-text/realtime` | `/v1/` + `service-accounts/**`, `workspaces/api-keys/**`, `convai/conversation/token`, `convai/agents/*/link`, `workspace/members/**`, `workspace/invites/**`, `workspace/groups/**`, `workspace/resources/*/share`, `reception/team/**`, `workspace/webhooks/**`, `workspace/auth-connections/**`, `convai/secrets/**`, `convai/environment-variables/**`, `user/subscription`, `reception/reseller/**` |
 | `google-workspace` | `gmail.googleapis.com` | `google_oauth` | `/gmail/v1/**`, `/upload/gmail/v1/**` | none |
 | | `www.googleapis.com` | `google_oauth` | `/drive/v3/**`, `/upload/drive/v3/**`, `/resumable/upload/drive/v3/**`, `/calendar/v3/**` | none |
+| | `oauth2.googleapis.com` | `google_oauth` | `POST` `/token`, which the proxy process answers itself | none |
+| `google-search-console` | `searchconsole.googleapis.com` | `google_oauth` | `GET` `/webmasters/v3/sites/**`; `POST` `/webmasters/v3/sites/*/searchAnalytics/query`, `/v1/urlInspection/index:inspect`; ask on `PUT` `DELETE` `/webmasters/v3/sites/*`, `/webmasters/v3/sites/*/sitemaps/*` | none |
 | | `oauth2.googleapis.com` | `google_oauth` | `POST` `/token`, which the proxy process answers itself | none |
 | `cloudflare` | `api.cloudflare.com` | `bearer` | `/client/v4/**` | `/client/v4/` + `POST` `user/tokens`, `accounts/*/tokens`; `PUT` `user/tokens/*`, `accounts/*/tokens/*`, `user/tokens/*/value`, `accounts/*/tokens/*/value`; `PUT` `DELETE` `memberships/*`; `PATCH` `user`; `POST` `accounts/*/oauth_clients`, `accounts/*/oauth_clients/*/rotate_secret`, `accounts/*/stream/keys`, `accounts/*/artifacts/namespaces/*/tokens`, `accounts/*/magic/ipsec_tunnels/psk`, `accounts/*/magic/ipsec_tunnels/*/psk_generate`, `accounts/*/mnm/vpc-flows/token`, `zones/*/client_certificates`; `POST` `PUT` `PATCH` `accounts/*/members/**`, `accounts/*/access/service_tokens/**`, `zones/*/access/service_tokens/**`; `POST` `PUT` `PATCH` `DELETE` `accounts/*/roles/**`, `accounts/*/iam/**`, `user/invites/**`, `organizations/**`, `accounts/*/billing/**`, `accounts/*/subscriptions/**`, `user/billing/**`, `accounts/*/ai-gateway/billing/topup/config`; `accounts/*/client-secret`, `accounts/*/ai-gateway/billing/topup`; `POST` `accounts/*/pay-invoice`, `accounts/*/bulk/subscriptions`; `POST` `PUT` `DELETE` `zones/*/subscription`, `zones/*/subscriptions`, `user/subscriptions`, `user/subscriptions/*`; `DELETE` `accounts/*/ai-gateway/billing/spending-limit`; `accounts/*/r2/temp-access-credentials`, `accounts/*/cfd_tunnel/*/token`, `accounts/*/cfd_tunnel/*/management`, `accounts/*/warp_connector/*/token`, `accounts/*/images/v1/keys/**`, `accounts/*/devices/override_codes`, `accounts/*/devices/*/override_codes`, `accounts/*/devices/registrations/*/override_codes`, `zones/*/logpush/edge/jobs`; `GET` `POST` `PUT` `PATCH` `accounts/*/builds/workers/*/deploy_hooks/**` |
 | `hetzner-cloud` | `api.hetzner.cloud` | `bearer` | `/v1/**` | `/v1/servers/*/actions/` + `reset_password`, `request_console`, `enable_rescue`, `rebuild`, `create_image`, `enable_backup` |
@@ -710,6 +719,8 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `planetscale` | `api.planetscale.com` | `header` `Authorization` | `GET` `/v1/organizations/**`, `GET` `/v1/user`; ask rules cover branch and backup deletes | `POST` `/v1/organizations/*/databases/*/branches/*/passwords/**`, `/v1/organizations/*/databases/*/branches/*/roles/**`; `/v1/organizations/*/service-tokens/**`, `/v1/organizations/*/oauth-applications/**`, `/v1/oauth/**`; `POST` `PUT` `PATCH` `DELETE` `/v1/organizations/*/members/**`, `/v1/organizations/*/invitations/**`, `/v1/organizations/*/teams/**`, `/v1/organizations/*/databases/*/webhooks/**`; `DELETE` `/v1/organizations/*/databases/*` |
 | `scrapecreators` | `api.scrapecreators.com` | `header` `x-api-key` | `GET` `POST` `/**` | none |
 | `agent37` | `api.agent37.com`, `sandbox.agent37.app` | `bearer` on `api.agent37.com`; `header` `X-Agent37-Key` on `sandbox.agent37.app` | `api.agent37.com` instance lifecycle and template reads (ask on `DELETE` `/v1/instances/*`); `POST` `sandbox.agent37.app/v1/instances/*/exec` (workspace-wide key scope) | `api.agent37.com/v1/` + `keys/**`, `api-keys/**`, `workspace/**`, `billing/**`; `POST` `api.agent37.com/v1/instances/*/public-ports/**`, `api.agent37.com/v1/instances/*/signed-urls/**` |
+| `fishaudio` | `api.fish.audio` | `bearer` | `GET` `POST` `PATCH` `DELETE` `/v1/agent/**`, `/model/**`; `POST` `/v1/tts/**`, `/v1/asr`, `/v1/audio/**`, `/v1/voice-design`; `GET` `/apikey/self` | `/v1/auth/tokens/**`, `/v1/api-keys/**`, `/wallet/**`, `/v1/audit-logs/**` |
+| `scaleway` | `api.scaleway.com` | `header` `X-Auth-Token` | `GET` `/**`; ask on `POST` `PUT` `PATCH` `DELETE` `/**` | `POST` `PUT` `PATCH` `DELETE` `/iam/*/` + `api-keys/**`, `jwts/**`, `policies/**`, `rules/**`, `groups/**`, `users/**`, `ssh-keys/**` |
 
 Every rule takes any method unless the table says otherwise; a `WEBSOCKET`
 rule names a socket route, whose socket protocol mints nothing
@@ -906,7 +917,9 @@ SDK) and `CO_API_KEY` (pydantic-ai), `openrouter` `OPENROUTER_API_KEY`,
 `ZAI_CODING_PLAN_API_KEY` (Goose), `minimax` `MINIMAX_API_KEY`, `typesafe`
 `TYPESAFE_API_KEY`,
 `pydantic-ai-gateway` `PYDANTIC_AI_GATEWAY_API_KEY`, `refuseless`
-`REFUSELESS_API_KEY`, `orcarouter` `ORCAROUTER_API_KEY`, `logfire`
+`REFUSELESS_API_KEY`, `orcarouter` `ORCAROUTER_API_KEY`, `meta` `META_API_KEY`,
+`google-search-console` `GOOGLE_SEARCH_CONSOLE_ACCESS_TOKEN`, `fishaudio` `FISH_API_KEY`,
+`scaleway` `SCW_SECRET_KEY`, `logfire`
 `LOGFIRE_TOKEN`, `logfire-read` `LOGFIRE_READ_TOKEN` (logfire-mcp), `tavily`
 `TAVILY_API_KEY`, `tinify` `TINIFY_KEY` (its README; the SDK reads none),
 `pinecone` `PINECONE_API_KEY`, `elevenlabs` `ELEVENLABS_API_KEY`,

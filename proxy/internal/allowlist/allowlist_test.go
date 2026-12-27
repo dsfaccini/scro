@@ -288,6 +288,57 @@ func TestEncodedSlash(t *testing.T) {
 	}
 }
 
+// TestEncodedURLSegment verifies that EncodedURLSegment (alongside EncodedSlash)
+// permits percent-encoded http:// and https:// URL path segments (such as
+// Google Search Console {siteUrl} and {feedpath}) while continuing to refuse
+// dot segments, double slashes after the scheme, and non-URL empty segments.
+func TestEncodedURLSegment(t *testing.T) {
+	const host = "searchconsole.googleapis.com"
+	allow := []Rule{
+		r(host, "GET", "/webmasters/v3/sites/**"),
+		r(host, "POST", "/webmasters/v3/sites/*/searchAnalytics/query"),
+	}
+	ask := []Rule{
+		r(host, "PUT,DELETE", "/webmasters/v3/sites/*"),
+		r(host, "PUT,DELETE", "/webmasters/v3/sites/*/sitemaps/*"),
+	}
+	site := "https%3A%2F%2Fexample.com%2F"
+	sitemap := "https%3A%2F%2Fexample.com%2Fsitemap.xml"
+	for _, tt := range []struct {
+		method  string
+		path    string
+		allowed bool
+		askRule bool
+	}{
+		{"GET", "/webmasters/v3/sites/" + site + "/sitemaps", true, false},
+		{"POST", "/webmasters/v3/sites/" + site + "/searchAnalytics/query", true, false},
+		{"POST", "/webmasters/v3/sites/http%3A%2F%2Fexample.com%2Fsub%2F/searchAnalytics/query", true, false},
+		{"POST", "/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query", true, false},
+		{"PUT", "/webmasters/v3/sites/" + site, true, true},
+		{"DELETE", "/webmasters/v3/sites/" + site, true, true},
+		{"PUT", "/webmasters/v3/sites/" + site + "/sitemaps/" + sitemap, true, true},
+		{"DELETE", "/webmasters/v3/sites/" + site + "/sitemaps/" + sitemap, true, true},
+		// Traversal, double slashes after scheme, double trailing slash, and non-http URLs stay refused.
+		{"GET", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F..%2Fadmin/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F.%2Fadmin/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F%2Ffoo/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F%2F/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/https%3A%2F%2F/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/ftp%3A%2F%2Fexample.com%2F/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/%2Fexample.com/sitemaps", false, false},
+		{"GET", "/webmasters/v3/sites/example.com%2F/sitemaps", false, false},
+	} {
+		d := MatchWithAsk(Request{Method: tt.method, Host: host, Path: tt.path, EncodedSlash: true, EncodedURLSegment: true}, allow, ask, nil)
+		if d.Allowed != tt.allowed || d.AskRule != tt.askRule {
+			t.Errorf("%s %s = (allowed=%v, ask=%v, reason=%q), want (allowed=%v, ask=%v)", tt.method, tt.path, d.Allowed, d.AskRule, d.Reason, tt.allowed, tt.askRule)
+		}
+	}
+	// Without EncodedURLSegment, EncodedSlash alone still refuses https%3A%2F%2Fexample.com%2F.
+	if d := Match(Request{Method: "POST", Host: host, Path: "/webmasters/v3/sites/" + site + "/searchAnalytics/query", EncodedSlash: true}, allow, nil); d.Allowed {
+		t.Fatalf("EncodedSlash without EncodedURLSegment should refuse encoded URL segment: %+v", d)
+	}
+}
+
 // TestEncodedSlashDeny: with EncodedSlash a deny rule matches the path either
 // way, with a %2F kept inside its segment or read as a "/", so a server that
 // decodes it before routing cannot step around the rule; an allow rule reads

@@ -238,12 +238,14 @@ func (r AzureRoot) Names(root azure.Root) bool {
 }
 
 // CheckRoots checks what an offer whose key goes on a credential with gate
-// names of its key: a Google root with gate gcp or googleworkspace, an Azure
-// root with gate azure, and neither with any other.
-func CheckRoots(gate string, google *GoogleRoot, az *AzureRoot) error {
+// (and sealsGoogle when the preset or credential uses google_oauth) names of
+// its key: a Google root when sealsGoogle or workspace.SealsRoot(gate), an
+// Azure root with gate azure, and neither with any other.
+func CheckRoots(gate string, sealsGoogle bool, google *GoogleRoot, az *AzureRoot) error {
+	wantGoogle := sealsGoogle || workspace.SealsRoot(gate)
 	switch {
-	case (google != nil) != workspace.SealsRoot(gate):
-		return errors.New("an offer of the preset gcp or google-workspace names its google_root, and only it does")
+	case (google != nil) != wantGoogle:
+		return errors.New("an offer of the preset gcp, google-workspace or google-search-console names its google_root, and only it does")
 	case (az != nil) != (gate == azure.Gate):
 		return errors.New("an offer of the preset azure names its azure_root, and only it does")
 	case google != nil:

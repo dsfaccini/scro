@@ -227,7 +227,8 @@ An action is a JSON object with a `kind` and the full content of the change.
   equals `id`, while an add offer matches when the stored credential fits it
   (same preset, or for `custom` an ungated credential whose `allow` hosts are
   all in the offer's `hosts`), and the offer names a `google_root` exactly when
-  the stored gate is `gcp` or `googleworkspace`, and an `azure_root` exactly
+  the stored gate is `gcp` or `googleworkspace` or the stored credential uses
+  `google_oauth` (`google-search-console`), and an `azure_root` exactly
   when it is `azure`. The proxy process checks at the challenge that `id` is stored
   (`404 not_found`), opens the sealed secret, checks it as the intake checks a
   value (plus AWS key pair for `sigv4`, Fly token for `flyv1`, or Google root
@@ -1040,7 +1041,7 @@ live in `proxy/docs/testdata/r21-known-device-v1.json`.
 
 ## Google root offers
 
-An offer of the preset `gcp` or `google-workspace`
+An offer of the preset `gcp`, `google-workspace`, or `google-search-console`
 (`POST /v1/credential-offers` on the agent host) names the Google root it
 seals in `google_root`, which holds no secret and which the vault page shows
 before the tap. `scro key add google-workspace` sends:
@@ -1068,7 +1069,7 @@ before the tap. `scro key add google-workspace` sends:
   starts `https://www.googleapis.com/auth/cloud-platform` is refused.
 - `scro key replace` sends `{offer_id, preset, replaces, google_root, enc,
   ciphertext}` with the same `google_root`.
-- The `google_root` of the preset `gcp` is `{type, client_id}` or
+- The `google_root` of the preset `gcp` or `google-search-console` is `{type, client_id}` or
   `{type, client_email}`, with neither `account` nor `scopes`.
 
 A credential of the gate `googleworkspace` holds, in `state.json` and under

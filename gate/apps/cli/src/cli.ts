@@ -1861,8 +1861,17 @@ const googleOffer = (input: {
       if (input.location.length > 0 || input.region.length > 0 || input.stdin) return yield* usage("scro key add azure takes --vault, not --location or --region, and FILE -, not --stdin")
       return input.file.value
     }
+    if (input.preset === "google-search-console") {
+      if (Option.isNone(input.file)) {
+        return yield* usage("scro key add google-search-console needs FILE: a service account key file or authorized_user OAuth JSON file; - reads it from stdin")
+      }
+      if (input.location.length > 0 || input.region.length > 0 || input.stdin) {
+        return yield* usage("scro key add google-search-console takes FILE (- for stdin), not --location, --region or --stdin")
+      }
+      return input.file.value
+    }
     if (input.preset !== "gcp") {
-      if (Option.isSome(input.file) || input.location.length > 0) return yield* usage("FILE goes with scro key add gcp or azure, and --location with gcp")
+      if (Option.isSome(input.file) || input.location.length > 0) return yield* usage("FILE goes with scro key add gcp, google-search-console or azure, and --location with gcp")
       return undefined
     }
     if (Option.isNone(input.file)) {
@@ -1944,11 +1953,11 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       ),
       file: Argument.String("file").pipe(
         Argument.withDescription(
-          "For gcp: the Google root, the JSON file gcloud auth application-default login writes or a service account key file. For azure: a service principal's JSON, such as what az ad sp create-for-rbac prints, or one with private_key and certificate. - reads it from stdin",
+          "For gcp or google-search-console: the Google root, an authorized_user OAuth JSON file or a service account key file. For azure: a service principal's JSON, such as what az ad sp create-for-rbac prints, or one with private_key and certificate. - reads it from stdin",
         ),
         Argument.optional,
         Param.annotate(Question, {
-          need: (answers) => (["gcp", "azure"].some((preset) => answers["preset"]?.includes(preset) === true) ? "required" : "skip"),
+          need: (answers) => (["gcp", "google-search-console", "azure"].some((preset) => answers["preset"]?.includes(preset) === true) ? "required" : "skip"),
         }),
       ),
       for: Flag.String("for").pipe(

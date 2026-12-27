@@ -785,6 +785,10 @@ type session struct {
 	// credential with gate googleworkspace, where every refusal takes
 	// Google's error shape.
 	workspace bool
+	// searchConsole marks searchconsole.googleapis.com when the token may use
+	// a google-search-console credential, where refusals take Google's error
+	// shape and URL-prefix site/sitemap path segments allow encoded URLs.
+	searchConsole bool
 	// azure is the row of the Azure host table for a credentialed urlHost, nil
 	// for any other host; azureToken marks Entra's token host. Every refusal
 	// takes Azure's error shape on the first and OAuth's on the second.
@@ -1505,7 +1509,7 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 	}
 	// A credential stored on a Google Workspace host before that gate covered
 	// it keeps the host terminated when it has ask rules.
-	byToken := gcp.IsToken(s.urlHost) || azure.IsToken(s.urlHost) || workspace.IsHost(s.urlHost) &&
+	byToken := gcp.IsToken(s.urlHost) || gcp.IsSearchConsole(s.urlHost) || azure.IsToken(s.urlHost) || workspace.IsHost(s.urlHost) &&
 		!slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate != workspace.Gate && gatesRequests(c) })
 	if _, ok := gcp.Lookup(s.urlHost); ok {
 		byToken = true
@@ -1521,6 +1525,7 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 			s.gcp = &row
 		}
 		s.googleToken = gcp.IsToken(s.urlHost)
+		s.searchConsole = gcp.IsSearchConsole(s.urlHost)
 		s.workspace = workspace.IsHost(s.urlHost) &&
 			slices.ContainsFunc(p.namingHost(canonical), func(c store.Credential) bool { return c.Gate == workspace.Gate && tok.MayUse(c.ID) })
 		if onAzure {

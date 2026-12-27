@@ -25,6 +25,14 @@ import (
 // (docs/design/google-cloud.md §2.2).
 const Scope = "https://www.googleapis.com/auth/cloud-platform"
 
+// Search Console OAuth scopes: webmasters.readonly covers read-only Search
+// Analytics, site/sitemap reads, and URL inspection; webmasters covers
+// passkey-approved site and sitemap writes.
+const (
+	ScopeWebmastersReadOnly = "https://www.googleapis.com/auth/webmasters.readonly"
+	ScopeWebmasters         = "https://www.googleapis.com/auth/webmasters"
+)
+
 const (
 	// refreshBefore and retryAfter match oauthcache defaults.
 	refreshBefore = oauthcache.RefreshBefore

@@ -193,6 +193,9 @@ const stdioEnvPresets: ReadonlyMap<string, string> = new Map([
   // <id>:<token>; adopting a single bare variable would seal an unusable token.
   ["SCRAPECREATORS_API_KEY", "scrapecreators"],
   ["AGENT37_API_KEY", "agent37"],
+  ["FISH_API_KEY", "fishaudio"],
+  ["SCW_SECRET_KEY", "scaleway"],
+  ["META_API_KEY", "meta"],
   ["HCLOUD_TOKEN", "hetzner-cloud"],
   ["CLOUDFLARE_API_TOKEN", "cloudflare"],
   ["CF_API_TOKEN", "cloudflare"],

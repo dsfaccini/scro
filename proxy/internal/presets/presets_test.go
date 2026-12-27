@@ -161,6 +161,18 @@ func TestSecretPage(t *testing.T) {
 	if got := GoogleWorkspace().SecretPage; got != "https://console.cloud.google.com/auth/clients" {
 		t.Errorf("Google Workspace secret page = %s", got)
 	}
+	if got := GoogleSearchConsole().SecretPage; got != "https://console.cloud.google.com/iam-admin/serviceaccounts" {
+		t.Errorf("Google Search Console secret page = %s", got)
+	}
+	if got := FishAudio().SecretPage; got != "https://fish.audio/app/api-keys/" {
+		t.Errorf("Fish Audio secret page = %s", got)
+	}
+	if got := Scaleway().SecretPage; got != "https://console.scaleway.com/iam/api-keys" {
+		t.Errorf("Scaleway secret page = %s", got)
+	}
+	if got := Meta().SecretPage; got != "https://dev.meta.ai/docs/models" {
+		t.Errorf("Meta secret page = %s", got)
+	}
 	if got := Azure().SecretPage; got != "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" {
 		t.Errorf("Azure secret page = %s", got)
 	}
@@ -185,7 +197,7 @@ func TestSecretPage(t *testing.T) {
 		}
 	}
 	for _, p := range All() {
-		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "azure", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user"}, p.Name) && p.SecretPage != "" {
+		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "google-search-console", "azure", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user", "fishaudio", "scaleway", "meta"}, p.Name) && p.SecretPage != "" {
 			t.Errorf("%s has a secret page", p.Name)
 		}
 	}
@@ -252,34 +264,35 @@ var (
 // placeholder value and setup lines a preset needs (D160, D163).
 func TestPresetEnv(t *testing.T) {
 	want := map[string]string{
-		"github":           "GH_TOKEN",
-		"aws":              "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY",
-		"gcp":              "CLOUDSDK_AUTH_ACCESS_TOKEN GOOGLE_OAUTH_ACCESS_TOKEN",
-		"google-workspace": "GOG_ACCESS_TOKEN GOOGLE_WORKSPACE_CLI_TOKEN",
-		"azure":            "AZURE_CLIENT_SECRET",
-		"openai":           "OPENAI_API_KEY",
-		"anthropic":        "ANTHROPIC_API_KEY",
-		"claude-code":      "CLAUDE_CODE_OAUTH_TOKEN",
-		"gemini":           "GEMINI_API_KEY GOOGLE_API_KEY",
-		"groq":             "GROQ_API_KEY",
-		"mistral":          "MISTRAL_API_KEY",
-		"cohere":           "COHERE_API_KEY CO_API_KEY",
-		"openrouter":       "OPENROUTER_API_KEY",
-		"huggingface":      "HF_TOKEN HUGGING_FACE_HUB_TOKEN",
-		"deepseek":         "DEEPSEEK_API_KEY",
-		"cerebras":         "CEREBRAS_API_KEY",
-		"fireworks":        "FIREWORKS_API_KEY",
-		"together":         "TOGETHER_API_KEY",
-		"deepinfra":        "DEEPINFRA_API_KEY DEEPINFRA_API_TOKEN",
-		"moonshotai":       "MOONSHOTAI_API_KEY MOONSHOT_API_KEY",
-		"xai":              "XAI_API_KEY",
-		"zai":              "ZAI_API_KEY",
-		"minimax":          "MINIMAX_API_KEY",
-		"typesafe":         "TYPESAFE_API_KEY",
-		"logfire":          "LOGFIRE_TOKEN",
-		"tavily":           "TAVILY_API_KEY",
-		"tinify":           "TINIFY_KEY",
-		"pinecone":         "PINECONE_API_KEY",
+		"github":                "GH_TOKEN",
+		"aws":                   "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY",
+		"gcp":                   "CLOUDSDK_AUTH_ACCESS_TOKEN GOOGLE_OAUTH_ACCESS_TOKEN",
+		"google-workspace":      "GOG_ACCESS_TOKEN GOOGLE_WORKSPACE_CLI_TOKEN",
+		"google-search-console": "GOOGLE_SEARCH_CONSOLE_ACCESS_TOKEN",
+		"azure":                 "AZURE_CLIENT_SECRET",
+		"openai":                "OPENAI_API_KEY",
+		"anthropic":             "ANTHROPIC_API_KEY",
+		"claude-code":           "CLAUDE_CODE_OAUTH_TOKEN",
+		"gemini":                "GEMINI_API_KEY GOOGLE_API_KEY",
+		"groq":                  "GROQ_API_KEY",
+		"mistral":               "MISTRAL_API_KEY",
+		"cohere":                "COHERE_API_KEY CO_API_KEY",
+		"openrouter":            "OPENROUTER_API_KEY",
+		"huggingface":           "HF_TOKEN HUGGING_FACE_HUB_TOKEN",
+		"deepseek":              "DEEPSEEK_API_KEY",
+		"cerebras":              "CEREBRAS_API_KEY",
+		"fireworks":             "FIREWORKS_API_KEY",
+		"together":              "TOGETHER_API_KEY",
+		"deepinfra":             "DEEPINFRA_API_KEY DEEPINFRA_API_TOKEN",
+		"moonshotai":            "MOONSHOTAI_API_KEY MOONSHOT_API_KEY",
+		"xai":                   "XAI_API_KEY",
+		"zai":                   "ZAI_API_KEY",
+		"minimax":               "MINIMAX_API_KEY",
+		"typesafe":              "TYPESAFE_API_KEY",
+		"logfire":               "LOGFIRE_TOKEN",
+		"tavily":                "TAVILY_API_KEY",
+		"tinify":                "TINIFY_KEY",
+		"pinecone":              "PINECONE_API_KEY",
 
 		"elevenlabs": "ELEVENLABS_API_KEY",
 		"cloudflare": "CF_API_TOKEN CLOUDFLARE_API_TOKEN",
@@ -306,6 +319,9 @@ func TestPresetEnv(t *testing.T) {
 		"planetscale":    "PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID",
 		"scrapecreators": "SCRAPECREATORS_API_KEY",
 		"agent37":        "AGENT37_API_KEY",
+		"fishaudio":      "FISH_API_KEY",
+		"scaleway":       "SCW_SECRET_KEY",
+		"meta":           "META_API_KEY",
 
 		"pydantic-ai-gateway": "PYDANTIC_AI_GATEWAY_API_KEY",
 		"refuseless":          "REFUSELESS_API_KEY",

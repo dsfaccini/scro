@@ -359,6 +359,9 @@ var providerKeyPages = map[string]bool{
 	"https://app.planetscale.com":      true,
 	"https://app.scrapecreators.com":   true,
 	"https://www.agent37.com":          true,
+	"https://fish.audio":               true,
+	"https://console.scaleway.com":     true,
+	"https://dev.meta.ai":              true,
 }
 
 // docsOrigin is the one other origin index.html names: the help's link, opened

@@ -385,6 +385,9 @@ test("presetForEnv maps the phase-3 names", () => {
     PLANETSCALE_SERVICE_TOKEN_ID: "planetscale",
     SCRAPECREATORS_API_KEY: "scrapecreators",
     AGENT37_API_KEY: "agent37",
+    FISH_API_KEY: "fishaudio",
+    SCW_SECRET_KEY: "scaleway",
+    META_API_KEY: "meta",
   };
   for (const [name, preset] of Object.entries(bulk)) assert.deepEqual(presetForEnv(name), { kind: "bulk", preset }, name);
   assert.deepEqual(presetForEnv("GITHUB_PERSONAL_ACCESS_TOKEN"), { kind: "single", preset: "github" });
@@ -1267,17 +1270,20 @@ test("credentialMatches filters stored credentials by service, host, placeholder
   assert.deepEqual(ids("does-not-exist"), []);
 });
 
-test("the presets gcp and google-workspace share Google's token host, which names neither beside another host", () => {
-  const [gcp, ws] = [servedPreset("gcp"), servedPreset("google-workspace")];
+test("the presets gcp, google-workspace and google-search-console share Google's token host, which names none beside another host", () => {
+  const [gcp, ws, gsc] = [servedPreset("gcp"), servedPreset("google-workspace"), servedPreset("google-search-console")];
   const names = (allow, inject) => presetsNaming(served, { allow, inject }).map((p) => p.name);
   assert.deepEqual(names(ws.allow, ws.inject), ["google-workspace"]);
+  assert.deepEqual(names(gsc.allow, gsc.inject), ["google-search-console"]);
   assert.deepEqual(names([...gcp.allow.filter((r) => r.host === "storage.googleapis.com"), { host: "oauth2.googleapis.com" }], []), ["gcp"]);
   assert.deepEqual(serviceRules([{ host: "oauth2.googleapis.com:443" }]), [{ host: "oauth2.googleapis.com:443" }]);
   assert.equal(skippedGate(served, { gate: "", allow: ws.allow }), null);
+  assert.equal(skippedGate(served, { gate: "", allow: gsc.allow }), null);
 });
 
-test("checkGoogleRoot takes only a person's sign-in for google-workspace", () => {
+test("checkGoogleRoot takes only a person's sign-in for google-workspace and either root for google-search-console", () => {
   const user = { type: "authorized_user", client_id: "ws.apps.googleusercontent.com", client_secret: "s", refresh_token: "1//0r" };
   assert.deepEqual(checkGoogleRoot(JSON.stringify(user), "google-workspace"), { type: "authorized_user", client_id: user.client_id });
   assert.match(checkGoogleRoot('{"type": "service_account"}', "google-workspace").error, /authorized_user/);
+  assert.deepEqual(checkGoogleRoot(JSON.stringify(user), "google-search-console"), { type: "authorized_user", client_id: user.client_id });
 });

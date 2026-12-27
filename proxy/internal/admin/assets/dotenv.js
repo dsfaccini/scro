@@ -285,6 +285,12 @@ const PRESET_BY_ENV = new Map([
   ["SCRAPECREATORS_API_KEY", "scrapecreators"],
   // Agent37 workspace API keys read AGENT37_API_KEY across control and exec hosts.
   ["AGENT37_API_KEY", "agent37"],
+  // Fish Audio SDKs and API docs read FISH_API_KEY.
+  ["FISH_API_KEY", "fishaudio"],
+  // Scaleway CLI and SDKs read SCW_SECRET_KEY (X-Auth-Token); SCW_ACCESS_KEY is public for Object Storage.
+  ["SCW_SECRET_KEY", "scaleway"],
+  // Pydantic AI MetaProvider and Meta Model API clients read META_API_KEY.
+  ["META_API_KEY", "meta"],
   ["GH_TOKEN", "github"],
   ["GITHUB_TOKEN", "github"],
   // The name GitHub's MCP server reads (github-mcp-server

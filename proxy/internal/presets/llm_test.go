@@ -80,6 +80,13 @@ func TestLLMInjections(t *testing.T) {
 			bearer("api.agent37.com"),
 			{Host: "sandbox.agent37.app", Scheme: store.SchemeHeader, Name: "X-Agent37-Key"},
 		},
+		"fishaudio": {bearer("api.fish.audio")},
+		"scaleway":  {{Host: "api.scaleway.com", Scheme: store.SchemeHeader, Name: "X-Auth-Token"}},
+		"meta":      {bearer("api.meta.ai")},
+		"google-search-console": {
+			{Host: "searchconsole.googleapis.com", Scheme: store.SchemeGoogleOAuth},
+			{Host: "oauth2.googleapis.com", Scheme: store.SchemeGoogleOAuth},
+		},
 		"mcp": {},
 	}
 	for _, p := range All() {
@@ -689,4 +696,34 @@ func TestLLMDeniesPhase3CredentialRoutes(t *testing.T) {
 		{"GET", orcarouterAPI, "/.well-known/openid-configuration"},
 		{"POST", "www.orcarouter.ai", "/v1/chat/completions"},
 	})
+}
+
+func TestMetaPreset(t *testing.T) {
+	p := Meta()
+	checkCalls(t, p, true, []call{
+		{"POST", metaAPI, "/v1/responses"},
+		{"POST", metaAPI, "/v1/chat/completions"},
+		{"GET", metaAPI, "/v1/models"},
+		{"GET", metaAPI, "/muse-code/models"},
+	})
+	for _, tc := range []struct {
+		method, path string
+		wantDeny     bool
+	}{
+		{"POST", "/muse-code/key", true},
+		{"GET", "/muse-code/key", true},
+		{"POST", "/muse-code/key/rotate", true},
+		{"POST", "/muse-code/key.json", true},
+		{"GET", "/v1/responses", false},
+		{"DELETE", "/v1/models", false},
+		{"POST", "/v1/other", false},
+	} {
+		d := match(p, tc.method, metaAPI, tc.path)
+		if d.Allowed || d.DenyRule != tc.wantDeny {
+			t.Errorf("meta %s %s = (allowed=%v, deny=%v), want (false, %v): %s", tc.method, tc.path, d.Allowed, d.DenyRule, tc.wantDeny, d.Reason)
+		}
+	}
+	if len(p.DenyNotes) != len(p.Deny) {
+		t.Errorf("meta: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
+	}
 }

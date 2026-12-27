@@ -248,8 +248,8 @@ type RootMember = { readonly google_root: GoogleRootFacts | WorkspaceRootFacts }
 /** After storing a file root, offer to delete the local file. */
 const finishRoot = (preset: string, file: string | undefined, hasAgents: boolean) =>
   Effect.gen(function* () {
-    const setup = preset === "azure" ? "scro setup azure" : "scro setup gcloud"
-    const setupStep = hasAgents ? `Then run ${setup} once on each machine.` : undefined
+    const setup = preset === "azure" ? "scro setup azure" : preset === "gcp" ? "scro setup gcloud" : undefined
+    const setupStep = hasAgents && setup !== undefined ? `Then run ${setup} once on each machine.` : undefined
     if (file === undefined || file === "-") {
       if (setupStep !== undefined) yield* say(setupStep)
       return
@@ -268,14 +268,14 @@ const finishRoot = (preset: string, file: string | undefined, hasAgents: boolean
         return
       }
       yield* say(
-        hasAgents
+        hasAgents && setup !== undefined
           ? `Could not remove ${shown}: run ${rmCmd}, then run ${setup} once on each machine.`
           : `Could not remove ${shown}: run ${rmCmd}.`,
       )
       return
     }
     yield* say(
-      hasAgents
+      hasAgents && setup !== undefined
         ? `Remove ${shown} on any machine (${rmCmd}), then run ${setup} once on each machine.`
         : `To remove the real ${preset === "azure" ? "Azure" : "Google login"} file from this machine: ${rmCmd}.`,
     )
@@ -310,7 +310,7 @@ const waitForStore = (
       if (Result.isSuccess(answer)) {
         if (answer.success.state === "stored") {
           yield* stored(answer.success, created)
-          if (preset === "gcp" || preset === "azure") yield* finishRoot(preset, file, answer.success.agents.length > 0)
+          if (preset === "gcp" || preset === "google-search-console" || preset === "azure") yield* finishRoot(preset, file, answer.success.agents.length > 0)
           if (signIn !== undefined) yield* finishSignIn(answer.success.credential_id, signIn.client, answer.success.agents.length > 0)
           return 0
         }

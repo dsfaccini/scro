@@ -238,3 +238,45 @@ func TestCheckInjectionNameKeyScheme(t *testing.T) {
 		t.Fatal("non-empty name for key scheme accepted")
 	}
 }
+
+func TestCheckGoogleSearchConsoleRules(t *testing.T) {
+	t.Parallel()
+	scAllow := []allowlist.Rule{
+		{Host: "searchconsole.googleapis.com", Methods: []string{"GET"}, Path: "/webmasters/v3/sites/**"},
+		{Host: "oauth2.googleapis.com", Methods: []string{"POST"}, Path: "/token"},
+	}
+	scAsk := []allowlist.Rule{
+		{Host: "searchconsole.googleapis.com", Methods: []string{"PUT", "DELETE"}, Path: "/webmasters/v3/sites/*"},
+	}
+	scInject := []store.Injection{
+		{Host: "searchconsole.googleapis.com", Scheme: store.SchemeGoogleOAuth},
+		{Host: "oauth2.googleapis.com", Scheme: store.SchemeGoogleOAuth},
+	}
+	if err := checkRules(scAllow, scAsk, []allowlist.Rule{}, scInject, ""); err != nil {
+		t.Fatalf("valid google-search-console rules refused: %v", err)
+	}
+	// Mixing searchconsole.googleapis.com with gate gcp is refused.
+	if err := checkRules(scAllow, nil, []allowlist.Rule{}, scInject, "gcp"); err == nil {
+		t.Fatal("searchconsole.googleapis.com with gate gcp should be refused")
+	}
+	// Mixing searchconsole.googleapis.com with a GCP host is refused.
+	mixedAllow := append(scAllow, allowlist.Rule{Host: "storage.googleapis.com", Methods: []string{"GET"}, Path: "/**"})
+	mixedInject := append(scInject, store.Injection{Host: "storage.googleapis.com", Scheme: store.SchemeGoogleOAuth})
+	if err := checkRules(mixedAllow, nil, []allowlist.Rule{}, mixedInject, "gcp"); err == nil {
+		t.Fatal("mixing searchconsole.googleapis.com and storage.googleapis.com should be refused")
+	}
+	// Bearer on searchconsole.googleapis.com is refused.
+	bearerInject := []store.Injection{
+		{Host: "searchconsole.googleapis.com", Scheme: store.SchemeBearer},
+		{Host: "oauth2.googleapis.com", Scheme: store.SchemeGoogleOAuth},
+	}
+	if err := checkRules(scAllow, nil, []allowlist.Rule{}, bearerInject, ""); err == nil {
+		t.Fatal("bearer on searchconsole.googleapis.com should be refused")
+	}
+	// oauth2.googleapis.com alone without gate gcp is still refused.
+	tokenOnlyAllow := []allowlist.Rule{{Host: "oauth2.googleapis.com", Methods: []string{"POST"}, Path: "/token"}}
+	tokenOnlyInject := []store.Injection{{Host: "oauth2.googleapis.com", Scheme: store.SchemeGoogleOAuth}}
+	if err := checkRules(tokenOnlyAllow, nil, []allowlist.Rule{}, tokenOnlyInject, ""); err == nil {
+		t.Fatal("oauth2.googleapis.com alone without gate gcp should be refused")
+	}
+}

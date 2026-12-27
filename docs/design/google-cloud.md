@@ -146,15 +146,16 @@ root. A service account key has no such limit.
 ### 2.3 The token endpoint answer
 
 `oauth2.googleapis.com` is a credentialed host of the preset, terminated
-only for a token that may use a `gcp` or `google-workspace` credential (C332,
-C-shared-google-token-host); every other token
+only for a token that may use a `gcp`, `google-workspace`, or
+`google-search-console` credential (C332, C-shared-google-token-host,
+C-presets-fishaudio-scaleway-meta-gsc); every other token
 gets a blind tunnel. The answer runs before §3, since the refresh carries no
 `Authorization`. On the host the proxy process answers, and forwards
 nothing:
 
 - `POST /token` with a form body whose `grant_type` is `refresh_token` and
   whose `refresh_token` equals the placeholder of one of the machine
-  token's `gcp` or `google-workspace` credentials: `200`,
+  token's `gcp`, `google-workspace`, or `google-search-console` credentials: `200`,
   `{"access_token": "<placeholder>", "expires_in": 3599, "token_type": "Bearer"}`.
   No `scope`, `id_token` or `refresh_token` member. google-auth reads only
   `access_token` and `expires_in` from it (`google/oauth2/_client.py`,
