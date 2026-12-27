@@ -850,7 +850,7 @@ const reviewDeployments: MutationRule = {
 // --- Repos, protection, owners -----------------------------------------------
 
 const ownerTypes = ["Organization", "User"]
-const repoSlugShape = /^[a-z0-9_.-]+$/
+const rawRepoSlugShape = /^[A-Za-z0-9_.-]+$/
 
 const createRepository = (key: string): MutationRule => ({
   actions: ["repo.create"],
@@ -858,11 +858,14 @@ const createRepository = (key: string): MutationRule => ({
     ownerScope(get(input, key), ownerTypes).pipe(
       Effect.map((s) => {
         const rawName = get(input, "name")
-        const slug = typeof rawName === "string" ? rawName.toLowerCase() : undefined
         const owner = s.targets.owner
         const next =
-          owner !== undefined && slug !== undefined && slug !== "." && slug !== ".." && repoSlugShape.test(slug)
-            ? extend(s, { repo: `${owner}/${slug}` })
+          owner !== undefined &&
+          typeof rawName === "string" &&
+          rawName !== "." &&
+          rawName !== ".." &&
+          rawRepoSlugShape.test(rawName)
+            ? extend(s, { repo: `${owner}/${rawName.toLowerCase()}` })
             : s
         return [act("repo.create", next)]
       }),

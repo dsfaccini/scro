@@ -416,6 +416,13 @@ const ghCases: ReadonlyArray<Case> = [
     expect: [a("repo.create", { owner: "acme" })],
   },
   {
+    name: "gh repo create with Unicode Kelvin sign omits repo target (no case-fold smuggling)",
+    method: "POST",
+    url: `${api}/orgs/acme/repos`,
+    body: { name: "\u212Ait-evil", visibility: "private" },
+    expect: [a("repo.create", { owner: "acme" })],
+  },
+  {
     name: "gh repo delete",
     method: "DELETE",
     url: r,

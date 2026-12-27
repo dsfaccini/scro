@@ -588,7 +588,7 @@ describe("classifyGraphql", () => {
           `mutation { createRepository(input: {name: "x", visibility: PUBLIC, ownerId: "${ids.org}"}) { clientMutationId } }`,
         )
         assert.deepStrictEqual(action?.targets, { nodeId: ids.org, owner: "acme", repo: "acme/x" })
-        for (const badName of [" proj", "\\u00a0proj", ".", ".."]) {
+        for (const badName of [" proj", "\\u00a0proj", ".", "..", "\\u212Ait-evil"]) {
           const [omitted] = yield* one(
             `mutation { createRepository(input: {name: "${badName}", visibility: PRIVATE, ownerId: "${ids.org}"}) { clientMutationId } }`,
           )

@@ -1021,6 +1021,7 @@ const FIELD_LABELS = {
   alerts_s: "Expiry alerts",
   alg: "Algorithm",
   allow: "Allow rules",
+  ask: "Ask rules",
   canary_policy: "Breach detection policy",
   incident_id: "Incident id",
   ciphertext_sha256: "Sealed secret",
@@ -1107,6 +1108,7 @@ async function describeField(key, value, action) {
     case "alg":
       return ALG_NAMES[String(value)] || String(value);
     case "allow":
+    case "ask":
     case "deny":
       return list(value.map(ruleText));
     case "inject":
@@ -2891,7 +2893,7 @@ function addIntro(action) {
     const names = agentNames(action.tokens || []);
     return `Stores this OAuth 2.1 credential for ${names.length ? names.join(", ") : host}. You sign the sealed secret's hash.`;
   }
-  const hosts = [...new Set(action.allow.map((r) => r.host))];
+  const hosts = [...new Set([...action.allow, ...(action.ask || [])].map((r) => r.host))];
   const names = agentNames(action.tokens || []);
   const reach = names.length ? `lets ${names.join(", ")} use it` : "no machine uses it yet";
   return `Stores it for ${hosts.join(", ") || "no host"} only and ${reach}. You sign the sealed secret's hash.`;

@@ -918,13 +918,11 @@ const updateRepo: Handler = (ctx) =>
     return actions
   })
 
-const repoSlugShape = /^[a-z0-9_.-]+$/
+const rawRepoSlugShape = /^[A-Za-z0-9_.-]+$/
 
 const repoSlugFromName = (name: string | undefined): string | undefined => {
-  if (name === undefined) return undefined
-  const slug = name.toLowerCase()
-  if (slug === "." || slug === "..") return undefined
-  return repoSlugShape.test(slug) ? slug : undefined
+  if (name === undefined || name === "." || name === ".." || !rawRepoSlugShape.test(name)) return undefined
+  return name.toLowerCase()
 }
 
 const withCreatedRepo = (action: ClassifiedAction, name: string | undefined): ClassifiedAction => {

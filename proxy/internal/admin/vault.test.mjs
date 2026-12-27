@@ -468,6 +468,27 @@ test("custom credential offers preserve ask rules in keyRules and show Ask rules
     "How the key is sent",
     "Placeholder names",
   ]);
+
+  const addIntroFn = app.match(/function addIntro\(action\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(addIntroFn, "addIntro found in app.js");
+  const introCtx = runInNewContext(`${addIntroFn[0]}\naddIntro`, {
+    originHostname: (x) => x,
+    agentNames: (ids) => ids,
+  });
+  assert.equal(
+    introCtx({ allow: [], ask, tokens: ["buildbox"] }),
+    "Stores it for team.example.com only and lets buildbox use it. You sign the sealed secret's hash.",
+  );
+  assert.equal(
+    introCtx({
+      allow: [{ host: "read.example.com", methods: ["GET"], path: "/v1/**" }],
+      ask: [{ host: "write.example.com", methods: ["DELETE"], path: "/v1/*" }],
+      tokens: [],
+    }),
+    "Stores it for read.example.com, write.example.com only and no machine uses it yet. You sign the sealed secret's hash.",
+  );
+  assert.match(app, /\bask:\s*"Ask rules"/);
+  assert.match(app, /case "allow":\s*\n\s*case "ask":\s*\n\s*case "deny":/);
 });
 
 test("cloud-job block dialog retains disconnected/linked runs, preselects linked run, and shows run id + hint (#160)", () => {
