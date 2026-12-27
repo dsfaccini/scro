@@ -103,14 +103,27 @@ const titleOf: Readonly<Partial<Record<string, string>>> = titles
 /** `09:00 UTC on 3 Jan 2027 (1798966800.000100)`: Slack names a message by its time, and the digits tell two of one minute apart. */
 export const messageTimeWords = (ts: string): string => (/^\d{10}\.\d{6}$/.test(ts) ? `${timeWords(ts.slice(0, 10))} (${ts})` : revealInvisible(ts))
 
+const dmTitles: Partial<Record<SlackMethodName, string>> = {
+  "chat.postEphemeral": "Show an ephemeral message to {place}",
+  "chat.startStream": "Start a live message to {place}",
+  "chat.appendStream": "Add to a live message to {place}",
+  "chat.stopStream": "Finish a live message to {place}",
+  "files.completeUploadExternal": "Share a file to {place}",
+  "files.remote.share": "Share a file to {place}",
+}
+const dmTitleOf: Readonly<Partial<Record<string, string>>> = dmTitles
+
 /** The approval page's heading: at most 80 characters, with the person's name for a direct message. */
 export const slackTitle = (action: SlackCallAction, count: number): string => {
   const { method, conversation } = action.targets
   const info = action.conversationInfo
+  if (count === 1 && method === "files.completeUploadExternal" && conversation === undefined) {
+    return "Upload a file (unshared)"
+  }
   const person = info?.person === undefined ? undefined : boundText(revealInvisible(info.personName ?? info.person), 50)
   const reply = method === "chat.postMessage" && action.targets.thread !== undefined
   if (count === 1 && method === "chat.postMessage" && person !== undefined) return reply ? `Reply in a thread with ${person}` : `Message ${person}`
   const place = count > 1 ? `${count} conversations` : (person ?? slackPlace(conversation, info) ?? "no conversation")
-  const template = (reply ? "Reply in a thread in {place}" : titleOf[method]) ?? (conversation === undefined ? method : `${method} in {place}`)
+  const template = (reply ? "Reply in a thread in {place}" : (count === 1 && person !== undefined ? dmTitleOf[method] : undefined) ?? titleOf[method]) ?? (conversation === undefined ? method : `${method} in {place}`)
   return boundText(template.replace("{place}", () => place), 80)
 }

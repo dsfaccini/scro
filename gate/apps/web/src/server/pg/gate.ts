@@ -5,6 +5,7 @@ import type { GateModule } from "@scro/core"
 import {
   buildPgIntentFromAction,
   classifyPgHttp,
+  coveringPgGrants,
   gatherPgIntent,
   pgActionNames,
   pgCredentialChoice,
@@ -44,7 +45,7 @@ export const pgModule: GateModule<PgGateTypes> = {
   describe: pgActionText,
   denyAnswer: pgDenyAnswer,
   chooseCredential: (call) => pgCredentialChoice(call.credential_ids),
-  coveringGrants: () => undefined,
+  coveringGrants: (policy, decision, grants, request) => coveringPgGrants(policy, decision, grants, request),
   gatherIntent: gatherPgIntent,
   buildIntent: (input) => {
     const first = input.decision.actions[0]?.action

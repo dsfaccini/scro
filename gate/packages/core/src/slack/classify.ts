@@ -166,7 +166,8 @@ const locate = (credentialId: string, act: SlackAct, fresh: boolean): Effect.Eff
     const item = action === "message.post" ? undefined : fileInfo
     const conversations = [...new Set([...act.conversations, ...(item?.sharedIn ?? [])])]
     const located = conversations.slice(0, conversationLimit)
-    const needsPlace = action.startsWith("message.") || action === "file.publish" || action === "connect.write"
+    const draftUpload = method === "files.completeUploadExternal" && conversations.length === 0
+    const needsPlace = (action.startsWith("message.") && !draftUpload) || action === "file.publish" || action === "connect.write"
     const unseen =
       act.unseenItem === true ||
       item?.problem !== undefined ||

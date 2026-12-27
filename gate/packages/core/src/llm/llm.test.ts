@@ -19,10 +19,13 @@ import {
   llmGrantScopeFor,
   llmGrantWidthsFor,
   llmModelFamily,
+  llmOperationWords,
   llmPayloadVisibilityOf,
   type LlmPolicy,
   llmPolicyDiff,
   llmPolicyEnds,
+  llmPresenter,
+  llmRuleReach,
   llmStopAskingDrafts,
 } from "./index"
 
@@ -389,5 +392,88 @@ describe("direct llm composable ScopeAxis grants & stop-asking", () => {
 
     const drafts = llmStopAskingDrafts(askPolicy, intent)
     assert.deepStrictEqual(drafts.map((d) => d.reach), ["exact", "modelFamily", "anyModel"])
+  })
+
+  it("aligns llm.tool_invoke StopAsking widths with timed grants, uses verb-first titles, and surfaces path on llm.other", () => {
+    // 1. llm.tool_invoke stays pinned to the reviewed model in StopAsking (no modelFamily/anyModel).
+    const toolCall = classifyOk(
+      makeCall({
+        method: "POST",
+        url: "https://openrouter.ai/api/v1/responses",
+        body: JSON.stringify({
+          model: "anthropic/claude-sonnet-4",
+          input: "run code",
+          tools: [{ type: "code_interpreter" }],
+        }),
+      }),
+    )
+    const toolDec = evaluateLlm(llmDefaultPolicy, { agentId: "laptop", actions: toolCall.actions })
+    const toolIntent = buildLlmIntent({
+      call: makeCall({
+        method: "POST",
+        url: "https://openrouter.ai/api/v1/responses",
+        body: JSON.stringify({ model: "anthropic/claude-sonnet-4", tools: [{ type: "code_interpreter" }] }),
+      }),
+      url: toolCall.url,
+      decision: toolDec,
+      gathered: { facts: [], agentText: [], unreviewable: [] },
+      credential: { id: "llm-cred" },
+      bodyHmac: "0".repeat(64),
+    })
+    const toolDrafts = llmStopAskingDrafts(llmDefaultPolicy, toolIntent)
+    assert.deepStrictEqual(toolDrafts.map((d) => d.reach), ["exact"])
+    assert.strictEqual(toolDrafts[0]?.rule.model, "anthropic/claude-sonnet-4")
+    assert.strictEqual(
+      toolDrafts[0] === undefined ? "" : llmRuleReach(toolDrafts[0].rule),
+      "do llm.tool_invoke on anthropic/claude-sonnet-4 via openrouter",
+    )
+
+    // Unknown-model request offers no permanent StopAsking rule.
+    const unknownCall = classifyOk(
+      makeCall({
+        method: "POST",
+        url: "https://openrouter.ai/api/v1/chat/completions",
+        body: JSON.stringify({ models: ["openai/gpt-5"] }),
+      }),
+    )
+    const unknownDec = evaluateLlm(llmDefaultPolicy, { agentId: "laptop", actions: unknownCall.actions })
+    const unknownIntent = buildLlmIntent({
+      call: makeCall({
+        method: "POST",
+        url: "https://openrouter.ai/api/v1/chat/completions",
+        body: JSON.stringify({ models: ["openai/gpt-5"] }),
+      }),
+      url: unknownCall.url,
+      decision: unknownDec,
+      gathered: { facts: [], agentText: [], unreviewable: [] },
+      credential: { id: "llm-cred" },
+      bodyHmac: "0".repeat(64),
+    })
+    assert.deepStrictEqual(llmStopAskingDrafts(llmDefaultPolicy, unknownIntent), [])
+
+    // 2. Verb-first operation titles and llm.other request path in title.
+    assert.strictEqual(llmOperationWords("openai:chat.completions.create"), "Create chat completion")
+    assert.strictEqual(llmOperationWords("anthropic:messages.create"), "Create message")
+    assert.strictEqual(llmOperationWords("gemini:models.generateContent"), "Generate content")
+    assert.strictEqual(
+      llmOperationWords("openai:other.get", { method: "GET", url: "https://api.openai.com/v1/files/file_123/content" }),
+      "Get /v1/files/file_123/content",
+    )
+
+    const otherRaw = makeCall({ method: "GET", url: "https://api.openai.com/v1/files/file_123/content" })
+    const otherCls = classifyOk(otherRaw)
+    const otherDec = evaluateLlm(llmDefaultPolicy, { agentId: "laptop", actions: otherCls.actions })
+    const otherGathered = Effect.runSync(gatherLlmIntent(otherRaw, otherDec, llmDefaultPolicy))
+    const otherIntent = buildLlmIntent({
+      call: otherRaw,
+      url: otherCls.url,
+      decision: otherDec,
+      gathered: otherGathered,
+      credential: { id: "llm-cred" },
+      bodyHmac: "0".repeat(64),
+    })
+    const [otherHero] = llmPresenter.approval(otherIntent)
+    assert.strictEqual(otherHero?.title, "Get /v1/files/file_123/content")
+    assert.isTrue(otherHero?.items.some((item) => item.label === "Path"))
   })
 })

@@ -1,19 +1,8 @@
 import type { GateTypes } from "../gate-module"
-import type { GrantLimit, GrantOf } from "../grant"
 import type { PgCallAction, PgTargetKind } from "./classify"
+import type { PgGrant, PgGrantScope } from "./grant"
 import type { PgIntent, PgIntentAction } from "./intent"
 import type { PgCredential, PgPolicy, PgPolicyEdit, PgRule } from "./policy"
-
-export interface PgGrantScope {
-  readonly agentId: string
-  readonly groupId?: string
-  readonly action: "pg.read"
-  readonly targetId: string
-  readonly operationId: string
-  readonly limit: GrantLimit
-}
-
-export type PgGrant = GrantOf<PgGrantScope>
 
 export interface PgGateTypes extends GateTypes {
   readonly targetKey: PgTargetKind
@@ -31,6 +20,7 @@ export interface PgGateTypes extends GateTypes {
 
 export * from "./actions"
 export * from "./classify"
+export * from "./grant"
 export * from "./intent"
 export * from "./policy"
 export * from "./present"

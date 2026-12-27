@@ -14,10 +14,12 @@ import {
   gatherMcpIntent,
   hasMcpSchemaDrift,
   mcpAllowAllPolicy,
+  mcpApprovalContext,
   mcpDefaultPolicy,
   mcpGrantOffer,
   mcpRecheckDifference,
   mcpRetryRequest,
+  mcpRuleReach,
   mcpSchemaDriftFinding,
   mcpStopAskingDrafts,
   mcpTruncatedWarning,
@@ -391,6 +393,106 @@ describe("mcp core", () => {
       const gatheredV2 = yield* gatherMcpIntent(callV2, evaluateMcp(pinnedPolicy, { agentId: "laptop", actions: clsV2.actions }), pinnedPolicy)
       assert.isTrue(gatheredV2.facts.some((f) => f.value === mcpSchemaDriftFinding))
       assert.strictEqual(mcpRecheckDifference(intentV1.actions, clsV2.actions), mcpSchemaDriftFinding)
+    }),
+  )
+
+  it.effect("suppresses false-alarm unshown:fields for folded JSON args, surfaces unshown:meta/args_truncated, drops duplicate uri row, and supports mcp.prompt_get StopAsking", () =>
+    Effect.gen(function* () {
+      // 1. Nested object + 7+ small scalar args folded in full JSON must NOT emit unshown:fields.
+      const foldedCall = callOf({
+        rawBody: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 10,
+          method: "tools/call",
+          params: {
+            name: "list_issues",
+            arguments: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, filter: { status: "open" } },
+            _meta: { traceId: "trace-1" },
+          },
+        }),
+      })
+      const clsFolded = yield* classifyMcp(foldedCall)
+      const decFolded = evaluateMcp(mcpDefaultPolicy, { agentId: "laptop", actions: clsFolded.actions })
+      const gFolded = yield* gatherMcpIntent(foldedCall, decFolded, mcpDefaultPolicy)
+      assert.isFalse(gFolded.facts.some((f) => f.key === "unshown:fields"))
+      assert.isTrue(gFolded.facts.some((f) => f.key === "mcp:args_json"))
+      assert.isTrue(gFolded.facts.some((f) => f.key === "unshown:meta"))
+      const foldedIntent = buildMcpIntent({
+        call: foldedCall,
+        url: foldedCall.url,
+        decision: decFolded,
+        gathered: gFolded,
+        credential: { id: "mcp-linear" },
+        bodyHmac: "d".repeat(64),
+      })
+      const foldedCtx = mcpApprovalContext(mcpDefaultPolicy, foldedIntent, mcpGrantOffer(mcpDefaultPolicy, foldedIntent))
+      assert.isTrue(foldedCtx.some((l) => l.label === "Unshown" && l.tone === "warning" && l.text.includes("traceId")))
+      assert.isFalse(foldedCtx.some((l) => l.text.includes("Omitted or truncated fields")))
+
+      // 2. Truncated >32 KiB args emit unshown:args_truncated and surface it in mcpApprovalContext.
+      const hugeCall = callOf({
+        rawBody: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 11,
+          method: "tools/call",
+          params: { name: "note", arguments: { body: "z".repeat(35 * 1024), extra: { k: 1 } } },
+        }),
+      })
+      const clsHuge = yield* classifyMcp(hugeCall)
+      const decHuge = evaluateMcp(mcpDefaultPolicy, { agentId: "laptop", actions: clsHuge.actions })
+      const gHuge = yield* gatherMcpIntent(hugeCall, decHuge, mcpDefaultPolicy)
+      assert.isTrue(gHuge.facts.some((f) => f.key === "unshown:args_truncated"))
+      assert.isTrue(gHuge.facts.some((f) => f.key === "unshown:fields"))
+      const hugeIntent = buildMcpIntent({
+        call: hugeCall,
+        url: hugeCall.url,
+        decision: decHuge,
+        gathered: gHuge,
+        credential: { id: "mcp-linear" },
+        bodyHmac: "e".repeat(64),
+      })
+      const hugeCtx = mcpApprovalContext(mcpDefaultPolicy, hugeIntent, mcpGrantOffer(mcpDefaultPolicy, hugeIntent))
+      assert.isTrue(hugeCtx.some((l) => l.label === "Unshown" && l.tone === "warning" && l.text.includes("32 KiB")))
+
+      // 3. resources/read drops duplicate mcp:arg:uri row while keeping mcp:uri.
+      const resCall = callOf({
+        rawBody: JSON.stringify({ jsonrpc: "2.0", id: 12, method: "resources/read", params: { uri: "docs://org/file.md" } }),
+      })
+      const clsRes = yield* classifyMcp(resCall)
+      assert.deepStrictEqual(clsRes.actions[0]?.scalarArgs, [])
+      const decRes = evaluateMcp(mcpDefaultPolicy, { agentId: "laptop", actions: clsRes.actions })
+      const gRes = yield* gatherMcpIntent(resCall, decRes, mcpDefaultPolicy)
+      assert.strictEqual(gRes.facts.find((f) => f.key === "mcp:uri")?.value, "docs://org/file.md")
+      assert.isUndefined(gRes.facts.find((f) => f.key === "mcp:arg:uri"))
+
+      // 4. mcp.prompt_get offers a StopAsking draft when put on ask.
+      const askPromptPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, { action: "mcp.prompt_get" as const, mode: "ask" as const }],
+      }
+      const promptCall = callOf({
+        rawBody: JSON.stringify({ jsonrpc: "2.0", id: 13, method: "prompts/get", params: { name: "release_notes" } }),
+      })
+      const clsPrompt = yield* classifyMcp(promptCall)
+      const decPrompt = evaluateMcp(askPromptPolicy, { agentId: "laptop", actions: clsPrompt.actions })
+      const gPrompt = yield* gatherMcpIntent(promptCall, decPrompt, askPromptPolicy)
+      const promptIntent = buildMcpIntent({
+        call: promptCall,
+        url: promptCall.url,
+        decision: decPrompt,
+        gathered: gPrompt,
+        credential: { id: "mcp-linear" },
+        bodyHmac: "f".repeat(64),
+      })
+      const [promptDraft] = mcpStopAskingDrafts(askPromptPolicy, promptIntent)
+      assert.isDefined(promptDraft)
+      assert.deepStrictEqual(promptDraft?.rule, {
+        action: "mcp.prompt_get",
+        credential: "mcp-linear",
+        prompt: "release_notes",
+        mode: "allow",
+      })
+      assert.strictEqual(promptDraft === undefined ? "" : mcpRuleReach(promptDraft.rule), "get prompt release_notes on mcp-linear")
     }),
   )
 })

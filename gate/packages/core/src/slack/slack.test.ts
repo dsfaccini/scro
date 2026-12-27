@@ -602,9 +602,17 @@ describe("from now on, without a conversation", () => {
   const drafts = (call: AuthorizeRequest) => slackStopAskingDrafts(slackDefaultPolicy, intentOf(call))
 
   it("offers nothing where only the whole action could be allowed", () => {
-    for (const [method, args] of [["search.messages", { query: "x" }], ["reminders.add", { text: "x" }], ["users.profile.set", {}], ["views.open", { trigger_id: "1" }], ["conversations.create", { name: "x" }]] as const) {
+    for (const [method, args] of [["reminders.add", { text: "x" }], ["users.profile.set", {}], ["views.open", { trigger_id: "1" }], ["conversations.create", { name: "x" }]] as const) {
       assert.deepStrictEqual(drafts(asForm(method, args)), [], method)
     }
+  })
+
+  it("drafts a workspace StopAsking rule for message.search", () => {
+    const [draft, second] = drafts(asForm("search.messages", { query: "invoice" }))
+    assert.isUndefined(second)
+    assert.strictEqual(draft?.reach, "workspace")
+    assert.deepStrictEqual(draft?.rule, { action: "message.search", workspace: "T0EXAMPLE", mode: "allow" })
+    assert.strictEqual(draft === undefined ? "" : slackRuleReach(draft.rule, undefined), "search every conversation the token reaches in this workspace")
   })
 
   it("names one method and says it reaches every conversation", () => {
@@ -774,6 +782,54 @@ describe("the approval", () => {
     assert.strictEqual(
       slackRecheckDifference(actionsOf(call), actionsOf(call, world)),
       "scro: denied message.post to #release-notes: its audience was public and is now external",
+    )
+  })
+
+  it("deduplicates unread-audience warnings and shows the api.slack.com/apps scope hint once", () => {
+    const world = { missingScope: true }
+    const intent = intentOf(asForm("chat.postMessage", { channel: "C0RELEASE1", text: "hi" }), world)
+    const [hero, details] = slackPresenter.approval(intent)
+    // Hero shows the concrete Not read reason without repeating "Who sees it: scro could not read who sees this".
+    assert.isFalse(hero?.items.some((item) => item.label === "Who sees it"))
+    assert.isTrue(hero?.items.some((item) => item.label === "Not read"))
+    assert.isTrue(details?.items.some((item) => item.label === "Who sees it"))
+
+    const reason = slackNoGrantReason(slackDefaultPolicy, intent) ?? ""
+    assert.include(reason, "channels:read")
+    assert.include(reason, "api.slack.com/apps")
+    assert.notMatch(reason, /\.$/)
+
+    const ctx = slackApprovalContext(slackDefaultPolicy, intent, null)
+    const unreadLines = ctx.filter((line) => /not read|no grant/i.test(`${line.label} ${line.text}`))
+    assert.strictEqual(unreadLines.length, 1)
+    assert.include(unreadLines[0]?.text ?? "", "api.slack.com/apps")
+
+    // Non-grantable action also shows api.slack.com/apps remediation on Vault.
+    const inviteIntent = intentOf(asForm("conversations.invite", { channel: "C0RELEASE1", users: "U0PERSON01" }), world)
+    const inviteNotRead = slackApprovalContext(slackDefaultPolicy, inviteIntent, null).find((l) => l.label === "Not read")
+    assert.include(inviteNotRead?.text ?? "", "api.slack.com/apps")
+  })
+
+  it("distinguishes channel-less files.completeUploadExternal draft uploads from lookup failures", () => {
+    const call = asForm("files.completeUploadExternal", { files: '[{"id":"F0PUBLIC01","title":"Draft"}]' })
+    const [action] = actionsOf(call)
+    assert.isUndefined(action?.targets.audience)
+    const intent = intentOf(call)
+    assert.strictEqual(factOf(intent, "title"), "Upload a file (unshared)")
+    assert.strictEqual(factOf(intent, "audience"), "Not shared in any channel")
+    assert.isUndefined(factOf(intent, "problem"))
+    const ctx = slackApprovalContext(slackDefaultPolicy, intent, slackGrantOffer(slackDefaultPolicy, intent))
+    assert.isFalse(ctx.some((line) => line.label === "Not read"))
+    assert.isTrue(ctx.some((line) => line.label === "No grant" && line.text.includes("The request names no conversation")))
+  })
+
+  it("renders DMs with 'to' instead of 'in' for grant and rule reach", () => {
+    const dmIntent = intentOf(asForm("chat.postMessage", { channel: "D0DIRECT01", text: "hi" }))
+    const [draft] = slackStopAskingDrafts(slackDefaultPolicy, dmIntent)
+    assert.isDefined(draft)
+    assert.strictEqual(
+      draft === undefined ? "" : slackRuleReach(draft.rule, "Sam Lee"),
+      "post messages and files that notify no group to Sam Lee while it is a direct message",
     )
   })
 })

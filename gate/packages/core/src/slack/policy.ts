@@ -267,13 +267,17 @@ export const slackRuleReach = (rule: SlackRule, where: string | undefined): stri
   const action = slackActionNames.find((name) => name === rule.action)
   const does = action !== undefined ? slackActionReach[action] : rule.action.startsWith(`${otherAction}:`) ? `call ${rule.action.slice(otherAction.length + 1)}` : `do ${rule.action}`
   const audience = rule.when?.audience
+  const isDm = audience === "dm" || (rule.conversation !== undefined && (rule.conversation.startsWith("D") || isPerson(rule.conversation)))
+  const prep = isDm ? (rule.action === "message.post" ? "to" : "with") : "in"
   const place =
     rule.conversation !== undefined
-      ? ` in ${where ?? rule.conversation}${audience === undefined ? "" : ` while it is ${whileWords[audience]}`}`
+      ? ` ${prep} ${where ?? rule.conversation}${audience === undefined ? "" : ` while it is ${whileWords[audience]}`}`
       : audience === "public"
         ? " in any public channel"
         : rule.workspace !== undefined
-          ? " in every conversation in this workspace"
+          ? rule.action === "message.search"
+            ? " in this workspace"
+            : " in every conversation in this workspace"
           : ""
   const broadcast = rule.when?.broadcast === undefined ? "" : rule.when.broadcast ? " that notify a group" : " that notify no group"
   return revealInvisible(`${does}${broadcast}${place}`)

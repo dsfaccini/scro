@@ -75,16 +75,19 @@ export const llmGrantText = (scope: LlmGrantScope): string => {
     scope.width === "exact"
       ? (scope.operationId ?? "this operation")
       : `any ${scope.action} op`
-  const target = scope.width === "anyModel" ? "any model" : (model ?? provider)
-  const where = scope.width === "anyModel" || model !== undefined ? ` on ${provider}` : ""
-  return `${scope.action} (${how}) on ${target}${where}`
+  const target = scope.width === "anyModel" ? "any model" : model
+  return target === undefined
+    ? `${scope.action} (${how}) via ${provider}`
+    : `${scope.action} (${how}) on ${target} via ${provider}`
 }
 
 const isWidth = Schema.is(LlmGrantWidth)
 
 /** The approval sentence of a request, a grant or a rule: the operation, the model and its provider. */
 const llmSentence = ({ operation, joins = " on" }: { readonly operation: string; readonly joins?: string }, model: string | undefined, provider: string): Sentence =>
-  model === undefined ? sentence`${choice("operation", operation)}${{ kind: "word", text: `${joins} ` }}${fact(provider)}` : modelSentence({ operation, joins, model, rest: ` on ${provider}` })
+  model === undefined
+    ? sentence`${choice("operation", operation)} via ${fact(provider)}`
+    : modelSentence({ operation, joins, model, rest: ` via ${provider}` })
 
 const operationWordsOf = (intent: LlmIntent): string => titleWords(llmPresenter.approval(intent)[0]?.title ?? "")
 
@@ -148,6 +151,24 @@ const llmRuntimeAxes = (policy: LlmPolicy, intent: LlmIntent): ReadonlyArray<Sco
               options: [
                 { id: "exact", label: action.operationId, active: true, widthKey: "exact" },
                 { id: "any", label: "Any llm.invoke op", active: false, widthKey: "anyOperation" },
+              ],
+            }),
+          ]
+        : []),
+    ]
+  }
+  if (action.action === "llm.tool_invoke" && isLlmModelAction(action) && action.model !== undefined) {
+    return [
+      resolveScopeAxis(llmModelAxis, {
+        options: [{ id: "exact", label: action.model, active: true }],
+      }),
+      llmProviderAxis,
+      ...(offered.has("anyOperation")
+        ? [
+            resolveScopeAxis(llmOperationAxis, {
+              options: [
+                { id: "exact", label: action.operationId, active: true, widthKey: "exact" },
+                { id: "any", label: "Any llm.tool_invoke op", active: false, widthKey: "anyOperation" },
               ],
             }),
           ]

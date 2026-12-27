@@ -1,42 +1,46 @@
 /**
  * Stores and page hooks for the `pg` gate.
  */
-import { approvalSchemas, titleSentence } from "@scro/core"
+import { approvalSchemas, choice, fact, type GrantError, sentence, titleSentence } from "@scro/core"
 import {
   applyPgEdits,
+  checkedPgGrant,
+  isPgProductionEnvironment,
   lowerPgDesiredPolicy,
   parsePgIntent,
+  pgActions,
+  pgApprovalContext,
   pgDefaultPolicy,
   pgGateId,
   type PgGateTypes,
+  pgGrantContains,
+  pgGrantOffer,
+  pgGrantReach,
+  PgGrantScope,
+  pgGrantText,
   pgIntentSummary,
+  pgLetsThrough,
+  pgNoGrantReason,
   PgPolicy,
-  PgPolicyEdit,
+  pgPolicyChangeLines,
   pgPolicyChangePresentation,
+  PgPolicyEdit,
+  pgPolicyEnds,
 } from "@scro/core/pg"
 import { Effect, Result, Schema } from "effect"
+import { gateApprovalOptions } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
 import { makeProposalStore } from "../policy/proposal-store"
 import { makePolicyStore } from "../policy/store"
+import { checkedGrantWith } from "../vault/grant-offer"
 
-const PgGrantScopeSchema = Schema.Struct({
-  agentId: Schema.String,
-  groupId: Schema.optionalKey(Schema.String),
-  action: Schema.Literal("pg.read"),
-  targetId: Schema.String,
-  operationId: Schema.String,
-  limit: Schema.Struct({
-    minutes: Schema.Int,
-    uses: Schema.Int,
-  }),
-})
 const PgProposalChange = Schema.Array(PgPolicyEdit).check(Schema.isMinLength(1), Schema.isMaxLength(50))
 
-const stateJson = Schema.fromJsonString(approvalSchemas(PgGrantScopeSchema).ApprovalState)
-const grantJson = Schema.fromJsonString(PgGrantScopeSchema)
+const stateJson = Schema.fromJsonString(approvalSchemas(PgGrantScope).ApprovalState)
+const grantJson = Schema.fromJsonString(PgGrantScope)
 const policyJson = Schema.fromJsonString(PgPolicy)
 const editsJson = Schema.fromJsonString(PgProposalChange)
 
@@ -51,9 +55,20 @@ export const pgApprovalPages: ApprovalPages<PgGateTypes, GateServices> = {
   targetChips: (intent) => {
     const first = intent.actions[0]
     if (first === undefined) return []
+    const env = first.environment
+    const resource =
+      first.resourceType !== "" && first.resourceId !== ""
+        ? `${first.resourceType}:${first.resourceId}`
+        : first.resourceId !== ""
+          ? first.resourceId
+          : first.resourceType
     return [
-      { label: "Target", text: `${first.targetId}@rev${first.targetRevision}`, tone: "a" },
-      { label: "Operation", text: first.operationId, tone: "b" },
+      ...(env === undefined || env === ""
+        ? []
+        : [{ label: "Environment", text: env, tone: isPgProductionEnvironment(env) ? ("warning" as const) : ("plain" as const) }]),
+      { label: "Target", text: `${first.targetId}@rev${first.targetRevision}`, tone: "a" as const },
+      { label: "Operation", text: first.operationId, tone: "b" as const },
+      ...(resource === "" ? [] : [{ label: "Resource", text: resource, tone: "c" as const }]),
     ]
   },
   parseIntent: parsePgIntent,
@@ -61,22 +76,66 @@ export const pgApprovalPages: ApprovalPages<PgGateTypes, GateServices> = {
   grantScopeJson: grantJson,
   intentTitle: (intent) => intent.actions[0]?.displayEffect ?? null,
   intentChanges: () => [],
-  grantOffer: () => null,
-  checkedGrant: () => Result.fail("PostgreSQL mutations are single-use only and cannot create grants."),
-  approvalContext: () => [],
-  noGrantReason: () => "pg.mutation gets no grant: each execution needs its own passkey tap",
+  grantOffer: (policy, intent) => pgGrantOffer(policy, intent),
+  checkedGrant: (policy, intent, text) => {
+    const first = intent.actions[0]
+    if (first === undefined) return Result.fail("This approval cannot create a grant.")
+    if (first.action === "pg.mutation") {
+      return Result.fail("PostgreSQL mutations are single-use only and cannot create grants.")
+    }
+    return checkedGrantWith({
+      text,
+      scope: PgGrantScope,
+      widthsOf: (scope) => [scope],
+      expected: (scope) =>
+        Result.mapError(
+          checkedPgGrant(
+            policy,
+            {
+              agentId: intent.agentId,
+              instanceId: intent.instanceId,
+              action: first,
+            },
+            scope,
+            text,
+          ),
+          (error: GrantError) => error.message,
+        ),
+    })
+  },
+  approvalContext: pgApprovalContext,
+  noGrantReason: (policy, intent) => pgNoGrantReason(policy, intent) ?? null,
   credentialMoved: () => Effect.succeed(false),
   firstTargets: () => Effect.succeed([]),
-  grantText: (scope) => `${scope.action} on ${scope.targetId}/${scope.operationId}`,
-  grantContains: (outer, inner) =>
-    outer.targetId === inner.targetId && outer.operationId === inner.operationId,
-  grantReach: (scope) => `run ${scope.operationId} on ${scope.targetId}`,
+  grantText: pgGrantText,
+  grantContains: pgGrantContains,
+  grantReach: pgGrantReach,
   requestSentence: (intent) => titleSentence(pgIntentSummary(intent)),
   requestReach: (intent) => pgIntentSummary(intent),
-  letsThrough: () => false,
-  policyEnds: () => null,
+  letsThrough: pgLetsThrough,
+  policyEnds: pgPolicyEnds,
   notCoveredBy: () => null,
-  options: () => null,
+  options: (policy, intent) => {
+    const first = intent.actions[0]
+    if (first === undefined) return null
+    const offer = pgGrantOffer(policy, intent)
+    return gateApprovalOptions({
+      agentId: intent.agentId,
+      action: first.action,
+      offer,
+      capReason: pgActions[first.action].capReason,
+      width: (width) =>
+        width === "operation"
+          ? {
+              chip: first.operationId,
+              reach: `run ${first.operationId} on ${first.targetId}`,
+              parts: sentence`${choice("operation", `run ${first.operationId}`)} on ${fact(`${first.targetId}@rev${first.targetRevision}`)}`,
+            }
+          : undefined,
+      preselected: undefined,
+      drafts: [],
+    })
+  },
   stopAsking: () => undefined,
 }
 
@@ -98,12 +157,13 @@ export const pgPolicyPages: PolicyPages<PgGateTypes> = {
   comparer: () => ({
     review: (baseline, next) => {
       const presentation = pgPolicyChangePresentation(baseline, next)
+      const lines = pgPolicyChangeLines(baseline, next)
       return {
         loosens: presentation.summary.loosens,
         json: {
           loosens: presentation.summary.loosens,
           tooLarge: false,
-          lines: presentation.summary.loosening.map((text) => ({ text, loosens: true, loopholes: [] })),
+          lines: lines.map((line) => ({ text: line.text, loosens: line.loosens, loopholes: [] })),
           ruleWarnings: [],
         },
       }

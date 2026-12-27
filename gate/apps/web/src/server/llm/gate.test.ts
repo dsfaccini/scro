@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { createHash } from "node:crypto"
 import type { AuthorizeRequest } from "@scro/core"
-import { canonicalJson } from "@scro/core"
+import { canonicalJson, sentenceText } from "@scro/core"
 import { evaluateLlm, llmDefaultPolicy, type LlmPolicy, parseLlmIntent } from "@scro/core/llm"
 import { Effect, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
@@ -146,6 +146,84 @@ describe("llm gate server wiring & approval options", () => {
       const checked = llmApprovalPages.checkedGrant(llmDefaultPolicy, intent, overCapScope)
       assert.isTrue(Result.isFailure(checked))
       assert.isTrue(Schema.is(Schema.String)(Result.isFailure(checked) ? checked.failure : ""))
+    }),
+  )
+
+  it.effect("renders verb-first titles with 'via <provider>', surfaces llm.other path, and aligns llm.tool_invoke StopAsking", () =>
+    Effect.gen(function* () {
+      const askPolicy: LlmPolicy = {
+        rules: llmDefaultPolicy.rules.map((r) => (r.action === "llm.invoke" ? { ...r, mode: "ask" as const } : r)),
+        grantCaps: [],
+      }
+
+      // 1. No double-"on" in Once, ForAWhile, or StopAsking sentences.
+      const chatCall = makeCall({
+        method: "POST",
+        url: "https://api.openai.com/v1/chat/completions",
+        body: JSON.stringify({ model: "gpt-4.1", messages: [{ role: "user", content: "hi" }] }),
+      })
+      const chatCls = yield* llmGate.module.classify(chatCall, askPolicy)
+      const chatDec = evaluateLlm(askPolicy, { agentId: "laptop-1", actions: chatCls.actions })
+      const chatGathered = yield* llmGate.module.gatherIntent(chatCall, chatDec, askPolicy)
+      const chatIntent = llmGate.module.buildIntent({
+        call: { ...chatCall, agent_id: "laptop-1" },
+        url: chatCls.url,
+        decision: chatDec,
+        gathered: chatGathered,
+        credential: { id: "llm-cred" },
+        bodyHmac: "0".repeat(64),
+      })
+      assert.strictEqual(sentenceText(llmApprovalPages.requestSentence?.(chatIntent) ?? []), "create chat completion on gpt-4.1 via openai")
+      const chatOpts = llmApprovalPages.options(askPolicy, chatIntent)
+      for (const w of chatOpts?.forAWhile?.widths ?? []) {
+        const text = sentenceText(w.parts ?? [])
+        assert.include(text, "via openai")
+        assert.notMatch(text, /\bon\b.+\bon\b/)
+      }
+      for (const r of chatOpts?.stopAsking?.reaches ?? []) {
+        const text = sentenceText(r.parts ?? [])
+        assert.include(text, "via openai")
+        assert.notMatch(text, /\bon\b.+\bon\b/)
+      }
+
+      // 2. llm.other surfaces request path in Once sentence.
+      const otherCall = makeCall({
+        method: "GET",
+        url: "https://api.openai.com/v1/files/file_123/content",
+      })
+      const otherCls = yield* llmGate.module.classify(otherCall, llmDefaultPolicy)
+      const otherDec = evaluateLlm(llmDefaultPolicy, { agentId: "laptop-1", actions: otherCls.actions })
+      const otherGathered = yield* llmGate.module.gatherIntent(otherCall, otherDec, llmDefaultPolicy)
+      const otherIntent = llmGate.module.buildIntent({
+        call: { ...otherCall, agent_id: "laptop-1" },
+        url: otherCls.url,
+        decision: otherDec,
+        gathered: otherGathered,
+        credential: { id: "llm-cred" },
+        bodyHmac: "0".repeat(64),
+      })
+      assert.strictEqual(sentenceText(llmApprovalPages.requestSentence?.(otherIntent) ?? []), "get /v1/files/file_123/content via openai")
+
+      // 3. llm.tool_invoke StopAsking matches timed-grant model width (exact model only).
+      const toolCall = makeCall({
+        method: "POST",
+        url: "https://api.openai.com/v1/responses",
+        body: JSON.stringify({ model: "gpt-4.1", input: "run code", tools: [{ type: "code_interpreter" }] }),
+      })
+      const toolCls = yield* llmGate.module.classify(toolCall, llmDefaultPolicy)
+      const toolDec = evaluateLlm(llmDefaultPolicy, { agentId: "laptop-1", actions: toolCls.actions })
+      const toolGathered = yield* llmGate.module.gatherIntent(toolCall, toolDec, llmDefaultPolicy)
+      const toolIntent = llmGate.module.buildIntent({
+        call: { ...toolCall, agent_id: "laptop-1" },
+        url: toolCls.url,
+        decision: toolDec,
+        gathered: toolGathered,
+        credential: { id: "llm-cred" },
+        bodyHmac: "0".repeat(64),
+      })
+      const toolOpts = llmApprovalPages.options(llmDefaultPolicy, toolIntent)
+      assert.deepStrictEqual(toolOpts?.forAWhile?.widths.map((w) => w.key), ["exact", "anyOperation"])
+      assert.deepStrictEqual(toolOpts?.stopAsking?.reaches.map((r) => r.reach), ["exact"])
     }),
   )
 })

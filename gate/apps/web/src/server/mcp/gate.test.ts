@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { assert, describe, it } from "@effect/vitest"
-import { type AuthorizeRequest, AuthorizeRequest as AuthorizeRequestSchema } from "@scro/core"
+import { type AuthorizeRequest, AuthorizeRequest as AuthorizeRequestSchema, sentenceText } from "@scro/core"
 import {
   buildMcpIntent,
   classifyMcp,
@@ -11,6 +11,7 @@ import {
   mcpRetryRequest,
   mcpSchemaDriftFinding,
   mcpStopAskingDrafts,
+  mcpToolAxis,
 } from "@scro/core/mcp"
 import { Effect, Fiber, Schema } from "effect"
 import {
@@ -27,6 +28,7 @@ import {
 import { handlerFor } from "../authorize/flow"
 import { mcpDenyAnswer } from "./answers"
 import { mcpGate } from "./gate"
+import { mcpApprovalPages } from "./pages"
 
 const schemaV1 = "1111111111111111111111111111111111111111111111111111111111111111"
 const schemaV2 = "2222222222222222222222222222222222222222222222222222222222222222"
@@ -252,4 +254,110 @@ describe("mcp gate server", () => {
       assert.strictEqual(r2.decision, "allow")
     }).pipe(Effect.provide(worldLayer(world)))
   })
+
+  it.effect("emits structured Sentence parts across Once/ForAWhile/StopAsking using mcpScopeAxes", () =>
+    Effect.gen(function* () {
+      // Tool call
+      const toolCall = mcpCall({ requestId: "req_s1", rpcId: 1, tool: "list_issues", schema: schemaV1 })
+      const clsTool = yield* classifyMcp(toolCall)
+      const decTool = evaluateMcp(mcpDefaultPolicy, { agentId: "laptop", actions: clsTool.actions })
+      const gTool = yield* gatherMcpIntent(toolCall, decTool, mcpDefaultPolicy)
+      const toolIntent = buildMcpIntent({
+        call: toolCall,
+        url: toolCall.url,
+        decision: decTool,
+        gathered: gTool,
+        credential: { id: credId },
+        bodyHmac: "a".repeat(64),
+      })
+      const toolOnce = mcpApprovalPages.requestSentence?.(toolIntent)
+      assert.strictEqual(sentenceText(toolOnce ?? []), "call tool list_issues on mcp-linear")
+      assert.isTrue(toolOnce?.some((p) => p.axis === mcpToolAxis.id && p.text === "list_issues"))
+      const toolOpts = mcpApprovalPages.options(mcpDefaultPolicy, toolIntent)
+      assert.strictEqual(toolOpts?.forAWhile?.widths[0]?.chip, "list_issues")
+      assert.strictEqual(sentenceText(toolOpts?.forAWhile?.widths[0]?.parts ?? []), "call tool list_issues on mcp-linear")
+      assert.isTrue(toolOpts?.forAWhile?.widths[0]?.parts?.some((p) => p.axis === mcpToolAxis.id))
+      assert.strictEqual(toolOpts?.stopAsking?.reaches[0]?.chip, "list_issues")
+      assert.strictEqual(
+        sentenceText(toolOpts?.stopAsking?.reaches[0]?.parts ?? []),
+        "call tool list_issues on mcp-linear (schema-pinned)",
+      )
+      assert.isTrue(toolOpts?.stopAsking?.reaches[0]?.parts?.some((p) => p.axis === mcpToolAxis.id))
+
+      // Resource read (exact URI + URI prefix)
+      const resCall = Schema.decodeUnknownSync(AuthorizeRequestSchema)({
+        ...callFor({
+          method: "POST",
+          url: "https://mcp.linear.app/mcp",
+          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "resources/read", params: { uri: "docs://org/file.md" } }),
+          candidates: [credId],
+          agentId: "laptop",
+        }),
+        gate: mcpGateId,
+        credential_stamps: { [credId]: stamp },
+        headers: { "content-type": "application/json" },
+      })
+      const clsRes = yield* classifyMcp(resCall)
+      const decRes = evaluateMcp(mcpDefaultPolicy, { agentId: "laptop", actions: clsRes.actions })
+      const gRes = yield* gatherMcpIntent(resCall, decRes, mcpDefaultPolicy)
+      const resIntent = buildMcpIntent({
+        call: resCall,
+        url: resCall.url,
+        decision: decRes,
+        gathered: gRes,
+        credential: { id: credId },
+        bodyHmac: "b".repeat(64),
+      })
+      assert.strictEqual(sentenceText(mcpApprovalPages.requestSentence?.(resIntent) ?? []), "read resource docs://org/file.md on mcp-linear")
+      const resOpts = mcpApprovalPages.options(mcpDefaultPolicy, resIntent)
+      assert.deepStrictEqual(
+        resOpts?.forAWhile?.widths.map((w) => [w.key, w.chip, sentenceText(w.parts ?? [])]),
+        [
+          ["uri", "docs://org/file.md", "read resource docs://org/file.md on mcp-linear"],
+          ["uriPrefix", "docs://*", "read resources matching docs://* on mcp-linear"],
+        ],
+      )
+      assert.deepStrictEqual(
+        resOpts?.stopAsking?.reaches.map((r) => [r.reach, r.chip, sentenceText(r.parts ?? [])]),
+        [
+          ["resource", "docs://org/file.md", "read resource docs://org/file.md on mcp-linear"],
+          ["service", "docs://*", "read resources matching docs://* on mcp-linear"],
+        ],
+      )
+
+      // Prompt get
+      const askPromptPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, { action: "mcp.prompt_get" as const, mode: "ask" as const }],
+      }
+      const promptCall = Schema.decodeUnknownSync(AuthorizeRequestSchema)({
+        ...callFor({
+          method: "POST",
+          url: "https://mcp.linear.app/mcp",
+          body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "prompts/get", params: { name: "summary" } }),
+          candidates: [credId],
+          agentId: "laptop",
+        }),
+        gate: mcpGateId,
+        credential_stamps: { [credId]: stamp },
+        headers: { "content-type": "application/json" },
+      })
+      const clsPrompt = yield* classifyMcp(promptCall)
+      const decPrompt = evaluateMcp(askPromptPolicy, { agentId: "laptop", actions: clsPrompt.actions })
+      const gPrompt = yield* gatherMcpIntent(promptCall, decPrompt, askPromptPolicy)
+      const promptIntent = buildMcpIntent({
+        call: promptCall,
+        url: promptCall.url,
+        decision: decPrompt,
+        gathered: gPrompt,
+        credential: { id: credId },
+        bodyHmac: "c".repeat(64),
+      })
+      const promptOpts = mcpApprovalPages.options(askPromptPolicy, promptIntent)
+      assert.strictEqual(sentenceText(mcpApprovalPages.requestSentence?.(promptIntent) ?? []), "get prompt summary on mcp-linear")
+      assert.strictEqual(promptOpts?.forAWhile?.widths[0]?.chip, "summary")
+      assert.strictEqual(promptOpts?.stopAsking?.reaches[0]?.chip, "summary")
+      assert.strictEqual(sentenceText(promptOpts?.stopAsking?.reaches[0]?.parts ?? []), "get prompt summary on mcp-linear")
+    }),
+  )
 })
