@@ -3,14 +3,14 @@
 // until a time, and from now on on the database or the account; the grant
 // picked there lets the next query through; "from now on" signs a version
 // that settles the waiting query.
-import { assert, describe, it } from "@effect/vitest"
+import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { canonicalJson, sentenceText } from "@scro/core"
 import { CloudflareGrantScope } from "@scro/core/cloudflare"
 import { Effect, Fiber, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { renderToStaticMarkup } from "react-dom/server"
 import { A, form, formHeaders, metadata, module, Z, zone } from "../../../../../packages/core/src/cloudflare/requests.fixture"
-import { cloudflareCall, withCloudflareGate, testCloudflareGate } from "../../../test/cloudflare-gate"
+import { cloudflareCall, testCloudflare, testCloudflareGate, withCloudflareGate } from "../../../test/cloudflare-gate"
 import { approvalDetail, approve, newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
 import { GateApprovalDeciding } from "../../components/GateApprovalView"
 import { pickOnce } from "../../ui-flows/approval"
@@ -41,6 +41,8 @@ const signedIn = Effect.gen(function* () {
 const noop = () => undefined
 
 describe("a Cloudflare approval's options", () => {
+  beforeEach(() => testCloudflare.reset())
+
   it.effect("offers this request, D1 queries on the database until a time, and from now on there or on the account; the page shows them", () =>
     Effect.gen(function* () {
       const { browser } = yield* signedIn
