@@ -195,6 +195,17 @@ different dimension. So `deny * on o/prod` beats `allow pr.create on *` on
 `o/prod`, and `allow * on o/sandbox` does not loosen `ask pr.merge on *`: to
 loosen a cell, a rule must be at least as narrow as every rule that covers it.
 
+An omitted field ranks `-1`, below `"*"` at `0` across every gate's
+evaluator. For example, in a Cloudflare policy, an `allow` with
+`"account": "<id>"` and no `resource` is incomparable with a `deny` carrying
+`"account": "*"` and `"resource": "*"`: the `allow` is narrower on `account`,
+the `deny` is narrower on `resource`, both win, and the `deny` applies to every
+matching request until `"resource": "*"` is added to the `allow`. Policy review
+and `scro policy show` emit a shadow warning whenever a rule in the policy can
+never win against an incomparable stricter rule (and `scro policy propose`
+warns whenever a proposal introduces one), naming the shadowing rule and the
+missing `"*"` field(s) to add.
+
 Fail closed: a locked action is `deny`; an action with unresolved targets is
 `deny`; a rule that would match but needs a target the action lacks (a `branch`
 condition on a push with no branch, `~DEFAULT_BRANCH` with no known default

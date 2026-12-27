@@ -21,6 +21,7 @@ import type { CredentialChoiceOf, PolicyChangePresentation } from "../gate-modul
 import { capWithin, GrantCap } from "../grant"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { Mode } from "../mode"
 import { Glob } from "../pattern"
 import {
@@ -638,3 +639,19 @@ export const slackEditsWithoutEffect = (policy: SlackPolicy, edits: ReadonlyArra
   }
   return without
 }
+
+const slackShadows = makeShadowChecker(
+  slackPolicyRules,
+  [
+    { field: "workspace", read: (r) => r.workspace, rankIndex: 1, starCoversUndefined: false },
+    { field: "conversation", read: (r) => r.conversation, rankIndex: 1, starCoversUndefined: false },
+    agentDimension<SlackRule>(),
+    { field: "when.audience", read: (r) => r.when?.audience, rankIndex: 3, starCoversUndefined: false },
+    { field: "when.broadcast", read: (r) => r.when?.broadcast, rankIndex: 4, starCoversUndefined: false },
+    { field: "when.token", read: (r) => r.when?.token, rankIndex: 5, starCoversUndefined: false },
+  ],
+  slackRuleText,
+)
+
+export const slackShadowWarnings = slackShadows.shadowWarnings
+export const slackShadowedAddedRules = slackShadows.shadowedAddedRules

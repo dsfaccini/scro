@@ -16,6 +16,7 @@ import {
   onlyThePerson,
   buildIntent,
   ChatopsCommands,
+  chatopsWordReposOf,
   type ClassifiedAction,
   chooseCallCredential,
   classifyRequest,
@@ -63,6 +64,8 @@ import {
   type TargetKey,
   targetKeys,
   targetLabel,
+  githubShadowedAddedRules,
+  githubShadowWarnings,
 } from "@scro/core/github"
 import { Effect, Option, Result, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
@@ -323,6 +326,8 @@ export const githubGate: ServedGate<GithubGateTypes, GithubGateServices> = {
     editText,
     agentGuide: { highImpact: isHighImpact, edits: editGuide },
     ruleLoopholes,
+    shadowWarnings: githubShadowWarnings,
+    shadowedAddedRules: githubShadowedAddedRules,
     changeNamesGate: false,
     signingContext: (policy) =>
       Effect.gen(function* () {
@@ -339,6 +344,10 @@ export const githubGate: ServedGate<GithubGateTypes, GithubGateServices> = {
       }),
     checkProposal: (edits) =>
       Effect.gen(function* () {
+        const scopedAdd = edits.find((e) => e._tag === "AddChatopsCommand" && chatopsWordReposOf(e.chatops).length > 0)
+        if (scopedAdd !== undefined && scopedAdd._tag === "AddChatopsCommand") {
+          return `Chatops per-repo whole-word scopes (wordRepos) for ${scopedAdd.chatops.command} can only be set by the person on the policy page.`
+        }
         const readIds = edits.flatMap((e) => (e._tag === "SetReadCredential" ? [e.credential] : []))
         if (readIds.length === 0) return undefined
         const list = yield* Effect.option((yield* ProxyCredentials).list)

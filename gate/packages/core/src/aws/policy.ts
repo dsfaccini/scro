@@ -198,7 +198,7 @@ export const awsCredentialChoice = (policy: Pick<AwsPolicy, "credentials">, cand
   if (candidates.length !== 1 || only === undefined) {
     return {
       _tag: "Refused",
-      message: `scro: denied a call with several AWS credentials (${candidates.join(", ")}): the AWS gate sends each call with exactly one\nGive each AWS credential its own hosts in the proxy process.`,
+      message: `scro: denied a call with several AWS credentials (${candidates.join(", ")}): the proxy process chooses one by its access key ID placeholder\nSign the request with one credential's placeholder access key ID.`,
     }
   }
   const account = callAccount(policy, candidates)
@@ -250,18 +250,26 @@ const targetKindSet: Readonly<Record<AwsTargetKind, true>> = {
   document: true,
   group: true,
   guardrail: true,
+  image: true,
   instance: true,
   job: true,
   key: true,
+  keyPair: true,
   logGroup: true,
   model: true,
   parameter: true,
   policy: true,
   provider: true,
+  resource: true,
   role: true,
   secret: true,
+  securityGroup: true,
   setting: true,
+  snapshot: true,
+  subnet: true,
   user: true,
+  volume: true,
+  vpc: true,
   window: true,
 }
 

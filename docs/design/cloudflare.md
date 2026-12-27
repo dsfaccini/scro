@@ -223,7 +223,7 @@ cited as R§) shaped this revision; each section names the findings it takes.
   request is refused; one match is the candidate whatever the request
   carries (C93). So the gate always sees one candidate, and a token that
   holds a gated and an ungated Cloudflare credential still reaches each
-  (`proxy/internal/proxy` `match`, `pickPlaceholder`). Built (step 1);
+  (`proxy/internal/proxy` `match`, `byPlaceholder`). Built (step 1);
   `TestCloudflareGatedBesideUngated` drives a credential of the preset and
   one stored before the gate through one token (step 3).
   `chooseCredential` takes the one candidate and denies a call with
@@ -1028,11 +1028,20 @@ report.
   (C311).
 - **The proxy's host table** gains the pass routes (§7.3), the declared and
   refused headers (§7.6) and `EncodedSlash` (§7.7).
-- **The vault page:** the store screen and the credential form offer the
-  store choice for a new Cloudflare key: **Ask me before changes**, the
-  default, which leaves gate setup to the defaults and real asks (§8.7),
-  or **Let agents do what this token allows** (C365). With the second, once
-  the key is stored, the page goes on to the gate app's
+- **The vault page:** before showing the store choice for a new Cloudflare
+  key, `POST /v1/check-key` reads the token's account and, for a single-account
+  token when a gate process is configured, queries
+  `GET /v1/internal/cloudflare/store-choice` for the account's active policy
+  state (C-cloudflare-store-choice-policy-state). When the active policy
+  already allows every store-choice action on that account, the store screen
+  and credential form state that directly with a link to `/policy?gate=cloudflare`
+  to narrow rules, omit the radio choice, and skip the post-store asks warning
+  and sign button. Otherwise they show the current policy state when known and
+  offer **Ask me before changes**, the default, which leaves gate setup to the
+  defaults and real asks (§8.7), or **Let agents do what this token allows**
+  (C365), with its account-wide, all-machines scope, denied exceptions, and
+  `/policy?gate=cloudflare` link stated directly on the choice. With the
+  second, once the key is stored, the page goes on to the gate app's
   `/onboarding/cloudflare/<credential id>`, which reads the token's
   accounts with `GET /accounts`, has the person pick one when it lists
   several, and hands off the version that adds one `allow` rule per action
@@ -1404,7 +1413,7 @@ companion design is in `docs/design/google-cloud.md` §11.
    placeholder for the shared env name, as for `GH_TOKEN`.
 2. **Candidate selection on `api.cloudflare.com`
    (`proxy/internal/proxy/terminated.go`):** add a Cloudflare-specific
-   `hitPick` mode (leaving `pickPlaceholder` unchanged for `fly`) with hybrid
+   `hitPick` mode (leaving default `byPlaceholder` unchanged) with hybrid
    matching:
    - One matching credential → send `[c]` (C93 unchanged).
    - Several matching credentials, and the request's bearer matches one

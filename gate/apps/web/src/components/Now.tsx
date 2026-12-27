@@ -357,6 +357,14 @@ export function WaitingSection({
             button: resolveButton(item, "Review", `Review credential change for ${revealInvisible(item.agentId ?? "")}`),
           }
         }
+        if (item.rules === true) {
+          return {
+            sentence: <>Asks to change its {item.title} key's rules</>,
+            details: <p>Review the proposed rules diff on the vault page. Its secret and placeholder stay.</p>,
+            meta: `open until ${clockTime(item.expiresAt)}`,
+            button: resolveButton(item, "Review", `Review rule changes for ${revealInvisible(item.agentId ?? "")}'s ${item.title} key`),
+          }
+        }
         if (item.names) {
           return {
             sentence: <>Asks to rename its {item.title} key's names</>,

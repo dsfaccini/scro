@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
   mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow,
-  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, templateService,
+  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
   unknownMethod, upgradeRules, wipe,
 } from "./assets/dotenv.js";
 
@@ -904,6 +904,44 @@ test("storeChoicePath names the gate app's page for a Cloudflare key only (C365)
   for (const [gate, id] of [["github", "github-k3n9x2ab"], ["aws", "aws-k3n9x2ab"], ["", "custom-k3n9x2ab"], ["cloudflare", "../policy"], ["cloudflare", ""]]) {
     assert.equal(storeChoicePath(gate, id), null, `${gate} ${id}`);
   }
+});
+
+test("Cloudflare store choice policy helpers format allows, asks, account labels, and policy editor links", () => {
+  assert.equal(cloudflarePolicyAllows({ allows: true, policy_version: 4 }), true);
+  assert.equal(cloudflarePolicyAllows({ allows: false, policy_version: 4 }), false);
+  assert.equal(cloudflarePolicyAllows(null), false);
+
+  assert.equal(
+    cloudflarePolicyStatusText({ allows: true, policy_version: 4 }),
+    "This account already lets agents act without asking (policy v4).",
+  );
+  assert.equal(
+    cloudflarePolicyStatusText({ allows: true, policy_version: null }),
+    "This account already lets agents act without asking.",
+  );
+  assert.equal(
+    cloudflarePolicyStatusText({ allows: false, policy_version: null }),
+    "This account asks before changes.",
+  );
+  assert.equal(
+    cloudflarePolicyStatusText({ allows: false, policy_version: 2 }),
+    "This account asks before changes.",
+  );
+  assert.equal(cloudflarePolicyStatusText(null), null);
+
+  assert.equal(
+    cloudflareAccountLabel({ account_id: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4", account_name: "Acme" }),
+    "Acme (a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4)",
+  );
+  assert.equal(
+    cloudflareAccountLabel({ account_id: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4", account_name: "" }),
+    "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4",
+  );
+  assert.equal(cloudflareAccountLabel(null), "that account");
+
+  assert.equal(cloudflarePolicyHref("https://scro.example"), "https://scro.example/policy?gate=cloudflare");
+  assert.equal(cloudflarePolicyHref("https://scro.example/extra"), null);
+  assert.equal(cloudflarePolicyHref(""), null);
 });
 
 test("presetAskUpdate detects pre-upgrade Tailscale and Hetzner credentials and clears once ask rules apply", () => {

@@ -391,6 +391,7 @@ describe("GCP vertex.invoke composable server routes (#69 Part 2b)", () => {
       )
       assert.deepStrictEqual(awsTargetChips(s3Intent), [
         { tone: "a", label: "Bucket", text: "my-bucket" },
+        { tone: "a", label: "Path", text: "reports/out.json" },
         { tone: "b", label: "Region", text: "us-east-1" },
         { tone: "c", label: "Operation", text: "PutObject" },
       ])

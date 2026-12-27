@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { type ChatopsFinding, discoverChatops } from "./chatops-discovery"
+import { canScopeChatopsWord, type ChatopsFinding, discoverChatops } from "./chatops-discovery"
 
 const repo = "octo/app"
 const find = (text: string) => discoverChatops(repo, [{ path: ".github/workflows/w.yml", text }])
@@ -145,5 +145,75 @@ jobs:
 `),
       [],
     )
+  })
+
+  it("C-chatops-word-repos: canScopeChatopsWord allows scoping only when no default-branch workflow tests /deploy or fails closed on text", () => {
+    assert.isTrue(canScopeChatopsWord([]))
+    assert.isTrue(
+      canScopeChatopsWord(
+        find(`
+on: issue_comment
+jobs:
+  bot: { if: "contains(github.event.comment.body, '@claude')" }
+`),
+      ),
+    )
+    assert.isTrue(
+      canScopeChatopsWord(
+        find(`
+on:
+  pull_request:
+    types: [labeled]
+jobs:
+  gate: { if: "github.event.label.name == 'safe-to-test'" }
+`),
+      ),
+    )
+    assert.isFalse(
+      canScopeChatopsWord(
+        find(`
+on: { issue_comment: { types: [created] } }
+jobs:
+  ship: { if: "contains(github.event.comment.body, '/deploy')" }
+`),
+      ),
+    )
+    assert.isFalse(
+      canScopeChatopsWord(
+        find(`
+on: { issue_comment: { types: [created] } }
+jobs:
+  ship: { if: "contains(github.event.comment.body, 'deploy')" }
+`),
+      ),
+    )
+    assert.isFalse(
+      canScopeChatopsWord(
+        find(`
+on: { issue_comment: { types: [created] } }
+jobs:
+  ship: { if: "contains(github.event.comment.body, '/deploy-prod')" }
+`),
+      ),
+    )
+    assert.isFalse(
+      canScopeChatopsWord(
+        find(`
+on: { issue_comment: { types: [created] } }
+jobs:
+  ship: { if: "startsWith(github.event.comment.body, '/deploy staging')" }
+`),
+      ),
+    )
+    assert.isFalse(
+      canScopeChatopsWord(
+        find(`
+on: { issue_comment: { types: [created] } }
+jobs:
+  any: { runs-on: ubuntu-latest }
+`),
+      ),
+    )
+    assert.isFalse(canScopeChatopsWord(discoverChatops(repo, [], [".github/workflows/unfetched.yml"])))
   })
 })

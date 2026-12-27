@@ -228,6 +228,45 @@ test("llm gate Slice 2 Vault helpers and compact (i) disclosure invariants", asy
   assert.ok(app.includes("o.gate === LLM_GATE"));
 });
 
+test("rulesDiff computes host widening across both allow and ask rules", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const fnMatch = /function rulesDiff\([\s\S]*?\n\}/.exec(app);
+  assert.ok(fnMatch, "rulesDiff must exist in app.js");
+  // Execute rulesDiff with lightweight stubs to verify --ask host widening populates danger.
+  const h = (tag, attrs, ...children) => ({ tag, attrs, children });
+  const stubbed = new Function(
+    "v", "h", "pageHost", "mono", "ruleText", "injectText", "gateDecides", "rm",
+    `${fnMatch[0]}; return rulesDiff;`,
+  )(
+    { canonicalize: (x) => JSON.stringify(x) },
+    h,
+    (host) => host.replace(/:443$/, ""),
+    (x) => x,
+    (r) => `${r.methods.join(" ")} ${r.host}${r.path}`,
+    (i) => `${i.host} ${i.scheme}`,
+    () => null,
+    { isAuthBearingPath: () => false },
+  );
+  const stored = {
+    allow: [{ host: "api.example.com", methods: ["GET"], path: "/v1/**" }],
+    ask: [],
+    deny: [],
+    inject: [{ host: "api.example.com", scheme: "bearer" }],
+  };
+  const next = {
+    allow: [{ host: "api.example.com", methods: ["GET"], path: "/v1/**" }],
+    ask: [{ host: "api2.example.com", methods: ["POST"], path: "/v2/jobs" }],
+    deny: [],
+    inject: [
+      { host: "api.example.com", scheme: "bearer" },
+      { host: "api2.example.com", scheme: "bearer" },
+    ],
+  };
+  const diff = stubbed(stored, next, "", { warnAuthPaths: true });
+  assert.equal(diff.changed, true);
+  assert.equal(diff.danger.some(([label]) => label === "Hosts added"), true);
+});
+
 test("startup admission retry classifies only transient 503 fence_admission_blocked errors", () => {
   const stagedMsg = "gate upstream absent or failed R21 staged admission";
   assert.equal(isTransientAdmissionError({ code: "fence_admission_blocked", status: 503, message: stagedMsg }), true);

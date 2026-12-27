@@ -369,3 +369,137 @@ func (v fakeVault) Unlocked() bool                              { return v.unloc
 func (v fakeVault) OpenSecret(store.Credential) ([]byte, error) { return []byte("pw"), nil }
 
 var _ = context.Background
+
+// TestPGMultipleTargetsDeterministicSelection verifies that a machine token
+// holding multiple vaulted PG credentials across two enrolled targets selects
+// deterministically by (target_id, operation kind) without any HTTP placeholder
+// header, sending exactly one credential_id to the pg gate.
+func TestPGMultipleTargetsDeterministicSelection(t *testing.T) {
+	t.Parallel()
+	caPEM, caSHA := selfSignedCA(t)
+	minVal := int64(1)
+	maxLen := 64
+	makeTarget := func(targetID, readCredID, execCredID string) store.PGTarget {
+		return store.PGTarget{
+			Schema:         store.PGTargetSchema,
+			TargetID:       targetID,
+			TargetRevision: 1,
+			Environment:    "production",
+			Endpoint:       store.PGEndpoint{Host: "198.51.100.10", Port: 5432, Database: targetID},
+			TLS:            store.PGTLSConfig{Mode: "verify-full", ServerName: "db.internal.example", CAPEM: caPEM, CASHA256: caSHA},
+			Auth:           store.PGAuthConfig{Method: "scram-sha-256", ChannelBinding: "require"},
+			Principals: store.PGPrincipals{
+				ReadCredentialID: readCredID,
+				ReadDBUser:       "scro_reader",
+				ExecCredentialID: execCredID,
+				ExecDBUser:       "scro_exec",
+			},
+			TenantByAgent: map[string]store.PGTenantEntry{
+				"laptop": {TenantID: "acme", DisplayName: "Acme"},
+			},
+			Operations: []store.PGOperation{
+				{
+					OperationID:  "item.status",
+					MCPToolName:  "item_status",
+					Kind:         store.PGOpRead,
+					Description:  "Read item status",
+					SQLRevision:  "2026-12-22.1",
+					TargetObject: store.PGTargetObject{Kind: "view", Schema: "app_scro", Name: "v_status", ExpectedOwner: "app_owner", ExpectedObjectSHA256: strings.Repeat("a", 64)},
+					SQLTemplate:  "SELECT item_id, state FROM app_scro.v_status WHERE tenant_id = $1 AND item_id = $2",
+					ParamOrder:   []string{"$tenant_id", "item_id"},
+					InputSchema:  store.PGInputSchema{Fields: []store.PGInputField{{Name: "item_id", Type: "int64", Min: &minVal}}},
+					OutputSchema: store.PGOutputSchema{Cardinality: "zero_or_one", Columns: []store.PGOutputColumn{{Name: "item_id", Type: "int64"}, {Name: "state", Type: "text", MaxLen: &maxLen}}},
+					Limits:       store.PGLimits{MaxRows: 1, MaxBytes: 1024, TimeoutMs: 2000},
+				},
+				{
+					OperationID:  "item.retry",
+					MCPToolName:  "item_retry",
+					Kind:         store.PGOpMutation,
+					Description:  "Retry item",
+					SQLRevision:  "2026-12-22.1",
+					TargetObject: store.PGTargetObject{Kind: "function", Schema: "app_scro", Name: "fn_retry", ExpectedOwner: "app_owner", ExpectedObjectSHA256: strings.Repeat("b", 64)},
+					SQLTemplate:  "SELECT status FROM app_scro.fn_retry($1, $2)",
+					ParamOrder:   []string{"$tenant_id", "item_id"},
+					InputSchema:  store.PGInputSchema{Fields: []store.PGInputField{{Name: "item_id", Type: "int64", Min: &minVal}}},
+					OutputSchema: store.PGOutputSchema{Cardinality: "one", Columns: []store.PGOutputColumn{{Name: "status", Type: "text", MaxLen: &maxLen}}},
+					Limits:       store.PGLimits{MaxRows: 1, MaxBytes: 1024, TimeoutMs: 2000},
+				},
+			},
+		}
+	}
+
+	st := fakeStore{
+		targets: map[string]store.PGTarget{
+			"alpha": makeTarget("alpha", "pg-alpha-read", "pg-alpha-exec"),
+			"beta":  makeTarget("beta", "pg-beta-read", "pg-beta-exec"),
+		},
+		creds: map[string]store.Credential{
+			"pg-alpha-read": {ID: "pg-alpha-read", Gate: "pg", Ciphertext: []byte("ar"), PGPrincipal: &store.PGPrincipal{DBUser: "scro_reader", RoleKind: store.PGRoleRead}},
+			"pg-alpha-exec": {ID: "pg-alpha-exec", Gate: "pg", Ciphertext: []byte("ae"), PGPrincipal: &store.PGPrincipal{DBUser: "scro_exec", RoleKind: store.PGRoleExec}},
+			"pg-beta-read":  {ID: "pg-beta-read", Gate: "pg", Ciphertext: []byte("br"), PGPrincipal: &store.PGPrincipal{DBUser: "scro_reader", RoleKind: store.PGRoleRead}},
+			"pg-beta-exec":  {ID: "pg-beta-exec", Gate: "pg", Ciphertext: []byte("be"), PGPrincipal: &store.PGPrincipal{DBUser: "scro_exec", RoleKind: store.PGRoleExec}},
+		},
+	}
+
+	var seen []string
+	auth := &recordingPGAuthorizer{onAction: func(act gate.ActionV1) {
+		seen = append(seen, act.Identity.TargetID+":"+act.Operation.Kind+":"+act.Operation.CredentialID)
+	}}
+	b := New(Options{Store: st, Vault: fakeVault{unlocked: true}, Authorizer: auth, SeamSecret: "0123456789abcdef0123456789abcdef"})
+
+	callerAll := CallerContext{
+		AgentID:      "laptop",
+		AllowedCreds: []string{"pg-alpha-read", "pg-alpha-exec", "pg-beta-read", "pg-beta-exec"},
+	}
+	for _, tc := range []struct {
+		target string
+		tool   string
+	}{
+		{"alpha", "item_status"},
+		{"alpha", "item_retry"},
+		{"beta", "item_status"},
+		{"beta", "item_retry"},
+	} {
+		_ = b.CallTool(context.Background(), callerAll, tc.target, tc.tool, json.RawMessage(`{"item_id":7}`))
+	}
+	want := []string{
+		"alpha:read:pg-alpha-read",
+		"alpha:mutation:pg-alpha-exec",
+		"beta:read:pg-beta-read",
+		"beta:mutation:pg-beta-exec",
+	}
+	if strings.Join(seen, ",") != strings.Join(want, ",") {
+		t.Fatalf("selected PG credentials = %v, want %v", seen, want)
+	}
+
+	// Token holding only alpha's credentials is refused on beta before hitting the gate.
+	callerAlphaOnly := CallerContext{AgentID: "laptop", AllowedCreds: []string{"pg-alpha-read", "pg-alpha-exec"}}
+	res := b.CallTool(context.Background(), callerAlphaOnly, "beta", "item_status", json.RawMessage(`{"item_id":7}`))
+	if res.Refusal == nil || res.Refusal.Code != CodeForbidden {
+		t.Fatalf("cross-target call without beta cred = %+v, want SCRO_PG_PERMISSION_DENIED", res)
+	}
+	if len(seen) != 4 {
+		t.Fatalf("unauthorized target call reached gate: seen=%v", seen)
+	}
+}
+
+type recordingPGAuthorizer struct {
+	onAction func(gate.ActionV1)
+}
+
+func (a *recordingPGAuthorizer) AuthorizeAction(_ context.Context, act gate.ActionV1) (gate.ActionV1Decision, error) {
+	if a.onAction != nil {
+		a.onAction(act)
+	}
+	return gate.ActionV1Decision{
+		Schema:    gate.ActionV1DecisionSchema,
+		Decision:  "deny",
+		ActionID:  act.Operation.ActionID,
+		RequestID: act.Operation.RequestID,
+		Message:   "scro: stopped after credential selection check",
+	}, nil
+}
+
+func (a *recordingPGAuthorizer) ReportOutcome(_ context.Context, _ gate.ActionOutcomeReport) error {
+	return nil
+}

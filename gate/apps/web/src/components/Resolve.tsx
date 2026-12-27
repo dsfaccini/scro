@@ -72,9 +72,11 @@ const goneWords = (target: ResolveTarget) => {
           {agent(target.agentId)}'s ask{" "}
           {target.change !== undefined
             ? "to change its credentials"
-            : target.names
-              ? `for new names of its ${target.title} key`
-              : `for ${withArticle(target.title)} key`}{" "}
+            : target.rules === true
+              ? `to change rules of its ${target.title} key`
+              : target.names
+                ? `for new names of its ${target.title} key`
+                : `for ${withArticle(target.title)} key`}{" "}
           no longer waits.
         </>
       )

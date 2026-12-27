@@ -40,6 +40,7 @@ export const FlyIntentAction = Schema.Struct({
   mode: Mode,
   operationId: Schema.NonEmptyString,
   org: Schema.optionalKey(Schema.String),
+  orgAlias: Schema.optionalKey(Schema.Literal("personal")),
   app: Schema.optionalKey(Schema.String),
   /** `{kind}/{id}`; absent: unknown; `""`: the operation names none. */
   resource: Schema.optionalKey(Schema.String),
@@ -105,7 +106,9 @@ const unshownBody = (call: AuthorizeRequest, action: FlyCallAction | undefined):
   const shown: Array<string> = []
   if (action?.operationId === "Apps_create") {
     if (parsed["name"] === action.app && action.app !== undefined) shown.push("name")
-    if (parsed["org_slug"] === action.org && action.org !== undefined) shown.push("org_slug")
+    if ((parsed["org_slug"] === action.org && action.org !== undefined) || (parsed["org_slug"] === "personal" && (action.org !== undefined || action.orgAlias === "personal"))) {
+      shown.push("org_slug")
+    }
   }
   if (action?.operationId === "scro:build-create" || action?.operationId === "scro:build-finish" || action?.operationId === "scro:release-create") {
     if (parsed["app_name"] === action.app && action.app !== undefined) shown.push("app_name")
@@ -149,6 +152,7 @@ export const flyIntentActionOf = (action: FlyCallAction, mode: Mode): FlyIntentA
   mode,
   operationId: action.operationId,
   ...(action.org === undefined ? {} : { org: action.org }),
+  ...(action.orgAlias === undefined ? {} : { orgAlias: action.orgAlias }),
   ...(action.app === undefined ? {} : { app: action.app }),
   ...(action.resource === undefined ? {} : { resource: action.resource }),
   unknown: action.unknown,
@@ -196,6 +200,7 @@ export const flyIntentAction = (intent: FlyIntent, index: number): FlyCallAction
     ...(a.operation === undefined ? {} : { operation: a.operation }),
     operationId: a.operationId,
     org: a.org,
+    ...(a.orgAlias === undefined ? {} : { orgAlias: a.orgAlias }),
     app: a.app,
     resource: a.resource,
     unknown: a.unknown,

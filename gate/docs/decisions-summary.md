@@ -80,10 +80,12 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   never granted (D161).
 - A chatops command matches anywhere in a comment, review, issue or PR body,
   REST or GraphQL, after the fold, or only as a whole word when the policy
-  marks it `word`, as the default does `/gemini`; the request also carries the
-  action the bot performs, except that on a confirmed non-PR a PR-only command
-  emits `bot.invoke` (D68→D136→C187, D88, D101, D189, D191,
-  C-chatops-issue-scope).
+  marks it `word`, as the default does `/gemini`, or in exact repos listed in
+  its owner-signed `wordRepos` (which also skips single-line inline backtick
+  code spans); the request also carries the action the bot performs, except
+  that on a confirmed non-PR a PR-only command emits `bot.invoke`
+  (D68→D136→C187, D88, D101, D189, D191, C-chatops-issue-scope,
+  C-chatops-word-repos).
 - Making a bot or AI agent act (mention, assignment, review request) is
   `bot.invoke`: `ask`, no grant, high-impact; the default commands list the
   common bots. It names the bot and a short `command`, both rule conditions
@@ -148,8 +150,9 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   base never applies (D75). The loosening confirm is checked by the server
   (D76).
 - Chatops commands and merge labels are part of the policy; adding one
-  tightens, dropping or remapping one, or making a command `word`, loosens
-  (D68, D266, C187).
+  tightens, dropping or remapping one, making a command `word`, or adding a
+  repo to `wordRepos` loosens (D68, D266, C187, C-chatops-word-repos). Agent
+  proposals cannot add or widen `wordRepos`.
 - One fold for every case-insensitive match (D189).
 - The credential map lives in the policy: each credential's one owner and an
   optional read credential (D181). The `allow` names the owner's credential,
@@ -161,8 +164,11 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   owner the token covers, and says so (D258, D268).
 - Chatops discovery reads a repo's workflow files on the person's request and
   offers chatops commands, gate labels or `ask` rules as draft edits; what it
-  cannot read fails closed as an `ask` rule. An agent cannot run it
-  (D245→D288, D289–D292).
+  cannot read fails closed as an `ask` rule. When `/deploy` is in the policy
+  and no default-branch workflow tests it or fails closed on unreadable or
+  any-text workflows, discovery offers adding the repo to `/deploy`'s
+  `wordRepos` with a default-branch warning. An agent cannot run it
+  (D245→D288, D289–D292, C-chatops-word-repos).
 
 ## Proposals
 

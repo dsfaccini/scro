@@ -12,7 +12,7 @@ import {
   hasDuplicateJsonKeys,
   maxCanonicalActionBytes,
 } from "@scro/core"
-import { classifyPgActionV1, evaluatePgAction, PgOperationPin, PgPolicy, PgRule } from "@scro/core/pg"
+import { classifyPgActionV1, evaluatePgAction, pgCredentialChoice, PgOperationPin, PgPolicy, PgRule } from "@scro/core/pg"
 
 const VectorSchema = Schema.Struct({
   seam_secret: Schema.String,
@@ -123,5 +123,16 @@ describe("action.v1 and pg gate", () => {
     const driftRes = evaluatePgAction(policy, drifted)
     assert.strictEqual(driftRes.mode, "deny")
     assert.strictEqual(driftRes.reason, "contract_drift")
+
+    assert.deepStrictEqual(pgCredentialChoice(["pg-sample-exec"]), { _tag: "Chosen", credential: { id: "pg-sample-exec" } })
+    assert.strictEqual(pgCredentialChoice(["pg-sample-reader", "pg-sample-exec"])._tag, "Refused")
+
+    const wrongCred = classifyPgActionV1({
+      ...vec.action,
+      operation: { ...vec.action.operation, credential_id: "pg-other-exec" },
+    })
+    const wrongCredRes = evaluatePgAction(policy, wrongCred)
+    assert.strictEqual(wrongCredRes.mode, "deny")
+    assert.strictEqual(wrongCredRes.reason, "contract_drift")
   })
 })

@@ -60,6 +60,7 @@ export const TokenUpstream = Schema.Struct({
   last_status: Schema.Int,
   last_at: Schema.String,
   last_401_at: Schema.NullOr(Schema.String),
+  last_401_missing_permission: Schema.optionalKey(Schema.String),
 })
 export type TokenUpstream = typeof TokenUpstream.Type
 

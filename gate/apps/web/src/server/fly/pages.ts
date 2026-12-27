@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis } from "@scro/core"
+import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, type Sentence } from "@scro/core"
 import {
   flyActions,
   applyFlyEdits,
@@ -19,6 +19,8 @@ import {
   flyEditGuide,
   flyEditsWithoutEffect,
   flyEditText,
+  flyShadowedAddedRules,
+  flyShadowWarnings,
   type FlyGateTypes,
   flyGrantContains,
   flyGrantOffer,
@@ -37,6 +39,7 @@ import {
   flyRuleReach,
   flyScopeAxes,
   flyStopAskingDrafts,
+  type FlyStopAskingReach,
   isFlyHighImpact,
   parseFlyIntent,
   flyPresenter,
@@ -100,6 +103,20 @@ const opensOn = (action: FlyCallAction) => {
   return { width, why: action.action === "machine.exec" ? "This covers the next commands on this Machine too." : "A deploy sends several requests like this, so this covers those." }
 }
 
+/** Keeps `"in "` in the connecting word so `target` holds `"app X"`, matching `exact` and avoiding redundant `["app X", "in app X"]` choices. */
+const splitInAppTarget = (parts: Sentence): Sentence => {
+  const out = [...parts]
+  for (let i = 1; i < out.length; i++) {
+    const prev = out[i - 1]
+    const curr = out[i]
+    if (prev?.kind === "word" && curr?.axis === "target" && curr.text.startsWith("in app ")) {
+      out[i - 1] = { ...prev, text: `${prev.text}in ` }
+      out[i] = { ...curr, text: curr.text.slice("in ".length) }
+    }
+  }
+  return out
+}
+
 /** A width's chip and what its grant lets the agent do, after "may". */
 const widthWords = (agentId: string, action: FlyCallAction, operation: OperationWords | undefined, width: string) => {
   if (!isWidth(width)) return undefined
@@ -107,11 +124,21 @@ const widthWords = (agentId: string, action: FlyCallAction, operation: Operation
   const chip = width === "wholeApp" ? "Whole app" : width === "anyOperation" ? "Any operation" : "This operation"
   if (scope === undefined) return undefined
   const { app } = scope.targets
+  const shownApp = isShown(app) ? app : undefined
+  const wholeAppTarget = shownApp === undefined ? undefined : action.resource === "" ? `app ${shownApp}` : `anything in app ${shownApp}`
   const parts =
     operation === undefined
       ? undefined
-      : operationSentence(operation, { any: width !== "exact", ...(width === "wholeApp" && app !== undefined ? { target: `anything in app ${app}` } : {}) })
+      : splitInAppTarget(
+          operationSentence(operation, { any: width !== "exact", ...(width === "wholeApp" && wholeAppTarget !== undefined ? { target: wholeAppTarget } : {}) }),
+        )
   return { chip, reach: `do ${flyGrantText(scope)}`, ...(parts === undefined ? {} : { parts }) }
+}
+
+const flyStopAskingChip = (reach: FlyStopAskingReach, rule: { readonly resource?: string; readonly app?: string }): string => {
+  if (reach === "org") return "whole org"
+  if (reach === "app") return rule.app === undefined ? "whole app" : `app ${rule.app}`
+  return rule.resource ?? (rule.app === undefined ? "this resource" : `app ${rule.app}`)
 }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
@@ -141,7 +168,7 @@ const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
     scopeAxes: flyRuntimeAxes(intent),
     drafts: flyStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
-      chip: draft.reach === "org" ? "whole org" : (draft.rule.resource ?? ""),
+      chip: flyStopAskingChip(draft.reach, draft.rule),
       may: flyRuleReach(draft.rule),
       parts: ruleSentence(action.action, flyRuleReach(draft.rule), flyReachWords[action.action], flyTargetNames),
       anyOf: draft.anyOf,
@@ -223,6 +250,8 @@ export const flyPolicyPages: PolicyPages<FlyGateTypes> = {
   lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: flyEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(flyPolicyRules, rule),
+  shadowWarnings: flyShadowWarnings,
+  shadowedAddedRules: flyShadowedAddedRules,
   changeNamesGate: true,
   // A Fly policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => flyDefaultPolicy,
