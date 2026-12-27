@@ -5,20 +5,26 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/keycheck"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 )
@@ -38,7 +44,7 @@ func newTestChecker(t *testing.T, handler http.Handler) (*keycheck.Checker, func
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
-		DNSNames:              []string{"api.github.com", "api.cloudflare.com", "api.elevenlabs.io", "api.openai.com", "api.anthropic.com", "api.refuseless.com", "api.orcarouter.ai", "api.vultr.com", "api.e2b.app", "slack.com", "api.polar.sh", "sts.amazonaws.com", "evil.example"},
+		DNSNames:              []string{"api.github.com", "api.cloudflare.com", "api.elevenlabs.io", "api.openai.com", "api.anthropic.com", "api.refuseless.com", "api.orcarouter.ai", "api.vultr.com", "api.e2b.app", "slack.com", "api.polar.sh", "sts.amazonaws.com", "api.fish.audio", "api.scaleway.com", "api.meta.ai", "oauth2.googleapis.com", "searchconsole.googleapis.com", "evil.example"},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -246,6 +252,27 @@ func TestSimpleAndAWSAndUnchecked(t *testing.T) {
 			default:
 				http.Error(w, `{"error":"invalid_token"}`, http.StatusUnauthorized)
 			}
+		case r.Host == "api.fish.audio" && r.URL.Path == "/apikey/self":
+			if r.Header.Get("Authorization") == "Bearer fish_good" {
+				_, _ = w.Write([]byte(`{"id":"key_1"}`))
+				return
+			}
+			http.Error(w, `{"message":"unauthorized"}`, http.StatusUnauthorized)
+		case r.Host == "api.scaleway.com" && r.URL.Path == "/iam/v1alpha1/api-keys" && r.URL.RawQuery == "page_size=1":
+			switch r.Header.Get("X-Auth-Token") {
+			case "00000000-0000-0000-0000-000000000001":
+				_, _ = w.Write([]byte(`{"api_keys":[]}`))
+			case "00000000-0000-0000-0000-000000000002":
+				http.Error(w, `{"type":"denied_authentication"}`, http.StatusForbidden)
+			default:
+				http.Error(w, `{"type":"invalid_auth"}`, http.StatusUnauthorized)
+			}
+		case r.Host == "api.meta.ai" && r.URL.Path == "/v1/models":
+			if r.Header.Get("Authorization") == "Bearer meta_good" {
+				_, _ = w.Write([]byte(`{"data":[]}`))
+				return
+			}
+			http.Error(w, `{"error":{"message":"invalid_api_key"}}`, http.StatusUnauthorized)
 		case r.Host == "sts.amazonaws.com" && r.Method == http.MethodPost:
 			if strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/") {
 				_, _ = w.Write([]byte(`<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`))
@@ -303,6 +330,28 @@ func TestSimpleAndAWSAndUnchecked(t *testing.T) {
 			t.Fatalf("%s = %+v", secret, res)
 		}
 	}
+	if res := c.Check(context.Background(), keycheck.Input{Preset: "fishaudio", Secret: []byte("fish_good")}); res.Status != keycheck.StatusOK {
+		t.Fatalf("fishaudio good = %+v", res)
+	}
+	if res := c.Check(context.Background(), keycheck.Input{Preset: "fishaudio", Secret: []byte("fish_bad")}); res.Status != keycheck.StatusFailed {
+		t.Fatalf("fishaudio bad = %+v", res)
+	}
+	// Scaleway returns 403 for a valid least-privilege Secret Key without IAMReadOnly, and 401 for a bad key or Access Key.
+	for secret, want := range map[string]keycheck.Status{
+		"00000000-0000-0000-0000-000000000001": keycheck.StatusOK,
+		"00000000-0000-0000-0000-000000000002": keycheck.StatusOK,
+		"SCWACCESSKEYNOTSECRET":                keycheck.StatusFailed,
+	} {
+		if res := c.Check(context.Background(), keycheck.Input{Preset: "scaleway", Secret: []byte(secret)}); res.Status != want {
+			t.Fatalf("scaleway %s = %+v", secret, res)
+		}
+	}
+	if res := c.Check(context.Background(), keycheck.Input{Preset: "meta", Secret: []byte("meta_good")}); res.Status != keycheck.StatusOK {
+		t.Fatalf("meta good = %+v", res)
+	}
+	if res := c.Check(context.Background(), keycheck.Input{Preset: "meta", Secret: []byte("meta_bad")}); res.Status != keycheck.StatusFailed {
+		t.Fatalf("meta bad = %+v", res)
+	}
 	awsSecret := []byte("AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
 	if res := c.Check(context.Background(), keycheck.Input{Preset: "aws", Secret: awsSecret}); res.Status != keycheck.StatusOK || !strings.Contains(res.Summary, "123456789012") {
 		t.Fatalf("aws good = %+v", res)
@@ -347,6 +396,85 @@ func TestSlack(t *testing.T) {
 		if got.Status != tt.want.Status || got.Summary != tt.want.Summary || sent != tt.sends {
 			t.Errorf("%s %s: %+v after %d requests, want %+v after %d", tt.preset, tt.secret, got, sent, tt.want, tt.sends)
 		}
+	}
+}
+
+func TestGoogleSearchConsoleKeyCheck(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemKey := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	saJSON, err := json.Marshal(map[string]string{
+		"type":           "service_account",
+		"client_email":   "gsc-reader@demo.iam.gserviceaccount.com",
+		"private_key_id": "kid1",
+		"private_key":    pemKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	userGood := []byte(`{"type":"authorized_user","client_id":"cid","client_secret":"sec","refresh_token":"1//good"}`)
+	userBad := []byte(`{"type":"authorized_user","client_id":"cid","client_secret":"sec","refresh_token":"1//revoked"}`)
+
+	var gotScope string
+	c, closeSrv := newTestChecker(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Host == "oauth2.googleapis.com" && r.URL.Path == "/token":
+			body, _ := io.ReadAll(r.Body)
+			form, _ := url.ParseQuery(string(body))
+			if form.Get("grant_type") == "urn:ietf:params:oauth:grant-type:jwt-bearer" {
+				parts := strings.Split(form.Get("assertion"), ".")
+				if len(parts) == 3 {
+					if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
+						var claims struct {
+							Scope string `json:"scope"`
+						}
+						if json.Unmarshal(payload, &claims) == nil {
+							gotScope = claims.Scope
+						}
+					}
+				}
+				_, _ = w.Write([]byte(`{"access_token":"ya29.sa-gsc","expires_in":3599,"token_type":"Bearer"}`))
+				return
+			}
+			if form.Get("refresh_token") == "1//good" {
+				_, _ = w.Write([]byte(`{"access_token":"ya29.user-gsc","expires_in":3599,"token_type":"Bearer"}`))
+				return
+			}
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+		case r.Host == "searchconsole.googleapis.com" && r.URL.Path == "/webmasters/v3/sites":
+			switch r.Header.Get("Authorization") {
+			case "Bearer ya29.sa-gsc", "Bearer ya29.user-gsc":
+				_, _ = w.Write([]byte(`{"siteEntry":[]}`))
+			default:
+				http.Error(w, `{"error":{"code":403}}`, http.StatusForbidden)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer closeSrv()
+
+	saRes := c.Check(context.Background(), keycheck.Input{Preset: "google-search-console", Secret: saJSON})
+	if saRes.Status != keycheck.StatusOK || !strings.Contains(saRes.Summary, "gsc-reader@demo.iam.gserviceaccount.com") {
+		t.Fatalf("sa keycheck = %+v", saRes)
+	}
+	if gotScope != gcp.ScopeWebmastersReadOnly {
+		t.Fatalf("service account scope = %q, want %q", gotScope, gcp.ScopeWebmastersReadOnly)
+	}
+	if res := c.Check(context.Background(), keycheck.Input{Preset: "google-search-console", Secret: userGood}); res.Status != keycheck.StatusOK {
+		t.Fatalf("authorized_user good = %+v", res)
+	}
+	if res := c.Check(context.Background(), keycheck.Input{Preset: "google-search-console", Secret: userBad}); res.Status != keycheck.StatusFailed {
+		t.Fatalf("authorized_user revoked = %+v", res)
+	}
+	if res := c.Check(context.Background(), keycheck.Input{Preset: "google-search-console", Secret: []byte("not-json")}); res.Status != keycheck.StatusFailed {
+		t.Fatalf("invalid json = %+v", res)
 	}
 }
 

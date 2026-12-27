@@ -317,6 +317,35 @@ func TestGoogleWorkspaceOffer(t *testing.T) {
 	}
 }
 
+// TestGoogleSearchConsoleOffer: an offer of the preset google-search-console
+// requires a Google root (service_account or authorized_user, with neither
+// account nor scopes), and secretKindOf reports "gcp" for replace.
+func TestGoogleSearchConsoleOffer(t *testing.T) {
+	t.Parallel()
+	h, box, pk := newKeysHarness(t)
+	id := bytes.Repeat([]byte{6}, keybox.IDSize)
+	enc, ct, _ := vault.SealToKey(pk, vault.OfferInfo(id, "google-search-console"), []byte(`{"type":"service_account"}`))
+	saRoot := map[string]any{"type": "service_account", "client_email": "gsc@demo.iam.gserviceaccount.com"}
+	for name, extra := range map[string]map[string]any{
+		"no google_root":      nil,
+		"with account":        {"google_root": map[string]any{"type": "authorized_user", "client_id": "cid", "account": "a@example.com"}},
+		"with scopes":         {"google_root": map[string]any{"type": "authorized_user", "client_id": "cid", "scopes": []string{"openid"}}},
+		"with regions":        {"google_root": saRoot, "regions": []string{"us-central1"}},
+		"missing client_mail": {"google_root": map[string]any{"type": "service_account", "client_id": "cid"}},
+	} {
+		intakeRefused(t, name, h.intakePost("POST", "/v1/credential-offers", offerJSON(id, "google-search-console", extra, enc, ct)), 400, "bad_request")
+	}
+	if r := h.intakePost("POST", "/v1/credential-offers", offerJSON(id, "google-search-console", map[string]any{"google_root": saRoot}, enc, ct)); r.status != http.StatusCreated {
+		t.Fatalf("offer = %d %s", r.status, r.body)
+	}
+	if o, err := box.Offer(id); err != nil || o.GoogleRoot == nil || o.GoogleRoot.ClientEmail != "gsc@demo.iam.gserviceaccount.com" {
+		t.Fatalf("recorded %+v, %v", o, err)
+	}
+	if kind := secretKindOf(store.Credential{Inject: []store.Injection{{Host: "searchconsole.googleapis.com", Scheme: store.SchemeGoogleOAuth}}}, "google-search-console"); kind != "gcp" {
+		t.Errorf("secret_kind %q, want gcp", kind)
+	}
+}
+
 // TestAzureRootOffer: an offer of the preset azure carries its Key Vaults as
 // regions, or none, and names its Azure root; no other offer names one.
 func TestAzureRootOffer(t *testing.T) {

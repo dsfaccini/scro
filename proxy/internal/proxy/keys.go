@@ -205,7 +205,7 @@ func secretKindOf(c store.Credential, preset string) string {
 	if c.Gate == workspace.Gate {
 		return "google-workspace"
 	}
-	if c.Gate == gcp.Gate || preset == "gcp" {
+	if c.Gate == gcp.Gate || preset == "gcp" || preset == "google-search-console" || slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth }) {
 		return "gcp"
 	}
 	if c.Gate == azure.Gate {
@@ -547,7 +547,8 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			if rep.Preset != wantPreset {
 				return refuse(keysBadBody, "replaces preset must match the stored credential's preset ("+wantPreset+")")
 			}
-			if err := keybox.CheckRoots(stored.Gate, rep.GoogleRoot, rep.AzureRoot); err != nil {
+			sealsGoogle := slices.ContainsFunc(stored.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth })
+			if err := keybox.CheckRoots(stored.Gate, sealsGoogle, rep.GoogleRoot, rep.AzureRoot); err != nil {
 				return refuse(keysBadBody, err.Error())
 			}
 			o, err := p.cfg.Keys.Send(keybox.Offer{
@@ -581,7 +582,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			if in.Gate != "" {
 				problem = checkOfferGate(in.Gate, presets.Preset{Name: in.Preset}, in.Allow)
 			}
-			if err := keybox.CheckRoots("", in.GoogleRoot, in.AzureRoot); err != nil {
+			if err := keybox.CheckRoots("", false, in.GoogleRoot, in.AzureRoot); err != nil {
 				problem = err.Error()
 			}
 			if problem == "" {
@@ -602,7 +603,8 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 				problem = names
 			}
 			if problem == "" {
-				if err := keybox.CheckRoots(preset.Gate, in.GoogleRoot, in.AzureRoot); err != nil {
+				sealsGoogle := slices.ContainsFunc(preset.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth })
+				if err := keybox.CheckRoots(preset.Gate, sealsGoogle, in.GoogleRoot, in.AzureRoot); err != nil {
 					problem = err.Error()
 				}
 			}

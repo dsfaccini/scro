@@ -17,8 +17,9 @@ In the proxy process (`proxy/internal/proxy/terminated.go`):
   credentials). Exactly one match selects that credential; zero or multiple
   matches fail closed with `403` before any gate call.
 - **Single match:** On hosts without a mandatory bearer picker (`gcp`,
-  `googleworkspace`, `azure`) or distinct-name AWS check (`aws`), a single
-  matching credential is selected regardless of the request header.
+  `googleworkspace`, `azure`, and the ungated `google-search-console` preset)
+  or distinct-name AWS check (`aws`), a single matching credential is selected
+  regardless of the request header.
 - **Distinct placeholder names (`presets.GatePicks`):**
   `proxy/internal/presets/setuplines.go` allowlists only `github` and `aws` for
   shared placeholder env names. Every other gate and ungated credential
@@ -49,7 +50,7 @@ credentials:
 | `llm` | **Placeholder** (injected header: `Authorization: Bearer` on OpenAI/OpenRouter, `x-api-key` on Anthropic, `x-goog-api-key` on Gemini) | Direct | Default `byPlaceholder` across gated `llm` and ungated hits on the same Tier-1 host; missing/unknown/ambiguous refuses `403` | `false` | `llmCredentialChoice` (`candidates.length === 1`) |
 | `mcp` | **Placeholder** on remote Streamable HTTP; explicit `credentialId` or derived `stdio-*` id on stdio (`POST /v1/agent/mcp/authorize`) | Direct on HTTP; 1 resolved id on stdio | Remote HTTP: default `byPlaceholder` matches injected header (`Bearer`, `token`, `Basic`, custom header) or `mcpoauth.PlaceholderFor(c.ID)` (`scro-mcp-<id>`) for `mcp_oauth` credentials; missing/unknown/ambiguous refuses `403` in JSON-RPC 2.0 envelope. Stdio: `serveAgentMcpAuthorize` verifies an explicit stored `credentialId` against token-held `mcp` credentials (or accepts it when unstored if it equals `stdioCredentialID(serverName)`), and when omitted derives `stdioCredentialID(serverName)` (disambiguated via `disambiguateStdioCredentialID` if it collides with a stored credential id) | `false` | `mcpCredentialChoice` (`candidates.length === 1`) |
 | `pg` | **Target contract + operation kind** on reserved virtual host `https://pg.scro.agent/mcp/<target_id>` (`action.v1`, no HTTP placeholder header) | Deterministic per target and operation kind | Named PostgreSQL credentials hold empty `allow`, `ask`, `deny`, and `inject` (and never use HTTP placeholders), so they never enter HTTP `match()`. `pgbroker.Broker.ServeHTTP` parses `target_id` from `/mcp/<target_id>` and passes it to `CallTool`, which selects `read_credential_id` for `read` operations or `exec_credential_id` for `mutation` operations and checks token membership (`AllowedCreds`) and principal role/DB user before calling the gate with 1 candidate | `false` | `pgCredentialChoice` (`candidates.length === 1`) and `verifyPgContractPin` |
-| `route` (generic gate for ask rules) & ungated credentials | **Placeholder** (injected header) | Direct | Default `byPlaceholder` picks 1 credential before ask-rule dispatch to `route`; missing/unknown/ambiguous refuses `403` | `false` | `routeCredentialChoice` (`candidates.length === 1`) |
+| `route` (generic gate for ask rules) & ungated credentials | **Placeholder** (injected header) | Direct (except `google-search-console`: `pickSearchConsole` requires a matching bearer placeholder on `searchconsole.googleapis.com` and refuses missing or wrong tokens with `401`) | Default `byPlaceholder` picks 1 credential before ask-rule dispatch to `route`; missing/unknown/ambiguous refuses `403`. `google-search-console` uses `pickSearchConsole` (`byBearer`, `401` Google error shape on missing or wrong bearer) and `pickGoogleAll` on `oauth2.googleapis.com` | `false` | `routeCredentialChoice` (`candidates.length === 1`) |
 
 ## 3. GitHub owner-based credential group exception
 

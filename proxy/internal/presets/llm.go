@@ -39,6 +39,7 @@ const (
 	typesafeAPI    = "api.typesafe.ai"
 	refuselessAPI  = "api.refuseless.com"
 	orcarouterAPI  = "api.orcarouter.ai"
+	metaAPI        = "api.meta.ai"
 	gatewayUS      = "gateway-us.pydantic.dev"
 	gatewayEU      = "gateway-eu.pydantic.dev"
 )
@@ -1053,5 +1054,35 @@ func OrcaRouter() Preset {
 		// Mastra read ORCAROUTER_API_KEY.
 		Env:     []string{"ORCAROUTER_API_KEY"},
 		HostEnv: []string{"ORCAROUTER_BASE_URL"},
+	}
+}
+
+// Meta returns the Meta Model API (Muse models) preset on api.meta.ai with
+// Bearer auth (META_API_KEY). Allows POST /v1/responses, POST
+// /v1/chat/completions, GET /v1/models, and GET /muse-code/models; denies
+// POST /muse-code/key (and any method under /muse-code/key/**) key-minting by
+// default with a deny note. For Muse Code subscriptions, paste the minted
+// Model API key into the vault so clients send the placeholder. Each call
+// returns fresh slices.
+// https://dev.meta.ai/docs/models
+func Meta() Preset {
+	denyRule := rule(metaAPI, anyMethod, "/muse-code/key/**")
+	denyNotes := []DenyNote{
+		{denyRule, "it mints a new Meta Model API key usable without scro", "paste the minted Muse Code key into the vault so clients send the placeholder"},
+	}
+	return Preset{
+		Name:  "meta",
+		Title: "Meta",
+		Allow: []allowlist.Rule{
+			rule(metaAPI, post, "/v1/responses"),
+			rule(metaAPI, post, "/v1/chat/completions"),
+			rule(metaAPI, get, "/v1/models"),
+			rule(metaAPI, get, "/muse-code/models"),
+		},
+		Deny:       []allowlist.Rule{denyRule},
+		DenyNotes:  denyNotes,
+		Inject:     []store.Injection{{Host: metaAPI, Scheme: store.SchemeBearer}},
+		Env:        []string{"META_API_KEY"},
+		SecretPage: "https://dev.meta.ai/docs/models",
 	}
 }

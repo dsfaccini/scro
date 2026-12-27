@@ -502,6 +502,28 @@ describe("scro add-key", () => {
       }).pipe(Effect.scoped),
     )
 
+    it.effect("reads a google-search-console service account key without suggesting scro setup gcloud", () =>
+      Effect.gen(function* () {
+        const key = serviceAccount()
+        const text = JSON.stringify(key)
+        const storedGsc = {
+          status: 200,
+          body: { state: "stored", credential_id: "google-search-console-k3n9x2ab", agents: ["buildbox"], env: ["GOOGLE_SEARCH_CONSOLE_ACCESS_TOKEN"] },
+        }
+        const { r, world } = yield* addKey({ offerResult: () => storedGsc }, { stdin: text }, "google-search-console", "-", "--for", "buildbox")
+        assert.strictEqual(r.code, 0, printed(r))
+        assert.strictEqual(world.opened, text)
+        assert.deepStrictEqual(
+          [world.offer?.["preset"], world.offer?.["regions"], world.offer?.["google_root"]],
+          ["google-search-console", [], { type: "service_account", client_email: key.client_email }],
+        )
+        assert.notInclude(printed(r), "scro setup gcloud")
+        const badLoc = yield* addKey({}, { stdin: text }, "google-search-console", "-", "--location", "us-central1")
+        assert.strictEqual(badLoc.r.code, 1)
+        assert.include(badLoc.r.err.join("\n"), "not --location")
+      }).pipe(Effect.scoped),
+    )
+
     it.effect("refuses a file that is no Google root scro takes, naming the member, and sends nothing", () =>
       Effect.gen(function* () {
         const { private_key: _key, ...noKey } = serviceAccount()
@@ -531,8 +553,8 @@ describe("scro add-key", () => {
           [["gcp", "-", "--region", "us-east-1"], /takes --location, not --region/],
           [["gcp", "-", "--stdin"], /takes --location, not --region, and FILE -, not --stdin/],
           [["gcp", "-", "--location", "global"], /--location takes a Vertex AI location/],
-          [["typesafe", "key.json"], /FILE goes with scro key add gcp or azure, and --location with gcp/],
-          [["aws", "--region", "us-east-1", "--location", "us-central1"], /FILE goes with scro key add gcp or azure, and --location with gcp/],
+          [["typesafe", "key.json"], /FILE goes with scro key add gcp, google-search-console or azure, and --location with gcp/],
+          [["aws", "--region", "us-east-1", "--location", "us-central1"], /FILE goes with scro key add gcp, google-search-console or azure, and --location with gcp/],
         ] as const) {
           const bad = yield* addKey({}, { stdin: userFile }, ...args)
           assert.strictEqual(bad.r.code, 1)

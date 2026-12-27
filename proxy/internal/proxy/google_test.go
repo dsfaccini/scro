@@ -3,10 +3,13 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +26,7 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -934,5 +938,208 @@ func TestGoogleUnlistedHostShutdownAndSilentTimeout(t *testing.T) {
 	defer cancel()
 	if err := h.proxy.Shutdown(ctx); err != nil || ctx.Err() != nil {
 		t.Fatalf("Shutdown stalled with active unlisted-host streams: err=%v ctxErr=%v", err, ctx.Err())
+	}
+}
+
+// TestGoogleSearchConsoleProxy exercises the google-search-console preset end
+// to end through the proxy: token endpoint placeholder refresh alongside gcp,
+// service-account JWT scope selection (webmasters.readonly for reads and
+// webmasters for passkey-approved PUT/DELETE writes via the generic route
+// gate), percent-encoded URL-prefix site/sitemap path segments, and rejecting
+// a gcp placeholder on searchconsole.googleapis.com.
+func TestGoogleSearchConsoleProxy(t *testing.T) {
+	t.Parallel()
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saSecret, err := json.Marshal(map[string]string{
+		"type":           "service_account",
+		"client_email":   "gsc@demo.iam.gserviceaccount.com",
+		"private_key_id": "kid-gsc",
+		"private_key":    string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var seenScopes []string
+	var apiHits []googleHit
+	gCA := sharedUpstreamCA(t)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Host == gcpToken {
+			form, _ := url.ParseQuery(string(body))
+			if form.Get("grant_type") == "urn:ietf:params:oauth:grant-type:jwt-bearer" {
+				parts := strings.Split(form.Get("assertion"), ".")
+				if len(parts) == 3 {
+					if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
+						var claims struct {
+							Scope string `json:"scope"`
+						}
+						if json.Unmarshal(payload, &claims) == nil {
+							mu.Lock()
+							seenScopes = append(seenScopes, claims.Scope)
+							mu.Unlock()
+							tok := "ya29.gsc-ro"
+							if claims.Scope == gcp.ScopeWebmasters {
+								tok = "ya29.gsc-rw"
+							}
+							fmt.Fprintf(w, `{"access_token":%q,"expires_in":3599,"token_type":"Bearer"}`, tok)
+							return
+						}
+					}
+				}
+			}
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		apiHits = append(apiHits, googleHit{host: r.Host, method: r.Method, uri: r.RequestURI, header: r.Header.Clone(), body: string(body)})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"ok":true,"auth":%q}`, r.Header.Get("Authorization"))
+	}))
+	srv.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return gCA.Leaf(hello.ServerName) }}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().String()
+
+	h := newHarness(t, func(c *Config) {
+		c.UpstreamRoots.AddCert(gCA.Certificate())
+		c.Resolver = googleResolver{c.Resolver}
+		var d net.Dialer
+		c.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if _, port, _ := net.SplitHostPort(address); port == "443" {
+				address = addr
+			}
+			return d.DialContext(ctx, network, address)
+		}
+	})
+
+	var gateCalls []map[string]any
+	allowGate := true
+	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
+		mu.Lock()
+		gateCalls = append(gateCalls, body)
+		ok := allowGate
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if !ok {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"decision": "deny", "status": 403, "content_type": "application/json",
+				"body": `{"message":"scro: denied by person"}`, "pending_approval": false,
+			})
+			return
+		}
+		ids := body["credential_ids"].([]any)
+		credID := ids[0].(string)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"decision": "allow", "credential_id": credID,
+			"request_hash": expectedHash(credID, body),
+		})
+	})
+
+	const gscPlaceholder = "scro-google-search-console-main"
+	p := presets.GoogleSearchConsole()
+	gscCred := store.Credential{
+		ID: "google-search-console-main", Allow: p.Allow, Ask: p.Ask, Deny: p.Deny, Inject: p.Inject,
+		Env: p.Env, Placeholder: gscPlaceholder,
+	}
+	gcpCred := store.Credential{
+		ID: "gcp-main", Gate: gcp.Gate, Group: gcp.Gate, Placeholder: gcpPlaceholder,
+		Allow:  []allowlist.Rule{{Host: gcpStorage, Methods: []string{"*"}, Path: "/**"}, {Host: gcpToken, Methods: []string{"POST"}, Path: "/token"}},
+		Inject: []store.Injection{{Host: gcpStorage, Scheme: store.SchemeGoogleOAuth}, {Host: gcpToken, Scheme: store.SchemeGoogleOAuth}},
+	}
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds, gcpCred, gscCred)
+	h.state.secrets["gcp-main"] = gcpRoot()
+	h.state.secrets["google-search-console-main"] = saSecret
+	tok := h.state.tokens[h.tokenID]
+	tok.Credentials = append(tok.Credentials, "gcp-main", "google-search-console-main")
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+
+	// 1. Token refresh for google-search-console succeeds alongside gcp.
+	tr := h.awsDo(gcpToken, refreshRequest(gscPlaceholder))
+	if tr.status != http.StatusOK || !strings.Contains(tr.body, gscPlaceholder) {
+		t.Fatalf("gsc token refresh = %d %q", tr.status, tr.body)
+	}
+
+	// 2. Sending a gcp placeholder to searchconsole.googleapis.com is refused (401 Google error shape),
+	// and sending a Search Console placeholder to storage.googleapis.com is refused (401 refGoogleBearer).
+	wrongBearer := h.awsDo(gcp.SearchConsoleHost, "GET /webmasters/v3/sites HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gcpPlaceholder+"\r\n\r\n")
+	checkGoogleRefusal(t, wrongBearer, refSearchConsoleBearer)
+	wrongStorage := h.awsDo(gcpStorage, "GET /storage/v1/b/b1/o HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gscPlaceholder+"\r\n\r\n")
+	checkGoogleRefusal(t, wrongStorage, refGoogleBearer)
+
+	// 3. Read queries (including percent-encoded URL-prefix property) run without gate and use webmasters.readonly.
+	site := "https%3A%2F%2Fexample.com%2F"
+	sitemap := "https%3A%2F%2Fexample.com%2Fsitemap.xml"
+	qBody := `{"startDate":"2026-12-01","endDate":"2026-12-26","scope":"generativeAi"}`
+	for _, rawReq := range []string{
+		"GET /webmasters/v3/sites HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer " + gscPlaceholder + "\r\n\r\n",
+		"GET /webmasters/v3/sites/" + site + "/sitemaps HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer " + gscPlaceholder + "\r\n\r\n",
+		"POST /webmasters/v3/sites/" + site + "/searchAnalytics/query HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer " + gscPlaceholder + "\r\nContent-Type: application/json\r\nContent-Length: " + fmt.Sprint(len(qBody)) + "\r\n\r\n" + qBody,
+		"POST /v1/urlInspection/index:inspect HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer " + gscPlaceholder + "\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+	} {
+		r := h.awsDo(gcp.SearchConsoleHost, rawReq)
+		if r.status != http.StatusOK {
+			t.Fatalf("read request %q = %d %q", rawReq, r.status, r.body)
+		}
+	}
+	mu.Lock()
+	readGateCount := len(gateCalls)
+	mu.Unlock()
+	if readGateCount != 0 {
+		t.Fatalf("read queries should not call gate, got %d calls", readGateCount)
+	}
+
+	// 4. A gate-denied DELETE must not trigger any webmasters token exchange.
+	mu.Lock()
+	allowGate = false
+	mu.Unlock()
+	deniedDel := h.awsDo(gcp.SearchConsoleHost, "DELETE /webmasters/v3/sites/"+site+" HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gscPlaceholder+"\r\n\r\n")
+	if deniedDel.status != http.StatusForbidden {
+		t.Fatalf("denied DELETE = %d %q", deniedDel.status, deniedDel.body)
+	}
+	mu.Lock()
+	scopesAfterDenied := append([]string(nil), seenScopes...)
+	allowGate = true
+	mu.Unlock()
+	if len(scopesAfterDenied) != 1 || scopesAfterDenied[0] != gcp.ScopeWebmastersReadOnly {
+		t.Fatalf("denied DELETE triggered unexpected scope exchange: %q", scopesAfterDenied)
+	}
+
+	// 5. PUT sitemap write hits the generic route gate (ask) and uses webmasters scope once allowed.
+	putResp := h.awsDo(gcp.SearchConsoleHost, "PUT /webmasters/v3/sites/"+site+"/sitemaps/"+sitemap+" HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gscPlaceholder+"\r\nContent-Length: 0\r\n\r\n")
+	if putResp.status != http.StatusOK {
+		t.Fatalf("PUT sitemap = %d %q", putResp.status, putResp.body)
+	}
+
+	// 6. A GET after an approved PUT still attaches the webmasters.readonly token.
+	afterGet := h.awsDo(gcp.SearchConsoleHost, "GET /webmasters/v3/sites HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gscPlaceholder+"\r\n\r\n")
+	if afterGet.status != http.StatusOK {
+		t.Fatalf("GET after PUT = %d %q", afterGet.status, afterGet.body)
+	}
+
+	mu.Lock()
+	gotGateCalls := append([]map[string]any(nil), gateCalls...)
+	scopesCopy := append([]string(nil), seenScopes...)
+	hitsCopy := append([]googleHit(nil), apiHits...)
+	mu.Unlock()
+	if len(gotGateCalls) != 2 || gotGateCalls[0]["gate"] != "route" || gotGateCalls[1]["gate"] != "route" {
+		t.Fatalf("expected 2 route gate calls (denied DELETE + approved PUT), got %+v", gotGateCalls)
+	}
+	if len(scopesCopy) != 2 || scopesCopy[0] != gcp.ScopeWebmastersReadOnly || scopesCopy[1] != gcp.ScopeWebmasters {
+		t.Fatalf("service account scopes = %q, want [%s, %s]", scopesCopy, gcp.ScopeWebmastersReadOnly, gcp.ScopeWebmasters)
+	}
+	if len(hitsCopy) != 6 || hitsCopy[0].header.Get("Authorization") != "Bearer ya29.gsc-ro" || hitsCopy[4].header.Get("Authorization") != "Bearer ya29.gsc-rw" || hitsCopy[5].header.Get("Authorization") != "Bearer ya29.gsc-ro" {
+		t.Fatalf("unexpected upstream hits: %+v", hitsCopy)
 	}
 }

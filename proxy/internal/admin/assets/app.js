@@ -3220,6 +3220,7 @@ const ROOT_PRESETS = {
   gcp: { ...GOOGLE_ROOT, check: (text) => checkGoogleRoot(text, "gcp"),
     param: LOCATION, names: "locations", namesEl: "cred-locations", namesFields: "location-fields" },
   "google-workspace": { ...GOOGLE_ROOT, check: (text) => checkGoogleRoot(text, "google-workspace") },
+  "google-search-console": { ...GOOGLE_ROOT, check: (text) => checkGoogleRoot(text, "google-search-console") },
   azure: { field: "azure_root", el: "cred-azure-root", fields: "azure-root-fields", what: "service principal", max: AZURE_ROOT_MAX, check: checkAzureRoot,
     shown: (r) => [r.type === "certificate" ? "certificate" : "client secret", ", client id ", mono(r.client_id)],
     param: VAULT, names: "vaults", namesEl: "cred-vaults", namesFields: "vault-fields" },
@@ -3693,6 +3694,22 @@ const SECRET_PAGE_COPY = {
   "google-workspace": {
     label: "Create an OAuth client in the Cloud console",
     how: "scro key add google-workspace on your computer signs in with that client and sends the sign-in here.",
+  },
+  "google-search-console": {
+    label: "Create a service account key in the Cloud console",
+    how: "Paste a service account JSON key or authorized_user OAuth JSON file scoped to webmasters.readonly or webmasters. A zero-IAM-role service account added as a Restricted user on a Search Console property is enough for all read-only queries, kept separate from broad gcp ADC.",
+  },
+  fishaudio: {
+    label: "Create an API key on Fish Audio",
+    how: "Create an API key scoped to the voice-agent, inference, or model permissions the agent needs, and paste it above.",
+  },
+  scaleway: {
+    label: "Create an API key in the Scaleway console",
+    how: "Scaleway IAM generates an Access Key (SCW...) and a Secret Key. Paste only the Secret Key here (X-Auth-Token uses only the Secret Key; the Access Key is a public identifier for Object Storage). Scope the key to a least-privilege IAM Application.",
+  },
+  meta: {
+    label: "Open Meta Model API docs",
+    how: "Paste your Meta Model API key, or the key minted by Muse Code sign-in, into the vault so clients send the placeholder and do not keep a real key on the machine.",
   },
   azure: {
     label: "Create a client secret in the Entra admin center",
@@ -4265,6 +4282,33 @@ const ROTATION = {
     href: "https://www.agent37.com/dashboard/cloud/api-keys",
     label: "Agent37 workspace API keys",
     how: "create a new workspace key (permissions apply across the whole workspace), store it here with Edit secret, then revoke the old one.",
+  },
+  // API keys are created and revoked in the Fish Audio dashboard
+  // (fish.audio/app/api-keys/).
+  fishaudio: {
+    href: "https://fish.audio/app/api-keys/",
+    label: "Fish Audio API keys",
+    how: "create a new API key with the same scopes, store it here with Edit secret, then revoke the old one.",
+  },
+  // Scaleway IAM API keys are managed in the Scaleway console
+  // (console.scaleway.com/iam/api-keys); paste only the Secret Key.
+  scaleway: {
+    href: "https://console.scaleway.com/iam/api-keys",
+    label: "Scaleway IAM API keys",
+    how: "create a new API key on the same least-privilege IAM Application, store only the Secret Key here with Edit secret, then delete the old key.",
+  },
+  // Meta Model API / Muse Code keys (dev.meta.ai/docs/models).
+  meta: {
+    href: "https://dev.meta.ai/docs/models",
+    label: "Meta Model API docs",
+    how: "create or mint a new Meta Model API key, store it here with Edit secret so clients keep sending the placeholder, then revoke the old key.",
+  },
+  // Google Search Console uses a dedicated service account JSON key or OAuth
+  // root kept separate from broad gcp ADC.
+  "google-search-console": {
+    href: "https://console.cloud.google.com/iam-admin/serviceaccounts",
+    label: "Cloud console service accounts",
+    how: "create a new key on the Search Console service account, store it here with Edit secret, then delete the old key.",
   },
 };
 
@@ -7938,7 +7982,7 @@ async function setCredentialRules() {
     }
     throw err;
   }
-  const gate = c.gate ? "" : (rules.allow.map((r) => gatedPreset(r.host)).find(Boolean) || { gate: "" }).gate;
+  const gate = c.gate ? "" : (serviceRules(rules.allow.concat(rules.ask || [])).map((r) => gatedPreset(r.host)).find(Boolean) || { gate: "" }).gate;
   const gateProblem = gateRefusal(rules.allow.concat(rules.ask || []), c.gate || gate);
   if (gateProblem) {
     markField(form.allow, "rules-allow-error", gateProblem, true);
@@ -9308,7 +9352,7 @@ function canReplaceWithOffer(k, old) {
   if (!k.offer || k.offer.sealed || widenings(k.offer).length > 0) return false;
   if (k.offer.preset === CUSTOM_PRESET || k.offer.preset === "mcp") return false;
   const names = presetsOf(old);
-  return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp" || old.gate === "googleworkspace")
+  return names.length > 0 && names[0].name === k.offer.preset && Boolean(k.offer.google_root) === (old.gate === "gcp" || old.gate === "googleworkspace" || (old.inject || []).some((i) => i.scheme === "google_oauth"))
     && Boolean(k.offer.azure_root) === (old.gate === "azure");
 }
 

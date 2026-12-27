@@ -391,12 +391,20 @@ func TestOtherPresetsHaveNoGate(t *testing.T) {
 		if p.Gate != "" {
 			continue
 		}
-		ct, _ := vault.SealCredential(vaultKey, p.Name, []byte("sk-test"))
+		secret := []byte("sk-test")
+		if p.Name == "google-search-console" {
+			secret = []byte(`{"type":"authorized_user","client_id":"cid.apps.googleusercontent.com","client_secret":"sec","refresh_token":"1//ref"}`)
+		}
+		ct, _ := vault.SealCredential(vaultKey, p.Name, secret)
 		sum := sha256.Sum256(ct)
-		e.mustAct(map[string]any{
+		action := map[string]any{
 			"kind": admin.KindCredentialPut, "id": p.Name, "ciphertext_sha256": hex.EncodeToString(sum[:]),
 			"allow": p.Allow, "deny": p.Deny, "inject": p.Inject, "gate": p.Gate, "group": "", "env": []string{},
-		}, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(ct)})
+		}
+		if len(p.Ask) > 0 {
+			action["ask"] = p.Ask
+		}
+		e.mustAct(action, first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(ct)})
 		if c, ok := e.store.Credential(p.Name); !ok || c.Gate != "" || len(c.Deny) != len(p.Deny) {
 			t.Fatalf("%s stored = %+v", p.Name, c)
 		}

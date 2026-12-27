@@ -980,12 +980,18 @@ func (g gateRules) gateOf(h string) (gate, where string) {
 
 // gatedHost returns the first host, in rule order, that an allow rule names
 // and that carries a gate, with that gate and where it comes from; "", "", ""
-// for none. Google's token host, which the gates gcp and googleworkspace
-// share, is that host only when no rule names another.
+// for none. Google's token host, which the presets gcp, google-workspace and
+// google-search-console share, is that host only when no rule names another
+// Google OAuth host.
 func (g gateRules) gatedHost(allow []allowlist.Rule) (host, gate, where string) {
+	hasSearchConsole := false
 	for _, r := range allow {
 		h, err := allowlist.CanonicalHost(r.Host)
 		if err != nil {
+			continue
+		}
+		if gcp.IsSearchConsole(h) {
+			hasSearchConsole = true
 			continue
 		}
 		if found, from := g.gateOf(h); found != "" {
@@ -994,6 +1000,9 @@ func (g gateRules) gatedHost(allow []allowlist.Rule) (host, gate, where string) 
 			}
 			host, gate, where = h, found, from
 		}
+	}
+	if hasSearchConsole && gcp.IsToken(host) {
+		return "", "", ""
 	}
 	return host, gate, where
 }
@@ -1010,12 +1019,16 @@ func (g gateRules) check(allow []allowlist.Rule, gate string) error {
 		return fmt.Errorf("gate %s is not a gate the proxy process knows; the gates are %s", gate, strings.Join(g.gates, ", "))
 	}
 	host, need, where := g.gatedHost(allow)
+	hasSearchConsole := slices.ContainsFunc(allow, func(r allowlist.Rule) bool {
+		h, err := allowlist.CanonicalHost(r.Host)
+		return err == nil && gcp.IsSearchConsole(h)
+	})
 	for _, r := range allow {
 		h, err := allowlist.CanonicalHost(r.Host)
 		if err != nil {
 			continue
 		}
-		if need == workspace.Gate && gcp.IsToken(h) {
+		if (need == workspace.Gate || need == "" && hasSearchConsole) && gcp.IsToken(h) {
 			continue
 		}
 		if other, _ := g.gateOf(h); other != "" && other != need {
@@ -1065,9 +1078,11 @@ func checkSigV4(inject []store.Injection, gate string) error {
 
 // checkGoogle checks a credential's google_oauth injections
 // (docs/design/google-cloud.md §5.1): a host of the Google host table, a
-// Google Workspace host and the token host take google_oauth, google_oauth
-// takes no other host, every injection of a credential is google_oauth or
-// none is, and the gates gcp and googleworkspace go with google_oauth only. checkInjectionName refuses a google_oauth name.
+// Google Workspace host, Google Search Console and the token host take
+// google_oauth, google_oauth takes no other host, every injection of a
+// credential is google_oauth or none is, the gates gcp and googleworkspace go
+// with google_oauth only, and searchconsole.googleapis.com stays separate from
+// gated credentials. checkInjectionName refuses a google_oauth name.
 func checkGoogle(inject []store.Injection, gate string) error {
 	n := 0
 	for i, inj := range inject {
@@ -1076,12 +1091,16 @@ func checkGoogle(inject []store.Injection, gate string) error {
 			return fmt.Errorf("inject %d: %w", i, err)
 		}
 		_, table := gcp.Lookup(h)
-		table = table || gcp.IsToken(h) || workspace.IsHost(h)
+		sc := gcp.IsSearchConsole(h)
+		table = table || gcp.IsToken(h) || workspace.IsHost(h) || sc
+		if sc && gate != "" {
+			return fmt.Errorf("inject %d: %s must be stored separately from gate %s using the google-search-console preset", i, h, gate)
+		}
 		switch g := inj.Scheme == store.SchemeGoogleOAuth; {
 		case table && !g:
-			return fmt.Errorf("inject %d: %s is a host of the Google host table, Google Workspace or their token host, so its injection must be google_oauth", i, h)
+			return fmt.Errorf("inject %d: %s is a host of the Google host table, Google Workspace, Google Search Console or their token host, so its injection must be google_oauth", i, h)
 		case g && !table:
-			return fmt.Errorf("inject %d: google_oauth attaches only on a host of the Google host table, Google Workspace or their token host", i)
+			return fmt.Errorf("inject %d: google_oauth attaches only on a host of the Google host table, Google Workspace, Google Search Console or their token host", i)
 		case g:
 			n++
 		}

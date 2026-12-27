@@ -936,3 +936,143 @@ func TestAgent37Preset(t *testing.T) {
 		t.Errorf("agent37: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
 	}
 }
+
+func TestFishAudioPreset(t *testing.T) {
+	const alone, deny, refused = "alone", "deny", "refused"
+	p := FishAudio()
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/v1/agent", alone},
+		{"GET", "/v1/agent/ag_1", alone},
+		{"POST", "/v1/agent", alone},
+		{"PATCH", "/v1/agent/ag_1", alone},
+		{"DELETE", "/v1/agent/ag_1", alone},
+		{"POST", "/v1/tts", alone},
+		{"POST", "/v1/tts/stream", alone},
+		{"POST", "/v1/asr", alone},
+		{"POST", "/v1/audio/duplex", alone},
+		{"POST", "/v1/voice-design", alone},
+		{"GET", "/model", alone},
+		{"POST", "/model", alone},
+		{"GET", "/model/m_1", alone},
+		{"PATCH", "/model/m_1", alone},
+		{"DELETE", "/model/m_1", alone},
+		{"GET", "/apikey/self", alone},
+		{"POST", "/v1/auth/tokens", deny},
+		{"POST", "/v1/auth/tokens/ephemeral", deny},
+		{"POST", "/v1/api-keys/revoke", deny},
+		{"POST", "/v1/api-keys", deny},
+		{"GET", "/wallet/self/api-credit", deny},
+		{"POST", "/wallet/topup", deny},
+		{"GET", "/v1/audit-logs", deny},
+		{"GET", "/v1/audit-logs/1", deny},
+		// Unlisted routes and disallowed methods are refused.
+		{"GET", "/v1/tts", refused},
+		{"DELETE", "/apikey/self", refused},
+		{"GET", "/v1/unknown", refused},
+	} {
+		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: fishAudioAPI, Path: tc.path}, p.Allow, p.Ask, p.Deny)
+		got := refused
+		switch {
+		case d.DenyRule:
+			got = deny
+		case d.Allowed:
+			got = alone
+		}
+		if got != tc.want {
+			t.Errorf("fishaudio %s %s = %s, want %s (%s)", tc.method, tc.path, got, tc.want, d.Reason)
+		}
+	}
+	if len(p.DenyNotes) != len(p.Deny) {
+		t.Errorf("fishaudio: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
+	}
+}
+
+func TestScalewayPreset(t *testing.T) {
+	const alone, ask, deny, refused = "alone", "ask", "deny", "refused"
+	p := Scaleway()
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/instance/v1/zones/fr-par-1/servers", alone},
+		{"HEAD", "/domain/v2beta1/dns-zones", alone},
+		{"GET", "/tem/v1alpha1/regions/fr-par/domains", alone},
+		{"GET", "/iam/v1alpha1/api-keys", alone},
+		{"POST", "/tem/v1alpha1/regions/fr-par/emails", ask},
+		{"POST", "/instance/v1/zones/fr-par-1/servers", ask},
+		{"PATCH", "/domain/v2beta1/dns-zones/example.com/records", ask},
+		{"PUT", "/domain/v2beta1/dns-zones/example.com/records", ask},
+		{"DELETE", "/instance/v1/zones/fr-par-1/servers/srv_1", ask},
+		{"POST", "/iam/v1alpha1/api-keys", deny},
+		{"DELETE", "/iam/v1alpha1/api-keys/SCWACCESSKEY", deny},
+		{"POST", "/iam/v1alpha1/jwts", deny},
+		{"POST", "/iam/v1alpha1/policies", deny},
+		{"PUT", "/iam/v1alpha1/rules/r1", deny},
+		{"PATCH", "/iam/v1alpha1/groups/g1", deny},
+		{"DELETE", "/iam/v1alpha1/users/u1", deny},
+		{"POST", "/iam/v1alpha1/ssh-keys", deny},
+		{"GET", "/secret-manager/v1beta1/regions/fr-par/secrets/sec_1/versions/latest/access", deny},
+		{"POST", "/secret-manager/v1beta1/regions/fr-par/secrets", deny},
+		{"GET", "/k8s/v1/regions/fr-par/clusters/cls_1/kubeconfig", deny},
+		{"GET", "/k8s/v1/regions/fr-par/clusters/cls_1/kubeconfig.json", deny},
+		{"OPTIONS", "/instance/v1/zones/fr-par-1/servers", refused},
+	} {
+		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: scalewayAPI, Path: tc.path}, p.Allow, p.Ask, p.Deny)
+		got := refused
+		switch {
+		case d.DenyRule:
+			got = deny
+		case d.AskRule:
+			got = ask
+		case d.Allowed:
+			got = alone
+		}
+		if got != tc.want {
+			t.Errorf("scaleway %s %s = %s, want %s (%s)", tc.method, tc.path, got, tc.want, d.Reason)
+		}
+	}
+	if len(p.DenyNotes) != len(p.Deny) {
+		t.Errorf("scaleway: %d deny notes for %d deny rules", len(p.DenyNotes), len(p.Deny))
+	}
+}
+
+func TestGoogleSearchConsolePreset(t *testing.T) {
+	const alone, ask, refused = "alone", "ask", "refused"
+	p := GoogleSearchConsole()
+	const sc = "searchconsole.googleapis.com"
+	site := "https%3A%2F%2Fexample.com%2F"
+	sitemap := "https%3A%2F%2Fexample.com%2Fsitemap.xml"
+	for _, tc := range []struct{ method, host, path, want string }{
+		{"GET", sc, "/webmasters/v3/sites", alone},
+		{"GET", sc, "/webmasters/v3/sites/sc-domain%3Aexample.com", alone},
+		{"GET", sc, "/webmasters/v3/sites/" + site + "/sitemaps", alone},
+		{"GET", sc, "/webmasters/v3/sites/" + site + "/sitemaps/" + sitemap, alone},
+		{"POST", sc, "/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query", alone},
+		{"POST", sc, "/webmasters/v3/sites/" + site + "/searchAnalytics/query", alone},
+		{"POST", sc, "/v1/urlInspection/index:inspect", alone},
+		{"POST", "oauth2.googleapis.com", "/token", alone},
+		{"PUT", sc, "/webmasters/v3/sites/" + site, ask},
+		{"DELETE", sc, "/webmasters/v3/sites/" + site, ask},
+		{"PUT", sc, "/webmasters/v3/sites/" + site + "/sitemaps/" + sitemap, ask},
+		{"DELETE", sc, "/webmasters/v3/sites/" + site + "/sitemaps/" + sitemap, ask},
+		// Unlisted routes and other GCP hosts are refused.
+		{"POST", sc, "/webmasters/v3/sites", refused},
+		{"GET", sc, "/v1/urlInspection/index:inspect", refused},
+		{"GET", "storage.googleapis.com", "/storage/v1/b", refused},
+	} {
+		d := allowlist.MatchWithAsk(allowlist.Request{
+			Method:            tc.method,
+			Host:              tc.host,
+			Path:              tc.path,
+			EncodedSlash:      tc.host == sc,
+			EncodedURLSegment: tc.host == sc,
+		}, p.Allow, p.Ask, p.Deny)
+		got := refused
+		switch {
+		case d.AskRule:
+			got = ask
+		case d.Allowed:
+			got = alone
+		}
+		if got != tc.want {
+			t.Errorf("google-search-console %s %s%s = %s, want %s (%s)", tc.method, tc.host, tc.path, got, tc.want, d.Reason)
+		}
+	}
+}

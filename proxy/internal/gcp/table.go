@@ -21,6 +21,11 @@ const (
 // it itself and forwards nothing (docs/design/google-cloud.md §2.3).
 const TokenHost = "oauth2.googleapis.com"
 
+// SearchConsoleHost is the host of the Google Search Console API. Kept apart
+// from the Google host table (gate gcp) so a Search Console service account or
+// OAuth root cannot reach Cloud Storage, IAM, or Vertex AI.
+const SearchConsoleHost = "searchconsole.googleapis.com"
+
 // LocationPattern is {l}: a Google Cloud location as a Vertex AI host names
 // it, such as us-central1, europe-west4 or northamerica-northeast1, or the
 // multi-regions us and eu.
@@ -83,6 +88,11 @@ func IsGoogleAPIsHost(host string) bool {
 // IsToken reports whether host is TokenHost.
 func IsToken(host string) bool {
 	return strings.TrimSuffix(host, ":443") == TokenHost
+}
+
+// IsSearchConsole reports whether host is SearchConsoleHost.
+func IsSearchConsole(host string) bool {
+	return strings.TrimSuffix(host, ":443") == SearchConsoleHost
 }
 
 // mintGuarded lists, per API, the path prefix whose answers the mint guard

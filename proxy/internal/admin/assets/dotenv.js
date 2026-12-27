@@ -285,6 +285,12 @@ const PRESET_BY_ENV = new Map([
   ["SCRAPECREATORS_API_KEY", "scrapecreators"],
   // Agent37 workspace API keys read AGENT37_API_KEY across control and exec hosts.
   ["AGENT37_API_KEY", "agent37"],
+  // Fish Audio SDKs and API docs read FISH_API_KEY.
+  ["FISH_API_KEY", "fishaudio"],
+  // Scaleway CLI and SDKs read SCW_SECRET_KEY (X-Auth-Token); SCW_ACCESS_KEY is public for Object Storage.
+  ["SCW_SECRET_KEY", "scaleway"],
+  // Pydantic AI MetaProvider and Meta Model API clients read META_API_KEY.
+  ["META_API_KEY", "meta"],
   ["GH_TOKEN", "github"],
   ["GITHUB_TOKEN", "github"],
   // The name GitHub's MCP server reads (github-mcp-server
@@ -1030,21 +1036,21 @@ export function caLines(caHash) {
   ];
 }
 
-// serviceRules returns allow without its rules on Google's token host, which
-// the presets gcp and google-workspace share, unless they are the only ones
-// (presets.Naming in Go).
+// serviceRules returns rules without those on Google's token host, which the
+// presets gcp, google-workspace and google-search-console share, unless they
+// are the only ones (presets.Naming in Go).
 export const serviceRules = (allow) => {
   const other = (allow || []).filter((r) => r && bareHost(r.host) !== "oauth2.googleapis.com");
   return other.length ? other : allow || [];
 };
 
-// presetsNaming returns the presets that name one of credential c's allow
-// hosts, or whose host templates one fills: their setup lines and
-// placeholder value apply to it (D163). Railway's two presets differ in
-// their injection, as presets without a gate do, and Slack's two, which share
-// rules and injection, by c's placeholder (ofSlackKind); another gate's
-// presets stay named by host.
-export const presetsNaming = (presets, c) => (presets || []).filter((p) => serviceRules(c.allow).some((r) => namesHost(p, r.host)) && ((p.gate && p.gate !== "railway") || injectsAs(p, c.inject)) && ofSlackKind(p, c.placeholder));
+// presetsNaming returns the presets that name one of credential c's allow or
+// ask hosts, or whose host templates one fills: their setup lines and
+// placeholder value apply to it (D163, presets.Of in Go). Railway's two
+// presets differ in their injection, as presets without a gate do, and Slack's
+// two, which share rules and injection, by c's placeholder (ofSlackKind);
+// another gate's presets stay named by host.
+export const presetsNaming = (presets, c) => (presets || []).filter((p) => serviceRules([...(c.allow || []), ...(c.ask || [])]).some((r) => namesHost(p, r.host)) && ((p.gate && p.gate !== "railway") || injectsAs(p, c.inject)) && ofSlackKind(p, c.placeholder));
 
 // SLACK_KIND is what a Slack credential's placeholder starts with: a bot
 // token's or a user token's.

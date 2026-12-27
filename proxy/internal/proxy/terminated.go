@@ -552,12 +552,19 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 			}
 			return nil, kind, ""
 		}
-	case pickGoogleAll, pickAzureAll:
-		fits := workspace.SealsRoot
-		if pick == pickAzureAll {
-			fits = func(gate string) bool { return gate == azure.Gate }
+	case pickSearchConsole:
+		if len(hits) > 0 {
+			if c, ok := byBearer(hits, "", header); ok {
+				return []store.Credential{c}, 0, ""
+			}
+			return nil, refSearchConsoleBearer, ""
 		}
-		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return !fits(c.Gate) }) {
+	case pickGoogleAll:
+		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return !sealsGoogleRoot(c) }) {
+			return hits, 0, ""
+		}
+	case pickAzureAll:
+		if len(hits) > 0 && !slices.ContainsFunc(hits, func(c store.Credential) bool { return c.Gate != azure.Gate }) {
 			return hits, 0, ""
 		}
 	case pickAWS:
@@ -637,7 +644,14 @@ func (p *Proxy) denyNoteFor(tok store.Token, req *http.Request, host string, enc
 // a request that is not one never matches that method
 // (docs/design/websocket.md §3).
 func matchRequest(req *http.Request, host string, encodedSlash bool) allowlist.Request {
-	return allowlist.Request{Method: req.Method, Host: host, Path: req.RequestURI, EncodedSlash: encodedSlash, WebSocket: isUpgrade(req)}
+	return allowlist.Request{
+		Method:            req.Method,
+		Host:              host,
+		Path:              req.RequestURI,
+		EncodedSlash:      encodedSlash,
+		EncodedURLSegment: encodedSlash && gcp.IsSearchConsole(host),
+		WebSocket:         isUpgrade(req),
+	}
 }
 
 // byPlaceholder returns the one credential of hits whose placeholder header
@@ -733,8 +747,13 @@ const (
 	// workspaceRequest, which a credential with gate googleworkspace never
 	// serves.
 	pickNotWorkspace
-	// pickGoogleAll: Google's token host, where every hit with gate gcp or
-	// googleworkspace is a candidate and the caller picks.
+	// pickSearchConsole: searchconsole.googleapis.com, where the request's
+	// bearer token must match an ungated google-search-console credential's
+	// placeholder.
+	pickSearchConsole
+	// pickGoogleAll: Google's token host, where every hit that seals a Google
+	// root (gcp, googleworkspace, or google-search-console) is a candidate and
+	// the caller picks.
 	pickGoogleAll
 	// pickAzureBearer and pickAzureAll: the same on a host of the Azure host
 	// table and on Entra's token host, with gate azure.
@@ -1029,6 +1048,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.forwardUncredentialed(ctx, bw, req, s, l, azure.DeclaredNames, "no credential")
 		}
 	}
+	if s.searchConsole {
+		pick = pickSearchConsole
+	}
 	if s.railway {
 		pick = pickRailway
 	}
@@ -1038,9 +1060,10 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	// only GitHub groups send multiple candidates to the gate.
 	// A %2F inside one path segment passes on the rest-json rows of the
 	// sigv4 host table, on Cloud Storage, whose object names hold "/" and
-	// travel encoded in one segment (C336), and on api.cloudflare.com, whose
-	// KV key names do.
-	encodedSlash := s.aws != nil && s.aws.Protocol == sigv4.ProtocolRestJSON || s.gcp != nil && s.gcp.API == gcp.APIStorage || s.cloudflare
+	// travel encoded in one segment (C336), on api.cloudflare.com, whose
+	// KV key names do, and on searchconsole.googleapis.com, whose siteUrl and
+	// feedpath parameters carry percent-encoded URLs.
+	encodedSlash := s.aws != nil && s.aws.Protocol == sigv4.ProtocolRestJSON || s.gcp != nil && s.gcp.API == gcp.APIStorage || s.cloudflare || s.searchConsole
 	candidates, kind, detail := p.match(tok, req, s.host, encodedSlash, pick)
 	if candidates == nil {
 		msg := ""
@@ -1079,6 +1102,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if !fitsWorkspace(c, onWorkspace) {
 			return p.reject(bw, req, s, refNotWorkspaceCredential, c.ID, &l)
 		}
+		if !fitsSearchConsole(c, s.searchConsole) {
+			return p.reject(bw, req, s, refNotSearchConsoleCredential, c.ID, &l)
+		}
 		if !fitsAzure(c, s.azure != nil) {
 			return p.reject(bw, req, s, refNotAzureCredential, c.ID, &l)
 		}
@@ -1113,7 +1139,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.reject(bw, req, s, awsRefusal[r], name, &l)
 		}
 	}
-	if s.gcp != nil || onWorkspace {
+	if s.gcp != nil || onWorkspace || s.searchConsole {
 		if r, name := gcp.Check(u, req.Header); r != gcp.RefNone {
 			return p.reject(bw, req, s, googleRefusal[r], name, &l)
 		}
@@ -1361,13 +1387,14 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	}
 	out.Header = headerFrom(fwd)
 	attach, rootSecrets := secret, [][]byte(nil)
+	googleCacheKey := ""
 	if inj.Scheme == store.SchemeGoogleOAuth {
-		token, secrets, kind := p.googleToken(ctx, cred, secret)
+		token, secrets, cacheKey, kind := p.googleTokenFor(ctx, cred, secret, req.Method, s.searchConsole)
 		if token == nil {
 			return p.rejectWith(bw, req, s, kind, kind.messageWith(req, "{credential}", cred.ID), "", &l)
 		}
 		defer clear(token)
-		attach, rootSecrets = token, secrets
+		attach, rootSecrets, googleCacheKey = token, secrets, cacheKey
 	}
 	if inj.Scheme == store.SchemeAzureOAuth {
 		token, secrets, kind := p.azureToken(ctx, cred, s.urlHost, secret)
@@ -1428,10 +1455,10 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	}
 	defer resp.Body.Close()
 	p.RecordUpstreamDetail(cred.ID, cred.Stamp(), resp.StatusCode, elevenLabsMissingPermission(req, u.Hostname(), resp))
-	// A changed password ends the access token with the sign-in. The next
-	// request exchanges the root and gets the refusal that says so.
-	if onWorkspace && resp.StatusCode == http.StatusUnauthorized {
-		p.ForgetGoogleToken(cred, attach)
+	// A changed password or revoked grant ends the access token with the sign-in.
+	// The next request exchanges the root and gets the refusal that says so.
+	if (onWorkspace || s.searchConsole) && resp.StatusCode == http.StatusUnauthorized {
+		p.google.Forget(googleCacheKey, attach)
 	}
 	// The mint guard (docs/design/aws-proxy.md §8): no byte of an IAM, STS or
 	// SSM answer that carries a new credential leaves, whatever the gate
@@ -1639,8 +1666,23 @@ func fitsWorkspace(c store.Credential, onHost bool) bool {
 	return c.Gate == workspace.Gate && c.GoogleGrant != nil && onlyGoogleOAuth(c)
 }
 
+// fitsSearchConsole reports whether c fits searchconsole.googleapis.com
+// (onHost) or another host: on Search Console, c carries no gate and every
+// injection is google_oauth; off it (outside Google's token host, served
+// earlier), an ungated google_oauth credential never attaches.
+func fitsSearchConsole(c store.Credential, onHost bool) bool {
+	if !onHost {
+		return !(c.Gate == "" && onlyGoogleOAuth(c))
+	}
+	return c.Gate == "" && onlyGoogleOAuth(c)
+}
+
 func onlyGoogleOAuth(c store.Credential) bool {
 	return len(c.Inject) > 0 && !slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeGoogleOAuth })
+}
+
+func sealsGoogleRoot(c store.Credential) bool {
+	return workspace.SealsRoot(c.Gate) || (c.Gate == "" && onlyGoogleOAuth(c))
 }
 
 // googleTokenKey names cred and its stamp to the exchanger.
@@ -1650,29 +1692,49 @@ func googleTokenKey(cred store.Credential) string { return cred.ID + ":" + cred.
 // Google root, and the root's secret members for the scrub; or nil and the
 // refusal (docs/design/google-cloud.md §2.2). The caller clears the token.
 func (p *Proxy) googleToken(ctx context.Context, cred store.Credential, secret []byte) ([]byte, [][]byte, refusal) {
+	token, secrets, _, kind := p.googleTokenFor(ctx, cred, secret, "", false)
+	return token, secrets, kind
+}
+
+// googleTokenFor is googleToken with Search Console scope selection: for a
+// service account on searchconsole.googleapis.com, read queries (GET, HEAD,
+// POST) request webmasters.readonly and passkey-approved writes (PUT, DELETE)
+// request webmasters, cached under separate keys.
+func (p *Proxy) googleTokenFor(ctx context.Context, cred store.Credential, secret []byte, method string, searchConsole bool) ([]byte, [][]byte, string, refusal) {
 	root, err := gcp.ParseRoot(secret)
 	if err != nil {
-		return nil, nil, refCredentialUnavailable
+		return nil, nil, "", refCredentialUnavailable
 	}
 	var scopes []string
-	if cred.Gate == workspace.Gate {
+	cacheKey := googleTokenKey(cred)
+	switch {
+	case cred.Gate == workspace.Gate:
 		if cred.GoogleGrant == nil {
-			return nil, nil, refCredentialUnavailable
+			return nil, nil, "", refCredentialUnavailable
 		}
 		scopes = cred.GoogleGrant.Scopes
+	case searchConsole && root.Kind == gcp.KindServiceAccount:
+		switch method {
+		case http.MethodGet, http.MethodHead, http.MethodPost:
+			scopes = []string{gcp.ScopeWebmastersReadOnly}
+			cacheKey += ":webmasters.readonly"
+		default:
+			scopes = []string{gcp.ScopeWebmasters}
+			cacheKey += ":webmasters"
+		}
 	}
-	token, err := p.google.Token(ctx, googleTokenKey(cred), root, scopes)
+	token, err := p.google.Token(ctx, cacheKey, root, scopes)
 	switch {
 	case errors.Is(err, gcp.ErrRootRefused) && cred.Gate == workspace.Gate:
-		return nil, nil, refWorkspaceRootRefused
+		return nil, nil, "", refWorkspaceRootRefused
 	case errors.Is(err, gcp.ErrRootRefused):
-		return nil, nil, refGoogleRootRefused
+		return nil, nil, "", refGoogleRootRefused
 	case errors.Is(err, gcp.ErrCleared):
-		return nil, nil, p.lockedRefusal()
+		return nil, nil, "", p.lockedRefusal()
 	case err != nil:
-		return nil, nil, refGoogleExchange
+		return nil, nil, "", refGoogleExchange
 	}
-	return token, root.Secrets(), 0
+	return token, root.Secrets(), cacheKey, 0
 }
 
 // serveGoogleToken answers a request on Google's token host itself and
@@ -1703,7 +1765,7 @@ func (p *Proxy) serveGoogleToken(bw *bufio.Writer, req *http.Request, s *session
 		return p.reject(bw, req, s, refGoogleToken, "", &l)
 	}
 	i := slices.IndexFunc(candidates, func(c store.Credential) bool {
-		return workspace.SealsRoot(c.Gate) && c.Placeholder != "" && c.Placeholder == placeholder
+		return sealsGoogleRoot(c) && c.Placeholder != "" && c.Placeholder == placeholder
 	})
 	if i < 0 {
 		return p.reject(bw, req, s, refGoogleRealRefresh, "", &l)

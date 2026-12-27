@@ -291,6 +291,26 @@ func TestDenyNotes(t *testing.T) {
 			"POST api.agent37.com/v1/instances/*/public-ports/**",
 			"POST api.agent37.com/v1/instances/*/signed-urls/**",
 		},
+		"meta": {
+			"* api.meta.ai/muse-code/key/**",
+		},
+		"fishaudio": {
+			"* api.fish.audio/v1/auth/tokens/**",
+			"* api.fish.audio/v1/api-keys/**",
+			"* api.fish.audio/wallet/**",
+			"* api.fish.audio/v1/audit-logs/**",
+		},
+		"scaleway": {
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/api-keys/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/jwts/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/policies/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/rules/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/groups/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/users/**",
+			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/ssh-keys/**",
+			"* api.scaleway.com/secret-manager/**",
+			"* api.scaleway.com/k8s/*/regions/*/clusters/*/kubeconfig",
+		},
 	}
 	for _, p := range All() {
 		var got []string

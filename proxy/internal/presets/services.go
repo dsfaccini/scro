@@ -40,6 +40,8 @@ const (
 	scrapecreators = "api.scrapecreators.com"
 	agent37API     = "api.agent37.com"
 	agent37Sandbox = "sandbox.agent37.app"
+	fishAudioAPI   = "api.fish.audio"
+	scalewayAPI    = "api.scaleway.com"
 )
 
 // logfireInject sends a Logfire token as the whole Authorization value, as the
@@ -1354,6 +1356,85 @@ func Agent37() Preset {
 			{Host: agent37Sandbox, Scheme: store.SchemeHeader, Name: "X-Agent37-Key"},
 		},
 		Env: []string{"AGENT37_API_KEY"},
+	}
+}
+
+// FishAudio returns the Fish Audio preset on api.fish.audio with Bearer auth
+// (FISH_API_KEY). Allows Voice Agents, inference (TTS, ASR, audio, voice
+// design), model management, and key introspection (/apikey/self); denies
+// ephemeral token minting, key revocation/management, wallet/billing, and
+// audit logs by default with deny notes. Each call returns fresh slices.
+// https://docs.fish.audio/developer-guide/getting-started/api-keys-and-scopes.md
+func FishAudio() Preset {
+	at := func(methods []string, path string) allowlist.Rule { return rule(fishAudioAPI, methods, path) }
+	crud := []string{"GET", "POST", "PATCH", "DELETE"}
+	denyNotes := []DenyNote{
+		{at(anyMethod, "/v1/auth/tokens/**"), "it mints an ephemeral Fish Audio token usable without scro", "use the key vaulted in scro"},
+		{at(anyMethod, "/v1/api-keys/**"), "it revokes or manages Fish Audio API keys", "manage keys at fish.audio/app/api-keys/"},
+		{at(anyMethod, "/wallet/**"), "it reads or changes Fish Audio wallet and billing", "manage billing in Fish Audio"},
+		{at(anyMethod, "/v1/audit-logs/**"), "it reads Fish Audio account audit logs", "view audit logs in Fish Audio"},
+	}
+	denyRules := make([]allowlist.Rule, len(denyNotes))
+	for i, n := range denyNotes {
+		denyRules[i] = n.Rule
+	}
+	return Preset{
+		Name:  "fishaudio",
+		Title: "Fish Audio",
+		Allow: []allowlist.Rule{
+			at(crud, "/v1/agent/**"),
+			at(post, "/v1/tts/**"),
+			at(post, "/v1/asr"),
+			at(post, "/v1/audio/**"),
+			at(post, "/v1/voice-design"),
+			at(crud, "/model/**"),
+			at(get, "/apikey/self"),
+		},
+		Deny:       denyRules,
+		DenyNotes:  denyNotes,
+		Inject:     []store.Injection{{Host: fishAudioAPI, Scheme: store.SchemeBearer}},
+		Env:        []string{"FISH_API_KEY"},
+		SecretPage: "https://fish.audio/app/api-keys/",
+	}
+}
+
+// Scaleway returns the Scaleway preset on api.scaleway.com with X-Auth-Token
+// header injection (SCW_SECRET_KEY). Allows read-only GET requests by default,
+// asks through the generic gate on write/destructive methods (POST, PUT,
+// PATCH, DELETE), and denies IAM API-key/JWT minting, standing IAM
+// policy/rule/group/user/SSH-key mutations, Secret Manager access, and
+// Kubernetes kubeconfig downloads with deny notes. Scaleway IAM generates an
+// Access Key (SCW...) plus Secret Key pair; paste only the Secret Key scoped
+// to a least-privilege IAM Application. Each call returns fresh slices.
+// https://www.scaleway.com/en/developers/api/
+func Scaleway() Preset {
+	at := func(methods []string, path string) allowlist.Rule { return rule(scalewayAPI, methods, path) }
+	writes := []string{"POST", "PUT", "PATCH", "DELETE"}
+	denyNotes := []DenyNote{
+		{at(writes, "/iam/*/api-keys/**"), "it mints, changes or revokes Scaleway IAM API keys", "manage API keys in the Scaleway console"},
+		{at(writes, "/iam/*/jwts/**"), "it mints or changes Scaleway IAM JWTs usable without scro", "use the Secret Key vaulted in scro"},
+		{at(writes, "/iam/*/policies/**"), "it changes Scaleway IAM policies", "manage IAM policies in the Scaleway console"},
+		{at(writes, "/iam/*/rules/**"), "it changes Scaleway IAM policy rules", "manage IAM rules in the Scaleway console"},
+		{at(writes, "/iam/*/groups/**"), "it changes Scaleway IAM groups or membership", "manage IAM groups in the Scaleway console"},
+		{at(writes, "/iam/*/users/**"), "it changes Scaleway IAM users or membership", "manage IAM users in the Scaleway console"},
+		{at(writes, "/iam/*/ssh-keys/**"), "it registers or changes Scaleway SSH keys usable outside scro", "manage SSH keys in the Scaleway console"},
+		{at(anyMethod, "/secret-manager/**"), "it reads or writes Scaleway Secret Manager secrets", "manage secrets in the Scaleway console"},
+		{at(anyMethod, "/k8s/*/regions/*/clusters/*/kubeconfig"), "it answers a cluster kubeconfig", "use the Scaleway console"},
+	}
+	denyRules := make([]allowlist.Rule, len(denyNotes))
+	for i, n := range denyNotes {
+		denyRules[i] = n.Rule
+	}
+	return Preset{
+		Name:       "scaleway",
+		Title:      "Scaleway",
+		Allow:      []allowlist.Rule{at(get, "/**")},
+		Ask:        []allowlist.Rule{at(writes, "/**")},
+		Deny:       denyRules,
+		DenyNotes:  denyNotes,
+		Inject:     []store.Injection{{Host: scalewayAPI, Scheme: store.SchemeHeader, Name: "X-Auth-Token"}},
+		Env:        []string{"SCW_SECRET_KEY"},
+		SecretPage: "https://console.scaleway.com/iam/api-keys",
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
@@ -151,6 +152,8 @@ func (c *Checker) Check(ctx context.Context, in Input) Result {
 		return c.checkSlack(ctx, in.Secret, slack.KindBot)
 	case "slack-user":
 		return c.checkSlack(ctx, in.Secret, slack.KindUser)
+	case "google-search-console":
+		return c.checkGoogleSearchConsole(ctx, in.Secret)
 	case "elevenlabs":
 		return c.checkElevenLabs(ctx, in.Secret)
 	}
@@ -195,6 +198,9 @@ var simpleChecks = map[string]simpleSpec{
 	"e2b":           {title: "E2B", url: "https://api.e2b.app/v2/sandboxes?limit=1", header: "X-API-Key"},
 	"polar":         {title: "Polar", url: "https://api.polar.sh/v1/organizations/?limit=1", header: "Authorization", prefix: "Bearer ", forbiddenIsValid: true},
 	"polar-sandbox": {title: "Polar sandbox", url: "https://sandbox-api.polar.sh/v1/organizations/?limit=1", header: "Authorization", prefix: "Bearer ", forbiddenIsValid: true},
+	"fishaudio":     {title: "Fish Audio", url: "https://api.fish.audio/apikey/self", header: "Authorization", prefix: "Bearer "},
+	"scaleway":      {title: "Scaleway", url: "https://api.scaleway.com/iam/v1alpha1/api-keys?page_size=1", header: "X-Auth-Token", forbiddenIsValid: true},
+	"meta":          {title: "Meta", url: "https://api.meta.ai/v1/models", header: "Authorization", prefix: "Bearer "},
 }
 
 func (c *Checker) do(ctx context.Context, method, rawURL string, body []byte, headers map[string]string) (int, []byte, bool, error) {
@@ -365,6 +371,43 @@ func (c *Checker) checkSlack(ctx context.Context, secret []byte, kind slack.Kind
 		return Result{Status: StatusOK, Summary: fmt.Sprintf("Valid for %s in the Slack workspace %s.", answer.User, answer.Team)}
 	}
 	return Result{Status: StatusOK, Summary: "Valid Slack token."}
+}
+
+func (c *Checker) checkGoogleSearchConsole(ctx context.Context, secret []byte) Result {
+	root, err := gcp.ParseRoot(secret)
+	if err != nil {
+		return Result{Status: StatusFailed, Summary: "Not a valid Google credential JSON file."}
+	}
+	var scopes []string
+	if root.Kind == gcp.KindServiceAccount {
+		scopes = []string{gcp.ScopeWebmastersReadOnly}
+	}
+	ex := gcp.NewExchanger(c.client, c.now)
+	defer ex.Clear()
+	token, err := ex.Token(ctx, "keycheck", root, scopes)
+	if err != nil {
+		if errors.Is(err, gcp.ErrRootRefused) {
+			return Result{Status: StatusFailed, Summary: "Google refused the credential."}
+		}
+		return Result{Status: StatusFailed, Summary: "Could not get a Google access token."}
+	}
+	defer clear(token)
+	status, _, _, err := c.do(ctx, http.MethodGet, "https://"+gcp.SearchConsoleHost+"/webmasters/v3/sites", nil, map[string]string{
+		"Authorization": "Bearer " + string(token),
+	})
+	if err != nil {
+		return Result{Status: StatusFailed, Summary: "Could not reach Google Search Console."}
+	}
+	if status >= 200 && status < 300 {
+		if root.Kind == gcp.KindServiceAccount && validLabel(root.ClientEmail) {
+			return Result{Status: StatusOK, Summary: fmt.Sprintf("Valid Google Search Console credential for %s.", root.ClientEmail)}
+		}
+		return Result{Status: StatusOK, Summary: "Valid Google Search Console credential."}
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return Result{Status: StatusFailed, Summary: fmt.Sprintf("Google Search Console refused the credential (HTTP %d).", status)}
+	}
+	return Result{Status: StatusFailed, Summary: fmt.Sprintf("Google Search Console answered HTTP %d.", status)}
 }
 
 func (c *Checker) checkAWS(ctx context.Context, secret []byte) Result {
