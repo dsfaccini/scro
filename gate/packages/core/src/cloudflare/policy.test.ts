@@ -16,7 +16,7 @@ import { asJson, resolvePointer } from "../render-model"
 import { titleWords } from "../sentence"
 import { truncatedKey, unshownKey } from "../unshown"
 import { type CloudflareActionName, cloudflareActionNames, cloudflareActions } from "./actions"
-import { type CloudflareGrant, CloudflareGrantScope, cloudflareGrantContains, cloudflareGrantCovers, cloudflareGrantScopeFor, type CloudflareGrantWidth, cloudflareGrantWidthsFor, coveringCloudflareGrants } from "./grant"
+import { type CloudflareGrant, CloudflareGrantScope, checkedCloudflareGrant, cloudflareGrantContains, cloudflareGrantCovers, cloudflareGrantScopeFor, type CloudflareGrantWidth, cloudflareGrantWidthsFor, coveringCloudflareGrants } from "./grant"
 import { buildCloudflareIntent, type CloudflareIntent, cloudflareActionWhere, cloudflareIntentSummary, cloudflareRetryRequest, gatherCloudflareIntent, maxCloudflarePreviewText, parseCloudflareIntent } from "./intent"
 import { type CloudflareCallAction, CloudflareResolver, classifyCloudflareWithLookups } from "./lookup"
 import { cloudflareModel } from "./models.gen"
@@ -975,5 +975,197 @@ describe("the retry request", () => {
     const sent: Sent = { method: "POST", url: `${A}/d1/database`, body: { name: "app-db" } }
     assert.strictEqual(cloudflareRetryRequest(authorize(sent)), undefined)
     assert.strictEqual(utf8("x").length, 1)
+  })
+})
+
+describe("anyResource grant width and per-width caps", () => {
+  const allowlisted = new Set<CloudflareActionName>(["d1.query", "d1.write", "kv.write", "r2.object_write"])
+  const acctB = "11111111111111111111111111111111"
+
+  const withWildcardAction = (action: CloudflareActionName, resource: string | undefined, overrides: Partial<CloudflareCallAction> = {}): CloudflareCallAction => ({
+    action,
+    operationId: overrides.operationId ?? `${action}-op`,
+    account,
+    zoneId: undefined,
+    zone: undefined,
+    resource,
+    unknown: [],
+    unresolved: [],
+    lookups: [],
+    ...overrides,
+  })
+
+  it("offers anyResource only on the four v1 data-plane actions and never preselects it", () => {
+    const sampleResource = (action: CloudflareActionName): string => {
+      if (action === "d1.query" || action === "d1.write") return "d1/db-1"
+      if (action === "kv.write") return "kv/ns-1"
+      if (action === "r2.object_write") return "bucket/default/assets"
+      if (action === "ai.invoke") return "model/@cf/meta/llama-3.1-8b-instruct"
+      return "worker/api"
+    }
+    for (const action of cloudflareActionNames) {
+      const sample = withWildcardAction(action, sampleResource(action), action === "dns.record_write" || action === "dns.record_delete" ? { record: { type: "A" } } : {})
+      const widths = cloudflareGrantWidthsFor(sample)
+      if (allowlisted.has(action)) {
+        assert.include(widths, "anyResource", `${action} should offer anyResource`)
+      } else {
+        assert.notInclude(widths, "anyResource", `${action} must never offer anyResource`)
+      }
+      assert.notStrictEqual(cloudflarePreselectedWidth(sample), "anyResource", `${action} must never preselect anyResource`)
+    }
+    for (const excluded of [
+      "worker.deploy",
+      "worker.settings_write",
+      "worker.route_write",
+      "dns.record_write",
+      "r2.bucket_write",
+      "queue.write",
+      "pages.write",
+      "data.read",
+      "secret.read",
+      "secret.write",
+      "d1.delete",
+      "kv.delete",
+      "r2.object_delete",
+      "r2.bucket_delete",
+      "worker.delete",
+      "pages.delete",
+      "dns.record_delete",
+    ] as const) {
+      assert.notInclude(cloudflareGrantWidthsFor(withWildcardAction(excluded, sampleResource(excluded))), "anyResource")
+    }
+  })
+
+  it("enforces tighter anyResource caps across scope creation, finish check, coverage, and policy overrides", () => {
+    const d1Query = withWildcardAction("d1.query", "d1/db-1", { operationId: "d1-query-database" })
+    const d1Write = withWildcardAction("d1.write", "d1/db-1", { operationId: "d1-update-database" })
+    const kvWrite = withWildcardAction("kv.write", "kv/ns-1", { operationId: "workers-kv-namespace-write-key-value-pair-with-metadata" })
+    const r2Write = withWildcardAction("r2.object_write", "bucket/default/assets", { operationId: "r2-put-object" })
+
+    assert.deepStrictEqual(cloudflareGrantCapFor(cloudflareDefaultPolicy, "d1.query", "anyResource"), { minutes: 15, uses: 25 })
+    assert.deepStrictEqual(cloudflareGrantCapFor(cloudflareDefaultPolicy, "d1.query", "exact"), { minutes: 60, uses: 100 })
+    assert.deepStrictEqual(cloudflareGrantCapFor(cloudflareDefaultPolicy, "d1.query", "anyOperation"), { minutes: 60, uses: 100 })
+    assert.deepStrictEqual(cloudflareGrantCapFor(cloudflareDefaultPolicy, "d1.write", "anyResource"), { minutes: 15, uses: 10 })
+    assert.deepStrictEqual(cloudflareGrantCapFor(cloudflareDefaultPolicy, "kv.write", "anyResource"), { minutes: 15, uses: 25 })
+    assert.deepStrictEqual(cloudflareGrantCapFor(cloudflareDefaultPolicy, "r2.object_write", "anyResource"), { minutes: 15, uses: 25 })
+
+    // Narrow widths accept 60m/100u while anyResource rejects 16m or 26u.
+    assert.isTrue(Result.isSuccess(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: d1Query, width: "exact", limit: { minutes: 60, uses: 100 } })))
+    assert.isTrue(Result.isSuccess(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: d1Query, width: "anyOperation", limit: { minutes: 60, uses: 100 } })))
+    assert.isTrue(Result.isSuccess(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: d1Query, width: "anyResource", limit: { minutes: 15, uses: 25 } })))
+    assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: d1Query, width: "anyResource", limit: { minutes: 16, uses: 25 } })))
+    assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: d1Query, width: "anyResource", limit: { minutes: 15, uses: 26 } })))
+    assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: d1Write, width: "anyResource", limit: { minutes: 15, uses: 11 } })))
+    assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: kvWrite, width: "anyResource", limit: { minutes: 16, uses: 25 } })))
+    assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: r2Write, width: "anyResource", limit: { minutes: 15, uses: 26 } })))
+
+    // checkedCloudflareGrant refuses over-cap signed text.
+    const overCapScope = {
+      agentId: "laptop",
+      action: "d1.query" as const,
+      width: "anyResource" as const,
+      targets: { account, resource: "d1/*" },
+      limit: { minutes: 16, uses: 25 },
+    }
+    const overCapText = Result.getOrThrow(canonicalJson(overCapScope))
+    assert.isTrue(Result.isFailure(checkedCloudflareGrant(cloudflareDefaultPolicy, { agentId: "laptop", action: d1Query }, overCapScope, overCapText)))
+
+    // Tightening policy grantCaps lowers anyResource further and stops existing 15m/25u grants immediately.
+    const validWide = Result.getOrThrow(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: d1Query, width: "anyResource", limit: { minutes: 15, uses: 25 } }))
+    const grant: CloudflareGrant = { id: "grt_d1_wide", scope: validWide, createdAt: 0, used: 0 }
+    const otherDb = withWildcardAction("d1.query", "d1/db-2", { operationId: "d1-query-database" })
+    assert.isTrue(cloudflareGrantCovers(cloudflareDefaultPolicy, grant, { agentId: "laptop", action: otherDb, now: 1 }))
+
+    const tightened: CloudflarePolicy = { ...cloudflareDefaultPolicy, grantCaps: [{ action: "d1.query", cap: { minutes: 10, uses: 5 } }] }
+    assert.deepStrictEqual(cloudflareGrantCapFor(tightened, "d1.query", "anyResource"), { minutes: 10, uses: 5 })
+    assert.isFalse(cloudflareGrantCovers(tightened, grant, { agentId: "laptop", action: otherDb, now: 1 }))
+
+    // Raising policy grantCaps above 15m/25u never raises anyResource.
+    const raised: CloudflarePolicy = { ...cloudflareDefaultPolicy, grantCaps: [{ action: "d1.query", cap: { minutes: 120, uses: 200 } }] }
+    assert.deepStrictEqual(cloudflareGrantCapFor(raised, "d1.query", "anyResource"), { minutes: 15, uses: 25 })
+    assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(raised, { agentId: "laptop", action: d1Query, width: "anyResource", limit: { minutes: 16, uses: 25 } })))
+  })
+
+  it("enforces account, kind, jurisdiction, create, restore, deny-first, and schema isolation boundaries", () => {
+    const d1Query = withWildcardAction("d1.query", "d1/db-1", { operationId: "d1-query-database" })
+    const d1QueryOther = withWildcardAction("d1.query", "d1/db-2", { operationId: "d1-query-database" })
+    const d1QueryAcctB = withWildcardAction("d1.query", "d1/db-2", { account: acctB, operationId: "d1-query-database" })
+    const d1Write = withWildcardAction("d1.write", "d1/db-1", { operationId: "d1-update-database" })
+    const d1Create = withWildcardAction("d1.write", "", { operationId: "d1-create-database" })
+    const d1Restore = withWildcardAction("d1.write", "d1/db-1", { operationId: "d1-time-travel-restore" })
+    const d1Delete = withWildcardAction("d1.delete", "d1/db-1", { operationId: "d1-delete-database" })
+    const kvWrite = withWildcardAction("kv.write", "kv/ns-1", { operationId: "workers-kv-namespace-write-key-value-pair-with-metadata" })
+    const kvOther = withWildcardAction("kv.write", "kv/ns-2", { operationId: "workers-kv-namespace-write-key-value-pair-with-metadata" })
+    const kvCreate = withWildcardAction("kv.write", "", { operationId: "workers-kv-namespace-create-a-namespace" })
+    const kvDelete = withWildcardAction("kv.delete", "kv/ns-1", { operationId: "workers-kv-namespace-delete-key-value-pair" })
+    const r2Default = withWildcardAction("r2.object_write", "bucket/default/one", { operationId: "r2-put-object" })
+    const r2DefaultOther = withWildcardAction("r2.object_write", "bucket/default/two", { operationId: "r2-put-object" })
+    const r2Eu = withWildcardAction("r2.object_write", "bucket/eu/two", { operationId: "r2-put-object" })
+    const r2ObjDelete = withWildcardAction("r2.object_delete", "bucket/default/one", { operationId: "r2-delete-object" })
+    const r2BucketWrite = withWildcardAction("r2.bucket_write", "bucket/default/one", { operationId: "r2-patch-bucket" })
+
+    const wideOf = (action: CloudflareCallAction, uses = 10): CloudflareGrant => ({
+      id: `grt_${action.action}`,
+      scope: Result.getOrThrow(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action, width: "anyResource", limit: { minutes: 15, uses } })),
+      createdAt: 0,
+      used: 0,
+    })
+
+    // D1 isolation
+    const d1Grant = wideOf(d1Query)
+    assert.isTrue(cloudflareGrantCovers(cloudflareDefaultPolicy, d1Grant, { agentId: "laptop", action: d1QueryOther, now: 1 }))
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, d1Grant, { agentId: "laptop", action: d1QueryAcctB, now: 1 }))
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, d1Grant, { agentId: "laptop", action: d1Delete, now: 1 }))
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, d1Grant, { agentId: "laptop", action: kvWrite, now: 1 }))
+
+    // d1.write excludes create and time_travel/restore
+    assert.deepStrictEqual(cloudflareGrantWidthsFor(d1Create), ["exact"])
+    assert.deepStrictEqual(cloudflareGrantWidthsFor(d1Restore), ["exact", "anyOperation"])
+    const d1WriteGrant = wideOf(d1Write)
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, d1WriteGrant, { agentId: "laptop", action: d1Create, now: 1 }))
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, d1WriteGrant, { agentId: "laptop", action: d1Restore, now: 1 }))
+    const exactRestoreScope = Result.getOrThrow(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action: d1Restore, width: "exact", limit: { minutes: 15, uses: 1 } }))
+    assert.isFalse(cloudflareGrantContains(d1WriteGrant.scope, exactRestoreScope))
+
+    // KV isolation
+    assert.deepStrictEqual(cloudflareGrantWidthsFor(kvCreate), ["exact"])
+    const kvGrant = wideOf(kvWrite)
+    assert.isTrue(cloudflareGrantCovers(cloudflareDefaultPolicy, kvGrant, { agentId: "laptop", action: kvOther, now: 1 }))
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, kvGrant, { agentId: "laptop", action: kvCreate, now: 1 }))
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, kvGrant, { agentId: "laptop", action: kvDelete, now: 1 }))
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, kvGrant, { agentId: "laptop", action: d1Query, now: 1 }))
+
+    // R2 jurisdiction isolation
+    const r2Grant = wideOf(r2Default)
+    assert.strictEqual(r2Grant.scope.targets.resource, "bucket/default/*")
+    assert.isTrue(cloudflareGrantCovers(cloudflareDefaultPolicy, r2Grant, { agentId: "laptop", action: r2DefaultOther, now: 1 }))
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, r2Grant, { agentId: "laptop", action: r2Eu, now: 1 }))
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, r2Grant, { agentId: "laptop", action: r2ObjDelete, now: 1 }))
+    assert.isFalse(cloudflareGrantCovers(cloudflareDefaultPolicy, r2Grant, { agentId: "laptop", action: r2BucketWrite, now: 1 }))
+
+    // Resource-specific deny rule always beats an active d1/* anyResource grant.
+    const denyPolicy: CloudflarePolicy = {
+      rules: [...cloudflareDefaultPolicy.rules, { action: "d1.query", account, resource: "d1/prod-uuid", mode: "deny" }],
+      grantCaps: [],
+    }
+    const prodQuery = withWildcardAction("d1.query", "d1/prod-uuid", { operationId: "d1-query-database" })
+    const denyDecision = evaluateCloudflare(denyPolicy, { agentId: "laptop", actions: [prodQuery] })
+    assert.strictEqual(denyDecision.mode, "deny")
+    assert.isUndefined(coveringCloudflareGrants(denyPolicy, denyDecision, [d1Grant], { agentId: "laptop", now: 1 }))
+
+    // Unknown account or resource never offers anyResource.
+    assert.deepStrictEqual(cloudflareGrantWidthsFor(withWildcardAction("d1.query", "d1/db-1", { unknown: ["account"] })), [])
+    assert.deepStrictEqual(cloudflareGrantWidthsFor(withWildcardAction("d1.query", undefined, { unknown: ["resource"] })), [])
+    assert.deepStrictEqual(cloudflareGrantWidthsFor(withWildcardAction("d1.query", "d1/db-1", { account: undefined })), ["exact", "anyOperation"])
+
+    // Schema invariants: reject malformed anyResource and wildcard exact/anyOperation.
+    const decodeScope = Schema.decodeUnknownResult(CloudflareGrantScope)
+    assert.isTrue(Result.isFailure(decodeScope({ agentId: "laptop", action: "d1.query", width: "anyResource", operationId: "d1-query-database", targets: { account, resource: "d1/*" }, limit: { minutes: 15, uses: 5 } })))
+    assert.isTrue(Result.isFailure(decodeScope({ agentId: "laptop", action: "d1.query", width: "anyResource", targets: { account, resource: "d1/db-1" }, limit: { minutes: 15, uses: 5 } })))
+    assert.isTrue(Result.isFailure(decodeScope({ agentId: "laptop", action: "d1.query", width: "anyResource", targets: { account, resource: "kv/*" }, limit: { minutes: 15, uses: 5 } })))
+    assert.isTrue(Result.isFailure(decodeScope({ agentId: "laptop", action: "d1.query", width: "anyResource", targets: { resource: "d1/*" }, limit: { minutes: 15, uses: 5 } })))
+    assert.isTrue(Result.isFailure(decodeScope({ agentId: "laptop", action: "d1.query", width: "anyResource", targets: { account, resource: "d1/*", zone: "example.com" }, limit: { minutes: 15, uses: 5 } })))
+    assert.isTrue(Result.isFailure(decodeScope({ agentId: "laptop", action: "d1.query", width: "exact", operationId: "d1-query-database", targets: { account, resource: "d1/*" }, limit: { minutes: 15, uses: 5 } })))
+    assert.isTrue(Result.isFailure(decodeScope({ agentId: "laptop", action: "d1.query", width: "anyOperation", targets: { account, resource: "d1/*" }, limit: { minutes: 15, uses: 5 } })))
   })
 })

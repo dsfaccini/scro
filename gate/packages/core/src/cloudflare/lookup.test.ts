@@ -9,8 +9,8 @@ import { Effect, Result, Schema } from "effect"
 import providerFixturesRaw from "../../../../../proxy/docs/testdata/provider_responses.json"
 import type { AuthorizeRequest } from "../authorize-request"
 import { utf8 } from "../digest"
-import { gatherCloudflareIntent } from "./intent"
-import { type CloudflareCallAction, cloudflareFetchPaths, CloudflareResolver, classifyCloudflareWithLookups, qualifiedName, unavailableCloudflareResolver } from "./lookup"
+import { buildCloudflareIntent, cloudflareD1NameFactKey, cloudflareD1NameOf, cloudflareIntentSummary, gatherCloudflareIntent } from "./intent"
+import { type CloudflareCallAction, cloudflareFetchPaths, CloudflareResolver, classifyCloudflareWithLookups, makeCloudflareD1NameCache, makeCloudflareZoneCache, qualifiedName, resolveCloudflareD1Name, unavailableCloudflareResolver } from "./lookup"
 import { cloudflareDefaultPolicy, type CloudflarePolicy, type CloudflareRule, evaluateCloudflare } from "./policy"
 import { A, account, api, authorize, envelope, errorEnvelope, fakeCloudflare, form, formHeaders, metadata, module, stamp, Z, zone, zoneAnswer } from "./requests.fixture"
 
@@ -260,8 +260,98 @@ describe("the fetch paths", () => {
       }
       assert.isAbove(fake.seen.length, 5)
       assert.deepStrictEqual(fake.seen.filter((url) => !globbed(url)), [])
-      assert.isTrue(fake.seen.includes(`${api}/accounts/${account}/workers/services/api/environments/staging/settings`))
+      assert.include(fake.seen, `${api}/accounts/${account}/workers/services/api/environments/staging/settings`)
+      assert.include(cloudflareFetchPaths, "/client/v4/accounts/*/d1/database/*")
+      assert.isTrue(globbed(`${api}/accounts/${account}/d1/database/e2e0d1d1-0000-4000-8000-00000000d1d1`))
       assert.strictEqual(stamp.length, 32)
+    }),
+  )
+})
+
+describe("advisory D1 database name lookup", () => {
+  const dbId = "e2e0d1d1-0000-4000-8000-00000000d1d1"
+  const dbUrl = `${api}/accounts/${account}/d1/database/${dbId}`
+  const queryCall = authorize({ method: "POST", url: `${A}/d1/database/${dbId}/query`, body: { sql: "SELECT 1" } })
+
+  it.effect("populates advisory display name on ask while keeping action.resource as d1/<uuid>, and caches with TTL", () =>
+    Effect.gen(function* () {
+      const cache = makeCloudflareD1NameCache(10, 5 * 60_000)
+      const seen: Array<string> = []
+      const resolver = CloudflareResolver.of({
+        zones: makeCloudflareZoneCache(),
+        d1Names: cache,
+        fetch: (_cred, url) => {
+          seen.push(url)
+          return Effect.succeed(envelope({ uuid: dbId, name: "app-db" }))
+        },
+      })
+      const classified = yield* Effect.provideService(classifyCloudflareWithLookups(queryCall), CloudflareResolver, resolver)
+      // Pre-policy classify triggers ZERO D1 name lookups.
+      assert.deepStrictEqual(seen, [])
+      const decision = evaluateCloudflare(cloudflareDefaultPolicy, { agentId: "laptop", actions: classified.actions })
+      assert.strictEqual(decision.mode, "ask")
+      const gathered = yield* Effect.provideService(gatherCloudflareIntent(queryCall, decision), CloudflareResolver, resolver)
+      assert.deepStrictEqual(gathered.unreviewable, [])
+      assert.deepStrictEqual(seen, [dbUrl])
+      assert.strictEqual(gathered.facts.find((f) => f.key === cloudflareD1NameFactKey)?.value, "app-db")
+      const intent = buildCloudflareIntent({ call: queryCall, url: queryCall.url, decision, gathered, credential: { id: "cloudflare-main" }, bodyHmac: "1".repeat(64) })
+      assert.strictEqual(intent.actions[0]?.resource, `d1/${dbId}`)
+      assert.strictEqual(cloudflareD1NameOf(intent), "app-db")
+      assert.strictEqual(cloudflareIntentSummary(intent), "d1.query on d1/app-db")
+
+      // Second ask hits cache; zero extra GET.
+      yield* Effect.provideService(gatherCloudflareIntent(queryCall, decision), CloudflareResolver, resolver)
+      assert.deepStrictEqual(seen, [dbUrl])
+
+      // Allowed d1.query triggers ZERO D1 name lookups.
+      const allowPolicy: CloudflarePolicy = { rules: [...cloudflareDefaultPolicy.rules, { action: "d1.query", account, mode: "allow" }], grantCaps: [] }
+      const allowDecision = evaluateCloudflare(allowPolicy, { agentId: "laptop", actions: classified.actions })
+      assert.strictEqual(allowDecision.mode, "allow")
+      const seenAllow: Array<string> = []
+      const allowResolver = CloudflareResolver.of({
+        zones: makeCloudflareZoneCache(),
+        fetch: (_cred, url) => {
+          seenAllow.push(url)
+          return Effect.succeed(envelope({ uuid: dbId, name: "app-db" }))
+        },
+      })
+      yield* Effect.provideService(gatherCloudflareIntent(queryCall, allowDecision), CloudflareResolver, allowResolver)
+      assert.deepStrictEqual(seenAllow, [])
+
+      // TTL expiry drops cached entry.
+      cache.set("k", "old", 1_000)
+      assert.strictEqual(cache.get("k", 1_000 + 5 * 60_000 - 1), "old")
+      assert.isUndefined(cache.get("k", 1_000 + 5 * 60_000))
+    }),
+  )
+
+  it.effect("soft-fails on UUID mismatch, stamp mismatch, HTTP errors, malformed JSON, control/invisible chars, and overlong names", () =>
+    Effect.gen(function* () {
+      const badAnswers: ReadonlyArray<readonly [string, ReturnType<typeof envelope> | undefined]> = [
+        ["missing", undefined],
+        ["uuid mismatch", envelope({ uuid: "00000000-0000-4000-8000-000000000000", name: "evil-db" })],
+        ["stamp mismatch", { ...envelope({ uuid: dbId, name: "app-db" }), stamp: "d2".repeat(16) }],
+        ["403", errorEnvelope(403, [10000])],
+        ["404", errorEnvelope(404, [7404])],
+        ["500", errorEnvelope(500, [10013])],
+        ["malformed json", { status: 200, stamp, body: utf8("{bad") }],
+        ["control char", envelope({ uuid: dbId, name: "app\u0007db" })],
+        ["bidi format char", envelope({ uuid: dbId, name: "app\u202edb" })],
+        ["overlong", envelope({ uuid: dbId, name: "a".repeat(129) })],
+      ]
+      for (const [label, answer] of badAnswers) {
+        const fake = fakeCloudflare((url) => (url === dbUrl ? answer : undefined))
+        const name = yield* Effect.provideService(resolveCloudflareD1Name(queryCall, account, dbId), CloudflareResolver, fake.resolver)
+        assert.isUndefined(name, label)
+        const classified = yield* Effect.provideService(classifyCloudflareWithLookups(queryCall), CloudflareResolver, fake.resolver)
+        const decision = evaluateCloudflare(cloudflareDefaultPolicy, { agentId: "laptop", actions: classified.actions })
+        const gathered = yield* Effect.provideService(gatherCloudflareIntent(queryCall, decision), CloudflareResolver, fake.resolver)
+        assert.deepStrictEqual(gathered.unreviewable, [], label)
+        assert.isUndefined(gathered.facts.find((f) => f.key === cloudflareD1NameFactKey), label)
+        assert.strictEqual(classified.actions[0]?.resource, `d1/${dbId}`, label)
+        assert.isUndefined(classified.actions[0]?.lookupFailed, label)
+        assert.deepStrictEqual(classified.actions[0]?.unknown, [], label)
+      }
     }),
   )
 })

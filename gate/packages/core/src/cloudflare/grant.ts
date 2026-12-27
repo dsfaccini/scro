@@ -13,6 +13,12 @@
  *   only), such as every step of one `wrangler deploy` that deploys the
  *   Worker: the script upload, the triggers and the Workflows `PUT`. Offered
  *   only for an action that names a resource.
+ * - `anyResource`: for the four v1 data-plane actions (`d1.query`,
+ *   `d1.write`, `kv.write`, `r2.object_write`), any non-excluded operation of
+ *   the same action on any resource of the same kind (and R2 jurisdiction) in
+ *   the pinned account: `d1/*`, `kv/*`, or `bucket/<jurisdiction>/*`. Never
+ *   covers empty-resource creates (`resource === ""`) or
+ *   `d1-time-travel-restore`.
  * - `modelFamily`: for `ai.invoke` model calls with a structural
  *   `@cf/<vendor>/<model>` or `@hf/<vendor>/<model>` prefix, any `ai.invoke`
  *   op on `model/@<ns>/<vendor>/*` in the pinned account.
@@ -28,12 +34,13 @@
 import { Result, Schema } from "effect"
 import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
+import { type CloudflareActionName, cloudflareAnyResourceWidthCaps } from "./actions"
 import { cloudflareModelFamily } from "./ai-model"
 import type { CloudflareCallAction } from "./lookup"
 import { CloudflareActionNameSchema, type CloudflareDecision, cloudflareGrantCapFor, type CloudflarePolicy } from "./policy"
 import { type CloudflareSignedKey, cloudflareSignedAction, cloudflareSignedKeys } from "./recheck"
 
-export const cloudflareGrantWidths = ["exact", "anyOperation", "modelFamily", "anyModel"] as const
+export const cloudflareGrantWidths = ["exact", "anyOperation", "anyResource", "modelFamily", "anyModel"] as const
 export const CloudflareGrantWidth = Schema.Literals(cloudflareGrantWidths)
 export type CloudflareGrantWidth = typeof CloudflareGrantWidth.Type
 
@@ -63,6 +70,62 @@ export const isCloudflareModelAction = (action: CloudflareCallAction): boolean =
 const hasPinnedAccount = (action: CloudflareCallAction): boolean =>
   action.account !== undefined && action.account !== "" && !action.unknown.includes("account")
 
+/** Operations excluded from `anyResource` even on an allowed action. */
+export const anyResourceExcludedOperations: ReadonlySet<string> = new Set(["d1-time-travel-restore"])
+
+/** Valid R2 jurisdiction token (matching `classify.ts` `jurisdictionOf`). */
+const r2JurisdictionPattern = /^[a-z][a-z0-9-]{0,31}$/
+
+/** Whether `action` is in the v1 `anyResource` allowlist. */
+export const isCloudflareAnyResourceAction = (action: CloudflareActionName): boolean =>
+  Object.hasOwn(cloudflareAnyResourceWidthCaps, action)
+
+/**
+ * The kind- and jurisdiction-pinned wildcard resource for an `anyResource`
+ * grant on `(action, resource)`, or `undefined` when empty or mismatched.
+ */
+export const anyResourceTargetOf = (
+  action: CloudflareActionName,
+  resource: string | undefined,
+): string | undefined => {
+  if (resource === undefined || resource === "" || resource.endsWith("/*")) return undefined
+  switch (action) {
+    case "d1.query":
+    case "d1.write":
+      return resource.startsWith("d1/") && resource.length > "d1/".length ? "d1/*" : undefined
+    case "kv.write":
+      return resource.startsWith("kv/") && resource.length > "kv/".length ? "kv/*" : undefined
+    case "r2.object_write": {
+      if (!resource.startsWith("bucket/")) return undefined
+      const rest = resource.slice("bucket/".length)
+      const slash = rest.indexOf("/")
+      if (slash <= 0 || slash === rest.length - 1) return undefined
+      const jurisdiction = rest.slice(0, slash)
+      return r2JurisdictionPattern.test(jurisdiction) ? `bucket/${jurisdiction}/*` : undefined
+    }
+    default:
+      return undefined
+  }
+}
+
+/** Whether `resource` is a valid wildcard shape for an `anyResource` grant on `action`. */
+const isValidAnyResourceWildcard = (action: CloudflareActionName, resource: string | undefined): boolean => {
+  if (resource === undefined) return false
+  switch (action) {
+    case "d1.query":
+    case "d1.write":
+      return resource === "d1/*"
+    case "kv.write":
+      return resource === "kv/*"
+    case "r2.object_write": {
+      const m = /^bucket\/([a-z][a-z0-9-]{0,31})\/\*$/.exec(resource)
+      return m !== null
+    }
+    default:
+      return false
+  }
+}
+
 export const CloudflareGrantScope = Schema.Struct({
   agentId: Schema.NonEmptyString,
   groupId: Schema.optionalKey(Schema.NonEmptyString),
@@ -77,8 +140,30 @@ export const CloudflareGrantScope = Schema.Struct({
     if (scope.width !== "exact" && scope.operationId !== undefined) {
       return `a ${scope.width} grant must omit operationId`
     }
+    if ((scope.width === "exact" || scope.width === "anyOperation") && scope.targets.resource?.endsWith("/*") === true) {
+      return `a ${scope.width} grant must not use a wildcard resource`
+    }
     if (scope.width === "anyOperation" && (scope.action === "dns.record_write" || scope.action === "dns.record_delete") && scope.targets.recordType === undefined) {
       return `a ${scope.action} anyOperation grant must pin targets.recordType`
+    }
+    if (scope.width === "anyResource") {
+      if (!isCloudflareAnyResourceAction(scope.action)) return `${scope.action} gets no anyResource grant`
+      if (scope.targets.account === undefined) return "an anyResource grant must pin targets.account"
+      if (!isValidAnyResourceWildcard(scope.action, scope.targets.resource)) {
+        return `an anyResource grant for ${scope.action} must pin its kind wildcard resource`
+      }
+      if (
+        scope.targets.zoneId !== undefined ||
+        scope.targets.zone !== undefined ||
+        scope.targets.object !== undefined ||
+        scope.targets.key !== undefined ||
+        scope.targets.recordType !== undefined ||
+        scope.targets.before !== undefined ||
+        scope.targets.beforeType !== undefined ||
+        scope.targets.secretBindings !== undefined
+      ) {
+        return "an anyResource grant must pin only targets.account and targets.resource"
+      }
     }
     if (scope.width === "modelFamily") {
       if (scope.action !== "ai.invoke") return `${scope.action} gets no modelFamily grant`
@@ -138,7 +223,7 @@ export const cloudflareGrantIssue = (action: CloudflareCallAction): string | und
       ? `${action.action} needs a lookup that failed, so it gets no grant`
       : undefined
 
-/** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource, plus `modelFamily`/`anyModel` on `ai.invoke` model calls with a pinned account. */
+/** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource, `anyResource` for allowed data-plane actions with a pinned account and valid target, plus `modelFamily`/`anyModel` on `ai.invoke` model calls with a pinned account. */
 export const cloudflareGrantWidthsFor = (action: CloudflareCallAction): ReadonlyArray<CloudflareGrantWidth> => {
   if (cloudflareGrantIssue(action) !== undefined) return []
   if (action.resource === "") return ["exact"]
@@ -147,12 +232,26 @@ export const cloudflareGrantWidthsFor = (action: CloudflareCallAction): Readonly
     const family = cloudflareModelFamily(action.resource)
     return family === undefined ? ["exact", "anyOperation", "anyModel"] : ["exact", "anyOperation", "modelFamily", "anyModel"]
   }
+  if (
+    isCloudflareAnyResourceAction(action.action) &&
+    !anyResourceExcludedOperations.has(action.operationId) &&
+    hasPinnedAccount(action) &&
+    anyResourceTargetOf(action.action, action.resource) !== undefined
+  ) {
+    return ["exact", "anyOperation", "anyResource"]
+  }
   return ["exact", "anyOperation"]
 }
 
 const targetsAt = (action: CloudflareCallAction, width: CloudflareGrantWidth): CloudflareTargets => {
   const signed = cloudflareSignedAction(action).targets
   const out: Partial<Record<CloudflareSignedKey, string>> = {}
+  if (width === "anyResource") {
+    const wildcard = anyResourceTargetOf(action.action, action.resource)
+    if (signed.account !== undefined && signed.account !== "") out.account = signed.account
+    if (wildcard !== undefined) out.resource = wildcard
+    return out
+  }
   if (width === "modelFamily") {
     const family = cloudflareModelFamily(action.resource)
     for (const k of anyOperationKeys) {
@@ -283,6 +382,20 @@ export const cloudflareGrantContains = (outer: CloudflareGrantScope, inner: Clou
     outer.action !== inner.action
   ) {
     return false
+  }
+  if (outer.width === "anyResource") {
+    if (outer.targets.account === undefined || outer.targets.account !== inner.targets.account) return false
+    if (outer.targets.resource === undefined || !isValidAnyResourceWildcard(outer.action, outer.targets.resource)) return false
+    if (inner.operationId !== undefined && anyResourceExcludedOperations.has(inner.operationId)) return false
+    if (inner.width === "anyResource") return inner.targets.resource === outer.targets.resource
+    if (inner.width !== "exact" && inner.width !== "anyOperation") return false
+    const prefix = outer.targets.resource.slice(0, -1)
+    return (
+      inner.targets.resource !== undefined &&
+      inner.targets.resource.startsWith(prefix) &&
+      inner.targets.resource.length > prefix.length &&
+      !inner.targets.resource.endsWith("/*")
+    )
   }
   if (outer.width === "anyModel") {
     if (!sameNonResourceKeys(outer.targets, inner.targets)) return false

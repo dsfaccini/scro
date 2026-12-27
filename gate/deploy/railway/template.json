@@ -100,7 +100,7 @@
         "SCRO_PROXY_GATE_CLOUDFLARE_FETCH_PATHS": {
           "isOptional": false,
           "description": "What the gate may read through the proxy process, from `gate/deploy/proxy-gate.env.example`. Set it again on each upgrade.",
-          "defaultValue": "/client/v4/zones/*,/client/v4/zones/*/dns_records/*,/client/v4/accounts/*/workers/workers/*,/client/v4/accounts/*/workers/scripts/*/settings,/client/v4/accounts/*/workers/dispatch/namespaces/*/scripts/*/settings,/client/v4/accounts/*/workers/services/*/environments/*/settings,/client/v4/accounts"
+          "defaultValue": "/client/v4/zones/*,/client/v4/zones/*/dns_records/*,/client/v4/accounts/*/workers/workers/*,/client/v4/accounts/*/workers/scripts/*/settings,/client/v4/accounts/*/workers/dispatch/namespaces/*/scripts/*/settings,/client/v4/accounts/*/workers/services/*/environments/*/settings,/client/v4/accounts/*/d1/database/*,/client/v4/accounts"
         },
         "SCRO_PROXY_GATE_RAILWAY_FETCH_QUERIES": {
           "isOptional": false,

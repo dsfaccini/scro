@@ -153,7 +153,7 @@ nothing, but for an `approvals.finish` that stops partway (section 3).
 
 ### Approval, once or with a grant
 
-**`approval.begin`** `{"approval_id": "apr_…"}` →
+**`approval.begin`** `{"approval_id": "apr_…", "supports_choice_cap"?: boolean}` →
 `200 {"ceremony_id": "…", "model": <render model, ceremony "approval">}`.
 
 The gate checks that the approval exists (`404`), is pending (`409
@@ -163,7 +163,16 @@ intent text it serves and the approval's fingerprint. The
 model carries the canonical intent as `signed.change`, the nonce, the
 approval's latest `request_id`, and the grant offer: the choices the policy
 in force allows for the one `ask` action (`offeredGrantWidths`,
-`grantCapFor`), or `null` when it allows none.
+`grantCapFor`), or `null` when it allows none. When `supports_choice_cap` is
+not `true`, the gate omits `anyResource` choices and every per-choice `cap`
+member (so strict legacy parsers keep working; `approval.finish` still
+enforces tighter server-side width caps such as `ai.invoke` `anyModel`),
+drops a stored `anyResource` pick to `chosen: null` (or `grant: null` if no
+other choice remains), and prepends an unsigned `info` context line
+explaining the approve-once fallback so it is never truncated out. Clients
+discover acceptance of `supports_choice_cap` from `choice_cap_v1: true` on
+`GET /api/health`; the vault page sends `supports_choice_cap: true` and
+retries once without it on `400 bad_request` during rolling upgrades.
 
 The page, before the tap:
 

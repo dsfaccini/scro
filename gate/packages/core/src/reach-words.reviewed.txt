@@ -544,7 +544,7 @@ cloudflare d1.query
   POST /accounts/{account_id}/d1/database/{database_id}/raw
 
 cloudflare d1.write
-  says: create, change, import into or restore
+  says: change, import into, restore or undelete
   says: create, change, import into or restore any D1 database
   PATCH /accounts/{account_id}/d1/database/{database_id}
   POST /accounts/{account_id}/d1/database
@@ -670,7 +670,7 @@ cloudflare kv.delete
   POST /accounts/{account_id}/storage/kv/namespaces/{namespace_id}/bulk/delete
 
 cloudflare kv.write
-  says: write any value to, create or rename
+  says: write any value to or rename
   says: write any KV value, or create or rename any namespace,
   POST /accounts/{account_id}/storage/kv/namespaces
   PUT /accounts/{account_id}/storage/kv/namespaces/{namespace_id}

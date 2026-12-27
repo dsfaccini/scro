@@ -276,9 +276,12 @@ describe("llm gate server wiring & approval options", () => {
       const idA = pending[0]
       if (idA === undefined) return assert.fail("expected pending LLM approvals")
 
-      const beginApproval = (approvalId: string) =>
+      const beginApproval = (approvalId: string, supportsChoiceCap = true) =>
         Effect.gen(function* () {
-          const reply = yield* vaultCall("approval.begin", { approval_id: approvalId })
+          const reply = yield* vaultCall("approval.begin", {
+            approval_id: approvalId,
+            ...(supportsChoiceCap ? { supports_choice_cap: true } : {}),
+          })
           assert.strictEqual(reply.status, 200)
           const payload = yield* decode(Schema.Struct({ ceremony_id: Schema.String, model: Schema.Unknown }))(reply)
           const model = Result.getOrThrow(decodeRenderModel(payload.model))
@@ -300,6 +303,9 @@ describe("llm gate server wiring & approval options", () => {
       const anyModelChoice = grant.choices.find((c) => c.width === "anyModel")
       assert.deepStrictEqual(anyModelChoice?.cap, { minutes: 240, uses: 10_000 })
       assert.deepStrictEqual(grant.chosen, { width: "anyModel", minutes: 240 })
+      // Legacy clients without supports_choice_cap receive no choice.cap member.
+      const legacyModel = yield* beginApproval(idA, false)
+      assert.isTrue(legacyModel.grant?.choices.every((c) => c.cap === undefined) ?? false)
       assert.isTrue(
         model.context.some((line) => line.label === "The grant you chose also lets through, waiting now"),
         "Vault preview lines must not be dropped for llm.invoke anyModel",

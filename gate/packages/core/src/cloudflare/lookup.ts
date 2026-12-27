@@ -94,6 +94,44 @@ export const makeCloudflareZoneCache = (max = 10_000): CloudflareZoneCache => {
   }
 }
 
+/** Default TTL (5 minutes) and max entries (1,000) for the advisory D1 database name cache. */
+const defaultD1NameCacheTtlMs = 5 * 60_000
+const defaultD1NameCacheMax = 1_000
+
+/** A bounded short-TTL cache of advisory D1 database names, keyed by credential, stamp, account and database id. */
+export interface CloudflareD1NameCache {
+  readonly get: (key: string, now?: number) => string | undefined
+  readonly set: (key: string, name: string, now?: number) => void
+}
+
+/** Creates a bounded short-TTL D1 database name cache; evicts oldest entries past `max`. */
+export const makeCloudflareD1NameCache = (
+  max = defaultD1NameCacheMax,
+  ttlMs = defaultD1NameCacheTtlMs,
+): CloudflareD1NameCache => {
+  const entries = new Map<string, { readonly name: string; readonly expiresAt: number }>()
+  return {
+    get: (key, now = Date.now()) => {
+      const entry = entries.get(key)
+      if (entry === undefined) return undefined
+      if (now >= entry.expiresAt) {
+        entries.delete(key)
+        return undefined
+      }
+      return entry.name
+    },
+    set: (key, name, now = Date.now()) => {
+      if (max <= 0 || ttlMs <= 0) return
+      entries.delete(key)
+      entries.set(key, { name, expiresAt: now + ttlMs })
+      for (const oldest of entries.keys()) {
+        if (entries.size <= max) break
+        entries.delete(oldest)
+      }
+    },
+  }
+}
+
 /**
  * The Cloudflare gate's resolver: one read-through fetch `GET` with a
  * credential, and the zones read so far. The live one sends the envelope to
@@ -105,6 +143,8 @@ export class CloudflareResolver extends Context.Service<
   {
     readonly fetch: (credentialId: string, url: string) => Effect.Effect<CloudflareLookupAnswer, CloudflareLookupFailed>
     readonly zones: CloudflareZoneCache
+    /** Optional bounded short-TTL cache for ask-only advisory D1 database name lookups. */
+    readonly d1Names?: CloudflareD1NameCache
   }
 >()("@scro/core/cloudflare/CloudflareResolver") {}
 
@@ -133,6 +173,7 @@ export const cloudflareFetchPaths: ReadonlyArray<string> = [
   "/client/v4/accounts/*/workers/scripts/*/settings",
   "/client/v4/accounts/*/workers/dispatch/namespaces/*/scripts/*/settings",
   "/client/v4/accounts/*/workers/services/*/environments/*/settings",
+  "/client/v4/accounts/*/d1/database/*",
   "/client/v4/accounts",
 ]
 
@@ -468,9 +509,64 @@ const resolveAction = (action: CloudflareAction, read: Read): CloudflareCallActi
  * token sealed again between the authorize call and a lookup never feeds a
  * rule another token's zone.
  */
+/** Account id format for D1 metadata lookup URLs. */
+const hexAccountPattern = /^[0-9a-f]{32}$/
+
+/** Control or Unicode format (invisible/bidi) characters refused in untrusted D1 display names. */
+const unsafeDisplayNameChar = /[\p{Cc}\p{Cf}]/u
+
+/** Maximum length for an advisory D1 database display name. */
+const maxD1DisplayNameLength = 128
+
+/**
+ * Validates and sanitizes an advisory D1 database metadata response.
+ * Requires `result.uuid === databaseId`, non-empty string `name`, no control
+ * or invisible format characters, and length <= 128. Never fails closed.
+ */
+const d1NameOf = (result: Record<string, JsonValue>, databaseId: string): string | undefined => {
+  if (result.uuid !== databaseId) return undefined
+  const raw = stringOf(result.name)
+  if (raw === undefined || unsafeDisplayNameChar.test(raw)) return undefined
+  const trimmed = raw.trim()
+  if (trimmed === "" || trimmed.length > maxD1DisplayNameLength) return undefined
+  return trimmed
+}
+
+/**
+ * Ask-only advisory D1 database name lookup (`GET /accounts/{account}/d1/database/{databaseId}`).
+ * Uses `stampedResolver` and a bounded short-TTL cache. Soft-fails to `undefined` on any error,
+ * status, UUID/stamp mismatch, invalid JSON, or deceptive name character. Never sets `lookupFailed`
+ * or alters `action.resource`.
+ */
+export const resolveCloudflareD1Name = (
+  call: AuthorizeRequest,
+  account: string | undefined,
+  databaseId: string | undefined,
+): Effect.Effect<string | undefined, never, CloudflareResolver> =>
+  Effect.gen(function* () {
+    if (account === undefined || !hexAccountPattern.test(account)) return undefined
+    if (databaseId === undefined || !plainSegment.test(databaseId)) return undefined
+    const [credentialId] = call.credential_ids
+    if (credentialId === undefined || call.credential_ids.length !== 1) return undefined
+    const stamp = call.credential_stamps[credentialId]
+    if (stamp === undefined || stamp === "") return undefined
+    const baseResolver = yield* CloudflareResolver
+    const cacheKey = `${credentialId}\u0000${stamp}\u0000${account}\u0000${databaseId}`
+    const cached = baseResolver.d1Names?.get(cacheKey)
+    if (cached !== undefined) return cached
+    const url = lookupUrl(["accounts", account, "d1/database", databaseId])
+    const resolver = stampedResolver(baseResolver, stamp)
+    const answer = yield* Effect.provideService(send("the D1 database name lookup", credentialId, url), CloudflareResolver, resolver)
+    if (answer._tag !== "Found") return undefined
+    const name = d1NameOf(answer.value, databaseId)
+    if (name !== undefined) baseResolver.d1Names?.set(cacheKey, name)
+    return name
+  })
+
 const stampedResolver = (resolver: CloudflareResolver["Service"], stamp: string | undefined): CloudflareResolver["Service"] =>
   CloudflareResolver.of({
     zones: resolver.zones,
+    ...(resolver.d1Names === undefined ? {} : { d1Names: resolver.d1Names }),
     fetch: (credentialId, url) =>
       Effect.flatMap(resolver.fetch(credentialId, url), (answer) =>
         stamp !== undefined && answer.stamp === stamp

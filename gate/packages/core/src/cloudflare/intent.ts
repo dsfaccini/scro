@@ -20,7 +20,7 @@
  * upload less `assets.jwt`, the asset upload's completion token, fresh on
  * every run. A body past 64 KiB keeps `body_sha256`.
  */
-import { Effect, Result, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import {
   type AuthorizeRequest,
@@ -48,7 +48,7 @@ import {
   cloudflareStoreBindingTypes,
   cloudflareTargetKinds,
 } from "./classify"
-import type { CloudflareCallAction } from "./lookup"
+import { type CloudflareCallAction, CloudflareResolver, resolveCloudflareD1Name } from "./lookup"
 import { CloudflareActionNameSchema, CloudflareCredential, type CloudflareDecision } from "./policy"
 import { caught, readForm, readRequest } from "./read"
 import { cloudflareResourceText, type CloudflareSignedAction, cloudflareSignedAction } from "./recheck"
@@ -509,17 +509,44 @@ const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassific
   return unshownMembers(value, record === undefined ? [] : recordFields.filter((field) => Object.hasOwn(record, field)))
 }
 
+/** Signed advisory fact key holding the D1 database display name from Cloudflare. */
+export const cloudflareD1NameFactKey = "cloudflare:d1-name"
+
+/** Advisory D1 display name stored on `intent.facts`, if present and safe. */
+export const cloudflareD1NameOf = (intent: Pick<CloudflareIntent, "facts">): string | undefined => {
+  const value = intent.facts.find((f) => f.key === cloudflareD1NameFactKey)?.value
+  return value !== undefined && value !== "" ? value : undefined
+}
+
+const isD1Action = (action: CloudflareActionName): boolean =>
+  action === "d1.query" || action === "d1.write" || action === "d1.delete"
+
 export const gatherCloudflareIntent = (call: AuthorizeRequest, decision: CloudflareDecision): Effect.Effect<GatheredIntent> =>
-  Effect.sync((): GatheredIntent => {
+  Effect.gen(function* () {
     const classified = classifyCloudflareCall(call)
     if (Result.isFailure(classified)) {
       return { facts: [], agentText: [], unreviewable: [`scro: could not classify the request again: ${classified.failure.message}`] }
     }
     const asked = decision.actions.filter((d) => d.mode === "ask")
     const preview = previewBody(call)
+    let d1NameFact: ReadonlyArray<IntentFact> = []
+    if (asked.length === 1 && call.credential_ids.length === 1) {
+      const only = asked[0]?.action
+      if (only !== undefined && isD1Action(only.action) && only.resource?.startsWith("d1/") === true) {
+        const databaseId = only.resource.slice("d1/".length)
+        const resolverOpt = yield* Effect.serviceOption(CloudflareResolver)
+        if (Option.isSome(resolverOpt)) {
+          const name = yield* Effect.provideService(resolveCloudflareD1Name(call, only.account, databaseId), CloudflareResolver, resolverOpt.value)
+          if (name !== undefined) {
+            d1NameFact = [{ key: cloudflareD1NameFactKey, label: "Name from Cloudflare", value: boundText(name, 128), code: true }]
+          }
+        }
+      }
+    }
     return {
       facts: [
         ...cloudflareFacts(classified.success, decision.actions.map((d) => d.action), call),
+        ...d1NameFact,
         ...truncatedAndUnshownFacts(unshownBody(call, classified.success, preview), preview.truncated, maxCloudflarePreviewText),
       ],
       agentText: [],
@@ -653,11 +680,19 @@ export const cloudflareActionWhere = (action: {
   readonly account?: string | undefined
   readonly zone?: string | undefined
   readonly resource?: string | undefined
+  readonly resourceName?: string | undefined
   readonly object?: string | undefined
   readonly key?: string | undefined
   readonly unknown?: ReadonlyArray<string> | undefined
 }): string => {
-  const resource = action.resource === undefined || action.resource === "" ? undefined : cloudflareResourceText(action.resource)
+  const displayResource =
+    action.resource !== undefined &&
+    action.resource.startsWith("d1/") &&
+    action.resourceName !== undefined &&
+    action.resourceName !== ""
+      ? `d1/${action.resourceName}`
+      : action.resource
+  const resource = displayResource === undefined || displayResource === "" ? undefined : cloudflareResourceText(displayResource)
   const unverifiedZone = action.zone !== undefined && action.unknown?.includes("zone") === true
   const item =
     action.object !== undefined && action.object !== ""
@@ -688,7 +723,8 @@ export const cloudflareIntentSummary = (intent: CloudflareIntent): string => {
   const asked = intent.actions.filter((a) => a.mode === "ask")
   const [first, ...rest] = asked.length > 0 ? asked : intent.actions
   if (first === undefined) return `${intent.request.operationId} ${intent.request.url}`
-  const line = cloudflareActionWhere(first)
+  const d1Name = asked.length === 1 && first.resource?.startsWith("d1/") === true ? cloudflareD1NameOf(intent) : undefined
+  const line = cloudflareActionWhere(d1Name === undefined ? first : { ...first, resourceName: d1Name })
   return rest.length === 0 ? line : `${line} (+${rest.length} more)`
 }
 
