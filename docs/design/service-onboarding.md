@@ -546,8 +546,8 @@ gate shipped. All three are fixed:
   both paths (`proxy/e2e/browser/browser.mjs`).
 - **A gated key beside it works.** On `api.cloudflare.com` the request's
   placeholder picks the one candidate among gated and ungated credentials
-  (C348, `pickPlaceholder`, `proxy/internal/proxy`;
-  `TestCloudflareGatedBesideUngated`).
+  (`byPlaceholder`, `proxy/internal/proxy`;
+  `TestCloudflareGatedBesideUngated`) (C348).
 
 A gate that brings its own custody cannot keep an old key working: AWS's
 `sigv4`, Google's OAuth root. Its hosts take only credentials of its kind

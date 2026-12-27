@@ -1770,6 +1770,7 @@ fly machine.write
   says: create, change, start, stop or destroy
   says: create, change, start, stop or destroy any Machine, release, build or image, or connect a repo whose pushes deploy,
   DELETE registry.fly.io/v2/{app}/blobs/{digest}
+  DELETE registry.fly.io/v2/{app}/manifests/{reference}
   Machines_cordon
   Machines_create
   Machines_delete
@@ -1790,7 +1791,7 @@ fly machine.write
   POST api.fly.io/api/v1/builds
   POST api.fly.io/api/v1/builds/finish
   POST api.fly.io/api/v1/releases
-  PUT|DELETE registry.fly.io/v2/{app}/manifests/{reference}
+  PUT registry.fly.io/v2/{app}/manifests/{reference}
   mutation createBuild
   mutation createRelease
   mutation finishBuild

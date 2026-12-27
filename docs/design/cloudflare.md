@@ -223,7 +223,7 @@ cited as R§) shaped this revision; each section names the findings it takes.
   request is refused; one match is the candidate whatever the request
   carries (C93). So the gate always sees one candidate, and a token that
   holds a gated and an ungated Cloudflare credential still reaches each
-  (`proxy/internal/proxy` `match`, `pickPlaceholder`). Built (step 1);
+  (`proxy/internal/proxy` `match`, `byPlaceholder`). Built (step 1);
   `TestCloudflareGatedBesideUngated` drives a credential of the preset and
   one stored before the gate through one token (step 3).
   `chooseCredential` takes the one candidate and denies a call with
@@ -1413,7 +1413,7 @@ companion design is in `docs/design/google-cloud.md` §11.
    placeholder for the shared env name, as for `GH_TOKEN`.
 2. **Candidate selection on `api.cloudflare.com`
    (`proxy/internal/proxy/terminated.go`):** add a Cloudflare-specific
-   `hitPick` mode (leaving `pickPlaceholder` unchanged for `fly`) with hybrid
+   `hitPick` mode (leaving default `byPlaceholder` unchanged) with hybrid
    matching:
    - One matching credential → send `[c]` (C93 unchanged).
    - Several matching credentials, and the request's bearer matches one

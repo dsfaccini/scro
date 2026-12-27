@@ -409,6 +409,9 @@ export class FakeFly {
     const parts = path.split("/").slice(1).map(decodeURIComponent)
     const input = obj(Option.getOrUndefined(decodeObject(body.toString("utf8") || "{}")))
     if (parts[0] !== "v1") return flapsError("no-route", 404, "not found")
+    if (parts[1] === "tokens" && parts[2] === "current" && parts.length === 3 && method === "GET") {
+      return json("machines.token-current", 200, { tokens: [{ org_slug: flyWorld.org.slug, token_id: "e2e-token", user: flyWorld.user.email }] })
+    }
     if (parts[1] === "platform" && parts[2] === "regions" && method === "GET") {
       const r = flyWorld.region
       return json("machines.regions", 200, { Regions: [{ code: r, name: "Ashburn, Virginia (US)", latitude: 39, longitude: -77, gateway_available: true, requires_paid_plan: false, deprecated: false, geo_region: "us", mpg_available: true }], Nearest: r })

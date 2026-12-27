@@ -28,6 +28,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/mcpoauth"
 	"github.com/dsfaccini/scro/proxy/internal/passroute"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
@@ -505,9 +506,10 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 
 // match returns the candidate credentials for a request among those tok may
 // use whose deny rules do not match and whose allow rules do: exactly one,
-// several that all share one credential group, sorted by id (D15, D106), or,
-// of several with no gate, the one whose placeholder header carries
-// (byPlaceholder). Otherwise it returns the refusal and a detail for the log.
+// several GitHub credentials that share one credential group, sorted by id
+// (D15, D106), or, of several on any other gate or ungated host, the one whose
+// placeholder header carries (byPlaceholder). Otherwise it returns the refusal
+// and a detail for the log.
 // encodedSlash lets a %2F through inside one path segment, as on the
 // rest-json rows of the sigv4 host table (docs/design/aws-proxy.md §4). On a
 // host with a service-specific picker, pick narrows the hits first (hitPick).
@@ -577,15 +579,6 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 			}
 			return nil, refAWSCredentials, strings.Join(credentialIDs(hits), ", ")
 		}
-	case pickPlaceholder:
-		// The gate cloudflare chooses by placeholder, which only the proxy
-		// process sees, so it gets one candidate (docs/design/cloudflare.md §7.1).
-		if len(hits) > 1 {
-			if c, ok := byPlaceholder(hits, host, header, true); ok {
-				return []store.Credential{c}, 0, ""
-			}
-			return nil, refSeveralCredentials, strings.Join(credentialIDs(hits), ", ")
-		}
 	case pickRailway:
 		// One match is the candidate whatever the request carries (C93). Of
 		// several, a credential group's too, the placeholder the CLI sends
@@ -594,7 +587,7 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 		// the CLI's own name, so the gate railway decides it with one
 		// candidate (docs/design/railway.md §7.1).
 		if len(hits) > 1 {
-			if c, ok := byPlaceholder(hits, host, header, true); ok {
+			if c, ok := byPlaceholder(hits, host, header); ok {
 				return []store.Credential{c}, 0, ""
 			}
 			if len(header.Values("Authorization")) == 0 && len(header.Values(railway.ProjectTokenHeader)) == 0 {
@@ -609,7 +602,7 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 	case len(hits) == 1 || len(hits) > 1 && oneGroup(hits):
 		return hits, 0, ""
 	case len(hits) > 1:
-		if c, ok := byPlaceholder(hits, host, header, false); ok {
+		if c, ok := byPlaceholder(hits, host, header); ok {
 			return []store.Credential{c}, 0, ""
 		}
 		return nil, refSeveralCredentials, strings.Join(credentialIDs(hits), ", ")
@@ -663,25 +656,28 @@ func matchRequest(req *http.Request, host string, encodedSlash bool) allowlist.R
 
 // byPlaceholder returns the one credential of hits whose placeholder header
 // carries where that credential's injection on host would put its secret.
-// Unless gated, it applies only when no credential of hits carries a gate: a
-// credential group's members are the gate's to pick (D106). The agent picks only among
-// credentials its token holds that all match the request, so it gains
-// nothing. The placeholder is compared and never logged; the upstream
+// It declines when any hit carries the gate github, whose credentials are
+// selected by repository owner inside a credential group (D106). Every other
+// gate and ungated credential picks by placeholder. For SchemeMCPOAuth, the
+// harness carries mcpoauth.PlaceholderFor(c.ID) as its bearer token. The agent
+// picks only among credentials its token holds that all match the request, so
+// it gains nothing. The placeholder is compared and never logged; the upstream
 // request carries only the forwarded headers and the injection.
-func byPlaceholder(hits []store.Credential, host string, header http.Header, gated bool) (store.Credential, bool) {
+func byPlaceholder(hits []store.Credential, host string, header http.Header) (store.Credential, bool) {
 	var picked []store.Credential
 	for _, c := range hits {
-		if c.Gate != "" && !gated {
+		if c.Gate == "github" {
 			return store.Credential{}, false
-		}
-		if c.Placeholder == "" {
-			continue
 		}
 		inj, err := InjectionFor(c, host)
 		if err != nil {
 			continue
 		}
-		if v, ok := carried(header, inj); ok && v == c.Placeholder {
+		v, ok := carried(header, inj)
+		if !ok {
+			continue
+		}
+		if c.Placeholder != "" && v == c.Placeholder || inj.Scheme == store.SchemeMCPOAuth && v == mcpoauth.PlaceholderFor(c.ID) {
 			picked = append(picked, c)
 		}
 	}
@@ -766,12 +762,9 @@ const (
 	// pickAWS: on the sigv4 host table, the request's access key ID picks
 	// among several credentials unless a route picks one with shared names.
 	pickAWS
-	// pickPlaceholder: api.cloudflare.com and the hosts of the gates fly and
-	// slack, where of several hits, gated or not, the one whose placeholder
-	// the request carries is the candidate.
-	pickPlaceholder
 	// pickRailway: backboard.railway.com, where one hit is the candidate
-	// and, of several, the one whose placeholder the request carries.
+	// and, of several, the one whose placeholder the request carries (with a
+	// CLI-name default for unauthenticated public GraphQL reads).
 	pickRailway
 )
 
@@ -845,10 +838,11 @@ func byBearer(hits []store.Credential, gate string, header http.Header) (store.C
 }
 
 // oneGroup reports whether every credential in creds names the same non-empty
-// group and carries the same non-empty gate.
+// group and carries the gate github, the only gate that selects among several
+// candidates by repository owner rather than by placeholder.
 func oneGroup(creds []store.Credential) bool {
 	for _, c := range creds {
-		if c.Group == "" || c.Group != creds[0].Group || c.Gate == "" || c.Gate != creds[0].Gate {
+		if c.Group == "" || c.Group != creds[0].Group || c.Gate != "github" {
 			return false
 		}
 	}
@@ -1057,21 +1051,13 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if s.searchConsole {
 		pick = pickSearchConsole
 	}
-	if s.cloudflare {
-		pick = pickPlaceholder
-	}
 	if s.railway {
 		pick = pickRailway
 	}
-	// Several Fly credentials, such as two orgs' tokens, are picked by the
-	// placeholder flyctl sends, so the gate fly sees one candidate.
-	if s.fly {
-		pick = pickPlaceholder
-	}
-	// So are several Slack credentials, such as a bot's and a user's token.
-	if s.slack {
-		pick = pickPlaceholder
-	}
+	// Every other gated or ungated host (Cloudflare, Fly.io, Hetzner Cloud,
+	// Slack, LLM, MCP, generic ask rules, and future gates) picks among
+	// several matching credentials by placeholder in match's default path;
+	// only GitHub groups send multiple candidates to the gate.
 	// A %2F inside one path segment passes on the rest-json rows of the
 	// sigv4 host table, on Cloud Storage, whose object names hold "/" and
 	// travel encoded in one segment (C336), on api.cloudflare.com, whose

@@ -13675,19 +13675,20 @@ function credentialGroup(gate, stored) {
   return groups.length === 1 ? groups[0] : gate;
 }
 
-// placeholderGates are the gates whose credential the proxy process picks by
-// the placeholder a request carries, so a credential group changes nothing
-// for them (presets.GatePicks).
-const placeholderGates = new Set(["cloudflare", "gcp", "googleworkspace", "azure", "railway", "fly", "slack"]);
+// groupPickedGates are the gates whose gate process selects among several
+// credentials in one credential group (only GitHub, by repository owner).
+// Every other gate selects in the proxy process (by placeholder or PG target
+// contract), so a credential group changes nothing for them (presets.GatePicks).
+const groupPickedGates = new Set(["github"]);
 
 // showGroup shows the group the open credential form stores, and names the
-// stored credentials with the same gate outside it: a token that holds one of
-// them and this one is refused, since several credentials match (D106),
-// except on a gate of placeholderGates.
+// stored credentials with the same gate outside it when the gate picks inside
+// a credential group: a token that holds one of them and this one is refused,
+// since several credentials match (D106).
 function showGroup() {
   const group = credentialGroup(credentialGate, credentialReplacing);
   fill($("cred-group"), group ? h("span", { class: "mono", translate: "no" }, group) : "none");
-  const outside = group && !placeholderGates.has(credentialGate) ? credentials.filter((c) => c.gate === credentialGate && c.group !== group && (!credentialReplacing || c.id !== credentialReplacing.id)) : [];
+  const outside = group && groupPickedGates.has(credentialGate) ? credentials.filter((c) => c.gate === credentialGate && c.group !== group && (!credentialReplacing || c.id !== credentialReplacing.id)) : [];
   const note = $("cred-group-note");
   note.hidden = !outside.length;
   fill(note, ...(outside.length ? [
