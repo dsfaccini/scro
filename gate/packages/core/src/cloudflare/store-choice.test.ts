@@ -6,6 +6,7 @@
  */
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result, Schema } from "effect"
+import providerFixturesRaw from "../../../../../proxy/docs/testdata/provider_responses.json"
 import type { AuthorizeRequest } from "../authorize-request"
 import { utf8 } from "../digest"
 import { cloudflareActions } from "./actions"
@@ -126,6 +127,34 @@ describe("the token's accounts", () => {
         const { out } = yield* read(() => answer)
         assert.isTrue(Result.isFailure(out))
       }
+    }),
+  )
+
+  it.effect("replays scrubbed provider response fixtures for broad, user-scoped, and zone-only tokens", () =>
+    Effect.gen(function* () {
+      const Fixtures = Schema.Struct({
+        scenarios: Schema.Record(
+          Schema.String,
+          Schema.Struct({
+            responses: Schema.Record(Schema.String, Schema.Struct({ status: Schema.Int, body: Schema.String })),
+          }),
+        ),
+      })
+      const fixtures = Schema.decodeUnknownSync(Fixtures)(providerFixturesRaw)
+      const fromScenario = (name: string) =>
+        read((url) => {
+          const rec = fixtures.scenarios[name]?.responses[`GET ${url}`]
+          return rec === undefined ? undefined : { status: rec.status, body: utf8(rec.body) }
+        })
+
+      assert.deepStrictEqual(Result.getOrThrow((yield* fromScenario("cf_heavy_account")).out), [
+        { id: account, name: "Example Heavy Account" },
+      ])
+      assert.deepStrictEqual(Result.getOrThrow((yield* fromScenario("cf_all_groups")).out), [
+        { id: account, name: "Example All-Groups Account" },
+      ])
+      assert.deepStrictEqual(Result.getOrThrow((yield* fromScenario("cf_zone_only")).out), [])
+      assert.isTrue(Result.isFailure((yield* fromScenario("cf_user_scoped")).out))
     }),
   )
 })

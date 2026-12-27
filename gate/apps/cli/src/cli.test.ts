@@ -139,7 +139,28 @@ describe("scro", () => {
                 placeholder: "scro-elevenlabs-raaniivf",
                 hosts: ["api.elevenlabs.io"],
                 updated_at: "2026-12-05T00:00:00Z",
-                upstream: { last_status: 200, last_at: "2026-12-06T12:05:00Z", last_401_at: "2026-12-06T12:00:00Z" },
+                upstream: {
+                  last_status: 200,
+                  last_at: "2026-12-06T12:05:00Z",
+                  last_401_at: "2026-12-06T12:00:00Z",
+                  last_401_missing_permission: "models_read",
+                },
+              },
+              {
+                id: "elevenlabs-restrict2",
+                status: "stored",
+                preset: "elevenlabs",
+                label: "tts-only",
+                env: ["ELEVENLABS_TTS_API_KEY"],
+                placeholder: "scro-elevenlabs-restrict2",
+                hosts: ["api.elevenlabs.io"],
+                updated_at: "2026-12-05T00:00:00Z",
+                upstream: {
+                  last_status: 401,
+                  last_at: "2026-12-06T12:06:00Z",
+                  last_401_at: "2026-12-06T12:06:00Z",
+                  last_401_missing_permission: "models_read",
+                },
               },
               {
                 id: "openai-w1s2k3t4",
@@ -174,7 +195,10 @@ describe("scro", () => {
         ])
         assert.deepStrictEqual(linesAfter("elevenlabs-raaniivf"), [
           "    last upstream: 200 at 2026-12-06T12:05:00Z",
-          "    last 401 at 2026-12-06T12:00:00Z, later requests succeeded",
+          "    last 401 at 2026-12-06T12:00:00Z (restricted key missing permission models_read), later requests succeeded",
+        ])
+        assert.deepStrictEqual(linesAfter("elevenlabs-restrict2"), [
+          "    last upstream: 401 at 2026-12-06T12:06:00Z: restricted key missing permission models_read (key is valid)",
         ])
         assert.deepStrictEqual(linesAfter("openai-w1s2k3t4"), [
           "    last upstream: 101 at 2026-12-06T12:10:00Z",
@@ -188,8 +212,14 @@ describe("scro", () => {
         assert.include(plain.out, "  your token offers github-a1b2c3d4; lookups read with github-e5f6g7h8, which the vault does not hold")
         const asJson = yield* run(url, "whoami", "--json").pipe(Effect.flatMap(json(WhoamiOutput)))
         assert.strictEqual(asJson.token?.id, "tok-1")
-        assert.strictEqual(asJson.credentials?.length, 5)
+        assert.strictEqual(asJson.credentials?.length, 6)
         assert.deepStrictEqual(asJson.credentials?.[2]?.upstream, {
+          last_status: 401,
+          last_at: "2026-12-06T12:06:00Z",
+          last_401_at: "2026-12-06T12:06:00Z",
+          last_401_missing_permission: "models_read",
+        })
+        assert.deepStrictEqual(asJson.credentials?.[3]?.upstream, {
           last_status: 101,
           last_at: "2026-12-06T12:10:00Z",
           last_401_at: "2026-12-06T12:07:00Z",

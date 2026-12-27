@@ -24,7 +24,7 @@ trap cleanup EXIT
 
 # Caddy's certificate for https://broker.test and fake upstreams for key checks; the browser ignores HTTPS errors.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
-  -subj /CN=broker.test -addext subjectAltName=DNS:broker.test,DNS:api.github.com,DNS:api.cloudflare.com,DNS:openrouter.ai,DNS:api.deepseek.com,DNS:api.openai.com,DNS:api.anthropic.com,DNS:sts.amazonaws.com \
+  -subj /CN=broker.test -addext subjectAltName=DNS:broker.test,DNS:api.github.com,DNS:api.cloudflare.com,DNS:api.elevenlabs.io,DNS:openrouter.ai,DNS:api.deepseek.com,DNS:api.openai.com,DNS:api.anthropic.com,DNS:sts.amazonaws.com \
   -keyout "$work/tls/tls.key" -out "$work/tls/tls.crt" 2>/dev/null
 
 serve() {
@@ -40,7 +40,7 @@ serve() {
     SCRO_PROXY_SEAM_SECRET=$secret \
     SCRO_PROXY_AGENT_HOST=scro.agent \
     SCRO_PROXY_PASSKEY_OFFERS=on \
-    SCRO_PROXY_TEST_UPSTREAM="api.github.com=127.0.0.1:62444,api.cloudflare.com=127.0.0.1:62444,openrouter.ai=127.0.0.1:62444,api.deepseek.com=127.0.0.1:62444,api.openai.com=127.0.0.1:62444,api.anthropic.com=127.0.0.1:62444,sts.amazonaws.com=127.0.0.1:62444" \
+    SCRO_PROXY_TEST_UPSTREAM="api.github.com=127.0.0.1:62444,api.cloudflare.com=127.0.0.1:62444,api.elevenlabs.io=127.0.0.1:62444,openrouter.ai=127.0.0.1:62444,api.deepseek.com=127.0.0.1:62444,api.openai.com=127.0.0.1:62444,api.anthropic.com=127.0.0.1:62444,sts.amazonaws.com=127.0.0.1:62444" \
     SCRO_PROXY_TEST_UPSTREAM_CA="$work/tls/tls.crt" \
     "$proxy/bin/scro-proxy-test" serve >>"$work/proxy.log" 2>&1 &
   pids+=($!)

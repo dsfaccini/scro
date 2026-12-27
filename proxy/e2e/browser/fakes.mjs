@@ -28,6 +28,10 @@ const FETCH = "http://127.0.0.1:62082";
 const VAULT = { host: "127.0.0.1", port: 62081 };
 
 const cases = Object.fromEntries(JSON.parse(readFileSync(vectorsPath, "utf8")).cases.map((c) => [c.name, c]));
+const providerFixtures = JSON.parse(readFileSync(new URL("../../docs/testdata/provider_responses.json", import.meta.url), "utf8"));
+const providerFixturesByToken = new Map(
+  Object.values(providerFixtures.scenarios).map((sc) => [sc.token, sc]),
+);
 const log = (event) => appendFileSync(logPath, JSON.stringify({ at: new Date().toISOString(), ...event }) + "\n");
 
 const b64u = (b) => Buffer.from(b).toString("base64url");
@@ -588,6 +592,18 @@ https.createServer({ cert: readFileSync(`${tlsDir}/tls.crt`), key: readFileSync(
 https.createServer({ cert: readFileSync(`${tlsDir}/tls.crt`), key: readFileSync(`${tlsDir}/tls.key`) }, (req, res) => {
   const host = (req.headers.host || "").split(":")[0];
   const auth = req.headers.authorization || "";
+  const bearerToken = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
+  const fixtureToken = bearerToken || (typeof req.headers["xi-api-key"] === "string" ? req.headers["xi-api-key"] : "");
+  const fixtureScenario = fixtureToken ? providerFixturesByToken.get(fixtureToken) : undefined;
+  if (fixtureScenario) {
+    const key = `${req.method} https://${host}${req.url}`;
+    const rec = fixtureScenario.responses[key];
+    if (rec) {
+      res.writeHead(rec.status, { "Content-Type": rec.content_type || "application/json" });
+      return res.end(rec.body);
+    }
+    return json(res, 404, { error: "unrecorded_fixture_route", key });
+  }
   if (host === "api.github.com" && req.url === "/user") {
     return json(res, 200, { login: "octocat" });
   }

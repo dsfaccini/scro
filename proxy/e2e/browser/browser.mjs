@@ -3150,6 +3150,20 @@ expect("store a key whose service check fails: warns naming Workers AI and code 
 await page.click("#key-store");
 await keyAt("done");
 await page.click('#key-done button:has-text("Done")');
+// Restricted ElevenLabs key lacking models_read: replayed from the scrubbed
+// offline fixture, reports a valid restricted key instead of a revoked error.
+const elRestricted = await sendOffer("elevenlabs", "sk_fixture_elevenlabs_restricted_000000", { for: [] });
+await openLink(`#offer=${elRestricted.id}`);
+await keyAt("ready");
+await page.waitForFunction(() => (document.getElementById("key-check")?.textContent || "").includes("models_read"), null, { timeout: 15000 });
+checks.elRestrictedCheck = (await text("#key-check"))[0] || "";
+expect("store a restricted ElevenLabs key lacking models_read: key check reports valid restricted key instead of failure",
+  elRestricted.sent.status === 201 && checks.elRestrictedCheck === "Valid restricted ElevenLabs key (missing models_read)."
+  && !checks.elRestrictedCheck.includes("Key check failed."),
+  [elRestricted.sent, checks.elRestrictedCheck]);
+await page.click("#key-store");
+await keyAt("done");
+await page.click('#key-done button:has-text("Done")');
 // Unknown --for agent id on the store screen: a
 // mistyped agent id shows a pick list of known agents (closest first), holds
 // Store disabled until resolved, and picking a known agent ticks it and stores.
@@ -3347,6 +3361,33 @@ checks.cfRequest = await page.evaluate(() => { const a = document.querySelector(
 expect("request: a Cloudflare request links the token page with the permissions it names", cfAsk.status === 201
   && checks.cfRequest?.href === "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%5D&name=scro"
   && checks.cfRequest.target === "_blank" && checks.cfRequest.text.startsWith("Cloudflare's key page with laptop-claude's permissions"), [cfAsk, checks.cfRequest]);
+await back("#key-view");
+// Broad Cloudflare account token on a heavily populated account (>64 KiB
+// unpaginated /workers/scripts payload, replayed from provider_responses.json).
+const cfHeavyAsk = await agentJSON("/v1/credential-requests", {
+  preset: "cloudflare",
+  env: ["CF_HEAVY_FIXTURE_TOKEN"],
+  secret_page: {
+    permissions: [
+      { key: "account_settings", type: "read" },
+      { key: "workers_scripts", type: "edit" },
+      { key: "workers_kv_storage", type: "edit" },
+      { key: "workers_r2", type: "edit" },
+      { key: "d1", type: "edit" },
+    ],
+  },
+});
+await openLink(`#request=${cfHeavyAsk.body.request_id}`);
+await keyAt("waitingForKey");
+await page.fill("#key-paste", "cf_fixture_heavy_account_000000");
+await page.click("#key-paste-use");
+await keyAt("ready");
+await page.waitForFunction(() => (document.getElementById("key-check")?.textContent || "").includes("Example Heavy Account"), null, { timeout: 15000 });
+checks.cfHeavyCheck = (await text("#key-check"))[0] || "";
+expect("request: broad Cloudflare token passes key check on >64 KiB /workers/scripts fixture",
+  cfHeavyAsk.status === 201
+  && checks.cfHeavyCheck === "Active Cloudflare token on Example Heavy Account; checked Account Settings, Workers Scripts, Workers KV, Workers R2, D1.",
+  [cfHeavyAsk, checks.cfHeavyCheck]);
 await back("#key-view");
 // A request for a Slack user token warns of its reach, and folds the steps that name the scopes.
 const slackAsk = await askKey("slack-user");

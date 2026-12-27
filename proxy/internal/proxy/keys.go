@@ -739,9 +739,10 @@ type tokenInfo struct {
 }
 
 type tokenUpstream struct {
-	LastStatus int        `json:"last_status"`
-	LastAt     time.Time  `json:"last_at"`
-	Last401At  *time.Time `json:"last_401_at"`
+	LastStatus               int        `json:"last_status"`
+	LastAt                   time.Time  `json:"last_at"`
+	Last401At                *time.Time `json:"last_401_at"`
+	Last401MissingPermission string     `json:"last_401_missing_permission,omitempty"`
 }
 
 type tokenCredential struct {

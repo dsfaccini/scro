@@ -339,16 +339,24 @@ type Proxy struct {
 }
 
 type upstreamRecord struct {
-	stamp      string
-	lastStatus int
-	lastAt     time.Time
-	last401At  *time.Time
+	stamp              string
+	lastStatus         int
+	lastAt             time.Time
+	last401At          *time.Time
+	last401MissingPerm string
 }
 
 // RecordUpstream records the HTTP status upstream returned for a request using
 // credential id with stamp. Called from the proxy
 // listener and from the fetch listener.
 func (p *Proxy) RecordUpstream(credID, stamp string, status int) {
+	p.RecordUpstreamDetail(credID, stamp, status, "")
+}
+
+// RecordUpstreamDetail records the HTTP status upstream returned for a request
+// using credential id with stamp, along with any validated missing-permission
+// detail parsed from a restricted-key 401 response.
+func (p *Proxy) RecordUpstreamDetail(credID, stamp string, status int, missingPerm string) {
 	now := p.cfg.Now().UTC()
 	p.upstreamMu.Lock()
 	defer p.upstreamMu.Unlock()
@@ -361,6 +369,7 @@ func (p *Proxy) RecordUpstream(credID, stamp string, status int) {
 	if status == http.StatusUnauthorized {
 		t := now
 		cur.last401At = &t
+		cur.last401MissingPerm = missingPerm
 	}
 	p.upstreamByCred[credID] = cur
 }
@@ -378,9 +387,10 @@ func (p *Proxy) upstreamFor(credID, stamp string) *tokenUpstream {
 		last401 = &t
 	}
 	return &tokenUpstream{
-		LastStatus: rec.lastStatus,
-		LastAt:     rec.lastAt,
-		Last401At:  last401,
+		LastStatus:               rec.lastStatus,
+		LastAt:                   rec.lastAt,
+		Last401At:                last401,
+		Last401MissingPermission: rec.last401MissingPerm,
 	}
 }
 
