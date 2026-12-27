@@ -570,7 +570,10 @@ const stripInlineCodeLine = (line: string): string => {
  */
 const stripInlineCode = (body: string): string => {
   if (!body.includes("`")) return body
-  const lines = body.split(/\r\n|\n|\r|\u2028|\u2029/)
+  // Split on all ASCII/Unicode line breaks (matching Python's str.splitlines()) so control
+  // line breaks cannot smuggle a standalone command line inside a single-line backtick span.
+  // oxlint-disable-next-line no-control-regex
+  const lines = body.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/)
   let fence: { readonly char: "`" | "~"; readonly len: number } | null = null
   return lines
     .map((line) => {

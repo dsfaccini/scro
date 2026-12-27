@@ -625,7 +625,14 @@ export const canScopeChatopsWord = (
   const key = chatopsKey(command)
   for (const finding of findings) {
     if (finding._tag === "Commands") {
-      if (finding.commands.some((c) => key.includes(chatopsKey(c)))) return false
+      if (
+        finding.commands.some((c) => {
+          const found = chatopsKey(c)
+          return found.length > 0 && (key.includes(found) || found.includes(key))
+        })
+      ) {
+        return false
+      }
     } else if (finding._tag === "AnyText") {
       if (finding.event === "*" || finding.actions.some((a) => textPostingActions.has(a))) return false
     }

@@ -192,6 +192,24 @@ jobs:
         find(`
 on: { issue_comment: { types: [created] } }
 jobs:
+  ship: { if: "contains(github.event.comment.body, '/deploy-prod')" }
+`),
+      ),
+    )
+    assert.isFalse(
+      canScopeChatopsWord(
+        find(`
+on: { issue_comment: { types: [created] } }
+jobs:
+  ship: { if: "startsWith(github.event.comment.body, '/deploy staging')" }
+`),
+      ),
+    )
+    assert.isFalse(
+      canScopeChatopsWord(
+        find(`
+on: { issue_comment: { types: [created] } }
+jobs:
   any: { runs-on: ubuntu-latest }
 `),
       ),
