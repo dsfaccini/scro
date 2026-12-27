@@ -84,8 +84,7 @@ machine token. Stage 2 starts with Cloudflare if both client workflows in
   ask 90 s on every host, its registry included, longer than containerd's
   30 s (below); a `fly deploy`'s grant from its build record covers the push,
   so the push does not ask. The skill gives a BuildKit container with the
-  env file's proxy and CA for builds (`gate/skills/scro/SKILL.md`, "Work on
-  Fly.io").
+  env file's proxy and CA for builds (`gate/skills/scro/references/fly.md`).
 - **Stream routes** are a fixed table with one row, `registry.fly.io`'s
   blob `PATCH` and `PUT` (`proxy/internal/streamroute/streamroute.go`).
   The gate decides from method, path and headers, and the body streams with

@@ -72,8 +72,10 @@ Answer each in the code, not the docs.
     - a call through scro answers;
     - the same call with scro's env unset finds no identity;
     - one ask goes through after the person approves.
-11. Check that the agent skill (`gate/skills/scro/SKILL.md`) has a row for
-    every deny that service onboarding can trigger, and that
+11. Check that the agent skill has a row for every deny that service
+    onboarding can trigger, in `gate/skills/scro/references/gate-messages.md`
+    or `proxy-messages.md`, and `references/<service>.md` with a row for it in
+    `gate/skills/scro/SKILL.md`, "Read the reference for your task". Check that
     `gate/docs/agent-machine.md` names each command it runs.
 12. If the preset had stored keys before its gate, check four things: Replace,
     Edit rules, a token holding a gateless and a gated key, and a gate that

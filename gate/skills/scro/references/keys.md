@@ -1,0 +1,75 @@
+# Keys and credentials of this machine
+
+## Ask for a key `scro key request PRESET` alone does not cover
+
+- For `google-workspace` there is no key to paste. The person makes an OAuth
+  client of type Desktop app at
+  https://console.cloud.google.com/auth/clients, downloads its JSON file, and
+  runs `scro key add google-workspace --client FILE --label LABEL --for AGENT`
+  on their own computer. Give them that command with this machine's name.
+- When no preset covers the service, scro still holds its key as a custom
+  credential, for any key the service takes in a header: a bearer token,
+  `token`, Basic auth or a header of its own name. `scro key request` takes
+  presets only, so give the person the `scro key add custom` command for
+  their computer (`references/commands.md`), with the hosts, the narrowest allow rules
+  and the placeholder name the task needs.
+- When this machine already has a key of the preset and the task needs a
+  second one, such as a narrower Cloudflare token, ask under a name of its
+  own: `scro key request cloudflare --env CLOUDFLARE_WORKERS_AI_API_TOKEN`.
+  Each key gets its own placeholder, and a request picks the key whose
+  placeholder it carries, so point the command at the new name. A name
+  another key of this machine holds is refused.
+- When a key this machine uses needs other placeholder names, such as when
+  two keys of one service both hold `CLOUDFLARE_API_TOKEN`, run
+  `scro key names CREDENTIAL_ID --env NAME`. It prints a link that opens
+  the vault page's Edit placeholders with those names, and waits until the
+  credential has them. Give the person the link, and never write them steps
+  for the vault page. The credential id is the one `scro key request`
+  printed, or the end of the name's placeholder value: `cloudflare-ypaaqvqu`
+  in `scro-cloudflare-ypaaqvqu`.
+- Never ask the person to run `scro key add` or `scro key replace` in this
+  machine's terminal: anything running as their user here, a terminal
+  multiplexer or another agent included, can read what they type. Both belong
+  on a computer where they watch the agents.
+
+## Change this machine's credentials
+
+- Run `scro key list` (or `scro whoami`) to see which credential ids this
+  machine's token currently uses, along with their services, labels and
+  placeholder names.
+- When you no longer need a credential on this machine's token, drop it
+  yourself with `scro key release CREDENTIAL_ID_OR_PRESET ...`. It takes
+  effect immediately with no passkey tap and rewrites the env file. If a
+  later call fails with a message that names a credential you released, ask
+  for it back with `scro key request CREDENTIAL_ID`.
+- When you know the stored credential id(s) this machine's token needs added
+  (and optionally dropped at the same time), run
+  `scro key request CREDENTIAL_ID ... [--release ID_OR_PRESET ...]`. It opens
+  one change prompt on the vault page, notifies the person, waits up to
+  100 s, and rewrites the env file once applied.
+- To rotate a stored key this machine already uses without changing its id,
+  rules, placeholder names, or policies, tell the person to run
+  `scro key replace CREDENTIAL_ID` on their computer (with the id from
+  `scro key list`), not `scro key add`. A `google-workspace` credential also
+  takes `--client FILE`, and a `gcp` one `--stdin < FILE`. One passkey tap replaces the secret in
+  place, so nothing changes on machines.
+- When a credential this machine uses needs route-rule changes (such as a missing `allow` route on a `custom` credential, moving a route to `ask`, or widening a `custom` credential to another `--host`), run `scro key rules propose CREDENTIAL_ID --allow "METHODS host/path" ...` (supports `--allow`, `--ask`, `--deny`, `--remove-allow`, `--remove-ask`, `--remove-deny`, `--replace`, and `--host` / `--inject` for `custom` credentials). It validates rule syntax and host forms locally, prints the vault page link that opens **Edit rules** prefilled with the proposed diff and widening warnings, and waits up to 100 s for the person's passkey tap (`credential.set_rules`). Exit 0 once applied, 2 still pending. Give the person the link instead of typing manual Edit rules instructions.
+- Never write the person step-by-step instructions for clicking through the
+  vault page to tick or untick credentials: run `scro key release` to drop
+  them, or `scro key request` to send a one-tap prompt.
+
+## Move this machine's keys with scro key import
+
+`scro key import` moves the credentials on this machine into the vault. It
+uploads them encrypted to a key the vault page made. The person reviews the
+names and seals what they keep with their passkey.
+
+- Run `scro key import --code CODE --yes` when the person wants this machine's
+  keys moved. Ask them to open an intake on the vault page (**Credentials**,
+  **Add credential**, **Import from a machine**) and to give you the code it
+  shows.
+- Run it once per code. Each wrong code counts toward five, and then the
+  intake closes. When it fails, show the person its message and let them
+  decide.
+- Never print the credentials it finds or the values in the files it
+  rewrites.

@@ -528,7 +528,7 @@ from `Env` (proxy D161).
 A machine token with several AWS credentials can export each under distinct
 placeholder names. Set the SDK's `AWS_ACCESS_KEY_ID` and
 `AWS_SECRET_ACCESS_KEY` from the chosen credential's exported variables.
-See "Work on AWS" in `gate/skills/scro/SKILL.md` for the command and
+See `gate/skills/scro/references/aws.md` for the command and
 `proxy/docs/ARCHITECTURE.md` step 5 for when the access key ID selects a
 credential.
 

@@ -53,7 +53,7 @@ import {
   withdrawAuditExport,
   withdrawProposal,
 } from "./operations"
-import { skillText } from "./setup/skill"
+import { referenceFiles, skillText } from "./setup/skill-files"
 
 /**
  * scro's messages name CLI commands; an agent that calls these tools reads
@@ -446,7 +446,7 @@ export const skillUri = "skill://scro/SKILL.md"
 export const instructions = [
   "scro gates what you may do on GitHub, AWS, Google Cloud, Google Workspace, Azure, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, and any credential with ask rules on the generic gate. Your requests to them go through the scro proxy, which asks the gate first.",
   "A request is allowed, denied with a message that starts with scro: and says why, or needs the person's approval with a passkey on their approver device.",
-  `Before you work on a gated service, read the resource ${skillUri}, the scro agent skill: it says what each scro message means and what to do.`,
+  `Before you work on a gated service, read the resource ${skillUri}, the scro agent skill: it says what to do about scro's messages and which of its reference resources to read for each service.`,
   "Use can before a GitHub step you are unsure of; it covers GitHub only.",
   "When a request names a pending approval, tell the person what to approve, call wait_for_approval, then send the same request again.",
   "To loosen a policy, use propose_policy_change, with gate for a service other than GitHub; never ask the person to change settings by hand.",
@@ -465,7 +465,7 @@ export const mcpLayer = McpServer.layerStdio({
   registrations: Layer.mergeAll(
     McpServer.toolkit(ScroToolkit).pipe(Layer.provide(toolHandlers)),
     // A skill the extension refuses is a build defect, which the tests catch.
-    McpServer.skill({ uri: skillUri, files: { "SKILL.md": skillText } }).pipe(Layer.orDie),
+    McpServer.skill({ uri: skillUri, files: { "SKILL.md": skillText, ...referenceFiles } }).pipe(Layer.orDie),
   ),
 })
 

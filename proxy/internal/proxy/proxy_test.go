@@ -2156,8 +2156,9 @@ func TestRefusalTable(t *testing.T) {
 	}
 }
 
-// TestSkillProxyMessages: each phrase the agent skill's table "Act on every
-// proxy message" quotes is in a refusal reason, a lifetime cap or SIP call
+// TestSkillProxyMessages: each phrase the agent skill quotes from a proxy
+// message, in SKILL.md's table "Act on every proxy message" and in
+// references/proxy-messages.md, is in a refusal reason, a lifetime cap or SIP call
 // reason, a deny note refusal, a carried socket's close reason or a 407 text,
 // so a reworded message fails here, not in an agent that no longer recognizes
 // it. A phrase with "…" holds its parts in that order.
@@ -2172,6 +2173,10 @@ func TestSkillProxyMessages(t *testing.T) {
 		t.Fatal(`SKILL.md has no section "Act on every proxy message"`)
 	}
 	section, _, _ = strings.Cut(section, "\n## ")
+	reference, err := os.ReadFile("../../../gate/skills/scro/references/proxy-messages.md")
+	if err != nil {
+		t.Fatal(err)
+	}
 	texts := []string{tokenRefusal, addressRefusal, firstUseRefusal, keyProofRefusal, tunnelRateLimitRefusal, expiredMessage(time.Now()), upgradeNoticeMessage("v0.10.1")}
 	for _, spec := range refusals {
 		texts = append(texts, spec.reason)
@@ -2201,22 +2206,27 @@ func TestSkillProxyMessages(t *testing.T) {
 		return true
 	}
 	quoted := regexp.MustCompile("`([^`]+)`")
-	n := 0
-	for _, line := range strings.Split(section, "\n") {
-		cells := strings.Split(line, "|")
-		if len(cells) < 3 || cells[0] != "" {
-			continue
-		}
-		for _, m := range quoted.FindAllStringSubmatch(cells[1], -1) {
-			n++
-			parts := strings.Split(m[1], "…")
-			if !slices.ContainsFunc(texts, func(text string) bool { return holds(text, parts) }) {
-				t.Errorf("SKILL.md quotes %q, which no refusal reason or 407 text holds", m[1])
+	for _, table := range []struct{ name, text string }{
+		{`SKILL.md "Act on every proxy message"`, section},
+		{"references/proxy-messages.md", string(reference)},
+	} {
+		n := 0
+		for _, line := range strings.Split(table.text, "\n") {
+			cells := strings.Split(line, "|")
+			if len(cells) < 3 || cells[0] != "" {
+				continue
+			}
+			for _, m := range quoted.FindAllStringSubmatch(cells[1], -1) {
+				n++
+				parts := strings.Split(m[1], "…")
+				if !slices.ContainsFunc(texts, func(text string) bool { return holds(text, parts) }) {
+					t.Errorf("%s quotes %q, which no refusal reason or 407 text holds", table.name, m[1])
+				}
 			}
 		}
-	}
-	if n == 0 {
-		t.Fatal(`SKILL.md "Act on every proxy message" quotes no phrase`)
+		if n == 0 {
+			t.Fatalf("%s quotes no phrase", table.name)
+		}
 	}
 }
 

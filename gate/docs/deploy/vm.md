@@ -469,7 +469,9 @@ user the agents run under:
 scro setup skill
 ```
 
-It prints each file it wrote:
+It writes `SKILL.md` and, in `references/` beside it, one file per service or
+task, and removes the references an earlier version left there. It prints each
+`SKILL.md` it wrote:
 
 - Claude Code: `~/.claude/skills/scro/SKILL.md`, or under
   `CLAUDE_CONFIG_DIR` when that is set. It writes this one only where that
@@ -482,8 +484,9 @@ upgrade of the CLI ([Install the CLI](../../apps/cli/packaging/README.md#upgrade
 in `~/.codex/skills/scro/`, which Codex still reads beside
 `~/.agents/skills/`.
 
-A harness without skills: `scro skill` prints the skill without its front
-matter. Add its output to the instructions the harness loads, such as the
+A harness without skills: `scro skill` prints `SKILL.md` without its front
+matter, and `scro skill REFERENCE` prints one reference, such as
+`scro skill aws`. Add the output of `scro skill` to the instructions the harness loads, such as the
 repository's `AGENTS.md`, and again after each upgrade. An agent with only
 the CLI finds it too: `scro --help` names `scro skill`.
 
@@ -492,7 +495,7 @@ the harness through `scro run`, which loads the setup lines above. `scro mcp`
 speaks MCP on stdin and stdout and lists `whoami`, `actions`, `policy`,
 `can`, `can_request`, `propose_policy_change`, `proposals`, `approvals` and
 `wait_for_approval`. It also serves the skill as the resource
-`skill://scro/SKILL.md`, under the MCP Skills extension, and its
+`skill://scro/SKILL.md`, with each reference beside it, under the MCP Skills extension, and its
 instructions point the agent there.
 
 - Claude Code: `claude mcp add scro -- scro run -- scro mcp`.

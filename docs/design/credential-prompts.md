@@ -470,7 +470,7 @@ repo.
 | `proxy/AGENTS.md` | the invariant of §4.3 |
 | `gate/apps/web/src/server/notify` | the key notice and the Now row of a request by ids |
 | `gate/apps/cli` | `scro release-key`; `scro request-key` by ids with `--release`; `scro whoami` lists the token's credentials |
-| `gate/skills/scro/SKILL.md` | "Change this machine's credentials": request-key by ids before a run, release-key after it, the refusal that names a release; never write the person steps for the vault page |
+| `gate/skills/scro/references/keys.md` | "Change this machine's credentials": request-key by ids before a run, release-key after it, the refusal that names a release; never write the person steps for the vault page |
 | `docs/design/telemetry.md` §2.4 | the key `change` in `credential_requests` for a change request; a release counts in `vault_changes` as `token.release_credentials` |
 | `GLOSSARY.md` | §11 |
 | ask rules | §6.2's four additions |

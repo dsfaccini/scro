@@ -384,7 +384,7 @@ refusals directly without a second round trip.
 | `proxy/PRODUCT.md` | "Machine" and "Out of scope", as Q1 decides |
 | `gate/apps/cli` | `scro gateway [--watch-mcp]`, which reads `GET /v1/token`, serves classic and `/<secret>/mcp/...` + `/.well-known/oauth-*/<secret>/mcp/...` routes, opens its own `CONNECT` + TLS tunnel (`openProxyTunnel`), and rewrites a `Location` (§4.2); `scro setup gateway [--watch-mcp]`; `gatewayCommand` running `runGatewayInProcess` directly in-process with systemd/launchd socket activation; `scro doctor` names a gateway service whose binary or env file is gone, and on macOS one whose latest start failed or could not be checked |
 | the gate process | nothing: the gateway's requests are the token's, from the machine's address |
-| `gate/skills/scro/SKILL.md` | the gateway is for apps: an agent keeps `HTTPS_PROXY`; never print the gateway file. The words "It cannot read … a local gateway" in its `scro doctor` line mean a gateway that holds a real token, and stay |
+| `gate/skills/scro/references/setup.md` | the gateway is for apps: an agent keeps `HTTPS_PROXY`; never print the gateway file. The words "It cannot read … a local gateway" in its `scro doctor` line mean a gateway that holds a real token, and stay |
 | `gate/docs/agent-machine.md` | a section "Apps that ignore HTTPS_PROXY": the setup, the base URL, the placeholder, `NSAllowsLocalNetworking` |
 | `docs/design/telemetry.md` §2.7 | settled: no marker header is added, so gateway requests are not counted |
 | `GLOSSARY.md` | §9 |

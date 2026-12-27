@@ -79,9 +79,10 @@ scro setup skill
 ```
 
 It writes the skill for Claude Code and for the harnesses that read
-`~/.agents/skills`, such as Codex, and prints each file it wrote. Run it again
-after each upgrade of the CLI. `scro skill` prints the same skill, for an
-agent whose harness loads none. Other harnesses and the MCP server:
+`~/.agents/skills`, such as Codex, and prints each `SKILL.md` it wrote. Run it
+again after each upgrade of the CLI. `scro skill` prints the same skill, for an
+agent whose harness loads none, and names the references `scro skill REFERENCE`
+prints. Other harnesses and the MCP server:
 [Install the agent skill](deploy/vm.md#install-the-agent-skill).
 
 ## 4. Enroll the machine (default: token forwarder)
