@@ -54,6 +54,7 @@ describe("a Cloudflare approval's options", () => {
         [
           ["exact", "This operation", "do d1.query (d1-query-database) on d1/xxxx-db"],
           ["anyOperation", "Any operation", "do d1.query (any operation) on d1/xxxx-db"],
+          ["anyResource", "Any D1 database", `do d1.query (any operation) on any D1 database in account ${account}`],
         ],
       )
       assert.deepStrictEqual([options?.forAWhile?.durations, options?.forAWhile?.uses, options?.forAWhile?.preselected], [[60, 15], 100, null])
@@ -271,6 +272,7 @@ describe("a Cloudflare approval's options", () => {
         [
           ["exact", "This object"],
           ["anyOperation", "Any object"],
+          ["anyResource", "Any R2 bucket"],
         ],
       )
       const r2Exact = r2Detail.options?.forAWhile?.widths.find((w) => w.key === "exact")
@@ -300,6 +302,7 @@ describe("a Cloudflare approval's options", () => {
         [
           ["exact", "This key"],
           ["anyOperation", "Any key"],
+          ["anyResource", "Any KV namespace"],
         ],
       )
       assert.notInclude(sentenceText(kvDetail.options?.forAWhile?.widths.find((w) => w.key === "anyOperation")?.parts ?? []), "config/prod")

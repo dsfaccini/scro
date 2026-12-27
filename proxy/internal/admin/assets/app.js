@@ -11658,7 +11658,21 @@ async function beginHandoff(flow) {
       if (c.refusals.length) return sendHandoff("refused");
       return sendHandoff("begun");
     }
-    const begun = rm.beginAnswer(await relayCall(ho0.begin, ho0.body));
+    let rawBegin;
+    if (ho0.ceremony === "approval") {
+      try {
+        rawBegin = await relayCall(ho0.begin, { ...ho0.body, supports_choice_cap: true });
+      } catch (err) {
+        if (err instanceof Refusal && err.code === "bad_request") {
+          rawBegin = await relayCall(ho0.begin, ho0.body);
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      rawBegin = await relayCall(ho0.begin, ho0.body);
+    }
+    const begun = rm.beginAnswer(rawBegin);
     if (!live()) return;
     c.id = begun.ceremony_id;
     c.model = begun.model;

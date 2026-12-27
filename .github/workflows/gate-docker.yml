@@ -1,12 +1,14 @@
 # Builds the scro-gate image and smoke-tests it, and checks gate/deploy/compose.yml,
-# its tailnet overlay, its small-VM layer, the Caddyfile, the host kit and the
-# Fly deploy script. The base Compose job builds and boots both backends.
+# its tailnet overlay, its small-VM layer, the Caddyfile, the host kit, the Fly
+# deploy script and the deploy bundle (scripts/build-deploy-bundle.mjs). The
+# base Compose job builds and boots both backends.
 # The host-kit job runs the kit's restart test with real Docker.
 
 name: gate Docker
 
 # Runs on a change to a file that apps/web/Dockerfile copies, to gate/deploy/,
-# which the job checks, or to this file. The negations are the tests and the
+# which the job checks, to a file the deploy bundle's script reads, or to this
+# file. The negations are the tests and the
 # website demo's build (apps/web/demo/) that gate/.dockerignore leaves out
 # of the build. When the Dockerfile copies another file, or a step reads one,
 # add its path here in the same commit.
@@ -22,6 +24,11 @@ on:
       - gate/packages/core/**
       - gate/apps/web/**
       - gate/deploy/**
+      - scripts/build-deploy-bundle.mjs
+      - scripts/build-deploy-bundle.test.mjs
+      - LICENSE
+      - NOTICE
+      - gate/.node-version
       - proxy/Dockerfile
       - proxy/.dockerignore
       - proxy/go.mod
@@ -57,8 +64,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build the web image
-        run: docker build -f apps/web/Dockerfile -t scro-gate:ci .
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: gate/.node-version
+          package-manager-cache: false
+
+      - name: The deploy bundle is reproducible, complete and pinned
+        working-directory: .
+        run: node --test scripts/build-deploy-bundle.test.mjs
+
+      - name: Build the web image, as a release does
+        run: docker build -f apps/web/Dockerfile --build-arg VERSION=v0.0.0-ci -t scro-gate:ci .
 
       - name: Start it on a volume
         run: docker run -d --name scro-gate -v gate-data:/data -p 127.0.0.1:3000:3000 scro-gate:ci
@@ -84,7 +100,7 @@ jobs:
             curl -fsS -o /dev/null "http://127.0.0.1:3000/assets/$asset"
             curl -fsS -o /dev/null --compressed "http://127.0.0.1:3000/assets/$asset"
           done
-          curl -fsS http://127.0.0.1:3000/api/health | jq -e '.ok == true and (.version | type == "string" and length > 0)'
+          curl -fsS http://127.0.0.1:3000/api/health | jq -e '.ok == true and .version == "v0.0.0-ci"'
 
       - name: No build tooling, test helpers or bun in the image
         run: |
@@ -194,13 +210,13 @@ jobs:
       - name: Start both backends and wait for their healthchecks
         run: |
           unset SCRO_PROXY_FENCE_PATH SCRO_PROXY_ADMISSION_KEY_FILE SCRO_GATE_ADMISSION_KEY_FILE
-          docker compose --env-file /dev/null -f deploy/compose.yml up -d --build --wait --wait-timeout 90 proxy gate
-          docker compose --env-file /dev/null -f deploy/compose.yml ps
+          docker compose --env-file /dev/null -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 90 proxy gate
+          docker compose --env-file /dev/null -f deploy/compose.yml -f deploy/compose.build.yml ps
 
       - name: Remove the disposable Compose project
         if: always()
         run: |
-          docker compose --env-file /dev/null -f deploy/compose.yml down -v
+          docker compose --env-file /dev/null -f deploy/compose.yml -f deploy/compose.build.yml down -v
           for image in scro-gate scro-proxy; do
             tag="$image:$SCRO_IMAGE_TAG"
             if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag"; fi

@@ -131,9 +131,27 @@ test("Vault chosenGrant enforces per-width cap and preserves chosen.uses without
   overChoiceUses.grant.chosen = { width: "exact", minutes: 60, uses: 21 };
   assert.equal(chosenGrant({ model: overChoiceUses, v, handoff: { kind: "approval" } }), null);
 
+  // Rejects choice.cap exceeding offer.cap.
+  const overOfferMinutes = structuredClone(widthModel);
+  overOfferMinutes.grant.choices.find((c) => c.width === "exact").cap = { minutes: 1441, uses: 20 };
+  assert.throws(() => rm.validateModel(overOfferMinutes), rm.Invalid);
+  const overOfferUses = structuredClone(widthModel);
+  overOfferUses.grant.choices.find((c) => c.width === "exact").cap = { minutes: 60, uses: 21 };
+  assert.throws(() => rm.validateModel(overOfferUses), rm.Invalid);
+
+  // Rejects chosen.minutes exceeding choice.cap.minutes even when <= offer.cap.minutes.
+  const overChoiceChosenMinutes = structuredClone(widthModel);
+  overChoiceChosenMinutes.grant.chosen = { width: "exact", minutes: 61, uses: 5 };
+  assert.throws(() => rm.validateModel(overChoiceChosenMinutes), rm.Invalid);
+
   // grantUseCounts builds sorted unique steps up to cap including a custom chosen count.
   assert.deepEqual(grantUseCounts(20, 7), [1, 5, 7, 10, 20]);
   assert.deepEqual(grantUseCounts(1, 1), [1]);
+});
+
+test("Vault beginHandoff sends supports_choice_cap on approval.begin and retries once without it on bad_request", () => {
+  const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  assert.match(appSource, /if\s*\(ho0\.ceremony === "approval"\)\s*\{[\s\S]*?relayCall\(ho0\.begin,\s*\{\s*\.\.\.ho0\.body,\s*supports_choice_cap:\s*true\s*\}\)[\s\S]*?err instanceof Refusal && err\.code === "bad_request"[\s\S]*?relayCall\(ho0\.begin,\s*ho0\.body\)/);
 });
 
 test("hand-offs", () => {

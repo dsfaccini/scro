@@ -640,7 +640,7 @@ describe("splits", () => {
     assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/settings/speed_brain`, body: { value: "on" } }), ["zone.settings_write"])
     // A setting scro does not know takes the stricter row.
     assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/settings/brand_new_protection`, body: { value: "off" } }), ["security.write"])
-    const bulk = classified({ method: "PATCH", url: `${Z}/settings`, body: [{ id: "brotli", value: "on" }, { id: "min_tls_version", value: "1.0" }, { id: "waf", value: "off" }] })
+    const bulk = classified({ method: "PATCH", url: `${Z}/settings`, body: { items: [{ id: "brotli", value: "on" }, { id: "min_tls_version", value: "1.0" }, { id: "waf", value: "off" }] } })
     assert.deepStrictEqual(
       bulk.actions.map((a) => [a.action, a.resource]),
       [
@@ -649,9 +649,13 @@ describe("splits", () => {
         ["security.write", "setting/waf"],
       ],
     )
-    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: [{ id: "ssl", value: "off" }] } }), "bad-value")
-    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: [{ id: "ssl", value: "off", editable: true, Editable: false }] }), "bad-json")
-    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: [{ id: "ssl", value: "off", enabled_at: 1 }] }), "unknown-member")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: [{ id: "ssl", value: "off" }] }), "bad-value")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: [{ id: "ssl", value: "off" }], extra: 1 } }), "unknown-member")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: [] } }), "missing-member")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: {} }), "missing-member")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: "ssl" } }), "bad-value")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: [{ id: "ssl", value: "off", editable: true, Editable: false }] } }), "bad-json")
+    assert.strictEqual(refused({ method: "PATCH", url: `${Z}/settings`, body: { items: [{ id: "ssl", value: "off", enabled_at: 1 }] } }), "unknown-member")
   })
 
   it("dns-batch: one action per item, each by-id item looked up", () => {
@@ -966,7 +970,7 @@ describe("truncation", () => {
         ["dns.record_delete", ["record"]],
       ],
     )
-    assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/settings`, body: '[{"id":"brotli","value":"on"},', headers: { "content-type": "application/json" }, truncated: true }), ["security.write"])
+    assert.deepStrictEqual(actionsOf({ method: "PATCH", url: `${Z}/settings`, body: '{"items":[{"id":"brotli","value":"on"},', headers: { "content-type": "application/json" }, truncated: true }), ["security.write"])
   })
 
   it("does not read a cut body no row reads", () => {

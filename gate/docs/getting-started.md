@@ -43,8 +43,8 @@ passkey. An agent can propose a change; it takes effect only when you sign it.
 
 ## The 10-minute setup
 
-The time is an estimate for after DNS resolves; certificates and image builds
-take their own minutes.
+The time is an estimate for after DNS resolves; certificates and image
+downloads take their own minutes.
 
 1. **A server.** A VM (`docs/deploy/README.md` picks public ports or a
    tailnet), Fly.io (`docs/deploy/fly.md`) or Railway (`docs/deploy/railway.md`). Two DNS names point at it: one for the gate process,
@@ -52,7 +52,7 @@ take their own minutes.
    agent can use without you (`docs/deploy/vm.md`, step 1). An agent that
    needs SSH to the VM logs in as the agent user, with no sudo.
    `docs/deploy/unsupported.md` lists what does not work.
-2. **Start it.** Copy scro to the VM and run the host kit,
+2. **Start it.** Copy the release's deploy bundle to the VM and run the host kit,
    `sudo /opt/scro/gate/deploy/host/scro-host install`, which hardens the VM,
    writes `deploy/.env` and starts scro (`docs/deploy/vm.md`, step 3). Your
    agent can run steps 1 and 2 for you. If it held root on the VM, take that

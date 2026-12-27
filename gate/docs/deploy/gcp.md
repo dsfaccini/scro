@@ -111,7 +111,8 @@ echo "$PROJECT"
 
 ## 2. DNS, install and the rest
 
-Follow `vm.md` from step 2 with the static address as `VM_IP`, and add
+Follow `vm.md` from step 2, deploy bundle included, with the static address as
+`VM_IP`, and add
 `--self-addrs "$VM_IP"` to `install`. `check` lists Google's guest packages
 as absent.
 

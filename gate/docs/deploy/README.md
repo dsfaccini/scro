@@ -25,7 +25,8 @@ Pick the tailnet when every device that needs scro can run Tailscale and you
 want no port open to the internet. Pick public ports otherwise.
 
 Both guides use the host kit, `deploy/host/scro-host`: one command hardens a
-fresh Ubuntu 24.04 VM, installs Docker, writes `deploy/.env` and starts scro.
+fresh Ubuntu 24.04 VM, installs Docker, writes `deploy/.env` and starts scro
+from the release's published images.
 It installs on a VM made with the kit's user data, or on one already running,
 such as a rebuild.
 For a manual install on another Linux, [use base Compose on its own for an
@@ -61,7 +62,11 @@ Other ways to run it:
 - Two DNS names for the VM: the UI origin, such as `scro.example.com`, and the
   vault host, such as `vault.example.com`, whose name is every passkey's RP
   ID. They differ, and the UI host is not below the vault host.
-- A scro checkout to copy onto the VM.
+- A release's deploy bundle, `scro-deploy-<tag>.tar.gz` on its
+  [GitHub release](https://github.com/dsfaccini/scro/releases), from v0.14.0
+  on. Each guide downloads it and checks its SHA-256 (`vm.md`, step 3). You
+  need neither git nor a checkout, except on Railway without the template or
+  to build from source (`vm.md`, "Build from source").
 - The approver device: a phone, or one of your own machines ("Where the
   passkeys live"), with passkeys that support PRF. Never an agent factory.
 - A GitHub fine-grained token per owner (`docs/getting-started.md`, "The
@@ -203,7 +208,7 @@ agent can give you each command to paste; read it before you run it.
 3. **New secrets.** `sudo scro-host reset` writes `deploy/.env` again from
    install's settings with a new seam secret, deletes every volume, so the
    proxy CA, the TLS keys and the setup code are new and the databases empty,
-   and builds scro's images again. It refuses while `deploy/compose.local.yml`
+   and pulls scro's images again. It refuses while `deploy/compose.local.yml`
    exists. In the tailnet model, then give the new DNS token to
    `sudo scro-host set-dns-token`. `sudo scro-host check` then lists only your
    key and your session.
