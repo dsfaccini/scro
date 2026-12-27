@@ -39,10 +39,15 @@ import {
   formatApproval,
   formatApprovals,
   formatApprovalsTable,
+  formatBlocks,
   formatCan,
+  formatFrozenBranches,
+  formatFrozenBranchesTable,
   formatGateActions,
   formatGateActionsTable,
   formatGatePolicy,
+  formatGrants,
+  formatGrantsTable,
   formatKeyList,
   formatKeyListTable,
   formatPolicy,
@@ -97,7 +102,9 @@ import {
   isGitHubGate,
   listActions,
   listApprovals,
+  listBlocks,
   listGateActions,
+  listGrants,
   listKeys,
   listProposals,
   parseBaseVersion,
@@ -132,7 +139,7 @@ export const Json = GlobalFlag.Setting("json")({
 
 export const Table = GlobalFlag.Setting("table")({
   flag: Flag.Boolean("table").pipe(
-    Flag.withDescription("Print list replies as a table (key list, approval list, policy actions, policy proposals)"),
+    Flag.withDescription("Print list replies as a table (key list, approval list, grant list, branch list, policy actions, policy proposals)"),
     Flag.withDefault(false),
   ),
 })
@@ -171,7 +178,7 @@ const validateOutputFlags = (supportsTable = false) =>
     }
     if (asTable && !supportsTable) {
       return yield* new UsageError({
-        message: "--table is for list replies: scro key list, scro approval list, scro policy actions, and scro policy proposals",
+        message: "--table is for list replies: scro key list, scro approval list, scro grant list, scro branch list, scro policy actions, and scro policy proposals",
       })
     }
     return { asJson, asTable }
@@ -380,11 +387,11 @@ const attestCommand = Command.make(
 
 const whoamiCommand = Command.make("whoami", {}, () =>
   reported(Effect.flatMap(whoamiWithToken, (me) => output(me, formatWhoami))),
-).pipe(Command.withDescription("Show the machine name, token credentials, GitHub lookup credentials and policy version in force"))
+).pipe(Command.withDescription("Show the machine name, token credentials, GitHub lookup credentials and policy versions in force"))
 
 /** The gate whose policy a policy command reads or changes; without it, GitHub's. */
 const gateFlag = Flag.String("gate").pipe(
-  Flag.withDescription("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack or mcp"),
+  Flag.withDescription("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, llm or mcp"),
   Flag.optional,
 )
 
@@ -618,9 +625,9 @@ const policyProposeCommand = makeProposeCommand("propose")
 const proposeCommand = makeProposeCommand("propose").pipe(Command.unlisted)
 
 const makeProposalsCommand = <const Name extends string>(name: Name) =>
-  Command.make(name, {}, () =>
-    reported(Effect.flatMap(listProposals, (reply) => output(reply, formatProposals, formatProposalsTable))),
-  ).pipe(Command.withDescription("List this agent's proposals and their state"))
+  Command.make(name, { gate: gateFlag }, ({ gate }) =>
+    reported(Effect.flatMap(listProposals(Option.getOrUndefined(gate)), (reply) => output(reply, formatProposals, formatProposalsTable))),
+  ).pipe(Command.withDescription("List this agent's proposals and their state, optionally filtered by --gate"))
 
 const policyProposalsCommand = makeProposalsCommand("proposals")
 const proposalsCommand = makeProposalsCommand("proposals").pipe(Command.unlisted)
@@ -815,6 +822,29 @@ const approvalCommand = Command.make("approval").pipe(
     "Work with approval requests: list lists your approvals, wait waits for the person's decision, withdraw takes back a pending or unused approval.",
   ),
   Command.withSubcommands([approvalListCommand, approvalWaitCommand, approvalWithdrawCommand]),
+)
+
+const grantListCommand = Command.make(
+  "list",
+  {
+    gate: Flag.String("gate").pipe(Flag.withDescription("Only active grants for this gate (e.g. github, aws, cloudflare)"), Flag.optional),
+  },
+  ({ gate }) =>
+    reported(Effect.flatMap(listGrants({ gate: Option.getOrUndefined(gate) }), (reply) => output(reply, formatGrants, formatGrantsTable))),
+).pipe(Command.withDescription("List active timed grants covering this agent/session, soonest-expiring first"))
+
+const grantCommand = Command.make("grant").pipe(
+  Command.withDescription("Inspect active timed grants covering this agent/session: list lists live grants."),
+  Command.withSubcommands([grantListCommand]),
+)
+
+const blockListCommand = Command.make("list", {}, () =>
+  reported(Effect.flatMap(listBlocks, (reply) => output(reply, formatBlocks))),
+).pipe(Command.withDescription("List active machine/instance blocks, standing denies, and frozen branches covering this agent/session"))
+
+const blockCommand = Command.make("block").pipe(
+  Command.withDescription("Inspect active blocks, standing denies, and frozen branches covering this agent/session: list shows them."),
+  Command.withSubcommands([blockListCommand]),
 )
 
 /** The longest `scro key import` waits for the seal: an intake closes 10 min after it opens. */
@@ -2423,12 +2453,24 @@ const makeUnfreezeCommand = <const Name extends string>(name: Name) =>
     Command.withExamples([{ command: "scro branch unfreeze acme/web#12", description: "Ask to unfreeze the head branch of acme/web#12" }]),
   )
 
+const branchListCommand = Command.make("list", {}, () =>
+  reported(
+    Effect.flatMap(listBlocks, ({ frozenBranches }) =>
+      output(
+        { frozenBranches },
+        ({ frozenBranches: rows }) => formatFrozenBranches(rows),
+        ({ frozenBranches: rows }) => formatFrozenBranchesTable(rows),
+      ),
+    ),
+  ),
+).pipe(Command.withDescription("List GitHub head branches currently frozen by this machine"))
+
 const branchUnfreezeCommand = makeUnfreezeCommand("unfreeze")
 const requestUnfreezeCommand = makeUnfreezeCommand("request-unfreeze").pipe(Command.unlisted)
 
 const branchCommand = Command.make("branch").pipe(
-  Command.withDescription("Manage frozen branches: unfreeze asks the person to unfreeze a pull request's head branch."),
-  Command.withSubcommands([branchUnfreezeCommand]),
+  Command.withDescription("Manage frozen branches: list lists branches frozen by this machine, unfreeze asks the person to unfreeze a pull request's head branch."),
+  Command.withSubcommands([branchListCommand, branchUnfreezeCommand]),
 )
 
 const githubTokenUrlCommand = Command.make(
@@ -3244,6 +3286,8 @@ export const scro = Command.make("scro").pipe(
     whoamiCommand,
     keyCommand,
     approvalCommand,
+    grantCommand,
+    blockCommand,
     bundleCommand,
     auditCommand,
     vaultCommand,

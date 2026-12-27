@@ -3,11 +3,17 @@
  * (`signature.ts`) and answers only about that agent: its proposals, its
  * approvals, its dry runs. `api.ts` routes calls to them.
  */
-import { type GateActionsReply, type GateTypes, grantCapForWith } from "@scro/core"
+import { type GateActionsReply, type GateTypes, grantCapForWith, grantExpiresAt, groupOf } from "@scro/core"
 import {
   type ActionsReply,
+  type AgentBlockInfo,
+  type AgentBlocksReply,
+  type AgentFrozenBranch,
+  type AgentGrant,
+  type AgentGrants,
   type AgentProposal,
   type AgentProposals,
+  type AgentStandingDeny,
   actionNames,
   actions,
   agentTime,
@@ -28,7 +34,8 @@ import { AgentBlocks } from "../approvals/agent-blocks"
 import { WebConfig } from "../config"
 import { ApiError } from "../http"
 import type { ServedGate } from "../authorize/served-gate"
-import { everyGate, type GateServices } from "../gate-registry"
+import { everyGate, Gates, type GateServices } from "../gate-registry"
+import { FrozenBranches } from "../github/frozen-branches"
 import { defaultGate, gateNamed } from "../policy/handlers"
 import { markNotified } from "../notify/notifier"
 import { ProposalNotices } from "../notify/proposal-notices"
@@ -62,22 +69,49 @@ export const readBody = <T>(schema: Schema.Decoder<T>, call: AgentCall) =>
 
 const proposalUrl = (origin: string, id: string) => `${origin}/proposals/${encodeURIComponent(id)}`
 
-/** GET /v1/agent/whoami */
-export const whoami = (call: AgentCall) =>
+const GrantScopeRecord = Schema.Record(Schema.String, Schema.Unknown)
+
+const activeBlockInfo = (call: AgentCall, origin: string, now: number) =>
   Effect.gen(function* () {
-    const { version, policy } = yield* (yield* PolicyStore).current
-    const { origin, brokerCredentialId } = yield* WebConfig
-    const now = yield* Clock.currentTimeMillis
     const blocks = yield* AgentBlocks
     const blocked = yield* blocks.blockedUntil(call.agentId, now)
     const { instanceId } = call
     const instanceBlock =
       instanceId === undefined
-        ? Option.none()
-        : Option.map(yield* blocks.instanceBlockedUntil(call.agentId, instanceId, now), (until) => ({
-            until,
-            message: `the person blocked every request from instance ${instanceId} until ${agentTime(until, now, "up")}; only they can lift it early, at ${origin}/approvals`,
-          }))
+        ? Option.none<AgentBlockInfo>()
+        : Option.map(
+            yield* blocks.instanceBlockedUntil(call.agentId, instanceId, now),
+            (until): AgentBlockInfo => ({
+              until,
+              message: `the person blocked every request from instance ${instanceId} until ${agentTime(until, now, "up")}; only they can lift it early, at ${origin}/approvals`,
+            }),
+          )
+    const block = Option.map(
+      blocked,
+      (until): AgentBlockInfo => ({
+        until,
+        message: `the person blocked every request from this agent until ${agentTime(until, now, "up")}; only they can lift it early, at ${origin}/approvals`,
+      }),
+    )
+    return { block, instanceBlock }
+  })
+
+/** GET /v1/agent/whoami */
+export const whoami = (call: AgentCall) =>
+  Effect.gen(function* () {
+    const { version, policy } = yield* (yield* PolicyStore).current
+    const gates = yield* Gates
+    const versionPairs = yield* Effect.forEach(
+      gates.filter((g) => g.hasPolicy),
+      (g) =>
+        g.use((served) =>
+          Effect.map(Effect.flatMap(served.policies, (store) => store.current), ({ version: v }) => [g.id, v] as const),
+        ),
+    )
+    const policyVersions: Record<string, number | null> = Object.fromEntries(versionPairs)
+    const { origin, brokerCredentialId } = yield* WebConfig
+    const now = yield* Clock.currentTimeMillis
+    const { block, instanceBlock } = yield* activeBlockInfo(call, origin, now)
     const listed = yield* Effect.option((yield* ProxyCredentials).list)
     const heldGithub = Option.isSome(listed)
       ? new Set(listed.value.filter((c) => c.gate === "github").map((c) => c.id))
@@ -107,18 +141,11 @@ export const whoami = (call: AgentCall) =>
     const me: Whoami = {
       agentId: call.agentId,
       policyVersion: version,
+      policyVersions,
       origin,
       github,
-      ...Option.match(blocked, {
-        onNone: () => ({}),
-        onSome: (until) => ({
-          block: {
-            until,
-            message: `the person blocked every request from this agent until ${agentTime(until, now, "up")}; only they can lift it early, at ${origin}/approvals`,
-          },
-        }),
-      }),
-      ...Option.match(instanceBlock, { onNone: () => ({}), onSome: (block) => ({ instanceBlock: block }) }),
+      ...Option.match(block, { onNone: () => ({}), onSome: (b) => ({ block: b }) }),
+      ...Option.match(instanceBlock, { onNone: () => ({}), onSome: (b) => ({ instanceBlock: b }) }),
     }
     return agentJson(me)
   })
@@ -354,10 +381,34 @@ export const withdrawProposal = (call: AgentCall, id: string) =>
     } satisfies AgentProposal)
   })
 
-/** GET /v1/agent/proposals: the calling agent's proposals to every gate's policy, newest first. */
+/** GET /v1/agent/proposals[?gate=…]: the calling agent's proposals to every gate's policy (or one gate when `gate` is set), newest first. */
 export const listProposals = (call: AgentCall) =>
   Effect.gen(function* () {
     const { origin } = yield* WebConfig
+    const gateParam = call.url.searchParams.get("gate")
+    if (gateParam !== null && gateParam !== "") {
+      const onlyGate = yield* gateNamed(gateParam)
+      return yield* onlyGate.use((gate) =>
+        Effect.gen(function* () {
+          const { version } = yield* (yield* gate.policies).current
+          const proposals = (yield* (yield* gate.proposals).listByAgent(call.agentId, call.instanceId ?? null))
+            .map((p) => ({
+              id: p.id,
+              gate: gate.module.id,
+              reason: p.reason,
+              state: p.state,
+              stale: p.state._tag === "Open" && p.state.base !== version,
+              url: proposalUrl(origin, p.id),
+            }))
+            .toSorted((a, b) => b.state.createdAt - a.state.createdAt)
+          return agentJson({
+            policyVersion: version,
+            gate: gate.module.id,
+            proposals,
+          } satisfies AgentProposals)
+        }),
+      )
+    }
     const github = yield* (yield* PolicyStore).current
     const perGate = yield* everyGate((gate) =>
       Effect.gen(function* () {
@@ -376,4 +427,108 @@ export const listProposals = (call: AgentCall) =>
       policyVersion: github.version,
       proposals: perGate.flat().toSorted((a, b) => b.state.createdAt - a.state.createdAt),
     } satisfies AgentProposals)
+  })
+
+/**
+ * GET /v1/agent/grants[?gate=…]: active timed grants covering the calling
+ * agent/session (machine-wide grants plus grants scoped to the caller's own
+ * session group / run), soonest-expiring first.
+ */
+export const listGrants = (call: AgentCall) =>
+  Effect.gen(function* () {
+    const gateParam = call.url.searchParams.get("gate")
+    const targetGate = gateParam === null || gateParam === "" ? undefined : gateParam.toLowerCase()
+    if (targetGate !== undefined) {
+      const registered = yield* Gates
+      if (!registered.some((g) => g.id === targetGate)) {
+        return yield* new ApiError({ status: 400, message: `Unknown gate: ${gateParam}` })
+      }
+    }
+    const now = yield* Clock.currentTimeMillis
+    const callerGroup = groupOf(call.instanceId)
+    const perGate = yield* everyGate((gate) =>
+      targetGate !== undefined && gate.module.id !== targetGate
+        ? Effect.succeed<ReadonlyArray<AgentGrant>>([])
+        : Effect.map(
+            Effect.flatMap(gate.grants, (store) => store.active(call.agentId, now, callerGroup)),
+            (active) =>
+              active.map(
+                (grant): AgentGrant => ({
+                  id: grant.id,
+                  gate: gate.module.id,
+                  action: grant.scope.action,
+                  reach: gate.pages.grantReach(grant.scope),
+                  ...(grant.scope.groupId === undefined ? {} : { groupId: grant.scope.groupId }),
+                  createdAt: grant.createdAt,
+                  expiresAt: grantExpiresAt(grant),
+                  used: grant.used,
+                  uses: grant.scope.limit.uses,
+                  scope: Schema.decodeUnknownSync(GrantScopeRecord)(grant.scope),
+                }),
+              ),
+          ),
+    )
+    const grants = perGate
+      .flat()
+      .toSorted((a, b) => a.expiresAt - b.expiresAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    return agentJson({ grants } satisfies AgentGrants)
+  })
+
+/**
+ * GET /v1/agent/blocks: active caller-scoped blocks, standing denies (1-hour
+ * denials opened by this agent and instance), and frozen GitHub branches
+ * triggered by this machine.
+ */
+export const listBlocks = (call: AgentCall) =>
+  Effect.gen(function* () {
+    const { origin } = yield* WebConfig
+    const now = yield* Clock.currentTimeMillis
+    const { block, instanceBlock } = yield* activeBlockInfo(call, origin, now)
+    const callerInstance = call.instanceId ?? null
+    const perGateDenies = yield* everyGate((gate) =>
+      Effect.map(
+        Effect.flatMap(gate.approvals, (store) => store.listStanding(now)),
+        (records) =>
+          records
+            .filter((record) => record.agentId === call.agentId && record.instanceId === callerInstance)
+            .map(
+              (record): AgentStandingDeny => ({
+                approvalId: record.id,
+                gate: gate.module.id,
+                summary: (gate.module.agentSummary ?? gate.module.intentSummary)(record.intent),
+                until: record.deniedUntil ?? now,
+                ...(record.denyReason === null ? {} : { denyReason: record.denyReason }),
+              }),
+            ),
+      ),
+    )
+    const standingDenies = perGateDenies
+      .flat()
+      .toSorted((a, b) => a.until - b.until || (a.approvalId < b.approvalId ? -1 : a.approvalId > b.approvalId ? 1 : 0))
+    const hasGithub = call.credentials.some((c) => c.gate === "github")
+    const isJwtRun = call.instanceId?.startsWith("jwt:") ?? false
+    const frozenBranches: ReadonlyArray<AgentFrozenBranch> =
+      hasGithub && !isJwtRun
+        ? (yield* (yield* FrozenBranches).all)
+            .filter((f) => f.agentId.toLowerCase() === call.agentId.toLowerCase())
+            .map(
+              (f): AgentFrozenBranch => ({
+                repo: f.repo,
+                branch: f.branch,
+                prRepo: f.prRepo,
+                pr: f.pr,
+                headSha: f.headSha,
+                ...(f.command === undefined ? {} : { command: f.command }),
+                ...(f.label === undefined ? {} : { label: f.label }),
+                frozenAt: f.frozenAt,
+                unfreezeAsked: f.unfreezeAsked !== undefined,
+              }),
+            )
+        : []
+    return agentJson({
+      block: Option.getOrNull(block),
+      instanceBlock: Option.getOrNull(instanceBlock),
+      standingDenies,
+      frozenBranches,
+    } satisfies AgentBlocksReply)
   })

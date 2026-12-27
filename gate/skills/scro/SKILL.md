@@ -713,7 +713,7 @@ When scro answers that approval `apr_…` is pending:
 
 Each service has its own policy. `--gate <gate>` names it: `github`, the
 default, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`,
-`fly`, `hetzner`, `slack` or `mcp`. The MCP tools take it as `gate`.
+`fly`, `hetzner`, `slack`, `llm` or `mcp`. The MCP tools take it as `gate`.
 
 When the same kind of request keeps asking on a service other than GitHub,
 tell the person they can pick "from now on" on its approval page. It stops
@@ -1098,7 +1098,7 @@ names and seals what they keep with their passkey.
 
 | Command | What it does |
 |---|---|
-| `scro whoami` | Your machine name, the credentials your token currently uses, the GitHub policy version and the approval site. Run it first when scro calls fail. |
+| `scro whoami` | Your machine name, the credentials your token currently uses, policy versions across policy-bearing gates (all in `--json`/MCP, signed gates in text), active blocks on this caller and the approval site. Run it first when scro calls fail. |
 | `scro key list` | The credentials this machine's token can use: credential id, service, label and placeholder names. |
 | `scro key presets` | The preset names, one per line. `custom` is only for `scro key add`. |
 | `scro key release ID_OR_PRESET ...` | Drops one or more credentials from this machine's token immediately (no passkey tap) and rewrites the env file: see "Change this machine's credentials". |
@@ -1113,13 +1113,16 @@ names and seals what they keep with their passkey.
 | `scro audit export withdraw ID` | Withdraw a pending or uncollected audit export request you opened. |
 | `scro approval wait <approval-id> [--timeout 90s]` | Wait for the person's decision on a pending approval, through a restart of scro. |
 | `scro approval withdraw <approval-id>` | Withdraw a pending approval request, or an approved one not yet sent, when you rerouted or no longer need it. |
+| `scro grant list [--gate GATE]` | Active timed grants covering this agent/session, soonest-expiring first. |
+| `scro block list` | Active machine/instance blocks, standing denies opened by this agent/session, and frozen GitHub branches triggered by this machine. |
 | `scro vault wait [--timeout 90s]` | Wait until scro answers again and the vault is unlocked. |
 | `scro policy show [--gate GATE]` | A service's policy in force, GitHub's without `--gate`, read-only, with its rules' loophole warnings: see "Explain and narrow loophole warnings". |
 | `scro policy actions [--gate GATE]` | A service's actions, GitHub's without `--gate`. For GitHub it shows each action's mode under the policy in force; for another service it shows no mode, since that service's rules set the mode per target. |
 | `scro policy check …` | Dry run for a GitHub action or a raw GitHub request. |
 | `scro policy propose (<edits.json> \| --json-file <path\|-> [--base-version V]) --reason … [--gate GATE]` | Propose a policy change, to GitHub's policy without `--gate`, as an edit array or a desired policy JSON document (edited from `scro policy show --json`). `--help` shows each GitHub edit kind; `scro policy actions --gate GATE --json` each of another service. |
-| `scro policy proposals` | Your proposals, their state, and the person's reason when they rejected one. |
+| `scro policy proposals [--gate GATE]` | Your proposals (across all gates or one gate with `--gate`), their state, and the person's reason when they rejected one. |
 | `scro policy withdraw <proposal-id>` | Withdraw an open policy proposal you filed (including a stale one), removing it from the person's pending queue and freeing its open slot. |
+| `scro branch list` | List GitHub head branches currently frozen by this machine. |
 | `scro branch unfreeze OWNER/REPO#PR` | Asks the person to unfreeze the branch scro froze for that PR's merge; the first ask notifies them. It does not wait. |
 | `scro token request --agent NAME --vault-host HOST` | Prints a QR code and the URL that open the vault page's mint form for this machine, filled with the machine name, the proxy host and, over a tailnet, this machine's address. Give them to the person when they mint a machine token for this machine. The link holds no secret; the person ticks the credentials and approves with their passkey. |
 | `scro setup env` | Rewrites your env file with the setup lines of its token as the vault stores them, keeping its proxy line, and makes the directory its `SSL_CERT_DIR` line names. `scro run` does it first. With `--connect` (and optional `--every-shell` or `--stdin`), it connects this machine from the vault page's setup line read at a hidden prompt (never in argv): it keeps the proxy CA only when its SHA-256 is the line's, then writes it and an env file with that proxy line: `~/.config/scro/env`, or `~/.config/scro/env.AGENT` when that holds another machine's token. |
@@ -1141,15 +1144,16 @@ names and seals what they keep with their passkey.
 | `sudo scro setup forwarder [--enroll (--vault URL \| --proxy HOST:PORT --ca-sha256 SHA256) [--replace TOKEN_ID]] --user NAME [--agent ID] [--new-secret \| --refresh-ca SHA256 \| --upgrade \| --remove] [--confinement none\|sandbox] [--lease-pool START-END] [--stdin]` | For an admin, from a terminal that is not the agents': enrolls a hardware-bound machine key (`--enroll`, 1-tap `machine_offer`) or installs a setup line into the local token forwarder (`scro forwarder`) under its own OS user (`_scro` on macOS, `scro` on Linux) so agents hold only a loopback forwarder secret, never the machine token or machine key. |
 
 Every command takes `--json`. The list commands (`scro key list`, `scro approval list`,
-`scro policy actions` and `scro policy proposals`) also take `--table` for aligned columns.
+`scro grant list`, `scro branch list`, `scro policy actions` and `scro policy proposals`) also take `--table` for aligned columns.
 When `scro whoami` fails with `Could not reach scro at https://scro.agent`, your calls do not
 go through the proxy: tell the person that `HTTPS_PROXY` or the proxy CA is not set up.
 
 `scro mcp` serves the same operations as MCP tools: `whoami`, `actions`,
 `policy`, `can`, `can_request`, `propose_policy_change`, `proposals`,
 `withdraw_proposal`, `approvals`, `wait_for_approval`, `withdraw_approval`,
-`request_audit_export`, `collect_audit_export` and `withdraw_audit_export`. Use
-the tools when your harness has them and the CLI otherwise.
+`grants`, `blocks`, `request_audit_export`, `collect_audit_export` and
+`withdraw_audit_export`. Use the tools when your harness has them and the CLI
+otherwise.
 
 Never probe unknown credentials discovered outside your assigned environment, and treat
 `vault locked` or block refusals as stop signals until the person responds.

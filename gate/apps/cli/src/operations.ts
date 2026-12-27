@@ -6,6 +6,8 @@ import {
   ActionsReply,
   AgentApproval,
   AgentApprovals,
+  AgentBlocksReply,
+  AgentGrants,
   AgentProposal,
   AgentProposals,
   agentPaths,
@@ -107,7 +109,21 @@ export const listGateActions = (gate: string) =>
 export const getGatePolicy = (gate: string) =>
   ScroClient.use((c) => c.call("GET", agentPaths.policy, GatePolicyReply, { query: { gate } }))
 
-export const listProposals = ScroClient.use((c) => c.call("GET", agentPaths.proposals, AgentProposals))
+export const listProposals = (gate?: string) =>
+  ScroClient.use((c) =>
+    c.call("GET", agentPaths.proposals, AgentProposals, gate !== undefined && gate !== "" ? { query: { gate } } : {}),
+  )
+
+/** Active timed grants covering this caller, soonest-expiring first. */
+export const listGrants = (options?: { readonly gate?: string | undefined }) => {
+  const gate = options?.gate
+  return ScroClient.use((c) =>
+    c.call("GET", agentPaths.grants, AgentGrants, gate !== undefined && gate !== "" ? { query: { gate } } : {}),
+  )
+}
+
+/** Active blocks, standing denies, and frozen branches covering this caller. */
+export const listBlocks = ScroClient.use((c) => c.call("GET", agentPaths.blocks, AgentBlocksReply))
 
 /** Target keys `can` takes besides the repo or owner, as CLI flags and MCP parameters. */
 export const targetOptions = [
