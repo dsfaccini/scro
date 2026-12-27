@@ -1137,6 +1137,7 @@ describe("scro --json", () => {
         "key release",
         "key replace",
         "key request",
+        "key rules propose",
         "mcp adopt",
         "mcp wrap",
         "pg target put",
