@@ -47,17 +47,21 @@ var (
 // OfferState is a credential offer's lifecycle state:
 //
 //	— ──send──▶ waiting ──store──▶ stored
+//	               │ │               │
+//	               │ └──reject──▶ rejected
 //	               │                 │
 //	               └───── close ─────┴──▶ closed
 //
-// close is 10 minutes since the send, a vault lock, or a restart, which drops
-// every offer since they live in memory only. A stored offer stays readable
-// until it closes, so a result lost in transit can be read again.
+// Only a batch offer is rejected. close is 10 minutes since the send, a vault
+// lock, or a restart, which drops every offer since they live in memory only.
+// A stored or rejected offer stays readable until it closes, so a result lost
+// in transit can be read again.
 type OfferState uint8
 
 const (
 	Waiting OfferState = iota
 	Stored
+	Rejected
 	OfferClosed
 )
 
@@ -67,6 +71,8 @@ func (s OfferState) String() string {
 		return "waiting"
 	case Stored:
 		return "stored"
+	case Rejected:
+		return "rejected"
 	case OfferClosed:
 		return "closed"
 	}
@@ -78,8 +84,11 @@ func (s OfferState) String() string {
 type OfferEvent uint8
 
 const (
-	// EventStore is a credential.add naming the offer committing.
+	// EventStore is a credential.add or credential.add_many naming the offer
+	// committing.
 	EventStore OfferEvent = iota
+	// EventReject is the person rejecting a batch offer on the vault page.
+	EventReject
 	// EventClose is expiry, a vault lock or a restart.
 	EventClose
 )
@@ -89,7 +98,9 @@ func Transition(s OfferState, e OfferEvent) (OfferState, error) {
 	switch {
 	case s == Waiting && e == EventStore:
 		return Stored, nil
-	case (s == Waiting || s == Stored) && e == EventClose:
+	case s == Waiting && e == EventReject:
+		return Rejected, nil
+	case (s == Waiting || s == Stored || s == Rejected) && e == EventClose:
 		return OfferClosed, nil
 	}
 	return s, fmt.Errorf("%w: %d in %s", ErrIllegalChange, e, s)
@@ -162,6 +173,10 @@ type Offer struct {
 	State   OfferState
 	// Result is what credential.add stored, set once Stored.
 	Result *StoredResult
+	// Batch is what a batch offer (scro key add-batch) holds in place of one
+	// key, nil for any other offer. A batch offer's Preset is BatchPreset and
+	// its SealedSHA256 is BatchSHA256 of its values.
+	Batch *Batch
 }
 
 // GoogleRoot is what a credential offer names of the Google root it seals,
@@ -329,8 +344,16 @@ func closeOffer(o *Offer) {
 	if next, err := Transition(o.State, EventClose); err == nil {
 		o.State = next
 	}
+	dropSealed(o)
+}
+
+// dropSealed zeroes and drops the sealed keys o holds.
+func dropSealed(o *Offer) {
 	clear(o.Ciphertext)
 	o.Enc, o.Ciphertext = nil, nil
+	if o.Batch != nil {
+		o.Batch.dropSealed()
+	}
 }
 
 // Close closes every offer and request: the vault locked, or a new window
@@ -386,6 +409,7 @@ func copyOffer(o *Offer) Offer {
 		r.Agents, r.Env = slices.Clone(r.Agents), slices.Clone(r.Env)
 		c.Result = &r
 	}
+	c.Batch = o.Batch.copy()
 	return c
 }
 
@@ -420,7 +444,7 @@ func (b *Box) Send(o Offer, code func(id []byte, sealed [32]byte) string) (Offer
 	n := copyOffer(&o)
 	n.State, n.SentAt, n.ExpiresAt, n.Result = Waiting, now, now.Add(OfferTTL), nil
 	n.Code = code(n.ID, n.SealedSHA256)
-	if n.Replaces == "" {
+	if n.Replaces == "" && n.Batch == nil {
 		n.Answers, n.For = b.answersLocked(n.Preset, n.Env, n.For)
 	}
 	b.offers = append(b.offers, &n)
@@ -478,7 +502,7 @@ func (b *Box) Store(id []byte, r StoredResult) error {
 		return ErrNotWaiting
 	}
 	r.Agents, r.Env = slices.Clone(r.Agents), slices.Clone(r.Env)
-	clear(o.Ciphertext)
-	o.State, o.Result, o.Enc, o.Ciphertext = next, &r, nil, nil
+	dropSealed(o)
+	o.State, o.Result = next, &r
 	return nil
 }

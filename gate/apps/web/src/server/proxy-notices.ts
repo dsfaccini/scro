@@ -28,7 +28,10 @@ const fields = {
   expires_at: UtcSeconds,
 }
 
-/** A key the person's computer sent with `scro add-key`, waiting on the vault page, with its code. */
+/** The `preset` of a batch offer (`scro key add-batch`), whose `title` counts its credentials. */
+export const batchPreset = "batch"
+
+/** A key the person's computer sent with `scro key add`, or a batch with `scro key add-batch`, waiting on the vault page, with its code. */
 export const OfferNotice = Schema.Struct({
   kind: Schema.Literal("credential_offer"),
   ...fields,

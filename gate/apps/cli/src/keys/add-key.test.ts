@@ -194,7 +194,7 @@ describe("scro add-key", () => {
     Effect.gen(function* () {
       const { r, world } = yield* addKey({ send: (n) => (n < 2 ? locked : undefined), offerResult: () => storedFor(["buildbox"]) }, { typed: [key] }, "typesafe")
       assert.strictEqual(r.code, 0, printed(r))
-      assert.strictEqual(r.out[0], `The vault is locked. Unlock it on your phone by ${clockTime(10 * 60_000)}; scro key add sends the key then.`)
+      assert.strictEqual(r.out[0], `The vault is locked. Unlock it on your phone by ${clockTime(10 * 60_000)}; scro key add goes on then.`)
       assert.deepStrictEqual(world.calls.slice(0, 4), ["GET /v1/seal-key", "GET /v1/seal-key", "GET /v1/seal-key", "POST /v1/credential-offers"])
     }).pipe(Effect.scoped),
   )

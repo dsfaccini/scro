@@ -104,7 +104,7 @@ export {
   toBundleLoophole,
 } from "./grant-bundle"
 export { approvalGroupKey, type GroupMember, approvalGroupChallenge, approvalGroupChange, maxGroupSize } from "./approval-group"
-export { withArticle } from "./article"
+export { offerNoun, withArticle } from "./article"
 export {
   type ApprovalEventOf,
   type ApprovalStateOf,

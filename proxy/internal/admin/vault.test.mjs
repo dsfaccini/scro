@@ -913,6 +913,13 @@ test("seal key: the page's seal and the offer code reproduce docs/testdata/seal_
   }
 });
 
+test("seal key: a batch's value infos and code reproduce docs/testdata/seal_key.json", async () => {
+  const { batch } = JSON.parse(readFileSync(new URL("../../docs/testdata/seal_key.json", import.meta.url), "utf8"));
+  const sealed = await v.batchSealedSha256(batch.value_sealed_sha256);
+  assert.equal(sealed, batch.sealed_sha256);
+  assert.equal(await v.credentialOfferCode(v.fromB64u(batch.offer_id), sealed), batch.code);
+});
+
 // derivedPair imports a vector's ephemeral key pair, sk_e and pk_e, as
 // WebCrypto ECDH keys.
 async function derivedPair(ikmE) {

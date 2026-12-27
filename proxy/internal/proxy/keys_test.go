@@ -50,6 +50,8 @@ func (k testKeys) CheckOfferOverlap(preset string, env, forAgents []string) (cod
 	return "", "", ""
 }
 
+func (k testKeys) CheckBatchOverlap([]keybox.BatchEntry) (code, message string) { return "", "" }
+
 func (k testKeys) ReleaseCredentials(tokenID, agentAddr string, credIDs []string) ([]string, []string, []string, error) {
 	if k.release != nil {
 		return k.release(tokenID, agentAddr, credIDs)

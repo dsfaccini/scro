@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net"
 import { Effect } from "effect"
 import { aes256Gcm, mlkem768X25519EncLength } from "../intake/hpke"
 import { deriveKeyPair, generateMlkem768X25519Recipient, importKeyPair, openBase, openBaseMlkem768X25519 } from "../intake/hpke-test-keys"
-import { offerCode, offerInfo, sealedSha256 } from "./seal"
+import { batchSealedSha256, batchValueUse, offerCode, offerInfo, sealedSha256 } from "./seal"
 
 /** One answer of a route: a status and its JSON. */
 export interface Answer {
@@ -33,6 +33,8 @@ export interface FakeKeyHostOptions {
   readonly send?: (n: number) => Answer | undefined
   /** `POST /v1/credential-offers/check`'s answer; `200 {}` by default. */
   readonly check?: Answer
+  /** `POST /v1/credential-offers/batch/check`'s answer; `200 {}` by default. */
+  readonly batchCheck?: Answer
   /** The offer's `answers` member. */
   readonly answers?: { readonly request_id: string; readonly agent_id: string; readonly asked_at: string }
   /** Answers the offer with this code, not the seal's. */
@@ -56,6 +58,9 @@ export interface FakeKeyWorld {
   readonly calls: Array<string>
   /** The offer's body as sent. */
   offer: Record<string, unknown> | undefined
+  /** The batch's body as sent, and each of its keys as the vault page opens it. */
+  batch: Record<string, unknown> | undefined
+  openedValues: ReadonlyArray<string>
   /** The custom offer check's body as sent. */
   check: Record<string, unknown> | undefined
   /** The credential request's body as sent. */
@@ -100,7 +105,15 @@ export const serveFakeKeyHost = (options: FakeKeyHostOptions = {}) =>
     const pair = yield* Effect.promise(() => deriveKeyPair(bytes(sealIkm)))
     const recipient = yield* Effect.promise(() => importKeyPair(pair))
     const pqRecipient = yield* Effect.promise(() => generateMlkem768X25519Recipient())
-    const world: FakeKeyWorld = { calls: [], offer: undefined, check: undefined, request: undefined, release: undefined, opened: undefined, setupLinesHeaders: undefined }
+    const world: FakeKeyWorld = { calls: [], offer: undefined, batch: undefined, openedValues: [], check: undefined, request: undefined, release: undefined, opened: undefined, setupLinesHeaders: undefined }
+    const openSealed = async (sealed: { readonly enc: Uint8Array<ArrayBuffer>; readonly ciphertext: Uint8Array<ArrayBuffer> }, info: Uint8Array<ArrayBuffer>) => {
+      const options = { aead: aes256Gcm, enc: sealed.enc, info, aad: new Uint8Array(0), ciphertext: sealed.ciphertext }
+      const opened =
+        sealed.enc.length === mlkem768X25519EncLength
+          ? await openBaseMlkem768X25519({ ...options, recipient: pqRecipient })
+          : await openBase({ ...options, recipient })
+      return new TextDecoder().decode(opened)
+    }
     let sends = 0
     let offerReads = 0
     let requestReads = 0
@@ -144,31 +157,25 @@ export const serveFakeKeyHost = (options: FakeKeyHostOptions = {}) =>
         world.offer = body
         const offerId = text(body, "offer_id")
         const sealed = { enc: bytes(text(body, "enc")), ciphertext: bytes(text(body, "ciphertext")) }
-        const info = offerInfo(offerId, text(body, "preset"))
-        const opened =
-          sealed.enc.length === mlkem768X25519EncLength
-            ? await openBaseMlkem768X25519({
-                aead: aes256Gcm,
-                recipient: pqRecipient,
-                enc: sealed.enc,
-                info,
-                aad: new Uint8Array(0),
-                ciphertext: sealed.ciphertext,
-              })
-            : await openBase({
-                aead: aes256Gcm,
-                recipient,
-                enc: sealed.enc,
-                info,
-                aad: new Uint8Array(0),
-                ciphertext: sealed.ciphertext,
-              })
-        world.opened = new TextDecoder().decode(opened)
+        world.opened = await openSealed(sealed, offerInfo(offerId, text(body, "preset")))
         const code = options.code ?? (await offerCode(bytes(offerId), await sealedSha256(sealed)))
         return send(res, {
           status: 201,
           body: { offer_id: offerId, code, for: body["for"] ?? [], expires_at: expiresAt, answers: options.answers ?? null },
         })
+      }
+      if (path === "/v1/credential-offers/batch/check") {
+        world.check = body
+        return send(res, options.batchCheck ?? { status: 200, body: {} })
+      }
+      if (path === "/v1/credential-offers/batch") {
+        world.batch = body
+        const offerId = text(body, "offer_id")
+        const list = Array.isArray(body["values"]) ? body["values"].filter(isRecord) : []
+        const values = list.map((one) => ({ enc: bytes(text(one, "enc")), ciphertext: bytes(text(one, "ciphertext")) }))
+        world.openedValues = await Promise.all(values.map((one, i) => openSealed(one, offerInfo(offerId, batchValueUse(i)))))
+        const code = options.code ?? (await offerCode(bytes(offerId), await batchSealedSha256(await Promise.all(values.map(sealedSha256)))))
+        return send(res, { status: 201, body: { offer_id: offerId, code, expires_at: expiresAt } })
       }
       if (path === "/v1/credential-offers/check") {
         world.check = body

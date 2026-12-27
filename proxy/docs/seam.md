@@ -1249,6 +1249,8 @@ Authorization: Bearer {seam secret}
   `credential_request`; `id` the offer's or
   request's 16-byte id, base64url, which the vault page's `#machine-offer=`,
   `#offer=` or `#request=` opens; `preset` and `title` the preset's name and title;
+  a batch offer (`scro key add-batch`) has the preset `batch` and a title that
+  counts its credentials, such as `3 credentials`;
   `agent_id` and `token_label` the sender's token's, the label `""` for
   none; `code` an offer's code ("Seal key", `docs/formats.md`), absent for a
   request; `expires_at` when it closes, RFC 3339 UTC whole seconds. The list

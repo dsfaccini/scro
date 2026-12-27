@@ -13,6 +13,8 @@ export const keyPaths = {
   agents: "/v1/agents",
   offers: "/v1/credential-offers",
   offerCheck: "/v1/credential-offers/check",
+  batch: "/v1/credential-offers/batch",
+  batchCheck: "/v1/credential-offers/batch/check",
   offerResult: "/v1/credential-offers/result",
   requests: "/v1/credential-requests",
   requestResult: "/v1/credential-requests/result",
@@ -156,6 +158,27 @@ export const OfferResult = Schema.Struct({
   credential_id: Schema.String,
   agents: Schema.Array(Schema.String),
   env: Schema.Array(Schema.String),
+})
+
+/** `POST /v1/credential-offers/batch` answers `201`. */
+export const BatchReply = Schema.Struct({
+  offer_id: base64UrlOf(16),
+  code: Schema.String.check(Schema.isPattern(/^[0-9]{4} [0-9]{4}$/)),
+  expires_at: Schema.String,
+})
+
+/** What one credential of a stored batch became. */
+export const StoredCredential = Schema.Struct({
+  credential_id: Schema.String,
+  agents: Schema.Array(Schema.String),
+  env: Schema.Array(Schema.String),
+})
+export type StoredCredential = typeof StoredCredential.Type
+
+/** `POST /v1/credential-offers/result` for a batch: `credentials`, in the batch's order, once stored. */
+export const BatchResult = Schema.Struct({
+  state: Schema.Literals(["waiting", "stored", "rejected"]),
+  credentials: Schema.optionalKey(Schema.Array(StoredCredential)),
 })
 
 /**

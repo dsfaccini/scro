@@ -82,20 +82,22 @@ export const handoffFlow = uiFlow("handoff", "reading", {
 //   handedToEdit   Edit credentials of the asking token, the stored one ticked
 //   ready          the store screen: the code, the agents, what the tap signs
 //   prompting  the device's passkey prompt is open
-//   storing    the credential.add runs
+//   storing    the credential.add, or a batch's credential.add_many, runs
 //   done       in place of everything: the credential id, who gets which names
 //   failed     the proxy process refused: why, under the button, and Start again
+//   rejected   the person rejected a batch: nothing of it is stored
 //   gone       the offer no longer waits, and the way back
 //   dismissed  the person left it; the offer waits until it closes
 export const addKeyFlow = uiFlow("addKey", "reading", {
   reading: { offer: "ready", request: "waitingForKey", gone: "gone", unread: "readFirst" },
   readFirst: { read: "reading" },
   waitingForKey: { offer: "ready", pasted: "ready", gone: "gone", useStored: "handedToEdit", dismiss: "dismissed" },
-  ready: { change: "ready", tap: "prompting", dismiss: "dismissed" },
+  ready: { change: "ready", tap: "prompting", reject: "rejected", dismiss: "dismissed" },
   prompting: { cancelled: "ready", signed: "storing" },
   storing: { stored: "done", refused: "failed" },
-  failed: { restart: "reading" },
+  failed: { restart: "reading", reject: "rejected" },
   done: {},
+  rejected: {},
   gone: {},
   dismissed: {},
   handedToEdit: {},

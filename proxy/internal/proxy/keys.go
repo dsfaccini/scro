@@ -44,6 +44,9 @@ type Keys interface {
 	// CheckOfferOverlap checks whether adding preset (with env) to forAgents
 	// would clash with a stored credential on any of those tokens.
 	CheckOfferOverlap(preset string, env, forAgents []string) (code, credentialID, message string)
+	// CheckBatchOverlap checks whether a batch's entries, stored together,
+	// would give a stored token one placeholder name twice.
+	CheckBatchOverlap(entries []keybox.BatchEntry) (code, message string)
 	// ReleaseCredentials takes credIDs off tokenID's credential list with no
 	// passkey assertion, while unlocked (docs/design/credential-prompts.md §4).
 	ReleaseCredentials(tokenID, agentAddr string, credIDs []string) (released, notUsed, remaining []string, err error)
@@ -64,6 +67,8 @@ const (
 	agentsPath         = "/v1/agents"
 	offersPath         = "/v1/credential-offers"
 	offerCheckPath     = "/v1/credential-offers/check"
+	batchPath          = "/v1/credential-offers/batch"
+	batchCheckPath     = "/v1/credential-offers/batch/check"
 	offerResultPath    = "/v1/credential-offers/result"
 	requestsPath       = "/v1/credential-requests"
 	requestResultPath  = "/v1/credential-requests/result"
@@ -88,6 +93,8 @@ var keyRoutes = map[string]keyRoute{
 	agentsPath:         {http.MethodGet, 0},
 	offersPath:         {http.MethodPost, 32 << 10},
 	offerCheckPath:     {http.MethodPost, 16 << 10},
+	batchPath:          {http.MethodPost, 640 << 10}, // 32 sealed keys of 8 KiB, 400 KiB in base64url, and the entries' 128 KiB
+	batchCheckPath:     {http.MethodPost, 128 << 10},
 	offerResultPath:    {http.MethodPost, 1 << 10},
 	requestsPath:       {http.MethodPost, 16 << 10},
 	requestResultPath:  {http.MethodPost, 1 << 10},
@@ -111,7 +118,7 @@ func isProxyRoute(target string) bool {
 
 var (
 	keysQuery      = intakeRefusal{http.StatusBadRequest, "bad_request", "the key routes take no query string; send the ids in the body"}
-	keysMethod     = intakeRefusal{http.StatusMethodNotAllowed, "method_not_allowed", "GET /v1/seal-key, /v1/setup-lines, /v1/token and /v1/agents; POST /v1/credential-offers, /v1/credential-offers/check, /v1/credential-offers/result, /v1/credential-requests, /v1/credential-requests/result, /v1/credential-releases and /v1/mcp/enroll-intent"}
+	keysMethod     = intakeRefusal{http.StatusMethodNotAllowed, "method_not_allowed", "GET /v1/seal-key, /v1/setup-lines, /v1/token and /v1/agents; POST /v1/credential-offers, /v1/credential-offers/check, /v1/credential-offers/batch, /v1/credential-offers/batch/check, /v1/credential-offers/result, /v1/credential-requests, /v1/credential-requests/result, /v1/credential-releases and /v1/mcp/enroll-intent"}
 	keysNone       = intakeRefusal{http.StatusNotFound, "not_found", "this proxy process serves no credential offers or requests"}
 	keysBadBody    = intakeRefusal{http.StatusBadRequest, "bad_request", "the body must be strict JSON with exactly this route's members (docs/design/key-onboarding.md §4)"}
 	keysTooLarge   = intakeRefusal{http.StatusRequestEntityTooLarge, "too_large", "the body is over this route's bound; a sealed key is at most 8 KiB"}
@@ -377,6 +384,64 @@ func sortedUnique(s []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(s)))
 }
 
+// checkOfferBody checks what an offer proposes, all but its id and its sealed
+// key. It returns the sorted, unique for and regions, or the refusal with
+// its detail.
+func (p *Proxy) checkOfferBody(in offerBody) (agents, regions []string, refused *intakeRefusal, detail string) {
+	var problem string
+	if in.Preset == presets.Custom || in.Preset == mcp.Gate {
+		agents, problem = checkCustomOffer(in)
+		if in.Gate != "" {
+			problem = checkOfferGate(in.Gate, presets.Preset{Name: in.Preset}, in.Allow)
+		}
+		if err := keybox.CheckRoots("", false, in.GoogleRoot, in.AzureRoot); err != nil {
+			problem = err.Error()
+		}
+		if problem == "" {
+			if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.Allow)); err != nil {
+				return nil, nil, &keysBadCustom, err.Error()
+			}
+		}
+	} else {
+		preset, ok := presets.Named(in.Preset)
+		if !ok {
+			none := noPreset()
+			return nil, nil, &none, ""
+		}
+		agents, regions, problem = checkOffer(in, preset)
+		if problem == "" {
+			problem = checkOfferGate(in.Gate, preset.ForRegions(regions), in.Allow)
+		}
+		if names := checkPresetNames(in.customFields); names != "" {
+			problem = names
+		}
+		if problem == "" {
+			if err := keybox.CheckRoots(preset.Gate, sealsGoogle(preset), in.GoogleRoot, in.AzureRoot); err != nil {
+				problem = err.Error()
+			}
+		}
+	}
+	if problem != "" {
+		return nil, nil, &keysBadBody, problem
+	}
+	return agents, regions, nil, ""
+}
+
+// sealsGoogle reports whether p's key is a Google root.
+func sealsGoogle(p presets.Preset) bool {
+	return slices.ContainsFunc(p.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth })
+}
+
+// proposal is the offer in proposes for the checked agents and regions,
+// without its id, sealed key and sender.
+func (in offerBody) proposal(agents, regions []string) keybox.Offer {
+	return keybox.Offer{
+		Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
+		Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env,
+		GoogleRoot: in.GoogleRoot, AzureRoot: in.AzureRoot, Gate: in.Gate,
+	}
+}
+
 // serveKeys serves one key route on the agent host. It needs the capability
 // token and the unlocked vault serveRequest already checked (proxy D58), and
 // forwards nothing.
@@ -574,49 +639,13 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		if len(in.OfferID) != keybox.IDSize || vault.CheckSealed(in.Enc, in.Ciphertext) != nil {
 			return refuse(keysBadOffer, "")
 		}
-		var agents, regions []string
-		var problem string
-		switch {
-		case in.Preset == presets.Custom || in.Preset == mcp.Gate:
-			agents, problem = checkCustomOffer(in)
-			if in.Gate != "" {
-				problem = checkOfferGate(in.Gate, presets.Preset{Name: in.Preset}, in.Allow)
-			}
-			if err := keybox.CheckRoots("", false, in.GoogleRoot, in.AzureRoot); err != nil {
-				problem = err.Error()
-			}
-			if problem == "" {
-				if err := p.cfg.Keys.CheckCustomOffer(in.customFields.offerWithPreset(in.Preset, in.Allow)); err != nil {
-					return refuse(keysBadCustom, err.Error())
-				}
-			}
-		default:
-			preset, ok := presets.Named(in.Preset)
-			if !ok {
-				return refuse(noPreset(), "")
-			}
-			agents, regions, problem = checkOffer(in, preset)
-			if problem == "" {
-				problem = checkOfferGate(in.Gate, preset.ForRegions(regions), in.Allow)
-			}
-			if names := checkPresetNames(in.customFields); names != "" {
-				problem = names
-			}
-			if problem == "" {
-				sealsGoogle := slices.ContainsFunc(preset.Inject, func(i store.Injection) bool { return i.Scheme == store.SchemeGoogleOAuth })
-				if err := keybox.CheckRoots(preset.Gate, sealsGoogle, in.GoogleRoot, in.AzureRoot); err != nil {
-					problem = err.Error()
-				}
-			}
+		agents, regions, refused, detail := p.checkOfferBody(in)
+		if refused != nil {
+			return refuse(*refused, detail)
 		}
-		if problem != "" {
-			return refuse(keysBadBody, problem)
-		}
-		o, err := p.cfg.Keys.Send(keybox.Offer{
-			ID: in.OfferID, Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
-			Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, GoogleRoot: in.GoogleRoot, AzureRoot: in.AzureRoot, Gate: in.Gate,
-			Enc: in.Enc, Ciphertext: in.Ciphertext, SealedSHA256: vault.SealedSHA256(in.Enc, in.Ciphertext), Sender: sender,
-		}, vault.OfferCode)
+		o := in.proposal(agents, regions)
+		o.ID, o.Enc, o.Ciphertext, o.SealedSHA256, o.Sender = in.OfferID, in.Enc, in.Ciphertext, vault.SealedSHA256(in.Enc, in.Ciphertext), sender
+		o, err := p.cfg.Keys.Send(o, vault.OfferCode)
 		if err != nil {
 			return fail(err)
 		}
@@ -695,6 +724,8 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			return false
 		}
 		return answer(http.StatusOK, struct{}{})
+	case batchPath, batchCheckPath:
+		return p.serveBatch(req.RequestURI, body, sender, answer, refuse, fail)
 	case offerResultPath:
 		var in struct {
 			OfferID webauthn.Base64URL `json:"offer_id"`
@@ -709,6 +740,11 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 		v := offerResultView{State: o.State.String(), Agents: []string{}, Env: []string{}}
 		if o.Result != nil {
 			v.CredentialID, v.Agents, v.Env = o.Result.CredentialID, nonNil(o.Result.Agents), nonNil(o.Result.Env)
+		}
+		if o.Batch != nil {
+			for _, r := range o.Batch.Results {
+				v.Credentials = append(v.Credentials, storedCredentialView{r.CredentialID, nonNil(r.Agents), nonNil(r.Env)})
+			}
 		}
 		return answer(http.StatusOK, v)
 	default:
@@ -725,6 +761,15 @@ type setupCredentialView struct {
 
 type offerResultView struct {
 	State        string   `json:"state"`
+	CredentialID string   `json:"credential_id"`
+	Agents       []string `json:"agents"`
+	Env          []string `json:"env"`
+	// Credentials are what a stored batch offer became, one per entry in
+	// order; absent from any other result.
+	Credentials []storedCredentialView `json:"credentials,omitempty"`
+}
+
+type storedCredentialView struct {
 	CredentialID string   `json:"credential_id"`
 	Agents       []string `json:"agents"`
 	Env          []string `json:"env"`

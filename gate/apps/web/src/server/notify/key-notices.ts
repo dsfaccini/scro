@@ -12,11 +12,11 @@
  * waiting list in every push names, so a device closes the key notices of
  * items that no longer wait (C263).
  */
-import { withArticle } from "@scro/core"
+import { offerNoun, withArticle } from "@scro/core"
 import { Clock, Duration, Effect, Layer, Option, Ref, Schedule } from "effect"
 import { WebConfig } from "../config"
 import type { NoticeKind } from "../../lib/approval-api"
-import type { KeyNotice, ProxyNotice } from "../proxy-notices"
+import { batchPreset, type KeyNotice, type ProxyNotice } from "../proxy-notices"
 import { listedNotices, ProxyReads } from "../proxy-reads"
 import { noticeWindowMillis } from "./approval-notices"
 import { waitingId } from "../../lib/waiting-api"
@@ -53,10 +53,11 @@ const sender = (item: KeyNotice) => (item.token_label === "" ? item.agent_id : i
 export const keyNoticeText = (item: ProxyNotice): Pick<Notice, "title" | "body"> => {
   switch (item.kind) {
     case "credential_offer": {
-      const titled = withArticle(item.title)
+      const batch = item.preset === batchPreset
+      const noun = offerNoun({ title: item.title, batch })
       return {
-        title: `${titled.charAt(0).toUpperCase()}${titled.slice(1)} key from ${sender(item)} waits`,
-        body: `Code ${item.code}. Store it on the vault page.`,
+        title: `${noun.charAt(0).toUpperCase()}${noun.slice(1)} from ${sender(item)} ${batch ? "wait" : "waits"}`,
+        body: `Code ${item.code}. Store ${batch ? "them" : "it"} on the vault page.`,
       }
     }
     case "credential_request":
