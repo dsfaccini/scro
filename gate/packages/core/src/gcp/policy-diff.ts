@@ -138,7 +138,10 @@ const dimensions = (rules: ReadonlyArray<GcpRule>): ReadonlyArray<Dimension> | u
   ]
   if (!glob("resource", (r) => r.resource, [{ label: unknown, value: undefined }, ...sets])) return undefined
   for (const key of gcpConditionKeys) {
-    if (!glob(key, (r) => r.when?.[key], [{ label: none, value: undefined }, { label: unknown, value: unknownName }])) return undefined
+    if (!rules.some((r) => r.when?.[key] !== undefined)) continue
+    const cells = globCells(patternsOf(rules, (r) => r.when?.[key]))
+    if (cells === undefined) return undefined
+    dims.push({ name: key, cells: [...cells, { label: none, value: undefined }, { label: unknown, value: unknownName }] })
   }
   return dims
 }
