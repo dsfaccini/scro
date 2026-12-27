@@ -4,7 +4,8 @@
 // stays in force.
 import { assert, describe, it } from "@effect/vitest"
 import { defaultPolicy } from "@scro/core/github"
-import { Effect, Fiber, Option } from "effect"
+import { Deferred, Effect, Fiber, Option } from "effect"
+import { SqlClient } from "effect/sql"
 import {
   type AgentRequest,
   approvalDetail,
@@ -26,10 +27,17 @@ import { NowReply } from "../../lib/now-api"
 import { auditText, getActivity } from "../activity"
 import { agentApprovalView } from "../agent/approvals"
 import { Audit } from "../audit"
+import { witnessRead } from "../notify/lock-alerts"
 import { getNow } from "../now"
-import type { VaultState } from "../proxy-vault-state"
+import {
+  allocateVaultStateReadSeq,
+  ProxyVaultState,
+  tagVaultStateRead,
+  type VaultState,
+} from "../proxy-vault-state"
 import { findApprovalOn } from "./approvals"
-import { isStartOver, syncVaultStartOver } from "./start-over"
+import { type ConfirmedAuthorizeAuthority, isStartOver, syncStartOverForAuthorize, syncVaultStartOver } from "./start-over"
+import { syncVaultBlocks } from "./vault-blocks"
 
 const shaA = "a".repeat(40)
 const shaB = "b".repeat(40)
@@ -56,6 +64,39 @@ const unlocked = (vaultId: string, stateSeq = 5, auditRecords = 10): VaultState 
   state_seq: stateSeq,
   audit_records: auditRecords,
   vault_id: vaultId,
+})
+
+const stagedUnlocked = (vaultId: string, blocksRev = "1", stateSeq = 5, auditRecords = 10): VaultState => ({
+  ...unlocked(vaultId, stateSeq, auditRecords),
+  enforcement_mode: "staged",
+  enforcement_generation: "0",
+  global_signout_epoch: "1",
+  fence_seq: "1",
+  blocks_rev: blocksRev,
+  blocks: [],
+})
+
+const enforcedUnlocked = (
+  vaultId: string,
+  auditRecords = 100,
+  stateSeq = 10,
+  blocksRev = "1",
+  fenceSeq = "5",
+  epoch = "1",
+): VaultState => ({
+  ...unlocked(vaultId, stateSeq, auditRecords),
+  enforcement_mode: "enforced",
+  enforcement_generation: "1",
+  global_signout_epoch: epoch,
+  fence_seq: fenceSeq,
+  blocks_rev: blocksRev,
+  blocks: [],
+})
+
+const rateLimit = (): AgentRequest => ({
+  method: "GET",
+  url: "https://api.github.com/rate_limit",
+  body: "",
 })
 
 const layer = () => {
@@ -182,6 +223,570 @@ describe("start-over detection", () => {
       const nowReply = yield* browser.get(getNow, "/api/now").pipe(Effect.flatMap(decode(NowReply)))
       assert.strictEqual(nowReply.allowed.length, 0)
       assert.strictEqual((yield* approvalDetail(browser, pendingId)).status, "expired")
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("8 overlapping authorize reads on the same staged vault resolving in reverse order all succeed", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const baseState = stagedUnlocked(vaultA, "1", 5, 10)
+      yield* sql`
+        UPDATE gate_meta
+        SET vault_id = ${vaultA},
+            enforcement_mode = 'staged',
+            enforcement_generation = 0,
+            global_signout_epoch = 1,
+            last_fence_seq = 1,
+            pending_reconcile_vault_id = NULL,
+            pending_reconcile_generation = 0
+        WHERE id = 1
+      `
+      const freshProvider = (state: VaultState) =>
+        ProxyVaultState.of({
+          read: Effect.suspend(() =>
+            Effect.succeed(tagVaultStateRead({ ...state }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())),
+          ),
+        })
+
+      // Seed poll_watermark and vault_witness with versioned staged vaultA (`blocks_rev = "1"`).
+      const baseline = yield* brokerCall(rateLimit()).pipe(Effect.provideService(ProxyVaultState, freshProvider(baseState)))
+      assert.strictEqual(baseline.decision, "allow")
+
+      // Run two back-to-back 8-way waves where all 8 reads overlap and resolve in strict reverse order (7 -> 0).
+      for (let wave = 0; wave < 2; wave += 1) {
+        const count = 8
+        const entered = yield* Effect.forEach(Array.from({ length: count }), () => Deferred.make<void>())
+        const release = yield* Effect.forEach(Array.from({ length: count }), () => Deferred.make<void>())
+        let totalReads = 0
+        const makeBarrierProvider = (idx: number) =>
+          ProxyVaultState.of({
+            read: Effect.suspend(() => {
+              totalReads += 1
+              const startSeq = allocateVaultStateReadSeq()
+              const enteredGate = entered[idx]
+              const releaseGate = release[idx]
+              if (enteredGate === undefined || releaseGate === undefined) {
+                return Effect.die(new Error("missing barrier"))
+              }
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(enteredGate, undefined)
+                yield* Deferred.await(releaseGate)
+                return tagVaultStateRead({ ...baseState }, startSeq, allocateVaultStateReadSeq())
+              })
+            }),
+          })
+
+        // Fork each fiber sequentially up to its read barrier so startSeq is strictly ordered 0 < 1 < ... < 7
+        // and each fiber[i] is deterministically bound to release[i].
+        const fibers: Array<Fiber.Fiber<{ readonly decision: string }>> = []
+        for (let i = 0; i < count; i += 1) {
+          const enteredGate = entered[i]
+          if (enteredGate === undefined) return yield* Effect.die(new Error("missing entered barrier"))
+          const fiber = yield* Effect.forkChild(
+            brokerCall(rateLimit()).pipe(Effect.provideService(ProxyVaultState, makeBarrierProvider(i))),
+          )
+          yield* Deferred.await(enteredGate)
+          fibers.push(fiber)
+        }
+
+        // Release in strict reverse order, awaiting each completion before releasing the next so
+        // every earlier request deterministically hits `startSeq < legacyStartSeq.witnessOrStartOver`.
+        const decisions: Array<string> = []
+        for (let i = count - 1; i >= 0; i -= 1) {
+          const gate = release[i]
+          const fiber = fibers[i]
+          if (gate === undefined || fiber === undefined) return yield* Effect.die(new Error("missing fiber"))
+          yield* Deferred.succeed(gate, undefined)
+          const answer = yield* Fiber.join(fiber)
+          decisions.push(answer.decision)
+        }
+        assert.strictEqual(decisions.length, count)
+        for (const decision of decisions) {
+          assert.strictEqual(decision, "allow")
+        }
+        // Every stale overlapping request resolved via the linearizable committed witness with zero extra reads.
+        assert.strictEqual(totalReads, count)
+      }
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("foreground staged authorize racing with background witnessRead recovers via bounded confirm re-read", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const baseState = stagedUnlocked(vaultA, "1", 5, 10)
+      yield* sql`
+        UPDATE gate_meta
+        SET vault_id = ${vaultA},
+            enforcement_mode = 'staged',
+            enforcement_generation = 0,
+            global_signout_epoch = 1,
+            last_fence_seq = 1,
+            pending_reconcile_vault_id = NULL,
+            pending_reconcile_generation = 0
+        WHERE id = 1
+      `
+      // Seed baseline via witnessRead only (so lastAcceptedStartOver is still undefined).
+      const seedWin = tagVaultStateRead({ ...baseState }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())
+      assert.deepStrictEqual(yield* witnessRead(seedWin, Date.now()), [])
+
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let readCount = 0
+      const provider = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          readCount += 1
+          const call = readCount
+          const startSeq = allocateVaultStateReadSeq()
+          if (call === 1) {
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(entered, undefined)
+              yield* Deferred.await(release)
+              return tagVaultStateRead({ ...baseState }, startSeq, allocateVaultStateReadSeq())
+            })
+          }
+          return Effect.succeed(tagVaultStateRead({ ...baseState }, startSeq, allocateVaultStateReadSeq()))
+        }),
+      })
+
+      const fgFiber = yield* Effect.forkChild(
+        syncStartOverForAuthorize("agent-bg-race").pipe(Effect.provideService(ProxyVaultState, provider)),
+      )
+      yield* Deferred.await(entered)
+
+      // Background witnessRead commits with a higher startSeq while fgFiber is in flight.
+      const bgRead = tagVaultStateRead({ ...baseState }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())
+      assert.deepStrictEqual(yield* witnessRead(bgRead, Date.now()), [])
+
+      yield* Deferred.succeed(release, undefined)
+      const confirmed = yield* Fiber.join(fgFiber)
+      assert.isDefined(confirmed)
+      assert.strictEqual(confirmed?.metaVaultId, vaultA)
+      // 1 stale initial read + 1 fresh confirm re-read.
+      assert.strictEqual(readCount, 2)
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("8 overlapping enforced authorize reads with advancing audit_records resolving in reverse order all succeed", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`
+        UPDATE gate_meta
+        SET vault_id = ${vaultA},
+            enforcement_mode = 'enforced',
+            enforcement_generation = 1,
+            global_signout_epoch = 1,
+            last_fence_seq = 5,
+            pending_reconcile_vault_id = NULL,
+            pending_reconcile_generation = 0
+        WHERE id = 1
+      `
+      const baselineState = enforcedUnlocked(vaultA, 99, 10, "1", "5", "1")
+      const seedProvider = ProxyVaultState.of({
+        read: Effect.suspend(() =>
+          Effect.succeed(tagVaultStateRead({ ...baselineState }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())),
+        ),
+      })
+      const baseRes = yield* syncStartOverForAuthorize("agent-enforced").pipe(Effect.provideService(ProxyVaultState, seedProvider))
+      assert.isDefined(baseRes)
+
+      const count = 8
+      const entered = yield* Effect.forEach(Array.from({ length: count }), () => Deferred.make<void>())
+      const release = yield* Effect.forEach(Array.from({ length: count }), () => Deferred.make<void>())
+      const makeEnforcedBarrierProvider = (idx: number) =>
+        ProxyVaultState.of({
+          read: Effect.suspend(() => {
+            const startSeq = allocateVaultStateReadSeq()
+            const state = enforcedUnlocked(vaultA, 100 + idx, 10, "1", "5", "1")
+            const enteredGate = entered[idx]
+            const releaseGate = release[idx]
+            if (enteredGate === undefined || releaseGate === undefined) {
+              return Effect.succeed(tagVaultStateRead(state, startSeq, allocateVaultStateReadSeq()))
+            }
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(enteredGate, undefined)
+              yield* Deferred.await(releaseGate)
+              return tagVaultStateRead(state, startSeq, allocateVaultStateReadSeq())
+            })
+          }),
+        })
+
+      const fibers: Array<Fiber.Fiber<ConfirmedAuthorizeAuthority | undefined>> = []
+      for (let i = 0; i < count; i += 1) {
+        const enteredGate = entered[i]
+        if (enteredGate === undefined) return yield* Effect.die(new Error("missing entered barrier"))
+        const fiber = yield* Effect.forkChild(
+          syncStartOverForAuthorize("agent-enforced").pipe(Effect.provideService(ProxyVaultState, makeEnforcedBarrierProvider(i))),
+        )
+        yield* Deferred.await(enteredGate)
+        fibers.push(fiber)
+      }
+
+      for (let i = count - 1; i >= 0; i -= 1) {
+        const gate = release[i]
+        const fiber = fibers[i]
+        if (gate === undefined || fiber === undefined) return yield* Effect.die(new Error("missing fiber"))
+        yield* Deferred.succeed(gate, undefined)
+        const confirmed = yield* Fiber.join(fiber)
+        assert.isDefined(confirmed)
+        assert.strictEqual(confirmed?.metaVaultId, vaultA)
+        assert.strictEqual(confirmed?.enforcementGeneration, 1)
+      }
+
+      // Negative control: a strictly non-overlapping enforced audit_records rollback MUST still fail closed with 0 retries.
+      let rollbackReads = 0
+      const rollbackProvider = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          rollbackReads += 1
+          return Effect.succeed(
+            tagVaultStateRead(enforcedUnlocked(vaultA, 100, 10, "1", "5", "1"), allocateVaultStateReadSeq(), allocateVaultStateReadSeq()),
+          )
+        }),
+      })
+      const rollbackRes = yield* syncStartOverForAuthorize("agent-enforced").pipe(
+        Effect.provideService(ProxyVaultState, rollbackProvider),
+      )
+      assert.isUndefined(rollbackRes)
+      assert.strictEqual(rollbackReads, 1)
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("overlapping staged blocks_rev advance recovers via fresh confirm re-read, while real vault change, lower blocks_rev, cached read, ambiguous transition, and reset_pending fail closed", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const rev1 = stagedUnlocked(vaultA, "1", 5, 10)
+      const rev2 = stagedUnlocked(vaultA, "2", 6, 11)
+      yield* sql`
+        UPDATE gate_meta
+        SET vault_id = ${vaultA},
+            enforcement_mode = 'staged',
+            enforcement_generation = 0,
+            global_signout_epoch = 1,
+            last_fence_seq = 1,
+            pending_reconcile_vault_id = NULL,
+            pending_reconcile_generation = 0
+        WHERE id = 1
+      `
+      const makeProvider = (fn: () => VaultState) =>
+        ProxyVaultState.of({
+          read: Effect.suspend(() =>
+            Effect.succeed(tagVaultStateRead({ ...fn() }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())),
+          ),
+        })
+
+      // Baseline at blocks_rev = "1".
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-neg").pipe(Effect.provideService(ProxyVaultState, makeProvider(() => rev1))))
+
+      // Capture a pre-tagged cached read BEFORE advancing legacyStartSeq.
+      const cachedOldRead = tagVaultStateRead({ ...rev1 }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-neg").pipe(Effect.provideService(ProxyVaultState, makeProvider(() => rev1))))
+
+      // Negative 1: pre-captured cached read fails closed immediately with 0 retries.
+      let cachedCalls = 0
+      const cachedRes = yield* syncStartOverForAuthorize("agent-neg").pipe(
+        Effect.provideService(
+          ProxyVaultState,
+          ProxyVaultState.of({
+            read: Effect.sync(() => {
+              cachedCalls += 1
+              return cachedOldRead
+            }),
+          }),
+        ),
+      )
+      assert.isUndefined(cachedRes)
+      assert.strictEqual(cachedCalls, 1)
+
+      // Positive overlapping blocks_rev advance ("1" -> "2"): Fiber 1 read "1", Fiber 2 committed "2" ->
+      // Fiber 1 MUST re-read (not short-circuit on witness) and succeed on fresh "2".
+      const enteredRev1 = yield* Deferred.make<void>()
+      const releaseRev1 = yield* Deferred.make<void>()
+      let revCalls = 0
+      const revAdvanceProvider = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          revCalls += 1
+          const call = revCalls
+          const startSeq = allocateVaultStateReadSeq()
+          if (call === 1) {
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(enteredRev1, undefined)
+              yield* Deferred.await(releaseRev1)
+              return tagVaultStateRead({ ...rev1 }, startSeq, allocateVaultStateReadSeq())
+            })
+          }
+          return Effect.succeed(tagVaultStateRead({ ...rev2 }, startSeq, allocateVaultStateReadSeq()))
+        }),
+      })
+      const fRev1 = yield* Effect.forkChild(
+        syncStartOverForAuthorize("agent-neg").pipe(Effect.provideService(ProxyVaultState, revAdvanceProvider)),
+      )
+      yield* Deferred.await(enteredRev1)
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-neg").pipe(Effect.provideService(ProxyVaultState, makeProvider(() => rev2))))
+      yield* Deferred.succeed(releaseRev1, undefined)
+      assert.isDefined(yield* Fiber.join(fRev1))
+      assert.strictEqual(revCalls, 2)
+
+      // Negative 2: non-overlapping lower blocks_rev ("1" < floor "2") fails closed immediately with 0 retries.
+      let lowerRevCalls = 0
+      const lowerRevRes = yield* brokerCall(rateLimit()).pipe(
+        Effect.provideService(
+          ProxyVaultState,
+          ProxyVaultState.of({
+            read: Effect.suspend(() => {
+              lowerRevCalls += 1
+              return Effect.succeed(tagVaultStateRead({ ...rev1 }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq()))
+            }),
+          }),
+        ),
+      )
+      assert.strictEqual(lowerRevRes.decision, "deny")
+      if (lowerRevRes.decision === "deny") {
+        assert.strictEqual(lowerRevRes.status, 503)
+      }
+      assert.strictEqual(lowerRevCalls, 1)
+
+      // Negative 3: unauthorized real vault change (vaultA -> vaultB) fails closed immediately with 0 retries.
+      let vaultChangeCalls = 0
+      const vaultBState = stagedUnlocked(vaultB, "3", 1, 1)
+      const vaultChangeRes = yield* brokerCall(rateLimit()).pipe(
+        Effect.provideService(
+          ProxyVaultState,
+          ProxyVaultState.of({
+            read: Effect.suspend(() => {
+              vaultChangeCalls += 1
+              return Effect.succeed(tagVaultStateRead({ ...vaultBState }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq()))
+            }),
+          }),
+        ),
+      )
+      assert.strictEqual(vaultChangeRes.decision, "deny")
+      if (vaultChangeRes.decision === "deny") {
+        assert.strictEqual(vaultChangeRes.status, 503)
+      }
+      assert.strictEqual(vaultChangeCalls, 1)
+
+      // Negative 4: overlapping ambiguous_transition (vaultA -> vaultB overlapping active vaultA) fails closed.
+      const enteredAmb = yield* Deferred.make<void>()
+      const releaseAmb = yield* Deferred.make<void>()
+      let ambCalls = 0
+      const ambProvider = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          ambCalls += 1
+          const call = ambCalls
+          const startSeq = allocateVaultStateReadSeq()
+          if (call === 1) {
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(enteredAmb, undefined)
+              yield* Deferred.await(releaseAmb)
+              return tagVaultStateRead({ ...vaultBState }, startSeq, allocateVaultStateReadSeq())
+            })
+          }
+          return Effect.succeed(tagVaultStateRead({ ...vaultBState }, startSeq, allocateVaultStateReadSeq()))
+        }),
+      })
+      const fAmb = yield* Effect.forkChild(
+        brokerCall(rateLimit()).pipe(Effect.provideService(ProxyVaultState, ambProvider)),
+      )
+      yield* Deferred.await(enteredAmb)
+      // Complete a healthy vaultA read so fAmb's vaultB read overlaps legacyAuthorityEndSeq -> ambiguous_transition.
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-neg").pipe(Effect.provideService(ProxyVaultState, makeProvider(() => rev2))))
+      yield* Deferred.succeed(releaseAmb, undefined)
+      const ambRes = yield* Fiber.join(fAmb)
+      assert.strictEqual(ambRes.decision, "deny")
+      if (ambRes.decision === "deny") {
+        assert.strictEqual(ambRes.status, 503)
+      }
+
+      // Negative 5: intervening reset_pending while an overlapping same-vault read is in flight MUST fail closed.
+      const enteredReset = yield* Deferred.make<void>()
+      const releaseReset = yield* Deferred.make<void>()
+      const resetProvider = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          const startSeq = allocateVaultStateReadSeq()
+          return Effect.gen(function* () {
+            yield* Deferred.succeed(enteredReset, undefined)
+            yield* Deferred.await(releaseReset)
+            return tagVaultStateRead({ ...rev2 }, startSeq, allocateVaultStateReadSeq())
+          })
+        }),
+      })
+      const fReset = yield* Effect.forkChild(
+        brokerCall(rateLimit()).pipe(Effect.provideService(ProxyVaultState, resetProvider)),
+      )
+      yield* Deferred.await(enteredReset)
+      // Competing request succeeds on rev2 (setting lastAcceptedStartOver), then Gate enters reset_pending.
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-neg").pipe(Effect.provideService(ProxyVaultState, makeProvider(() => rev2))))
+      yield* sql`UPDATE gate_meta SET enforcement_mode = 'reset_pending' WHERE id = 1`
+      yield* Deferred.succeed(releaseReset, undefined)
+      const resetRes = yield* Fiber.join(fReset)
+      assert.strictEqual(resetRes.decision, "deny")
+      if (resetRes.decision === "deny") {
+        assert.strictEqual(resetRes.status, 503)
+      }
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("vault lock, block advance, or fence after accepted witness clears witness and forces fresh confirmation or refusal", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const rev1 = stagedUnlocked(vaultA, "1", 5, 10)
+      const lockedState: VaultState = {
+        vault: "locked",
+        since: "2026-11-26T10:00:00Z",
+        window_ends_at: null,
+        locked_by: "passkey",
+        state_seq: 5,
+        audit_records: 10,
+        vault_id: vaultA,
+        enforcement_mode: "staged",
+        enforcement_generation: "0",
+        global_signout_epoch: "1",
+        fence_seq: "1",
+        blocks_rev: "1",
+        blocks: [],
+      }
+      const blockedRev2: VaultState = {
+        ...stagedUnlocked(vaultA, "2", 6, 11),
+        blocks: [
+          {
+            agent_id: "blocked-agent",
+            instance_id: "",
+            started_at: "2026-11-26T10:00:00Z",
+            ends_at: "2099-11-26T10:00:00Z",
+          },
+        ],
+      }
+      const uninitState: VaultState = {
+        vault: "uninitialized",
+        since: "2026-11-26T10:01:00Z",
+        window_ends_at: null,
+        locked_by: null,
+        state_seq: 0,
+        audit_records: 0,
+        vault_id: null,
+        enforcement_mode: "uninitialized",
+        enforcement_generation: "0",
+        global_signout_epoch: "1",
+        blocks: [],
+      }
+      yield* sql`
+        UPDATE gate_meta
+        SET vault_id = ${vaultA},
+            enforcement_mode = 'staged',
+            enforcement_generation = 0,
+            global_signout_epoch = 1,
+            last_fence_seq = 1,
+            pending_reconcile_vault_id = NULL,
+            pending_reconcile_generation = 0
+        WHERE id = 1
+      `
+      const makeProvider = (state: VaultState) =>
+        ProxyVaultState.of({
+          read: Effect.suspend(() =>
+            Effect.succeed(tagVaultStateRead({ ...state }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())),
+          ),
+        })
+
+      // Seed baseline at rev1.
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-lock").pipe(Effect.provideService(ProxyVaultState, makeProvider(rev1))))
+
+      // Case 1: Vault locks via witnessRead AFTER an accepted unlocked witness completed, then proxy wipes to uninitialized.
+      // The in-flight caller MUST NOT reuse the cleared accepted witness — it must re-read fresh and fail closed!
+      const enteredLock = yield* Deferred.make<void>()
+      const releaseLock = yield* Deferred.make<void>()
+      let lockCalls = 0
+      const lockRaceProvider = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          lockCalls += 1
+          const call = lockCalls
+          const startSeq = allocateVaultStateReadSeq()
+          if (call === 1) {
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(enteredLock, undefined)
+              yield* Deferred.await(releaseLock)
+              return tagVaultStateRead({ ...rev1 }, startSeq, allocateVaultStateReadSeq())
+            })
+          }
+          return Effect.succeed(tagVaultStateRead({ ...uninitState }, startSeq, allocateVaultStateReadSeq()))
+        }),
+      })
+      const fLock = yield* Effect.forkChild(
+        brokerCall(rateLimit()).pipe(Effect.provideService(ProxyVaultState, lockRaceProvider)),
+      )
+      yield* Deferred.await(enteredLock)
+      // Competing request commits unlocked rev1 (sets lastAcceptedStartOver).
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-lock").pipe(Effect.provideService(ProxyVaultState, makeProvider(rev1))))
+      // Background witnessRead observes vault locked -> MUST clear lastAcceptedStartOver.
+      assert.deepStrictEqual(
+        yield* witnessRead(tagVaultStateRead({ ...lockedState }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq()), Date.now()),
+        [],
+      )
+      yield* Deferred.succeed(releaseLock, undefined)
+      const lockRes = yield* Fiber.join(fLock)
+      assert.strictEqual(lockRes.decision, "deny")
+      if (lockRes.decision === "deny") {
+        assert.strictEqual(lockRes.status, 503)
+      }
+      // Proves witness was cleared and a fresh confirm re-read ran (seeing uninitialized -> fail closed).
+      assert.strictEqual(lockCalls, 2)
+
+      // Case 2: syncVaultBlocks applies a new block (blocks_rev 1 -> 2) AFTER an accepted rev1 witness completed.
+      // In-flight caller holding rev1 MUST NOT reuse accepted rev1 — it must perform a fresh confirm re-read!
+      const enteredBlock = yield* Deferred.make<void>()
+      const releaseBlock = yield* Deferred.make<void>()
+      let blockCalls = 0
+      const blockRaceProvider = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          blockCalls += 1
+          const call = blockCalls
+          const startSeq = allocateVaultStateReadSeq()
+          if (call === 1) {
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(enteredBlock, undefined)
+              yield* Deferred.await(releaseBlock)
+              return tagVaultStateRead({ ...rev1 }, startSeq, allocateVaultStateReadSeq())
+            })
+          }
+          return Effect.succeed(tagVaultStateRead({ ...blockedRev2 }, startSeq, allocateVaultStateReadSeq()))
+        }),
+      })
+      const fBlock = yield* Effect.forkChild(
+        syncStartOverForAuthorize("agent-other").pipe(Effect.provideService(ProxyVaultState, blockRaceProvider)),
+      )
+      yield* Deferred.await(enteredBlock)
+      // Competing request commits unlocked rev1 (sets lastAcceptedStartOver at rev1).
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-other").pipe(Effect.provideService(ProxyVaultState, makeProvider(rev1))))
+      // Background syncVaultBlocks applies rev2 (raises floorRev to 2 and clears lastAcceptedStartOver).
+      yield* syncVaultBlocks(tagVaultStateRead({ ...blockedRev2 }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq()))
+      yield* Deferred.succeed(releaseBlock, undefined)
+      const blockRes = yield* Fiber.join(fBlock)
+      assert.isDefined(blockRes)
+      assert.strictEqual(blockCalls, 2)
+
+      // Case 3: Gate becomes fenced AFTER an accepted witness completed -> in-flight caller MUST fail closed with 503.
+      const enteredFence = yield* Deferred.make<void>()
+      const releaseFence = yield* Deferred.make<void>()
+      const fenceRaceProvider = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          const startSeq = allocateVaultStateReadSeq()
+          return Effect.gen(function* () {
+            yield* Deferred.succeed(enteredFence, undefined)
+            yield* Deferred.await(releaseFence)
+            return tagVaultStateRead({ ...blockedRev2 }, startSeq, allocateVaultStateReadSeq())
+          })
+        }),
+      })
+      const fFence = yield* Effect.forkChild(
+        brokerCall(rateLimit()).pipe(Effect.provideService(ProxyVaultState, fenceRaceProvider)),
+      )
+      yield* Deferred.await(enteredFence)
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-other").pipe(Effect.provideService(ProxyVaultState, makeProvider(blockedRev2))))
+      yield* sql`UPDATE gate_meta SET enforcement_mode = 'fenced' WHERE id = 1`
+      yield* Deferred.succeed(releaseFence, undefined)
+      const fenceRes = yield* Fiber.join(fFence)
+      assert.strictEqual(fenceRes.decision, "deny")
+      if (fenceRes.decision === "deny") {
+        assert.strictEqual(fenceRes.status, 503)
+      }
     }).pipe(Effect.provide(layer())),
   )
 })
