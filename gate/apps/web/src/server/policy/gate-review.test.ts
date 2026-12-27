@@ -1,6 +1,7 @@
 // The review of another gate's draft than GitHub's, as the policy page reads
 // it: the server's answer must decode with the page's own `GateReview`, for
 // every gate the page edits.
+import { readdirSync, readFileSync } from "node:fs"
 import { CloudflarePolicy, cloudflareDefaultPolicy } from "@scro/core/cloudflare"
 import { FlyPolicy, flyDefaultPolicy } from "@scro/core/fly"
 import { agentPaths, ProposalCreated } from "@scro/core/github"
@@ -275,6 +276,87 @@ describe("a gate's review as the policy page decodes it", () => {
         .pipe(Effect.flatMap(decode(GateReview)))
       assert.deepStrictEqual(redundantReview.lines, [])
       assert.strictEqual(redundantReview.emptyReason, "redundant")
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it("forbids local sampleValues helpers and underscore unmatched sentinels across core gates", () => {
+    const coreSrc = new URL("../../../../../packages/core/src/", import.meta.url)
+    const files = readdirSync(coreSrc, { recursive: true, encoding: "utf8" }).filter(
+      (file) => file.endsWith(".ts") && !file.endsWith(".test.ts"),
+    )
+    assert.isAbove(files.length, 0)
+    for (const file of files) {
+      const text = readFileSync(new URL(file, coreSrc), "utf8")
+      assert.notMatch(text, /\bconst\s+sampleValues\b|\bfunction\s+sampleValues\b/, `${file} defines a local sampleValues helper`)
+      assert.notInclude(text, "__other_unmatched__", `${file} uses an underscore unmatched sentinel`)
+    }
+    const hetznerPolicy = readFileSync(new URL("hetzner/policy.ts", coreSrc), "utf8")
+    const mcpPolicy = readFileSync(new URL("mcp/policy.ts", coreSrc), "utf8")
+    assert.include(hetznerPolicy, "sampleGlobCells")
+    assert.include(mcpPolicy, "sampleGlobCells")
+  })
+
+  it.effect("flags broad allow paired with when.agent _* ask on Hetzner and MCP review and agent proposals", () =>
+    Effect.gen(function* () {
+      const browser = new TestBrowser()
+      assert.strictEqual((yield* setUp(browser, newAuthenticator())).status, 200)
+      const agent = new TestAgent("laptop")
+
+      // Hetzner: review detects loosening; multi-edit agent proposal is refused by high-impact check.
+      const hetznerReview = yield* review(browser, "hetzner", (policy) => {
+        const whole = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(policy)
+        const rules = Schema.decodeUnknownSync(PolicyWithRules)(policy).rules
+        return {
+          ...whole,
+          rules: [
+            ...rules,
+            { action: "server.delete", when: { agent: "_*" }, mode: "ask" },
+            { action: "server.delete", server: "*", mode: "allow" },
+          ],
+        }
+      })
+      assert.isTrue(hetznerReview._tag === "Success")
+      if (hetznerReview._tag === "Success") {
+        assert.isTrue(hetznerReview.success.loosens)
+        assert.isFalse(hetznerReview.success.tooLarge)
+      }
+      const hetznerProposal = yield* agent.post(agentPaths.proposals, {
+        gate: "hetzner",
+        reason: "Broad delete allow beside underscore-prefixed ask",
+        edits: [
+          { _tag: "AddRule", rule: { action: "server.delete", when: { agent: "_*" }, mode: "ask" } },
+          { _tag: "AddRule", rule: { action: "server.delete", server: "*", mode: "allow" } },
+        ],
+      })
+      assert.strictEqual(hetznerProposal.status, 400)
+
+      // MCP: review detects loosening; multi-edit agent proposal is refused by high-impact check.
+      const mcpReview = yield* review(browser, "mcp", (policy) => {
+        const whole = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(policy)
+        const rules = Schema.decodeUnknownSync(PolicyWithRules)(policy).rules
+        return {
+          ...whole,
+          rules: [
+            ...rules,
+            { action: "mcp.tool_call", when: { agent: "_*" }, mode: "ask" },
+            { action: "mcp.tool_call", credential: "*", mode: "allow" },
+          ],
+        }
+      })
+      assert.isTrue(mcpReview._tag === "Success")
+      if (mcpReview._tag === "Success") {
+        assert.isTrue(mcpReview.success.loosens)
+        assert.isFalse(mcpReview.success.tooLarge)
+      }
+      const mcpProposal = yield* agent.post(agentPaths.proposals, {
+        gate: "mcp",
+        reason: "Broad tool_call allow beside underscore-prefixed ask",
+        edits: [
+          { _tag: "AddRule", rule: { action: "mcp.tool_call", when: { agent: "_*" }, mode: "ask" } },
+          { _tag: "AddRule", rule: { action: "mcp.tool_call", credential: "*", mode: "allow" } },
+        ],
+      })
+      assert.strictEqual(mcpProposal.status, 400)
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
   )
 })

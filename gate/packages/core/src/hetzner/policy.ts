@@ -15,9 +15,10 @@ import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { agentDimension, makeShadowChecker } from "../shadow"
 import { Mode } from "../mode"
-import { Glob, globMatches, globRank } from "../pattern"
+import { Glob, globMatches, globRank, sampleGlobCells } from "../pattern"
 import {
   type ActionDecisionOf,
+  actionPatternMatches,
   actionPatternSchema,
   type DecisionOf,
   evaluateActionWorkWith,
@@ -169,63 +170,39 @@ export interface HetznerGrantCapChange {
   readonly loosens: boolean
 }
 
+export const maxHetznerDiffWork = 250_000
+
 export interface HetznerPolicyDiff {
   readonly modes: ReadonlyArray<HetznerModeChange>
+  readonly tooLargeToCompare: boolean
   readonly grantCaps: ReadonlyArray<HetznerGrantCapChange>
 }
 
 const strictness: Record<Mode, number> = { allow: 0, ask: 1, deny: 2 }
-const sampleChars = [..."abcdefghijklmnopqrstuvwxyz0123456789-_"]
 
-const sampleValues = (patterns: ReadonlyArray<string>): ReadonlyArray<{ readonly label: string; readonly value: string }> => {
-  const seen = new Set<string>()
-  const out: Array<{ readonly label: string; readonly value: string }> = []
-  const add = (label: string, value: string) => {
-    if (seen.has(value)) return
-    seen.add(value)
-    out.push({ label, value })
-  }
-  for (const p of patterns) {
-    if (p === "*") continue
-    if (!p.endsWith("*")) {
-      add(p, p)
-    } else {
-      const prefix = p.slice(0, -1)
-      const ch = sampleChars.find((c) => !patterns.includes(prefix + c)) ?? "x"
-      add(p, `${prefix}${ch}`)
-    }
-  }
-  add("(other)", "__other_unmatched__")
-  return out
+const ruleKey = (rule: HetznerRule): string => Result.getOrElse(canonicalJson(rule), () => JSON.stringify(rule))
+
+const ruleCounts = (rules: ReadonlyArray<HetznerRule>): Map<string, number> => {
+  const m = new Map<string, number>()
+  for (const r of rules) m.set(ruleKey(r), (m.get(ruleKey(r)) ?? 0) + 1)
+  return m
 }
 
-export const hetznerPolicyDiff = (before: HetznerPolicy, after: HetznerPolicy): HetznerPolicyDiff => {
-  const allRules = [...before.rules, ...after.rules]
-  const serverPatterns = allRules.flatMap((r) => (r.server === undefined ? [] : [r.server]))
-  const agentPatterns = allRules.flatMap((r) => (r.when?.agent === undefined ? [] : [r.when.agent]))
-  const servers = sampleValues(serverPatterns)
-  const agents = sampleValues(agentPatterns)
-  const modes: Array<HetznerModeChange> = []
-
-  for (const action of hetznerActionNames) {
-    for (const s of servers) {
-      for (const a of agents) {
-        const call: HetznerCallAction = {
-          action,
-          targets: s.value === "__other_unmatched__" ? {} : { server: s.value },
-          unresolved: [],
-          server: s.value,
-        }
-        const b = evaluateActionWorkWith(hetznerPolicyRules, before, a.value, call).decision.mode
-        const n = evaluateActionWorkWith(hetznerPolicyRules, after, a.value, call).decision.mode
-        if (b !== n) {
-          modes.push({ action, server: s.label, agent: a.label, before: b, after: n, loosens: strictness[n] < strictness[b] })
-        }
-      }
-    }
+const rulesDiffer = (a: ReadonlyArray<HetznerRule>, b: ReadonlyArray<HetznerRule>): boolean => {
+  const ca = ruleCounts(a)
+  const cb = ruleCounts(b)
+  if (ca.size !== cb.size) return true
+  for (const [k, n] of ca) {
+    if (cb.get(k) !== n) return true
   }
-  modes.sort((x, y) => Number(y.loosens) - Number(x.loosens))
+  return false
+}
 
+export const hetznerPolicyDiff = (
+  before: HetznerPolicy,
+  after: HetznerPolicy,
+  work: number = maxHetznerDiffWork,
+): HetznerPolicyDiff => {
   const grantCaps: Array<HetznerGrantCapChange> = []
   for (const action of hetznerActionNames) {
     const b = hetznerGrantCapFor(before, action)
@@ -236,11 +213,65 @@ export const hetznerPolicyDiff = (before: HetznerPolicy, after: HetznerPolicy): 
     }
   }
 
-  return { modes, grantCaps }
+  let left = work
+  const modes: Array<HetznerModeChange> = []
+  let tooLargeToCompare = false
+
+  outer: for (const action of hetznerActionNames) {
+    const matches = (r: HetznerRule) => actionPatternMatches("api.call", r.action, action, undefined)
+    const was = before.rules.filter(matches)
+    const now = after.rules.filter(matches)
+    if (!rulesDiffer(was, now)) continue
+    const relevant = [...was, ...now]
+    const servers = sampleGlobCells(relevant.flatMap((r) => (r.server === undefined ? [] : [r.server])))
+    const agents = sampleGlobCells(
+      relevant.flatMap((r) => (r.when?.agent === undefined ? [] : [r.when.agent])),
+      { caseFold: true },
+    )
+    if (servers === undefined || agents === undefined) {
+      tooLargeToCompare = true
+      break outer
+    }
+    for (const s of servers) {
+      for (const a of agents) {
+        left -= 1
+        if (left < 0) {
+          tooLargeToCompare = true
+          break outer
+        }
+        const call: HetznerCallAction = {
+          action,
+          targets: s.isOther === true ? {} : { server: s.value },
+          unresolved: [],
+          server: s.value,
+        }
+        const b = evaluateActionWorkWith(hetznerPolicyRules, before, a.value, call)
+        const n = evaluateActionWorkWith(hetznerPolicyRules, after, a.value, call)
+        left -= b.work + n.work
+        if (left < 0) {
+          tooLargeToCompare = true
+          break outer
+        }
+        if (b.decision.mode !== n.decision.mode) {
+          modes.push({
+            action,
+            server: s.label,
+            agent: a.label,
+            before: b.decision.mode,
+            after: n.decision.mode,
+            loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
+          })
+        }
+      }
+    }
+  }
+  if (tooLargeToCompare) return { modes: [], tooLargeToCompare: true, grantCaps }
+  modes.sort((x, y) => Number(y.loosens) - Number(x.loosens))
+  return { modes, tooLargeToCompare: false, grantCaps }
 }
 
 export const hetznerDiffLoosens = (diff: HetznerPolicyDiff): boolean =>
-  diff.modes.some((m) => m.loosens) || diff.grantCaps.some((g) => g.loosens)
+  diff.tooLargeToCompare || diff.modes.some((m) => m.loosens) || diff.grantCaps.some((g) => g.loosens)
 
 const formatCap = (cap: GrantCap): string => (cap === "none" ? "no grant" : `${cap.minutes} min, ${cap.uses} uses`)
 
@@ -264,13 +295,19 @@ export const hetznerChangeLines = (
     })),
   ].toSorted((a, b) => Number(b.loosens) - Number(a.loosens))
 
+export type HetznerAgentProposalIssue =
+  | { readonly _tag: "HighImpact"; readonly kind: "allow" | "grant-cap"; readonly change: string }
+  | { readonly _tag: "TooLarge" }
+
 export const hetznerAgentProposalIssue = (
   before: HetznerPolicy,
   after: HetznerPolicy,
-): { readonly _tag: "HighImpact"; readonly kind: "allow" | "grant-cap"; readonly change: string } | undefined => {
+  work: number = maxHetznerDiffWork,
+): HetznerAgentProposalIssue | undefined => {
   const raisedCap = raisedGrantCapIssue(hetznerActionNames, meta, before, after)
   if (raisedCap !== undefined) return { _tag: "HighImpact", kind: "grant-cap", change: raisedCap }
-  const diff = hetznerPolicyDiff(before, after)
+  const diff = hetznerPolicyDiff(before, after, work)
+  if (diff.tooLargeToCompare) return { _tag: "TooLarge" }
   for (const m of diff.modes) {
     if (m.loosens && m.after === "allow" && isHetznerHighImpact(m.action)) {
       return {
@@ -293,6 +330,7 @@ export const hetznerRuleWarnings = (
   after: HetznerPolicy,
   diff: HetznerPolicyDiff = hetznerPolicyDiff(before, after),
 ): ReadonlyArray<{ readonly change: string; readonly loophole: Loophole }> => {
+  if (diff.tooLargeToCompare) return []
   const warned = new Set(diff.modes.filter((m) => m.loosens && m.after === "allow").map((m) => m.action))
   return after.rules
     .filter((rule) => rule.mode === "allow" && !before.rules.some((had) => sameJson(had, rule)))
@@ -303,24 +341,34 @@ export const hetznerRuleWarnings = (
     )
 }
 
-export const hetznerPolicyChangePresentation = (before: HetznerPolicy, after: HetznerPolicy): PolicyChangePresentation => {
-  const diff = hetznerPolicyDiff(before, after)
+export const hetznerPolicyChangePresentation = (
+  before: HetznerPolicy,
+  after: HetznerPolicy,
+  work: number = maxHetznerDiffWork,
+): PolicyChangePresentation => {
+  const diff = hetznerPolicyDiff(before, after, work)
   const lines = hetznerChangeLines(diff)
   const looseningLines = lines.filter((l) => l.loosens).map((l) => boundText(l.text, renderBounds.text))
   const tighteningCount = lines.filter((l) => !l.loosens).length
   const shown = looseningLines.slice(0, renderBounds.loosening)
-  const loopholes: Array<{ readonly change: string; readonly loophole: Loophole }> = []
-  for (const m of diff.modes) {
-    if (!m.loosens || m.after !== "allow") continue
-    const lp = hetznerActions[m.action].loophole
-    if (lp !== undefined) {
-      loopholes.push({ change: `${m.action} on ${m.server}`, loophole: lp })
-    }
-  }
+  const loopholes: Array<{ readonly change: string; readonly loophole: Loophole }> = diff.tooLargeToCompare
+    ? after.rules
+        .filter((rule) => rule.mode === "allow" && !before.rules.some((had) => sameJson(had, rule)))
+        .flatMap((rule) =>
+          loopholesOf(hetznerPolicyRules, rule.action).map(({ loophole }) => ({
+            change: `${rule.action}: allow`,
+            loophole,
+          })),
+        )
+    : diff.modes.flatMap((m) => {
+        if (!m.loosens || m.after !== "allow") return []
+        const lp = hetznerActions[m.action].loophole
+        return lp === undefined ? [] : [{ change: `${m.action} on ${m.server}`, loophole: lp }]
+      })
   return {
     summary: {
       loosens: hetznerDiffLoosens(diff),
-      too_large: false,
+      too_large: diff.tooLargeToCompare,
       loosening: shown,
       loosening_omitted: Math.max(0, looseningLines.length - shown.length),
       tightening_count: tighteningCount,
@@ -412,7 +460,7 @@ export const hetznerEditsWithoutEffect = (policy: HetznerPolicy, edits: Readonly
     const next = applyHetznerEdits(current, [edit])
     if (Result.isFailure(next)) continue
     const diff = hetznerPolicyDiff(current, next.success)
-    if (diff.modes.length === 0 && diff.grantCaps.length === 0) out.push(index)
+    if (!diff.tooLargeToCompare && diff.modes.length === 0 && diff.grantCaps.length === 0) out.push(index)
     current = next.success
   }
   return out
