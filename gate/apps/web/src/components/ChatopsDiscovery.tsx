@@ -1,7 +1,15 @@
-import { applicableEdits, type ChatopsFinding, type Policy } from "@scro/core/github"
+import {
+  canScopeChatopsWord,
+  type ChatopsFinding,
+  chatopsKey,
+  chatopsWordReposOf,
+  type Policy,
+} from "@scro/core/github"
 import { useState } from "react"
 import { ChatopsDiscovery as DiscoveryAnswer } from "../lib/api"
 import { errorMessage, postJson } from "../lib/client"
+import { applyDiscoveryFinding } from "../lib/draft"
+import { Icon } from "./icons"
 import { Badge, Button, Card, ErrorBanner } from "./ui"
 
 /** What a finding offers to add, in words. */
@@ -52,45 +60,89 @@ const offer = (finding: ChatopsFinding) => {
 
 /**
  * The findings of one discovery against `policy`: each says what starts the
- * workflow and offers its edits, or that the policy already has them.
+ * workflow and offers its edits, or that the policy already has them. When no
+ * default-branch workflow tests `/deploy` (and none failed closed on text),
+ * offers scoping `/deploy` to whole-word matching in `repo` (C-chatops-word-repos).
  */
 export function ChatopsFindings({
   policy,
   findings,
+  repo,
   onAdd,
+  onScopeDeployWord,
 }: {
   readonly policy: Policy
   readonly findings: ReadonlyArray<ChatopsFinding>
+  readonly repo?: string
   readonly onAdd: (finding: ChatopsFinding) => void
+  readonly onScopeDeployWord?: (repo: string) => void
 }) {
-  if (findings.length === 0) {
-    return <p className="muted">No workflow in this repo starts on a comment, a review, an issue text or a label.</p>
-  }
+  const deploy = policy.chatops.find((c) => chatopsKey(c.command) === "/deploy")
+  const normalizedRepo = repo?.trim().toLowerCase()
+  const offersDeployScope =
+    normalizedRepo !== undefined &&
+    onScopeDeployWord !== undefined &&
+    deploy !== undefined &&
+    canScopeChatopsWord(findings, "/deploy")
+  const deployAlreadyScoped =
+    offersDeployScope && chatopsWordReposOf(deploy).some((r) => r === normalizedRepo)
+
   return (
-    <ul className="stack stack-sm">
-      {findings.map((finding) => {
-        const covered = applicableEdits(policy, finding.edits).applied.length === 0
-        return (
-          <li key={`${finding.workflow} ${finding.event} ${finding._tag}`} className="stack stack-sm">
-            <p>
-              <code>{finding.workflow}</code>
-              {finding.event === "*" ? " could not be read" : <> on <code>{finding.event}</code></>}{" "}
-              {finding._tag === "AnyText" && <Badge tone="ask">fails closed</Badge>}
+    <div className="stack stack-sm">
+      {findings.length === 0 ? (
+        <p className="muted">No workflow in this repo starts on a comment, a review, an issue text or a label.</p>
+      ) : (
+        <ul className="stack stack-sm">
+          {findings.map((finding) => {
+            const covered = applyDiscoveryFinding(policy, finding, normalizedRepo) === undefined
+            return (
+              <li key={`${finding.workflow} ${finding.event} ${finding._tag}`} className="stack stack-sm">
+                <p>
+                  <code>{finding.workflow}</code>
+                  {finding.event === "*" ? " could not be read" : <> on <code>{finding.event}</code></>}{" "}
+                  {finding._tag === "AnyText" && <Badge tone="ask">fails closed</Badge>}
+                </p>
+                {offer(finding)}
+                {covered ? (
+                  <p className="muted small">Already in the policy.</p>
+                ) : (
+                  <div>
+                    <Button size="sm" icon="plus" onClick={() => onAdd(finding)}>
+                      Add to the draft
+                    </Button>
+                  </div>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {offersDeployScope && normalizedRepo !== undefined && (
+        <div className="stack stack-sm">
+          {deployAlreadyScoped ? (
+            <p className="muted small">
+              <code>/deploy</code> already matches as a whole word only in <code>{normalizedRepo}</code>.
             </p>
-            {offer(finding)}
-            {covered ? (
-              <p className="muted small">Already in the policy.</p>
-            ) : (
+          ) : (
+            <>
+              <p>
+                No workflow on the default branch tests <code>/deploy</code>. Match <code>/deploy</code> as a whole word
+                only in <code>{normalizedRepo}</code> (skipping paths, URLs and inline code).
+              </p>
+              <p className="small">
+                <Icon name="alert" /> Discovery reads the default branch only: a PR branch workflow or an external
+                GitHub App could still read raw comment text.
+              </p>
               <div>
-                <Button size="sm" icon="plus" onClick={() => onAdd(finding)}>
-                  Add to the draft
+                <Button size="sm" icon="plus" onClick={() => onScopeDeployWord(normalizedRepo)}>
+                  Match /deploy as whole word
                 </Button>
               </div>
-            )}
-          </li>
-        )
-      })}
-    </ul>
+            </>
+          )}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -102,10 +154,12 @@ export function ChatopsFindings({
 export function ChatopsDiscovery({
   policy,
   onAdd,
+  onScopeDeployWord,
 }: {
   /** The draft, or the policy in force when nothing is being edited. */
   readonly policy: Policy
-  readonly onAdd: (finding: ChatopsFinding) => void
+  readonly onAdd: (finding: ChatopsFinding, repo: string) => void
+  readonly onScopeDeployWord?: (repo: string) => void
 }) {
   const [repo, setRepo] = useState("")
   const [busy, setBusy] = useState(false)
@@ -152,7 +206,13 @@ export function ChatopsDiscovery({
         {found && (
           <div className="stack stack-sm">
             <h3>{found.repo}</h3>
-            <ChatopsFindings policy={policy} findings={found.findings} onAdd={onAdd} />
+            <ChatopsFindings
+              policy={policy}
+              findings={found.findings}
+              repo={found.repo}
+              onAdd={(finding) => onAdd(finding, found.repo)}
+              {...(onScopeDeployWord === undefined ? {} : { onScopeDeployWord })}
+            />
           </div>
         )}
       </div>

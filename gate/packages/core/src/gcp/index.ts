@@ -112,7 +112,17 @@ export {
   gcpVertexEndpointScopeAxes,
   gcpVertexScopeAxes,
 } from "./scope-axes"
-export { applyGcpEdits, gcpEditsWithoutEffect, gcpEditGuide, gcpEditText, GcpPolicyEdit, GcpProposalChange, gcpRuleText } from "./proposal"
+export {
+  applyGcpEdits,
+  gcpEditGuide,
+  gcpEditsWithoutEffect,
+  gcpEditText,
+  GcpPolicyEdit,
+  GcpProposalChange,
+  gcpRuleText,
+  gcpShadowedAddedRules,
+  gcpShadowWarnings,
+} from "./proposal"
 export { type GcpHost, gcpHost, gcpHosts, gcpLocationPattern, readRequestLine, templateProblems } from "./read"
 export {
   gcpRecheckDifference,

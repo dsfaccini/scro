@@ -1,7 +1,7 @@
 import { revealInvisible } from "@scro/core"
 import type { GateProposalDetail } from "../lib/api"
 import { gateName } from "../lib/gate-name"
-import { gateChangeLines, gateRuleWarnings } from "../lib/policy-view"
+import { gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { formatTime } from "../lib/time"
 import { AgentText } from "./AgentText"
 import { ProposalStatus } from "./ProposalStatus"
@@ -104,6 +104,9 @@ export function GateProposalView({
             lines={gateChangeLines(review)}
             loosens={review.loosens}
             ruleWarnings={gateRuleWarnings(review)}
+            shadowWarnings={review.shadowWarnings ?? []}
+            shadowedRules={review.shadowedRules ?? []}
+            empty={gateEmptyMessage(gateName(proposal.gate), version, review)}
             inRed={detail.inRed}
             busy={busy}
             signLabel="Sign on the vault page to apply"

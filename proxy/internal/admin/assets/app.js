@@ -7817,57 +7817,114 @@ async function setLabel() {
 // ---- a credential's rules (C205) ----
 
 // rulesCredential is the stored credential the rules dialog changes, with a
-// D154 draft per credential.
+// D154 draft per credential. rulesAsked is the rules request being reviewed,
+// or null when opened directly from Credentials.
 let rulesCredential = null;
+let rulesAsked = null;
 const rulesDraftName = (id) => `credential.rules.${id}`;
 
-function fillRulesDialog(c) {
+function renderRulesProposal(c, asked) {
+  const box = $("rules-proposal");
+  if (!box) return;
+  if (!asked || !asked.rules_proposal) {
+    box.hidden = true;
+    fill(box);
+    return;
+  }
+  const p = asked.rules_proposal;
+  const analysis = rm.analyzeRulesProposal(c, p, {
+    replace: Boolean(p.replace),
+    baseUpdatedAt: p.base_updated_at || null,
+  });
+  const group = (title, items, fmt, prefix, cls = "") => items.length
+    ? h("div", { class: "rules-diff-group" },
+      h("h3", null, title),
+      h("ul", { class: "rules-diff-list" }, items.map((x) => h("li", { class: cls || null, translate: "no" }, `${prefix}${fmt(x)}`))))
+    : null;
+  const groups = [
+    group("Hosts added", analysis.hostsAdded, (x) => x, "+ ", "danger-text"),
+    group("Allow rules added", analysis.allowAdded, ruleText, "+ ", "danger-text"),
+    group("Ask rules removed", analysis.askRemoved, ruleText, "− ", "danger-text"),
+    group("Deny rules removed", analysis.denyRemoved, ruleText, "− ", "danger-text"),
+    group("Allow rules removed", analysis.allowRemoved, ruleText, "− "),
+    group("Ask rules added", analysis.askAdded, ruleText, "+ "),
+    group("Deny rules added", analysis.denyAdded, ruleText, "+ "),
+    group("Injections added", analysis.injectAdded, injectText, "+ "),
+    group("Injections removed", analysis.injectRemoved, injectText, "− "),
+  ].filter(Boolean);
+  fill(box,
+    h("div", { class: "rules-proposal-head" },
+      h("span", null, p.replace ? "Proposed full replacement" : "Proposed diff"),
+      p.replace ? h("span", { class: "badge warn" }, "Replaces all rules") : null),
+    analysis.warnings.map((w) => h("div", { class: `banner ${w.tone === "danger" ? "danger" : "warn"}`, role: "alert" }, h("p", null, w.text))),
+    groups.length ? groups : h("p", { class: "hint" }, "No difference from the credential's current rules."),
+  );
+  box.hidden = false;
+}
+
+function fillRulesDialog(c, asked = null) {
   const form = $("rules-form");
   form.reset();
   rulesCredential = c;
-  const draft = readDraft(rulesDraftName(c.id));
+  rulesAsked = asked;
+  const draft = asked ? null : readDraft(rulesDraftName(c.id));
   // A credential stored before its preset gained a gate opens on the
   // preset's rules, which the change stores with the gate (C366, C368).
-  const skipped = skippedGate(c);
-  const r = skipped ? upgradeRules(skipped, c) : c;
-  form.allow.value = draft ? str(draft.fields.allow) : rulesText(r.allow);
+  const skipped = asked ? null : skippedGate(c);
+  const r = asked && asked.rules_proposal ? asked.rules_proposal : skipped ? upgradeRules(skipped, c) : c;
+  form.allow.value = draft ? str(draft.fields.allow) : rulesText(r.allow || []);
   if (form.ask) form.ask.value = draft && typeof draft.fields.ask === "string" ? draft.fields.ask : rulesText(r.ask || []);
-  form.deny.value = draft ? str(draft.fields.deny) : rulesText(r.deny);
-  form.inject.value = draft ? str(draft.fields.inject) : injectLines(r.inject);
+  form.deny.value = draft ? str(draft.fields.deny) : rulesText(r.deny || []);
+  form.inject.value = draft ? str(draft.fields.inject) : injectLines(r.inject || []);
   for (const f of ["allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `rules-${f}-error`, "");
   $("rules-dialog-title").textContent = `Rules of credential ${c.id}`;
-  fill($("rules-lede"), ...(skipped
-    ? ["Adds the gate ", mono(skipped.gate), ". Its secret, placeholder and machines stay as they are."]
-    : ["Its secret, ", c.gate ? ["gate ", mono(c.gate), ", "] : null, "placeholder and machines stay as they are."]));
+  fill($("rules-lede"), ...(asked && asked.rules_proposal
+    ? [`${requesterName(asked)} asks to ${asked.rules_proposal.replace ? "replace all rules" : "change rules"} of `, mono(c.id), ". Review the diff, edit if needed, then save with your passkey."]
+    : skipped
+      ? ["Adds the gate ", mono(skipped.gate), ". Its secret, placeholder and machines stay as they are."]
+      : ["Its secret, ", c.gate ? ["gate ", mono(c.gate), ", "] : null, "placeholder and machines stay as they are."]));
+  renderRulesProposal(c, asked);
   showDraftNote("rules-draft-note", draft, null, () => {
     clearDraft(rulesDraftName(c.id));
     renderDrafts();
-    fillRulesDialog(c);
+    fillRulesDialog(c, null);
     focusOnFine(form.allow);
   });
 }
 
-function openRulesDialog(c) {
-  fillRulesDialog(c);
+function openRulesDialog(c, asked = null) {
+  fillRulesDialog(c, asked);
   showDialog($("rules-dialog"));
   focusOnFine($("rules-form").allow);
+}
+
+// openRulesRequest opens Edit rules of the credential rules request r names,
+// prefilled with the proposed rules and showing the diff and widening warnings.
+// The rules come from the request the proxy process holds, never from a link;
+// the person's credential.set_rules passkey tap decides.
+async function openRulesRequest(r) {
+  const held = await readList("/v1/credentials");
+  if (held === null) return;
+  const c = held.credentials.find((x) => x.id === r.rules_of);
+  if (!c) throw new PageError("not_found", `${r.rules_of} is no longer stored`);
+  openRulesDialog(c, r);
 }
 
 // rulesDiff compares rules with stored's as sets. Hosts and allow rules
 // added and deny rules removed widen which requests get the secret (danger);
 // allow rules removed, deny rules added and changed injections do not (rows).
 // gate is the gate the change adds, "" for none.
-function rulesDiff(stored, rules, gate = "") {
+function rulesDiff(stored, rules, gate = "", { warnAuthPaths = false } = {}) {
   const key = (r) => v.canonicalize(r);
   const minus = (a, b) => {
     const keep = new Set(b.map(key));
     return a.filter((r) => !keep.has(key(r)));
   };
   const items = (xs, text, cls = "plain") => h("ul", { class: cls }, xs.map((x) => h("li", null, text(x))));
-  const had = new Set(stored.allow.map((r) => pageHost(r.host)));
-  const hosts = [...new Set(rules.allow.map((r) => pageHost(r.host)))].filter((x) => !had.has(x));
   const storedAsk = stored.ask || [];
   const nextAsk = rules.ask || [];
+  const had = new Set([...stored.allow, ...storedAsk].map((r) => pageHost(r.host)));
+  const hosts = [...new Set([...rules.allow, ...nextAsk].map((r) => pageHost(r.host)))].filter((x) => !had.has(x));
   const change = {
     allowAdded: minus(rules.allow, stored.allow),
     askRemoved: minus(storedAsk, nextAsk),
@@ -7878,8 +7935,12 @@ function rulesDiff(stored, rules, gate = "") {
     injectRemoved: minus(stored.inject, rules.inject),
     injectAdded: minus(rules.inject, stored.inject),
   };
+  const authWidening = warnAuthPaths && !gate
+    ? [...change.allowAdded, ...change.askRemoved, ...change.denyRemoved].filter((r) => rm.isAuthBearingPath(r.path))
+    : [];
   const danger = [
     hosts.length ? ["Hosts added", items(hosts, mono, "plain danger")] : null,
+    authWidening.length ? ["Auth-bearing paths", items(authWidening, ruleText, "plain danger")] : null,
     change.allowAdded.length ? ["Allow rules added", items(change.allowAdded, ruleText, "plain danger")] : null,
     change.askRemoved.length ? ["Ask rules removed", items(change.askRemoved, ruleText, "plain danger")] : null,
     change.denyRemoved.length ? ["Deny rules removed", [items(change.denyRemoved, ruleText, "plain danger"), gateDecides(gate)]] : null,
@@ -7927,7 +7988,7 @@ async function setCredentialRules() {
     markField(form.allow, "rules-allow-error", gateProblem, true);
     throw new PageError("gate_required", gateProblem);
   }
-  const diff = rulesDiff(c, rules, gate);
+  const diff = rulesDiff(c, rules, gate, { warnAuthPaths: Boolean(rulesAsked) });
   if (!diff.changed && !gate) throw new PageError("no_change", "the credential already has exactly these rules");
   const action = { kind: "credential.set_rules", id: c.id, ...rules };
   const group = credentialGroup(gate, c);
@@ -7940,6 +8001,7 @@ async function setCredentialRules() {
     danger: grouped.length + diff.danger.length > 0,
   });
   clearDraft(rulesDraftName(c.id));
+  rulesAsked = null;
   $("rules-dialog").close();
   notice(`Rules of credential ${c.label ? `${c.id} (${c.label})` : c.id} changed${gate ? `, with the gate ${gate}` : ""}. Its secret and machines stay as they were.`);
 }
@@ -8961,6 +9023,26 @@ function changeCountWords(add, remove) {
   return parts.join(", ") || "No change";
 }
 
+function rulesRequestSummary(p) {
+  if (!p) return "rules change";
+  if (p.replace) {
+    const parts = [];
+    if ((p.allow || []).length) parts.push(`${p.allow.length} allow`);
+    if ((p.ask || []).length) parts.push(`${p.ask.length} ask`);
+    if ((p.deny || []).length) parts.push(`${p.deny.length} deny`);
+    if ((p.added_hosts || []).length) parts.push(`+${p.added_hosts.length} host${p.added_hosts.length === 1 ? "" : "s"}`);
+    return `replace (${parts.join(", ") || "rules"})`;
+  }
+  const parts = [];
+  if ((p.added_hosts || []).length) parts.push(`+${p.added_hosts.length} host${p.added_hosts.length === 1 ? "" : "s"}`);
+  if ((p.add_allow || []).length) parts.push(`+${p.add_allow.length} allow`);
+  if ((p.add_ask || []).length) parts.push(`+${p.add_ask.length} ask`);
+  if ((p.add_deny || []).length) parts.push(`+${p.add_deny.length} deny`);
+  const removed = (p.remove_allow || []).length + (p.remove_ask || []).length + (p.remove_deny || []).length;
+  if (removed) parts.push(`−${removed} rule${removed === 1 ? "" : "s"}`);
+  return parts.join(", ") || "rules change";
+}
+
 function renderKeysWaiting() {
   $("keys-waiting").hidden = !keyOffers.length && !keyRequests.length;
   fill($("keys-waiting-list"), keyOffers.map((o) => h("li", null,
@@ -8974,7 +9056,12 @@ function renderKeysWaiting() {
       h("p", { class: "item-title" }, `${requesterName(r)} asks to change its credentials`),
       h("p", { class: "meta" }, `${changeCountWords(r.credentials.length, (r.release || []).length)} · open until ${clock(r.expires_at)}`)),
     h("div", { class: "item-actions" },
-      h("button", { type: "button", class: "small", onclick: () => openChangeCredentials(r.request_id) }, "Review"))) : r.names_of ? h("li", null,
+      h("button", { type: "button", class: "small", onclick: () => openChangeCredentials(r.request_id) }, "Review"))) : r.rules_of && r.rules_proposal ? h("li", null,
+    h("div", { class: "item-main" },
+      h("p", { class: "item-title" }, `${requesterName(r)} asks to ${r.rules_proposal.replace ? "replace" : "change"} ${r.rules_of}'s rules`),
+      h("p", { class: "meta" }, `${rulesRequestSummary(r.rules_proposal)} · open until ${clock(r.expires_at)}`)),
+    h("div", { class: "item-actions" },
+      h("button", { type: "button", class: "small", onclick: run(() => openRulesRequest(r)) }, "Review"))) : r.names_of ? h("li", null,
     h("div", { class: "item-main" },
       h("p", { class: "item-title" }, `${requesterName(r)} asks to rename ${r.names_of}'s names`),
       h("p", { class: "meta" }, `${requestEnv(r).join(", ")} · open until ${clock(r.expires_at)}`)),
@@ -9087,6 +9174,12 @@ async function readKey(flow) {
         if (!live()) return;
         closeKeyView({ dismiss: false });
         return openChangeCredentials(k.source.requestId);
+      }
+      // A rules request opens Edit rules prefilled with the proposed diff.
+      if (k.request.rules_of && k.request.rules_proposal) {
+        if (!live()) return;
+        closeKeyView({ dismiss: false });
+        return openRulesRequest(k.request).catch(showError);
       }
       // A names request opens Edit placeholders, not the store view.
       if (k.request.names_of) {
@@ -16991,7 +17084,7 @@ function init() {
   const saveCidrsDraft = () => cidrsToken && writeDraft(cidrsDraftName(cidrsToken.id), { cidr_mode: cidrMode($("cidrs-form")), cidrs: $("cidrs-form").cidrs.value });
   const saveRulesDraft = () => {
     const f = $("rules-form");
-    if (rulesCredential) writeDraft(rulesDraftName(rulesCredential.id), { allow: f.allow.value, ask: f.ask ? f.ask.value : "", deny: f.deny.value, inject: f.inject.value });
+    if (rulesCredential && !rulesAsked) writeDraft(rulesDraftName(rulesCredential.id), { allow: f.allow.value, ask: f.ask ? f.ask.value : "", deny: f.deny.value, inject: f.inject.value });
   };
   for (const [form, save] of [["credential-form", saveCredentialDraft], ["token-form", saveTokenDraft], ["passkey-form", savePasskeyDraft],
     ["label-form", saveLabelDraft], ["cidrs-form", saveCidrsDraft], ["folder-form", saveFolderDraft], ["rules-form", saveRulesDraft],

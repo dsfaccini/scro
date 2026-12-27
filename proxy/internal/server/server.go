@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/admin"
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/attestation"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/blocks"
@@ -1050,6 +1051,11 @@ func (k *keys) SealKeyPQ() ([]byte, error) { return k.vault.SealKeyPQ() }
 
 // CheckCustomOffer checks a Custom offer by the credential form's rules (C297).
 func (k *keys) CheckCustomOffer(o keybox.Offer) error { return admin.CheckCustomOffer(o) }
+
+// CheckSetRules checks a proposed credential.set_rules change by admin's rules.
+func (k *keys) CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject []store.Injection) error {
+	return admin.CheckSetRules(c, allow, ask, deny, inject)
+}
 
 // CheckOfferOverlap checks whether adding preset (with env) to forAgents would
 // clash with a stored credential on any of those tokens.

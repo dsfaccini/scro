@@ -277,6 +277,32 @@ func CheckCustomOffer(o keybox.Offer) error {
 	return checkEnv(env)
 }
 
+// CheckSetRules checks a proposed credential.set_rules change for stored
+// credential c by the same rules credential.set_rules enforces at challenge
+// time, plus the custom-credential host cap and gated-host check.
+func CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject []store.Injection) error {
+	if c.Gate == "" && presets.PresetOf(c) == presets.Custom {
+		hosts := map[string]bool{}
+		for _, r := range slices.Concat(allow, ask) {
+			h, err := allowlist.CanonicalHost(r.Host)
+			if err != nil {
+				return err
+			}
+			if gate, where := presetGates.gateOf(h); gate != "" {
+				return fmt.Errorf("host %s is %s: store its key from that preset", r.Host, where)
+			}
+			if presets.OverlapsReleaseAssetsHost(r.Host) {
+				return fmt.Errorf("host %s overlaps %s, which scro puts in NO_PROXY for direct public GitHub release downloads; credentials cannot target it or its subdomains", r.Host, presets.ReleaseAssetsHost)
+			}
+			hosts[h] = true
+		}
+		if len(hosts) > maxCustomHosts {
+			return fmt.Errorf("a custom credential names at most %d hosts", maxCustomHosts)
+		}
+	}
+	return checkRules(allow, ask, deny, inject, c.Gate)
+}
+
 // sealedSecret is credential.add's request member when the action names no
 // offer: the secret the vault page sealed to the seal key.
 type sealedSecret struct {

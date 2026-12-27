@@ -185,13 +185,30 @@ export const formatPolicy = (reply: PolicyReply): ReadonlyArray<string> => {
     `gate labels: ${list(policy.gateLabels)}`,
     `merge labels (adding one that is a gate label freezes the PR's head branch): ${list([...builtInMergeLabels, ...(policy.mergeLabels ?? [])])}`,
     `grant caps: ${policy.grantCaps.length === 0 ? "built-in" : policy.grantCaps.map((c) => `${c.action} ${capText(c.cap)}`).join(", ")}`,
-    `chatops: ${policy.chatops.length === 0 ? "none" : policy.chatops.map((c) => `${e(c.command)}${c.match === "word" ? " (whole word)" : ""} → ${c.action}`).join(", ")}`,
+    `chatops: ${
+      policy.chatops.length === 0
+        ? "none"
+        : policy.chatops
+            .map((c) => {
+              const parts = [
+                ...(c.match === "word" ? ["whole word"] : []),
+                ...(c.wordRepos !== undefined && c.wordRepos.length > 0
+                  ? [`whole word in ${c.wordRepos.map(e).join(", ")}`]
+                  : []),
+              ]
+              return `${e(c.command)}${parts.length === 0 ? "" : ` (${parts.join("; ")})`} → ${c.action}`
+            })
+            .join(", ")
+    }`,
     "rules (the most specific match wins; ties take the strictest mode):",
     ...policy.rules.flatMap((rule, i) => [
       `  ${i + 1}. ${ruleText(rule)}`,
       ...reply.loopholes
         .filter((l) => l.rule === i)
         .map(({ action, loophole }) => `     loophole warning, ${e(action)}: ${e(loopholeText(loophole))}`),
+      ...(reply.shadowWarnings ?? [])
+        .filter((w) => w.rule === i)
+        .map((w) => `     shadow warning: ${e(w.message)}`),
     ]),
   ]
 }
@@ -213,6 +230,9 @@ export const formatGatePolicy = (reply: GatePolicyReply): ReadonlyArray<string> 
       ...reply.loopholes
         .filter((l) => l.rule === i)
         .map(({ action, loophole }) => `     loophole warning, ${e(action)}: ${e(loopholeText(loophole))}`),
+      ...(reply.shadowWarnings ?? [])
+        .filter((w) => w.rule === i)
+        .map((w) => `     shadow warning: ${e(w.message)}`),
     ]),
   ]
 }
@@ -283,6 +303,7 @@ export const formatProposalCreated = (created: ProposalCreated): ReadonlyArray<s
   `proposal ${e(created.id)} is open. Nothing changes until the person signs it at`,
   `  ${e(created.url)}`,
   ...created.noEffect.map((line) => `warning: ${e(line)}`),
+  ...(created.shadowWarnings ?? []).map((w) => `warning: rule ${w.rule + 1} (${e(w.ruleText)}): ${e(w.message)}`),
 ]
 
 export const formatUnfreezeRequested = (asked: UnfreezeRequested): ReadonlyArray<string> => [e(asked.message)]

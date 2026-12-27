@@ -6,7 +6,7 @@ import { type ReactNode, useCallback, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { awsRuleLoopholes } from "../lib/aws-policy-view"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { capText, filterMatches, gateChangeLines, gateRuleWarnings } from "../lib/policy-view"
+import { capText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
@@ -436,6 +436,10 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
               lines={gateChangeLines(reviewing.review.review)}
               loosens={reviewing.review.review.loosens}
               ruleWarnings={gateRuleWarnings(reviewing.review.review)}
+              shadowWarnings={reviewing.review.review.shadowWarnings ?? []}
+              shadowedRules={reviewing.review.review.shadowedRules ?? []}
+              empty={gateEmptyMessage("AWS", inForce.version, reviewing.review.review)}
+              allowPrimarySignWhenEmpty={inForce.version === null && reviewing.review.review.emptyReason === "matches_in_force"}
               busy={busy}
               opening={opening}
               signLabel="Sign on the vault page"

@@ -6,6 +6,7 @@
  */
 import { Schema } from "effect"
 import { GrantCap } from "./grant"
+import { ShadowWarning } from "./shadow"
 
 /** One action of the gate as an agent writes a proposal for it. */
 export const GateActionView = Schema.Struct({
@@ -86,12 +87,13 @@ export const RuleLoophole = Schema.Struct({
 })
 export type RuleLoophole = typeof RuleLoophole.Type
 
-/** The gate's policy in force, read-only, and its rules' loophole warnings. */
+/** The gate's policy in force, read-only, and its rules' loophole and shadow warnings. */
 export const GatePolicyReply = Schema.Struct({
   gate: Schema.String,
   version: Schema.NullOr(Schema.Int),
   signedAt: Schema.NullOr(Schema.Number),
   policy: Schema.Unknown,
   loopholes: Schema.Array(RuleLoophole),
+  shadowWarnings: Schema.optionalKey(Schema.Array(ShadowWarning)),
 })
 export type GatePolicyReply = typeof GatePolicyReply.Type

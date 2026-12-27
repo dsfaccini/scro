@@ -315,5 +315,32 @@ describe("lowerGitHubDesiredPolicy", () => {
     assert.isTrue(
       Result.isFailure(lowerGitHubDesiredPolicy(start, { ...start, owners: [...start.owners, "acme"] })),
     )
+    // C-chatops-word-repos: desired policy changes to wordRepos are refused (owner-only on policy page).
+    assert.isTrue(
+      Result.isFailure(
+        lowerGitHubDesiredPolicy(start, {
+          ...start,
+          chatops: start.chatops.map((c) => (c.command === "/deploy" ? { ...c, wordRepos: ["acme/docs"] } : c)),
+        }),
+      ),
+    )
+    assert.isTrue(
+      Result.isFailure(
+        lowerGitHubDesiredPolicy(start, {
+          ...start,
+          chatops: [...start.chatops, { command: "/ship", action: "pr.merge", wordRepos: ["acme/docs"] }],
+        }),
+      ),
+    )
+    // Unrelated edits succeed when an existing command's wordRepos stays unchanged.
+    const withWordRepo = {
+      ...start,
+      chatops: start.chatops.map((c) => (c.command === "/deploy" ? { ...c, wordRepos: ["acme/docs"] } : c)),
+    }
+    const unrelated = lowerGitHubDesiredPolicy(withWordRepo, {
+      ...withWordRepo,
+      owners: [...withWordRepo.owners, "acme-labs"],
+    })
+    assert.deepStrictEqual(Result.getOrThrow(unrelated), [{ _tag: "AddOwner", owner: "acme-labs" }])
   })
 })

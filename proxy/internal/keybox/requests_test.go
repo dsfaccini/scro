@@ -5,6 +5,9 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
 // TestRequests: one request per token and preset, asking again returns it
@@ -71,5 +74,45 @@ func TestLockClosesRequests(t *testing.T) {
 	e.box.Close()
 	if len(e.box.Requests()) != 0 {
 		t.Fatal("Close kept the request")
+	}
+}
+
+func TestRulesRequests(t *testing.T) {
+	e := newEnv(t)
+	r1 := allowlist.Rule{Host: "api.example.com", Methods: []string{"GET"}, Path: "/v1/**"}
+	r2 := allowlist.Rule{Host: "api.example.com", Methods: []string{"POST"}, Path: "/v1/items"}
+	inj := []store.Injection{{Host: "api.example.com", Scheme: store.SchemeBearer}}
+
+	req, created, err := e.box.AskRules("custom-abc12345", "custom", RulesProposal{
+		Allow: []allowlist.Rule{r1}, Inject: inj, AddAllow: []allowlist.Rule{r1},
+	}, buildbox)
+	if err != nil || !created || !req.IsRules() || req.RulesOf != "custom-abc12345" {
+		t.Fatalf("AskRules = %+v %v %v", req, created, err)
+	}
+	// Asking again for the same token and credential updates in place without opening a second slot.
+	updated, created, err := e.box.AskRules("custom-abc12345", "custom", RulesProposal{
+		Allow: []allowlist.Rule{r1, r2}, Inject: inj, AddAllow: []allowlist.Rule{r2},
+	}, buildbox)
+	if err != nil || created || !bytes.Equal(updated.ID, req.ID) || len(updated.Rules.Allow) != 2 {
+		t.Fatalf("AskRules update = %+v %v %v", updated, created, err)
+	}
+	// DecideRulesRequests marks matching commit as Decided with DecidedMatched=true.
+	e.box.DecideRulesRequests("custom-abc12345", []allowlist.Rule{r2, r1}, nil, nil, inj)
+	decided, err := e.box.RequestFor(req.ID, buildbox.TokenID)
+	if err != nil || decided.State != Decided || !decided.DecidedMatched {
+		t.Fatalf("after exact DecideRulesRequests: %+v %v", decided, err)
+	}
+	// A new ask after the previous one was decided opens a fresh request.
+	req2, created, err := e.box.AskRules("custom-abc12345", "custom", RulesProposal{
+		Replace: true, Allow: []allowlist.Rule{r1}, Inject: inj, AddAllow: []allowlist.Rule{r1},
+	}, buildbox)
+	if err != nil || !created || bytes.Equal(req2.ID, req.ID) {
+		t.Fatalf("second AskRules = %+v %v %v", req2, created, err)
+	}
+	// An owner-adjusted commit marks Decided with DecidedMatched=false.
+	e.box.DecideRulesRequests("custom-abc12345", []allowlist.Rule{r2}, nil, nil, inj)
+	adjusted, err := e.box.RequestFor(req2.ID, buildbox.TokenID)
+	if err != nil || adjusted.State != Decided || adjusted.DecidedMatched {
+		t.Fatalf("after adjusted DecideRulesRequests: %+v %v", adjusted, err)
 	}
 }

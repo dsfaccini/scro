@@ -1017,6 +1017,37 @@ ul.plain.cidr-choices, ul.plain.grant-lines { padding-left: 0; list-style: none;
 .rules-summary.empty { color: var(--muted-foreground); font-weight: 400; }
 .rules-summary.invalid { color: var(--destructive-text); }
 .rules-editor > * + * { margin-top: var(--space-4); }
+.rules-proposal {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--muted);
+}
+.rules-proposal > * + * { margin-top: var(--space-2-5); }
+.rules-proposal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.rules-diff-group > h3 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.rules-diff-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  display: grid;
+  gap: var(--space-1);
+}
+.rules-diff-list li { overflow-wrap: anywhere; }
 
 /* 5. Dialogs & Sheets */
 

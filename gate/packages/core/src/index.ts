@@ -429,6 +429,20 @@ export {
   ScopeAxisTone,
 } from "./scope-axis"
 export {
+  addedRuleIndexes,
+  agentDimension,
+  classifyEmptyDiff,
+  EmptyDiffReason,
+  findIncomparableShadows,
+  findShadowedAddedRules,
+  makeShadowChecker,
+  type RuleDimension,
+  type ShadowChecker,
+  ShadowedRule,
+  ShadowField,
+  ShadowWarning,
+} from "./shadow"
+export {
   canScopeRuleToAgent,
   letsThroughWith,
   policyEndsWith,

@@ -226,7 +226,7 @@ func Naming(allow []allowlist.Rule, inject []store.Injection) []Preset {
 // placeholder tells them apart, and one that starts as neither's leaves both.
 func Of(c store.Credential) []Preset {
 	kind := slack.KindOfPlaceholder(c.Placeholder)
-	return slices.DeleteFunc(Naming(c.Allow, c.Inject), func(p Preset) bool {
+	return slices.DeleteFunc(Naming(slices.Concat(c.Allow, c.Ask), c.Inject), func(p Preset) bool {
 		return p.Gate == slack.Gate && kind != slack.KindAny && slack.KindOfPlaceholder(p.Placeholder) != kind
 	})
 }

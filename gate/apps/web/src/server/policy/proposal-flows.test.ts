@@ -47,6 +47,7 @@ import type { AppServices } from "../runtime"
 import { reviewPolicy } from "./handlers"
 import {
   createProposal,
+  createProposalFromPolicy,
   getProposal,
   listProposals,
   maxOpenProposalsPerAgent,
@@ -290,6 +291,77 @@ describe("proposals", () => {
       assert.strictEqual((yield* finishSign(phone, begun)).status, 409)
       assert.deepStrictEqual((yield* signProposal(browser, phone, id, true)).body, { version: 2 })
       assert.deepStrictEqual((yield* current).chatops.find((c) => c.command === "/gemini"), { command: "/gemini", action: "bot.invoke", match: "word" })
+    }).pipe(Effect.provide(testLayer)),
+  )
+
+  it.effect("C-chatops-word-repos: agent proposals cannot add wordRepos, while owner-signed wordRepos applies per repo", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* firstVersion
+      const scopedPolicy: Policy = {
+        ...acme,
+        chatops: acme.chatops.map((c) => (c.command === "/deploy" ? { ...c, wordRepos: ["acme/web"] } : c)),
+      }
+
+      // Agent cannot propose adding wordRepos via desired policy JSON (`scro policy propose --json-file`).
+      const desiredErr = yield* Effect.flip(
+        createProposalFromPolicy(githubGate, "laptop-claude", 1, scopedPolicy, "skip /deploy in docs"),
+      )
+      assert.strictEqual(desiredErr._tag, "InvalidProposal")
+      assert.include(desiredErr.message, "wordRepos")
+
+      // Agent cannot propose AddChatopsCommand carrying wordRepos (even on a brand-new command or remap).
+      const addErr = yield* Effect.flip(
+        createProposal(
+          githubGate,
+          "laptop-claude",
+          [{ _tag: "AddChatopsCommand", chatops: { command: "/ship", action: "deployment.create", wordRepos: ["acme/web"] } }],
+          "scoped command",
+        ),
+      )
+      assert.strictEqual(addErr._tag, "InvalidProposal")
+      assert.include(addErr.message, "wordRepos")
+
+      // Owner can review and sign the per-repo scope with loosening confirmation.
+      const reviewed = yield* browser
+        .post(reviewPolicy, "/api/policy/review", { base: 1, policy: scopedPolicy })
+        .pipe(Effect.flatMap(decode(PolicyReview)))
+      assert.isTrue(reviewed.loosens)
+      assert.deepStrictEqual(
+        changeLines(reviewed.diff).map((l) => [l.text, l.loosens]),
+        [
+          [
+            "chatops command “/deploy”: deployment.create → deployment.create (whole word in acme/web): in acme/web, a “/deploy” inside a path, URL or inline code no longer counts as deployment.create",
+            true,
+          ],
+        ],
+      )
+      assert.deepStrictEqual(
+        (yield* signPolicy(browser, phone, { base: 1, policy: scopedPolicy, confirmLoosening: true })).body,
+        { version: 2 },
+      )
+
+      // In acme/web: paths, URLs and inline code are allowed; standalone /deploy still asks.
+      const issue = (targetRepo: string, body: string): AgentRequest => ({
+        method: "POST",
+        url: `https://api.github.com/repos/${targetRepo}/issues`,
+        body: JSON.stringify({ title: "Docs", body }),
+      })
+      assert.strictEqual((yield* brokerCall(issue("acme/web", "See gate/docs/deploy/vm.md"))).decision, "allow")
+      assert.strictEqual((yield* brokerCall(issue("acme/web", "See https://vercel.com/docs/deployments"))).decision, "allow")
+      assert.strictEqual((yield* brokerCall(issue("acme/web", "Run `/deploy` to ship"))).decision, "allow")
+
+      const standalone = yield* Effect.forkChild(brokerCall(issue("acme/web", "/deploy")))
+      yield* holding(1)
+      assert.lengthOf(yield* pendingApprovals(browser), 1)
+      yield* runOutHold()
+      assert.strictEqual((yield* Fiber.join(standalone)).decision, "deny")
+
+      // Non-scoped repo keeps anywhere matching.
+      const otherRepo = yield* Effect.forkChild(brokerCall(issue("acme/other", "See gate/docs/deploy/vm.md")))
+      yield* holding(1)
+      assert.lengthOf(yield* pendingApprovals(browser), 2)
+      yield* runOutHold()
+      assert.strictEqual((yield* Fiber.join(otherRepo)).decision, "deny")
     }).pipe(Effect.provide(testLayer)),
   )
 

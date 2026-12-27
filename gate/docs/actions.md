@@ -108,13 +108,22 @@ Assist app parses its commands, so a docs link such as
 matches anywhere, since a repo's workflow may test it with `contains()`.
 Changing a command from `anywhere` to `word` loosens the policy: the review and
 the vault page list it with its effect, and the person confirms the loosening
-when signing. For a `bot.invoke` command the default policy matches as a
-word (`/gemini`, whose bot parses its own commands), `SetChatopsMatch` to
-`word` signs as a plain loosening (C211). For any other command it lets an
-agent start a workflow that tests the text with `contains()`, so a proposal
-making it must carry only that one edit and shows in red under "Only you can
-make this change" until confirmed. A signed policy keeps each command's match
-until the person signs a change.
+when signing. A command may also carry an owner-signed `wordRepos` list of
+exact `owner/name` repos where it matches only as a whole word and skips
+single-line inline backtick code spans, leaving fenced code blocks, unclosed or
+backslash-escaped backticks and every other repo untouched
+(C-chatops-word-repos). On the policy page, chatops discovery offers adding a
+repo to `/deploy`'s `wordRepos` when `/deploy` is in the policy and no
+default-branch workflow tests `/deploy` or fails closed as unreadable or
+any-text (with a warning that discovery reads the default branch only, so a PR
+branch workflow or external GitHub App could still read raw comment text);
+agent proposals cannot add or widen `wordRepos`. For a
+`bot.invoke` command the default policy matches as a word (`/gemini`, whose bot
+parses its own commands), `SetChatopsMatch` to `word` signs as a plain loosening
+(C211). For any other command it lets an agent start a workflow that tests the
+text with `contains()`, so a proposal making it must carry only that one edit
+and shows in red under "Only you can make this change" until confirmed. A signed
+policy keeps each command's match until the person signs a change.
 Defaults: `/deploy` → `deployment.create`; `/merge`, `bors r+`, `bors r=`,
 `bors merge`, `bors retry`, `@dependabot merge`, `@dependabot squash and merge`
 → `pr.merge`; `@mergifyio queue` → `pr.auto_merge`; `/lgtm`, `/approve`,

@@ -67,6 +67,9 @@ export const keyNoticeText = (item: ProxyNotice): Pick<Notice, "title" | "body">
         const summary = parts.join(", ") || "Change credentials"
         return { title: `${sender(item)} asks to change its credentials`, body: `${summary} on the vault page.` }
       }
+      if (item.rules === true) {
+        return { title: `${sender(item)} asks to change its ${item.title} key's rules`, body: "Review the rules on the vault page." }
+      }
       return item.names === true
         ? { title: `${sender(item)} asks to rename its ${item.title} key's names`, body: "Review the names on the vault page." }
         : { title: `${sender(item)} asks for ${withArticle(item.title)} key`, body: "Add it on the vault page." }

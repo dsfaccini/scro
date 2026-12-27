@@ -189,10 +189,10 @@ export const chatops = (
 ): Effect.Effect<ReadonlyArray<ClassifiedAction>, never, Resolver> =>
   Effect.gen(function* () {
     if (text === undefined) return []
-    const triggered = chatopsCommandsIn(yield* ChatopsCommands, text.text)
+    const triggered = chatopsCommandsIn(yield* ChatopsCommands, text.text, targets.repo)
     return yield* Effect.forEach(triggered, (command) =>
       Effect.map(commandAction(command, text.text, targets, base, nonPr), (action) =>
-        withLongerWord({ ...action, botTexts: [text] }, chatopsLongerWord(command, text.text)),
+        withLongerWord({ ...action, botTexts: [text] }, chatopsLongerWord(command, text.text, targets.repo)),
       ),
     )
   })
@@ -248,7 +248,7 @@ const commandAction = (
 /** The chatops actions `body` triggers, without bot texts. */
 const commandsIn = (body: string, targets: Targets): Effect.Effect<ReadonlyArray<ClassifiedAction>, never, Resolver> =>
   Effect.gen(function* () {
-    return yield* Effect.forEach(chatopsCommandsIn(yield* ChatopsCommands, body), (command) =>
+    return yield* Effect.forEach(chatopsCommandsIn(yield* ChatopsCommands, body, targets.repo), (command) =>
       commandAction(command, body, targets),
     )
   })

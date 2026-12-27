@@ -1292,7 +1292,8 @@ credential offers and credential requests in memory only.
   `POST /v1/credential-offers/check` and
   `POST /v1/credential-offers/result`.
   `POST /v1/credential-requests` takes `{preset, secret_page?, env?}` for a
-  preset key, `{credential, env}` for a names request, or
+  preset key, `{credential, env}` for a names request, `{credential, rules}`
+  for a rules request (`scro key rules propose`), or
   `{credentials, release?}` for a credential change request naming stored
   credential ids to add and/or remove (`403 action_off` when
   `SCRO_PROXY_TOKEN_SET_CREDENTIALS=off`, `400` on release-only — use
@@ -1310,11 +1311,21 @@ credential offers and credential requests in memory only.
   names of a credential the token uses: `404 unknown_credential` for one it
   does not use, `409 has_names` when it has them, `409 name_taken` as above;
   one open per token and credential, the latest ask naming the names;
-  answered once the credential has exactly them. Every ask answers
-  `{request_id, expires_at, url, title}`, `url` the vault page's `#request=`
-  link, which opens Edit placeholders with the asked names for a names request, and
-  `title` the preset's title, which `scro key request` prints, empty for a
-  names request.
+  answered once the credential has exactly them. A rules request,
+  `{credential, rules}` (`rules` holding optional `replace`, `allow`, `ask`,
+  `deny`, `remove_allow`, `remove_ask`, `remove_deny`, and for `custom`
+  credentials `hosts` and `inject`), asks for new route rules on a credential
+  the token uses: `404 unknown_credential` for one it does not use, `409
+  has_rules` when its rules already match, and `400 bad_request` when
+  validation or `CheckSetRules` refuses it; one open per token and credential,
+  the latest ask replacing its proposal; its `/result` returns `state:
+  "answered"` with `credential_id` and `matched` once `credential.set_rules`
+  commits or the credential's rules match while the token uses it. Every ask
+  answers `{request_id, expires_at, url, title}`, `url` the vault page's
+  `#request=` link (opening Edit placeholders for a names request and Edit
+  rules prefilled with the proposed diff and widening warnings for a rules
+  request), and `title` the preset's title, which `scro key request` prints,
+  empty for a names, rules, or change request.
 - An offer is `{offer_id, preset, label, folder, for, regions, allow,
   drop_deny, enc, ciphertext}`: 16 random bytes, a preset, a label and folder
   by the store's rules, the machine names it proposes, regions only for `aws`,
