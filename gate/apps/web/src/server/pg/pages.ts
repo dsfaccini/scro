@@ -129,7 +129,7 @@ export const pgApprovalPages: ApprovalPages<PgGateTypes, GateServices> = {
           ? {
               chip: first.operationId,
               reach: `run ${first.operationId} on ${first.targetId}`,
-              parts: sentence`${choice("operation", `run ${first.operationId}`)} on ${fact(`${first.targetId}@rev${first.targetRevision}`)}`,
+              parts: sentence`${choice("operation", `run ${first.operationId}`)} on ${fact(first.targetId)}`,
             }
           : undefined,
       preselected: undefined,

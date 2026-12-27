@@ -54,6 +54,7 @@ export const llmStopAskingDrafts = (
     ]
     return ruleDraftsWith(llmPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
   }
+  if (action.action === "llm.invoke" || action.action === "llm.tool_invoke") return []
   const candidates: ReadonlyArray<RuleDraftCandidate<LlmRule, LlmStopAskingReach>> = [
     { reach: "provider", rule: { action: pattern, provider: action.provider, mode: "allow" }, anyOf: [] },
   ]

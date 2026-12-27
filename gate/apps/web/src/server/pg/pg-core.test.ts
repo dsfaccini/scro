@@ -13,6 +13,7 @@ import {
   decodeRenderModel,
   hasDuplicateJsonKeys,
   maxCanonicalActionBytes,
+  sentenceText,
 } from "@scro/core"
 import {
   buildPgIntentFromAction,
@@ -247,6 +248,10 @@ describe("action.v1 and pg gate", () => {
     const opts = pgApprovalPages.options(policy, readIntent)
     assert.isNotNull(opts?.forAWhile)
     assert.deepStrictEqual(opts?.forAWhile?.widths.map((w) => w.key), ["operation"])
+    assert.strictEqual(
+      sentenceText(opts?.forAWhile?.widths[0]?.parts ?? []),
+      `run ${readCall.operationId} on ${readCall.targetId}`,
+    )
 
     const signedScope = Result.getOrThrow(
       canonicalJson({

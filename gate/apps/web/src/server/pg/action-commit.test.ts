@@ -256,6 +256,7 @@ const makeReadAction = async (overrides: {
   readonly actionId: string
   readonly requestId: string
   readonly instanceId?: string
+  readonly grantMode?: "policy_or_grant" | "single_use_only"
 }): Promise<ActionV1> => {
   const base: ActionV1 = {
     schema: actionV1Schema,
@@ -306,7 +307,7 @@ const makeReadAction = async (overrides: {
     authority: {
       issued_at_ms: 1734890000000,
       deadline_at_ms: 1734890060000,
-      grant_mode: "policy_or_grant",
+      grant_mode: overrides.grantMode ?? "policy_or_grant",
     },
   }
   const digest = await Effect.runPromise(actionDigestFromAction(base))
@@ -738,6 +739,133 @@ describe("NamedActionCommit replay (TypeScript)", () => {
     )(await res2.json())
     assert.strictEqual(body2.decision, "deny")
     assert.strictEqual(body2.reason, "pending_approval")
+  })
+
+  it("stops matching an active pg.read grant when policy.grantCaps tightens (including none) or grant_mode is single_use_only", async () => {
+    const readTarget = {
+      targetId: "sample-prod",
+      targetRevision: 1,
+      environment: "production",
+      endpointHostPortDb: "db.internal.example:5432/appdb",
+      tlsCaSha256: "1".repeat(64),
+      readCredentialId: "pg-sample-reader",
+      readDbUser: "scro_reader",
+      execCredentialId: "pg-sample-exec",
+      execDbUser: "scro_exec",
+      contractSha256: "2".repeat(64),
+      operations: [
+        {
+          operationId: "item.status",
+          kind: "read" as const,
+          opSha256: "8".repeat(64),
+          sqlRevision: "2026-12-22.1",
+          expectedObjectSha256: "7".repeat(64),
+          mode: "ask" as const,
+        },
+      ],
+    }
+    const seedWithGrant = (policy: PgPolicy) => {
+      const layer = makeLayer()
+      const now = Date.now()
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          yield* seedPolicy(policy, now)
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`
+            INSERT INTO approvals (id, gate, agent_id, fingerprint, deny_key, subject, intent, request_id, status, state, created_at)
+            VALUES ('apr_seed_tight', 'pg', 'laptop-claude', 'fp_seed_tight', 'dk_seed_tight', 'sample-prod:item.status', '{}', 'req_seed_tight', 'consumed', '{}', ${now})
+          `
+          const grants = yield* pgStores.grants
+          const created = yield* grants.create({
+            approvalId: "apr_seed_tight",
+            scope: {
+              agentId: "laptop-claude",
+              action: "pg.read",
+              targetId: "sample-prod",
+              operationId: "item.status",
+              limit: { minutes: 30, uses: 10 },
+            },
+            now,
+          })
+          return { layer, grantId: created.id }
+        }).pipe(Effect.provide(layer)),
+      )
+    }
+
+    const assertNotGranted = async (
+      layer: ReturnType<typeof makeLayer>,
+      grantId: string,
+      action: ActionV1,
+    ) => {
+      const ac = new AbortController()
+      ac.abort()
+      const res = await Effect.runPromise(
+        authorizeAction(
+          new Request("https://gate.example/v1/authorize-action", {
+            method: "POST",
+            headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
+            body: JSON.stringify(action),
+            signal: ac.signal,
+          }),
+        ).pipe(Effect.provide(layer)),
+      )
+      const body = Schema.decodeUnknownSync(
+        Schema.Struct({ decision: Schema.String, reason: Schema.optionalKey(Schema.String) }),
+      )(await res.json())
+      assert.strictEqual(body.decision, "deny")
+      assert.strictEqual(body.reason, "pending_approval")
+      const used = await Effect.runPromise(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          const rows = yield* sql<{ readonly used: number }>`SELECT used FROM grants WHERE id = ${grantId}`
+          return rows[0]?.used ?? -1
+        }).pipe(Effect.provide(layer)),
+      )
+      assert.strictEqual(used, 0)
+    }
+
+    // 1. Tightened grantCaps (15 min cap < 30 min grant) stops matching the active grant.
+    const tighterCapPolicy = Schema.decodeUnknownSync(PgPolicy)({
+      targets: [readTarget],
+      rules: [],
+      grantCaps: [{ action: "pg.read", cap: { minutes: 15, uses: 10 } }],
+    })
+    const tight = await seedWithGrant(tighterCapPolicy)
+    await assertNotGranted(
+      tight.layer,
+      tight.grantId,
+      await makeReadAction({ actionId: "act_tight_cap", requestId: "req_tight_cap" }),
+    )
+
+    // 2. grantCaps set to "none" stops matching the active grant.
+    const noneCapPolicy = Schema.decodeUnknownSync(PgPolicy)({
+      targets: [readTarget],
+      rules: [],
+      grantCaps: [{ action: "pg.read", cap: "none" }],
+    })
+    const none = await seedWithGrant(noneCapPolicy)
+    await assertNotGranted(
+      none.layer,
+      none.grantId,
+      await makeReadAction({ actionId: "act_none_cap", requestId: "req_none_cap" }),
+    )
+
+    // 3. grant_mode: "single_use_only" on pg.read skips grants even under default grantCaps.
+    const openCapPolicy = Schema.decodeUnknownSync(PgPolicy)({
+      targets: [readTarget],
+      rules: [],
+      grantCaps: [],
+    })
+    const singleUse = await seedWithGrant(openCapPolicy)
+    await assertNotGranted(
+      singleUse.layer,
+      singleUse.grantId,
+      await makeReadAction({
+        actionId: "act_single_use_read",
+        requestId: "req_single_use_read",
+        grantMode: "single_use_only",
+      }),
+    )
   })
 
   it("refuses post-hold target drift without consuming approval, blocks duplicate idempotency keys, and audits recordOutcome once", async () => {
