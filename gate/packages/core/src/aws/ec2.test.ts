@@ -293,7 +293,9 @@ describe("EC2 classification, DryRun, and findings", () => {
     }
     const gathered = await Effect.runPromise(gatherAwsIntent(authReq, decision, policy))
     assert.isFalse(JSON.stringify(gathered).includes(secretMarker))
-    assert.isTrue(gathered.facts.some((f) => f.label === "KeyName" && f.value === "deploy-key"))
+    assert.strictEqual(c.actions[0]?.targets.keyPair?.name, "deploy-key")
+    assert.strictEqual(c.actions[0]?.targets.image?.name, "ami-0123456789abcdef0")
+    assert.strictEqual(c.actions[0]?.targets.subnet?.name, "subnet-0123456789abcdef0")
     assert.isTrue(gathered.facts.some((f) => f.label === "CpuOptions" && f.value.includes("enabled")))
     assert.isTrue(gathered.facts.some((f) => f.label === "Finding: UserData present"))
     assert.isTrue(gathered.facts.some((f) => f.label === "Finding: IMDSv1 allowed"))
@@ -384,6 +386,55 @@ describe("EC2 classification, DryRun, and findings", () => {
     const pubSnap = classifyOk(ec2Call({ Action: "DisableSnapshotBlockPublicAccess" }))
     assert.strictEqual(pubSnap.actions[0]?.action, "ec2.policy_write")
     assert.isTrue(pubSnap.findings.some((f) => f.kind === "public-ami-or-snapshot"))
+  })
+
+  it("extracts EC2 target IDs across network, storage, key pair, tag, and policy operations", () => {
+    assert.strictEqual(
+      classifyOk(ec2Call({ Action: "AuthorizeSecurityGroupIngress", GroupId: "sg-1", IpProtocol: "tcp", FromPort: "443", ToPort: "443", CidrIp: "10.0.0.0/8" }))
+        .actions[0]?.targets.securityGroup?.name,
+      "sg-1",
+    )
+    assert.strictEqual(
+      classifyOk(ec2Call({ Action: "DeleteVpc", VpcId: "vpc-1" })).actions[0]?.targets.vpc?.name,
+      "vpc-1",
+    )
+    assert.strictEqual(
+      classifyOk(ec2Call({ Action: "DeleteSubnet", SubnetId: "subnet-1" })).actions[0]?.targets.subnet?.name,
+      "subnet-1",
+    )
+    assert.strictEqual(
+      classifyOk(ec2Call({ Action: "CreateSnapshot", VolumeId: "vol-1" })).actions[0]?.targets.volume?.name,
+      "vol-1",
+    )
+    assert.strictEqual(
+      classifyOk(ec2Call({ Action: "DeleteSnapshot", SnapshotId: "snap-1" })).actions[0]?.targets.snapshot?.name,
+      "snap-1",
+    )
+    assert.strictEqual(
+      classifyOk(ec2Call({ Action: "ModifyImageAttribute", ImageId: "ami-1", "LaunchPermission.Add.1.Group": "all" }))
+        .actions[0]?.targets.image?.name,
+      "ami-1",
+    )
+    assert.strictEqual(
+      classifyOk(ec2Call({ Action: "ImportKeyPair", KeyName: "dev-key", PublicKeyMaterial: encodeBase64("ssh-ed25519 AAAA test") }))
+        .actions[0]?.targets.keyPair?.name,
+      "dev-key",
+    )
+    assert.strictEqual(
+      classifyOk(ec2Call({ Action: "DeleteKeyPair", KeyPairId: "key-0123456789abcdef0" })).actions[0]?.targets.keyPair?.name,
+      "key-0123456789abcdef0",
+    )
+    const tagged = classifyOk(
+      ec2Call({ Action: "CreateTags", "ResourceId.1": "i-1", "ResourceId.2": "vol-2", "Tag.1.Key": "env", "Tag.1.Value": "dev" }),
+    )
+    assert.deepStrictEqual(
+      tagged.actions.map((a) => a.targets.resource?.name),
+      ["i-1", "vol-2"],
+    )
+    // ModifyInstancePlacement.GroupId is a PlacementGroupId, not a security group.
+    const placement = classifyOk(ec2Call({ Action: "ModifyInstancePlacement", InstanceId: "i-1", GroupId: "pg-123" }))
+    assert.strictEqual(placement.actions[0]?.targets.instance?.name, "i-1")
+    assert.isUndefined(placement.actions[0]?.targets.securityGroup)
   })
 })
 
