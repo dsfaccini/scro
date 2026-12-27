@@ -103,6 +103,8 @@ export const awsStopAskingDrafts = (
 ): ReadonlyArray<AwsStopAskingDraft> => {
   const action = awsAskedAction(intent)
   if (action === undefined) return []
+  // An unscoped `object.read` (such as a >64 KiB or `"s3://"` Bedrock body escalation) names no bucket; never offer an account-wide `object.read` rule for it.
+  if (action.action === "object.read" && action.targets.bucket === undefined) return []
   const facts = ruleFacts(action)
   const { account } = facts
   if (account === undefined || action.call.credentialAccount === undefined) return []
@@ -113,9 +115,16 @@ export const awsStopAskingDrafts = (
   const pattern = action.action === awsOtherAction ? `${awsOtherAction}:${action.operation ?? ""}` : action.action
   const { bucket, key } = facts.names
   const object = bucket !== undefined && key !== undefined && facts.resource?.startsWith(s3Arn) === true
-  const named = awsConditionKeys.flatMap((k) => {
+  const isSsmPathPrefix = (k: (typeof awsConditionKeys)[number], name: string): boolean =>
+    k === "parameter" &&
+    action.call.serviceModel === "ssm" &&
+    action.call.operation === "GetParametersByPath" &&
+    name.endsWith("/*") &&
+    !name.slice(0, -1).includes("*")
+  const named = awsConditionKeys.flatMap((k): ReadonlyArray<readonly [string, string]> => {
     const name = facts.names[k]
-    return name === undefined || name.includes("*") || facts.unknownNames.includes(k) || (bucket !== undefined && k === "key") ? [] : [[k, name] as const]
+    if (name === undefined || facts.unknownNames.includes(k) || (bucket !== undefined && k === "key")) return []
+    return name.includes("*") && !isSsmPathPrefix(k, name) ? [] : [[k, name]]
   })
   const when: AwsConditions = Object.fromEntries(named)
   const resource = object ? `${s3Arn}${bucket}/*` : facts.resource
@@ -162,7 +171,9 @@ export const awsRuleReach = (rule: AwsRule): string => {
           ? `${rule.when.baseModel} (any region prefix)`
           : rule.when?.guardrail !== undefined
             ? `guardrail ${rule.when.guardrail}`
-            : "any model"
+            : rule.action === "bedrock.invoke"
+              ? "any model or guardrail"
+              : "any model"
     const bucketText = rule.when?.bucket !== undefined ? ` writing to bucket ${rule.when.bucket}` : ""
     const regionText = rule.region !== undefined ? `in ${rule.region}` : "in any region"
     return revealInvisible(`do ${rule.action} on ${modelText}${bucketText} ${regionText} of account ${account}`)
@@ -188,7 +199,7 @@ export const awsRuleChip = (rule: AwsRule): string => {
     if (rule.when?.model !== undefined) return revealInvisible(`model ${rule.when.model}${regionSuffix}${bucketSuffix}`)
     if (rule.when?.baseModel !== undefined) return revealInvisible(`${rule.when.baseModel} (base)${regionSuffix}${bucketSuffix}`)
     if (rule.when?.guardrail !== undefined) return revealInvisible(`guardrail ${rule.when.guardrail}${regionSuffix}`)
-    return revealInvisible(`any model${regionSuffix}${bucketSuffix}`)
+    return revealInvisible(`${rule.action === "bedrock.invoke" ? "any model or guardrail" : "any model"}${regionSuffix}${bucketSuffix}`)
   }
   const bucket = rule.when?.bucket
   if (bucket !== undefined && rule.resource === `${s3Arn}${bucket}/*`) return revealInvisible(`bucket ${bucket}`)

@@ -6,7 +6,7 @@
  * - `awsApprovalPages.options` omits `Model` axis for guardrail-only `ApplyGuardrail`.
  */
 import { assert, beforeEach, describe, it } from "@effect/vitest"
-import { AuthorizeRequest, authorizeRequestBody, sha256 } from "@scro/core"
+import { AuthorizeRequest, authorizeRequestBody, sentenceText, sha256 } from "@scro/core"
 import {
   awsCallActions,
   awsCredentialChoice,
@@ -23,6 +23,7 @@ import { call as testCall } from "../../../../../packages/core/src/aws/read/test
 import { awsAccount, awsPolicy, testAws, testAwsGate, withAwsGate } from "../../../test/aws-gate"
 import { newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
 import { saidOf } from "../../../test/sentence"
+import { formParts } from "../../lib/approval-form"
 import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
 import { createPolicyDraft } from "../policy/handlers"
@@ -165,7 +166,140 @@ describe("AWS Bedrock composable server routes (#69 Part 2a)", () => {
         const says = saidOf("aws", awsApprovalPages, intent, options)
         assert.deepStrictEqual(says.choices("exact", "model"), [])
         assert.lengthOf(says.choices("exact", "region"), 2)
+        const accountReach = options.stopAsking?.reaches.find((r) => r.reach === "account")
+        assert.isDefined(accountReach)
+        assert.include(sentenceText(accountReach?.parts ?? []), "any model or guardrail")
       }
     }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("exposes a selectable key axis for bedrock.async_invoke keyPrefix (including trailing-slash keys)", () =>
+    Effect.gen(function* () {
+      const makeAsyncIntent = (s3Uri: string) =>
+        Effect.gen(function* () {
+          const raw = testCall("bedrock-runtime", "POST", "https://bedrock-runtime.us-east-1.amazonaws.com/async-invoke", {
+            region: "us-east-1",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              modelId: "global.amazon.nova-reel-v1:0",
+              modelInput: { prompt: "hi" },
+              outputDataConfig: { s3OutputDataConfig: { s3Uri, bucketOwner: awsAccount } },
+            }),
+          })
+          const hash = yield* sha256(authorizeRequestBody(raw))
+          const call = Schema.decodeUnknownSync(AuthorizeRequest)({
+            ...raw,
+            request_id: "req_async_key_prefix_001",
+            gate: "aws",
+            agent_id: "laptop-claude",
+            agent_addr: "192.0.2.10",
+            credential_ids: ["aws-main"],
+            credential_stamps: { "aws-main": "5a".repeat(16) },
+            body_sha256: Hex.encode(hash),
+          })
+          const credAcc = callAccount(awsPolicy, call.credential_ids)
+          const classified = Result.getOrThrow(classifyAwsCall(call, credAcc === undefined ? {} : { credentialAccount: credAcc }))
+          const decision = evaluateAws(awsPolicy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc) })
+          const gathered = yield* gatherAwsIntent(call, decision, awsPolicy)
+          const choice = awsCredentialChoice(awsPolicy, call.credential_ids)
+          if (choice._tag === "Refused") return assert.fail(choice.message)
+          return buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
+        })
+
+      const asyncCases: ReadonlyArray<readonly [string, string, string]> = [
+        ["s3://out-bucket/runs/1/output.mp4", "s3://out-bucket/runs/1/output.mp4", "any key under s3://out-bucket/runs/1/"],
+        ["s3://out-bucket/runs/1/", "s3://out-bucket/runs/1/", "any key under s3://out-bucket/runs/1/"],
+      ]
+      for (const [uri, exactText, prefixText] of asyncCases) {
+        const intent = yield* makeAsyncIntent(uri)
+        const options = awsApprovalPages.options?.(awsPolicy, intent) ?? null
+        assert.isNotNull(options)
+        if (options === null) return
+        assert.strictEqual(options.forAWhile?.widths.length, 7)
+        const says = saidOf("aws", awsApprovalPages, intent, options)
+        assert.lengthOf(new Set(says.widths), 7, uri)
+        assert.deepStrictEqual(says.choices("exact", "key"), [exactText, prefixText], uri)
+
+        const reqParts = awsApprovalPages.requestSentence?.(intent)
+        const detail = {
+          agentId: intent.agentId,
+          instanceId: null,
+          summary: "",
+          view: [],
+          options,
+          ...(reqParts === undefined ? {} : { parts: reqParts }),
+        }
+        const keyPart = formParts(detail, { _tag: "Once" }).find((p) => p.axis === "key")
+        const prefixChoice = keyPart?.choices.find((c) => c.text === prefixText)
+        assert.isDefined(prefixChoice, uri)
+        assert.strictEqual(prefixChoice?.pick?._tag, "ForAWhile", uri)
+        if (prefixChoice?.pick?._tag === "ForAWhile") {
+          assert.strictEqual(prefixChoice.pick.key, "keyPrefix", uri)
+        }
+      }
+    }),
+  )
+
+  it.effect("surfaces model, escalation reason, and warning chip for >64 KiB or s3:// Bedrock object.read escalations without account-wide stopAsking", () =>
+    Effect.gen(function* () {
+      const makeEscalation = (body: string, bodyTruncated: boolean) =>
+        Effect.gen(function* () {
+          const raw = {
+            ...testCall(
+              "bedrock-runtime",
+              "POST",
+              "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-sonnet-4-20250514-v1%3A0/invoke",
+              {
+                region: "us-east-1",
+                headers: { "content-type": "application/json" },
+                body,
+              },
+            ),
+            body_truncated: bodyTruncated,
+          }
+          const hash = yield* sha256(authorizeRequestBody(raw))
+          const call = Schema.decodeUnknownSync(AuthorizeRequest)({
+            ...raw,
+            request_id: "req_bedrock_esc_000001",
+            gate: "aws",
+            agent_id: "dev-laptop",
+            agent_addr: "192.0.2.10",
+            credential_ids: ["aws-main"],
+            credential_stamps: { "aws-main": "5a".repeat(16) },
+            body_sha256: Hex.encode(hash),
+          })
+          const credAcc = callAccount(awsPolicy, call.credential_ids)
+          const classified = Result.getOrThrow(classifyAwsCall(call, credAcc === undefined ? {} : { credentialAccount: credAcc }))
+          const decision = evaluateAws(awsPolicy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc) })
+          const gathered = yield* gatherAwsIntent(call, decision, awsPolicy)
+          const choice = awsCredentialChoice(awsPolicy, call.credential_ids)
+          if (choice._tag === "Refused") return assert.fail(choice.message)
+          return buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
+        })
+
+      const bigIntent = yield* makeEscalation('{"prompt":"truncated"}', true)
+      const bigHeadline = sentenceText(awsApprovalPages.requestSentence?.(bigIntent) ?? [])
+      assert.include(bigHeadline, "us.anthropic.claude-sonnet-4-20250514-v1:0")
+      assert.include(bigHeadline, "body over 64 KiB")
+      assert.include(bigHeadline, "may read an S3 object")
+      assert.deepStrictEqual(awsTargetChips(bigIntent), [
+        { tone: "a", label: "Model", text: "us.anthropic.claude-sonnet-4-20250514-v1:0" },
+        { tone: "b", label: "Region", text: "us-east-1" },
+        { tone: "c", label: "Operation", text: "InvokeModel" },
+        { tone: "warning", label: "S3 read", text: "Body over 64 KiB — may read an S3 object" },
+      ])
+      assert.strictEqual(
+        awsApprovalPages.noGrantReason(awsPolicy, bigIntent),
+        "an object.read grant needs the bucket and key, and this request names no object",
+      )
+      assert.isNull(awsApprovalPages.options?.(awsPolicy, bigIntent) ?? null)
+
+      const s3Intent = yield* makeEscalation(JSON.stringify({ prompt: "check s3://bucket/data.csv" }), false)
+      const s3Headline = sentenceText(awsApprovalPages.requestSentence?.(s3Intent) ?? [])
+      assert.include(s3Headline, "us.anthropic.claude-sonnet-4-20250514-v1:0")
+      assert.include(s3Headline, "body mentions s3://")
+      assert.isTrue(awsTargetChips(s3Intent).some((c) => c.tone === "warning" && c.text.includes("s3://")))
+      assert.isNull(awsApprovalPages.options?.(awsPolicy, s3Intent) ?? null)
+    }),
   )
 })

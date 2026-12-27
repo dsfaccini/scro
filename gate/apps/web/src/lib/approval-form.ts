@@ -322,6 +322,7 @@ const axisNames: ReadonlyMap<string, string> = new Map([
   ["does", "What it does"],
   ["event", "Which events"],
   ["file", "Which files"],
+  ["key", "Which output keys"],
   ["message", "Which mail"],
   ["model", "Which models"],
   ["operation", "Which operations"],
