@@ -181,7 +181,7 @@ describe("from now on on AWS", () => {
           headers: { "content-type": "application/x-amz-json-1.1", "x-amz-target": "AmazonSSM.GetParametersByPath" },
           body: JSON.stringify({ Path: path, WithDecryption: true }),
         })
-      const drafts = awsStopAskingDrafts(policy, yield* intentFor(byPath("/app/")))
+      const drafts = awsStopAskingDrafts(policy, yield* intentFor(byPath("/app")))
       assert.deepStrictEqual(
         drafts.map((d) => [d.reach, d.rule]),
         [
@@ -194,7 +194,17 @@ describe("from now on on AWS", () => {
       assert.strictEqual(awsRuleChip(prefixDraft.rule), "parameter /app/*")
       assert.isTrue(awsLetsThrough(prefixDraft.policy, yield* intentFor(byPath("/app/")), [], 1))
       assert.isTrue(awsLetsThrough(prefixDraft.policy, yield* intentFor(byPath("/app/sub/")), [], 1))
+      assert.isFalse(awsLetsThrough(prefixDraft.policy, yield* intentFor(byPath("/app-prod/")), [], 1))
       assert.isFalse(awsLetsThrough(prefixDraft.policy, yield* intentFor(byPath("/other/")), [], 1))
+
+      // Root, empty-segment, wildcard, and traversal paths must not emit a resource draft.
+      for (const unsafePath of ["/", "//", "/app*", "/app/../prod", "/./app", "app"]) {
+        const unsafeDrafts = awsStopAskingDrafts(policy, yield* intentFor(byPath(unsafePath)))
+        assert.isFalse(
+          unsafeDrafts.some((d) => d.reach === "resource"),
+          `expected no resource draft for Path ${JSON.stringify(unsafePath)}`,
+        )
+      }
     }),
   )
 

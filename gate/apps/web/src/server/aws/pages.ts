@@ -258,8 +258,8 @@ const bedrockObjectReadEscalation = (
   const reason = reasons.length > 0 ? reasons.join(", ") : "unverified S3 reference"
   const chipText = chipReasons.length > 0 ? `${chipReasons.join("; ")} — may read an S3 object` : "May read an unknown S3 object"
   return {
-    ...(model === undefined ? {} : { model }),
-    ...(guardrail === undefined ? {} : { guardrail }),
+    ...(model === undefined || model === "" ? {} : { model }),
+    ...(guardrail === undefined || guardrail === "" ? {} : { guardrail }),
     ...(region === undefined || region === "" ? {} : { region }),
     reason,
     chipText,

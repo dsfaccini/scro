@@ -300,6 +300,13 @@ describe("AWS Bedrock composable server routes (#69 Part 2a)", () => {
       assert.include(s3Headline, "body mentions s3://")
       assert.isTrue(awsTargetChips(s3Intent).some((c) => c.tone === "warning" && c.text.includes("s3://")))
       assert.isNull(awsApprovalPages.options?.(awsPolicy, s3Intent) ?? null)
+
+      const nonJsonIntent = yield* makeEscalation("not valid json {", false)
+      const nonJsonHeadline = sentenceText(awsApprovalPages.requestSentence?.(nonJsonIntent) ?? [])
+      assert.include(nonJsonHeadline, "us.anthropic.claude-sonnet-4-20250514-v1:0")
+      assert.include(nonJsonHeadline, "body is not JSON")
+      assert.isTrue(awsTargetChips(nonJsonIntent).some((c) => c.tone === "warning" && c.text.includes("not JSON")))
+      assert.isNull(awsApprovalPages.options?.(awsPolicy, nonJsonIntent) ?? null)
     }),
   )
 })

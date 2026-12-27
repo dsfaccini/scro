@@ -115,12 +115,20 @@ export const awsStopAskingDrafts = (
   const pattern = action.action === awsOtherAction ? `${awsOtherAction}:${action.operation ?? ""}` : action.action
   const { bucket, key } = facts.names
   const object = bucket !== undefined && key !== undefined && facts.resource?.startsWith(s3Arn) === true
-  const isSsmPathPrefix = (k: (typeof awsConditionKeys)[number], name: string): boolean =>
-    k === "parameter" &&
-    action.call.serviceModel === "ssm" &&
-    action.call.operation === "GetParametersByPath" &&
-    name.endsWith("/*") &&
-    !name.slice(0, -1).includes("*")
+  const isSsmPathPrefix = (k: (typeof awsConditionKeys)[number], name: string): boolean => {
+    if (
+      k !== "parameter" ||
+      action.call.serviceModel !== "ssm" ||
+      action.call.operation !== "GetParametersByPath" ||
+      !name.startsWith("/") ||
+      !name.endsWith("/*") ||
+      name.slice(0, -1).includes("*")
+    ) {
+      return false
+    }
+    const segments = name.slice(1, -2).split("/")
+    return segments.length > 0 && segments.every((s) => s !== "" && s !== "." && s !== "..")
+  }
   const named = awsConditionKeys.flatMap((k): ReadonlyArray<readonly [string, string]> => {
     const name = facts.names[k]
     if (name === undefined || facts.unknownNames.includes(k) || (bucket !== undefined && k === "key")) return []
