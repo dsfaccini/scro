@@ -111,7 +111,7 @@ export const ReplaceCheckReply = Schema.Struct({
 })
 export type ReplaceCheckReply = typeof ReplaceCheckReply.Type
 
-/** An allow or deny rule as the proxy process encodes it. */
+/** An allow, ask or deny rule as the proxy process encodes it. */
 export const Rule = Schema.Struct({ host: Schema.String, methods: Schema.Array(Schema.String), path: Schema.String })
 export type Rule = typeof Rule.Type
 
@@ -192,7 +192,10 @@ export const parseRule = (text: string): Rule | undefined => {
   if (target === undefined || words.length === 0) return undefined
   const slash = target.indexOf("/")
   if (slash <= 0) return undefined
-  return { host: target.slice(0, slash).toLowerCase(), methods: words.map((m) => m.toUpperCase()), path: target.slice(slash) }
+  const methods = words.map((m) => m.toUpperCase())
+  if (methods.some((m) => m !== "*" && !/^[A-Z]+$/.test(m))) return undefined
+  if (methods.includes("*") && methods.length > 1) return undefined
+  return { host: target.slice(0, slash).toLowerCase(), methods, path: target.slice(slash) }
 }
 
 /** `HH:MM` on this machine's clock, as the person reads it beside the phone. */

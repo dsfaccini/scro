@@ -93,6 +93,7 @@ const offersNoRule = (action: ClassifiedAction): boolean => {
   const meta = actions[action.action]
   if (isLocked(action.action) || action.action === "read") return true
   if (action.action === "bot.invoke" || action.targets.command !== undefined || action.targets.renamedFrom !== undefined) return true
+  if (action.action === "repo.create" || action.action === "repo.settings" || action.action === "repo.protection") return true
   return meta.defaultMode === "ask" && meta.grantCap === "none"
 }
 

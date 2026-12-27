@@ -660,3 +660,82 @@ describe("excludedBy (in-force-now §3.2)", () => {
     assert.deepStrictEqual(excludedBy(scope(push("feature")), { agentId: "laptop", action: forcedFix }), [])
   })
 })
+
+describe("repo-scaffolding grant caps (C-repo-scaffolding-grant-caps)", () => {
+  const limit15 = { minutes: 15, uses: 5 }
+  const askSettings: Policy = {
+    ...policy,
+    rules: [
+      ...policy.rules,
+      { action: "repo.settings", repo: "acme/*", mode: "ask" },
+      { action: "repo.protection", repo: "acme/*", mode: "ask" },
+    ],
+  }
+
+  it("caps repo.create, repo.settings, and repo.protection at 15 min / 5 uses and rejects wholeRepo", () => {
+    const create: ClassifiedAction = { action: "repo.create", targets: { owner: "acme", repo: "acme/proj" }, unresolved: [] }
+    const settings: ClassifiedAction = { action: "repo.settings", targets: { repo: "acme/proj" }, unresolved: [] }
+    const protection: ClassifiedAction = { action: "repo.protection", targets: { repo: "acme/proj", branch: "main" }, unresolved: [] }
+
+    // Single-request approval screens offer no grant for repo.create, and exact-only for settings/protection.
+    assert.deepStrictEqual(offeredGrantWidths(askSettings, create), [])
+    assert.isString(noGrantReason(askSettings, create))
+    assert.deepStrictEqual(offeredGrantWidths(askSettings, settings), ["exact"])
+    assert.deepStrictEqual(offeredGrantWidths(askSettings, protection), ["exact"])
+
+    for (const action of [create, settings, protection]) {
+      assert.strictEqual(reasonOf(grantScopeFor(askSettings, { agentId: "laptop", action, limit: limit15, width: "exact" })), "ok", action.action)
+      assert.strictEqual(reasonOf(grantScopeFor(askSettings, { agentId: "laptop", action, limit: { minutes: 16, uses: 5 }, width: "exact" })), "cap-exceeded", action.action)
+      assert.strictEqual(reasonOf(grantScopeFor(askSettings, { agentId: "laptop", action, limit: { minutes: 15, uses: 6 }, width: "exact" })), "cap-exceeded", action.action)
+      assert.strictEqual(reasonOf(grantScopeFor(askSettings, { agentId: "laptop", action, limit: limit15, width: "wholeRepo" })), "not-grantable", action.action)
+    }
+  })
+
+  it("scopes repo.create grants to explicit owner, repo prefix, or exact repo and rejects wildcards on other actions", () => {
+    const mk = (action: "repo.create" | "repo.settings" | "repo.protection", repo: string, wholeRepo = false) => ({
+      agentId: "laptop",
+      action,
+      repo,
+      wholeRepo,
+      targets: {},
+      limit: limit15,
+    })
+
+    // Valid repo.create patterns: explicit owner/*, owner/prefix*, or owner/name.
+    const ownerGrant = Schema.decodeUnknownSync(GrantScope)(mk("repo.create", "acme/*"))
+    const prefixGrant = Schema.decodeUnknownSync(GrantScope)(mk("repo.create", "acme/proj*"))
+    const exactGrant = Schema.decodeUnknownSync(GrantScope)(mk("repo.create", "acme/proj"))
+
+    // Rejected: bare "*", wildcard owner, wholeRepo true, or pattern on non-repo.create actions.
+    assert.isFalse(Schema.is(GrantScope)(mk("repo.create", "*")))
+    assert.isFalse(Schema.is(GrantScope)(mk("repo.create", "ac*/proj")))
+    assert.isFalse(Schema.is(GrantScope)(mk("repo.create", "acme/proj*", true)))
+    assert.isFalse(Schema.is(GrantScope)(mk("repo.settings", "acme/*")))
+    assert.isFalse(Schema.is(GrantScope)(mk("repo.settings", "acme/proj*")))
+    assert.isFalse(Schema.is(GrantScope)(mk("repo.protection", "acme/proj*")))
+
+    const proj: ClassifiedAction = { action: "repo.create", targets: { owner: "acme", repo: "acme/proj" }, unresolved: [] }
+    const projPriv: ClassifiedAction = { action: "repo.create", targets: { owner: "acme", repo: "acme/proj-private" }, unresolved: [] }
+    const otherRepo: ClassifiedAction = { action: "repo.create", targets: { owner: "acme", repo: "acme/unrelated" }, unresolved: [] }
+    const otherOwner: ClassifiedAction = { action: "repo.create", targets: { owner: "beta", repo: "beta/proj" }, unresolved: [] }
+    const noSlug: ClassifiedAction = { action: "repo.create", targets: { owner: "acme" }, unresolved: [] }
+
+    // Prefix grant covers proj and proj-private only; fails closed when repo slug is missing.
+    assert.isTrue(grantCovers(policy, grant(prefixGrant), { agentId: "laptop", action: proj, now: 0 }))
+    assert.isTrue(grantCovers(policy, grant(prefixGrant), { agentId: "laptop", action: projPriv, now: 0 }))
+    assert.isFalse(grantCovers(policy, grant(prefixGrant), { agentId: "laptop", action: otherRepo, now: 0 }))
+    assert.isFalse(grantCovers(policy, grant(prefixGrant), { agentId: "laptop", action: otherOwner, now: 0 }))
+    assert.isFalse(grantCovers(policy, grant(prefixGrant), { agentId: "laptop", action: noSlug, now: 0 }))
+
+    // Owner grant covers any repo under that explicit owner only.
+    assert.isTrue(grantCovers(policy, grant(ownerGrant), { agentId: "laptop", action: otherRepo, now: 0 }))
+    assert.isTrue(grantCovers(policy, grant(ownerGrant), { agentId: "laptop", action: noSlug, now: 0 }))
+    assert.isFalse(grantCovers(policy, grant(ownerGrant), { agentId: "laptop", action: otherOwner, now: 0 }))
+
+    // Containment and overlap respect prefix hierarchy.
+    assert.isTrue(grantContains(ownerGrant, prefixGrant))
+    assert.isTrue(grantContains(prefixGrant, exactGrant))
+    assert.isFalse(grantContains(prefixGrant, ownerGrant))
+    assert.isFalse(grantContains(exactGrant, prefixGrant))
+  })
+})

@@ -384,7 +384,16 @@ describe("scro run", () => {
           `https://laptop-claude:${token}@vault.example.com:8080|withdraw apr_test`,
         )
         // Noun-verb groups that call the proxy load it too, and scro add-key, whose wizard lists the agents.
-        for (const args of [["approval", "withdraw", "apr_test"], ["vault", "wait"], ["key", "list"], ["branch", "unfreeze", "o/r#1"], ["add-key", "--wizard"]]) {
+        for (const args of [
+          ["approval", "withdraw", "apr_test"],
+          ["audit", "export"],
+          ["bundle", "list"],
+          ["bundle", "propose", "demo"],
+          ["vault", "wait"],
+          ["key", "list"],
+          ["branch", "unfreeze", "o/r#1"],
+          ["add-key", "--wizard"],
+        ]) {
           const groupResult = yield* proxyFromEnvFile(args).pipe(Effect.provide(Layer.merge(layer, self)))
           assert.isTrue(Option.isSome(groupResult), args.join(" "))
           assert.strictEqual(Option.getOrUndefined(groupResult), 0)

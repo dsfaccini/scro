@@ -378,13 +378,20 @@ const ghCases: ReadonlyArray<Case> = [
     method: "POST",
     url: `${api}/user/repos`,
     body: { name: "new", private: true, license_template: "mit" },
-    expect: [a("repo.create", { owner: "octocat" })],
+    expect: [a("repo.create", { owner: "octocat", repo: "octocat/new" })],
   },
   {
     name: "gh repo create with a license (org)",
     method: "POST",
     url: `${api}/orgs/acme/repos`,
     body: { name: "new", visibility: "private" },
+    expect: [a("repo.create", { owner: "acme", repo: "acme/new" })],
+  },
+  {
+    name: "gh repo create with non-slug name omits repo target (fail-closed for prefix grants)",
+    method: "POST",
+    url: `${api}/orgs/acme/repos`,
+    body: { name: "has spaces", visibility: "private" },
     expect: [a("repo.create", { owner: "acme" })],
   },
   {

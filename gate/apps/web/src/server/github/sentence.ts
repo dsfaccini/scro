@@ -36,6 +36,10 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
   const { action, targets } = scope
   const repo = fact(scope.repo)
   switch (action) {
+    case "repo.create":
+      if (scope.repo.endsWith("/*")) return sentence`create repositories under ${fact(scope.repo.slice(0, -2))}`
+      if (scope.repo.endsWith("*")) return sentence`create repositories matching ${fact(scope.repo)}`
+      return sentence`create repository ${fact(scope.repo)}`
     case "git.push":
       return sentence`push to ${choice("branch", scope.wholeRepo || targets.branch === undefined ? "any branch but the default branch" : targets.branch)} of ${repo}`
     case "pr.merge":

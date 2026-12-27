@@ -918,6 +918,23 @@ const updateRepo: Handler = (ctx) =>
     return actions
   })
 
+const repoSlugShape = /^[a-z0-9_.-]+$/
+
+const repoSlugFromBody = (body: JsonValue | undefined): string | undefined => {
+  if (!isJsonObject(body)) return undefined
+  const raw = body["name"]
+  if (typeof raw !== "string") return undefined
+  const slug = raw.trim().toLowerCase()
+  return repoSlugShape.test(slug) ? slug : undefined
+}
+
+const withCreatedRepo = (action: ClassifiedAction, body: JsonValue | undefined): ClassifiedAction => {
+  const owner = action.targets.owner
+  const slug = repoSlugFromBody(body)
+  if (owner === undefined || slug === undefined) return action
+  return { ...action, targets: { ...action.targets, repo: `${owner}/${slug}` } }
+}
+
 /** The owner a body field names, or the token's user when it names none (D83). */
 const ownerFromBody =
   (action: ActionName, field: string): Handler =>
@@ -930,7 +947,14 @@ const ownerFromBody =
       return one(act(action, { owner }))
     })
 
-const createForViewer: Handler = () => Effect.map(viewerOwner("repo.create"), one)
+const createForViewer: Handler = (ctx) =>
+  Effect.map(viewerOwner("repo.create"), (action) => one(withCreatedRepo(action, ctx.body)))
+
+const createInOrg: Handler = (ctx) =>
+  Effect.succeed(one(withCreatedRepo(act("repo.create", ctx.targets), ctx.body)))
+
+const createUsingTemplate: Handler = (ctx) =>
+  Effect.map(ownerFromBody("repo.create", "owner")(ctx), (list) => list.map((action) => withCreatedRepo(action, ctx.body)))
 
 // ------------------------------------------------------------------- tables
 
@@ -1030,7 +1054,8 @@ const handlers: { readonly [operationId: string]: Handler } = {
 
   "repos/update": updateRepo,
   "repos/create-fork": ownerFromBody("repo.fork", "organization"),
-  "repos/create-using-template": ownerFromBody("repo.create", "owner"),
+  "repos/create-in-org": createInOrg,
+  "repos/create-using-template": createUsingTemplate,
   "repos/create-for-authenticated-user": createForViewer,
 }
 
@@ -1253,7 +1278,6 @@ const fixedActions: ReadonlyArray<[string, ActionName]> = [
     "private-registries/update-org-private-registry",
     "private-registries/delete-org-private-registry",
   ]),
-  ...fixed("repo.create", ["repos/create-in-org"]),
   ...fixed("gist.write", [
     "gists/create",
     "gists/update",

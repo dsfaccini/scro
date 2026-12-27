@@ -397,16 +397,94 @@ describe("scro add-key", () => {
           { host: "c.example.com", scheme: "key" },
         ])
         for (const [args, says] of [
-          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**"], /needs --host, --allow and --inject/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**"], /needs --host, --allow or --ask, and --inject/],
           [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--inject", "sigv4"], /--inject takes host scheme \[name\]/],
           [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--inject", "bearer", "--region", "us-east-1"], /takes no --region or --drop-deny/],
-          [["typesafe", "--host", "api.typesafe.ai"], /--host, --inject and --deny go with scro key add custom/],
+          [["typesafe", "--host", "api.typesafe.ai"], /--host, --inject, --ask and --deny go with scro key add custom/],
+          [["typesafe", "--ask", "DELETE api.typesafe.ai/v1/**"], /--host, --inject, --ask and --deny go with scro key add custom/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--ask", "not-a-rule", "--inject", "bearer"], /--ask takes a rule/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--ask", "* GET a.example.com/v1/**", "--inject", "bearer"], /--ask takes a rule/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--ask", "123 a.example.com/v1/**", "--inject", "bearer"], /--ask takes a rule/],
         ] as const) {
           const bad = yield* addKey({}, { typed: ["k"] }, ...args)
           assert.strictEqual(bad.r.code, 1)
           assert.match(bad.r.err.join("\n"), says)
           assert.deepStrictEqual(bad.world.calls, [])
         }
+      }).pipe(Effect.scoped),
+    )
+
+    it.effect("forwards repeatable --ask rules with allow and deny into checkOffer and the sealed offer payload (#167)", () =>
+      Effect.gen(function* () {
+        const stored: Answer = { status: 200, body: { state: "stored", credential_id: "custom-ask12345", agents: ["buildbox"], env: ["TEAM_API_KEY"] } }
+        const { r, world } = yield* addKey(
+          { offerResult: () => stored },
+          { typed: ["pw_0123456789"] },
+          "custom",
+          "--host",
+          "team.example.com",
+          "--allow",
+          "GET team.example.com/api/**",
+          "--ask",
+          "POST,PUT team.example.com/api/devices/*",
+          "--ask",
+          "DELETE team.example.com/api/devices/*",
+          "--deny",
+          "* team.example.com/api/admin/**",
+          "--inject",
+          "bearer",
+          "--env",
+          "TEAM_API_KEY",
+          "--for",
+          "buildbox",
+        )
+        assert.strictEqual(r.code, 0, printed(r))
+        const expectedAsk = [
+          { host: "team.example.com", methods: ["POST", "PUT"], path: "/api/devices/*" },
+          { host: "team.example.com", methods: ["DELETE"], path: "/api/devices/*" },
+        ]
+        const expectedDeny = [{ host: "team.example.com", methods: ["*"], path: "/api/admin/**" }]
+        assert.deepStrictEqual(world.check?.["ask"], expectedAsk)
+        assert.deepStrictEqual(world.check?.["deny"], expectedDeny)
+        assert.deepStrictEqual(world.offer?.["ask"], expectedAsk)
+        assert.deepStrictEqual(world.offer?.["deny"], expectedDeny)
+
+        // Ask-only custom credential (no --allow) is also accepted locally and sent with allow: [] and ask: [...].
+        const askOnly = yield* addKey(
+          { offerResult: () => stored },
+          { typed: ["pw_9876543210"] },
+          "custom",
+          "--host",
+          "team.example.com",
+          "--ask",
+          "DELETE team.example.com/api/**",
+          "--inject",
+          "bearer",
+          "--for",
+          "buildbox",
+        )
+        assert.strictEqual(askOnly.r.code, 0, printed(askOnly.r))
+        assert.deepStrictEqual(askOnly.world.check?.["allow"], [])
+        assert.deepStrictEqual(askOnly.world.check?.["ask"], [{ host: "team.example.com", methods: ["DELETE"], path: "/api/**" }])
+        assert.deepStrictEqual(askOnly.world.offer?.["ask"], [{ host: "team.example.com", methods: ["DELETE"], path: "/api/**" }])
+
+        // Older proxy that rejects strict body with --ask gives a clear upgrade message before reading any key.
+        const older: Answer = { status: 400, body: { error: "bad_request", message: "scro: the body must be strict JSON with exactly this route's members (docs/design/key-onboarding.md §4)" } }
+        const old = yield* addKey(
+          { check: older },
+          { typed: ["pw_0123456789"] },
+          "custom",
+          "--host",
+          "team.example.com",
+          "--allow",
+          "GET team.example.com/api/**",
+          "--ask",
+          "DELETE team.example.com/api/**",
+          "--inject",
+          "bearer",
+        )
+        assert.deepStrictEqual([old.r.code, old.asked], [1, []])
+        assert.match(old.r.err.join("\n"), /takes no --ask on custom keys yet/)
       }).pipe(Effect.scoped),
     )
   })

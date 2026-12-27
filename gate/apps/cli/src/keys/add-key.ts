@@ -61,6 +61,7 @@ import {
 /** What `scro add-key custom` names beside its allow rules: where the key goes and how. */
 export interface CustomOffer {
   readonly hosts: ReadonlyArray<string>
+  readonly ask: ReadonlyArray<Rule>
   readonly deny: ReadonlyArray<Rule>
   readonly inject: ReadonlyArray<Injection>
   readonly env: ReadonlyArray<string>
@@ -123,6 +124,7 @@ const customMembers = (custom: CustomOffer | undefined) =>
     ? {}
     : {
         hosts: custom.hosts,
+        ...(custom.ask.length === 0 ? {} : { ask: custom.ask }),
         ...(custom.deny.length === 0 ? {} : { deny: custom.deny }),
         ...(custom.inject.length === 0 ? {} : { inject: custom.inject }),
         ...(custom.env.length === 0 ? {} : { env: custom.env }),
@@ -444,6 +446,10 @@ const checkOffer = (input: AddKeyInput, custom: CustomOffer | undefined) =>
       }
       if (custom === undefined) {
         yield* Console.error("scro key add: this proxy process takes no --env on a preset's key yet. Ask the person to upgrade scro, or send the key without --env and change its names with Edit placeholders under Credentials.")
+        return 1
+      }
+      if (custom.ask.length > 0 && isOlderProxyStrictBody(answer.failure)) {
+        yield* Console.error("scro key add: this proxy process takes no --ask on custom keys yet. Ask the person to upgrade scro, or add ask rules on the vault page after storing the key.")
         return 1
       }
       yield* Console.error("scro key add: this proxy process takes no custom keys yet. Ask the person to upgrade scro, or to add the key on the vault page under Credentials, Custom.")

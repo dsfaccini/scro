@@ -1810,6 +1810,7 @@ const customOffer = (input: {
   readonly host: ReadonlyArray<string>
   readonly inject: ReadonlyArray<string>
   readonly env: ReadonlyArray<string>
+  readonly ask: ReadonlyArray<string>
   readonly deny: ReadonlyArray<string>
   readonly allow: ReadonlyArray<string>
   readonly region: ReadonlyArray<string>
@@ -1818,14 +1819,14 @@ const customOffer = (input: {
   Effect.gen(function* () {
     const usage = (message: string) => new UsageError({ message })
     if (input.preset !== "custom") {
-      if (input.host.length + input.inject.length + input.deny.length > 0) {
-        return yield* usage("--host, --inject and --deny go with scro key add custom: a preset's key takes its preset's hosts and injections")
+      if (input.host.length + input.inject.length + input.ask.length + input.deny.length > 0) {
+        return yield* usage("--host, --inject, --ask and --deny go with scro key add custom: a preset's key takes its preset's hosts and injections")
       }
       return undefined
     }
-    if (input.region.length + input.dropDeny.length > 0) return yield* usage("scro key add custom takes no --region or --drop-deny: write its rules with --allow and --deny")
-    if (input.host.length === 0 || input.allow.length === 0 || input.inject.length === 0) {
-      return yield* usage("scro key add custom needs --host, --allow and --inject: the hosts the key reaches, what it may do there, and how it is sent")
+    if (input.region.length + input.dropDeny.length > 0) return yield* usage("scro key add custom takes no --region or --drop-deny: write its rules with --allow, --ask and --deny")
+    if (input.host.length === 0 || (input.allow.length === 0 && input.ask.length === 0) || input.inject.length === 0) {
+      return yield* usage("scro key add custom needs --host, --allow or --ask, and --inject: the hosts the key reaches, what it may do there, and how it is sent")
     }
     const hosts = input.host.map((host) => host.toLowerCase())
     const inject: Array<Injection> = []
@@ -1836,6 +1837,7 @@ const customOffer = (input: {
     }
     return {
       hosts: [...new Set(hosts)],
+      ask: yield* rules("--ask", input.ask),
       deny: yield* rules("--deny", input.deny),
       inject,
       env: [...new Set(input.env)].sort(),
@@ -2013,6 +2015,11 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         Flag.atLeast(0),
         askedWith("custom", "optional", "The name agents read the key from, such as EXAMPLE_API_KEY. The phone shows it in red."),
       ),
+      ask: Flag.String("ask").pipe(
+        Flag.withDescription("For custom: an ask rule that prompts the person before forwarding, as the vault page writes rules: METHODS host/path. The phone shows it in red. Repeat for several."),
+        Flag.atLeast(0),
+        askedWith("custom", "optional"),
+      ),
       deny: Flag.String("deny").pipe(Flag.withDescription("For custom: a deny rule, as the vault page writes rules: METHODS host/path. Repeat for several."), Flag.atLeast(0), askedWith("custom", "optional")),
       stdin: Flag.Boolean("stdin").pipe(
         Flag.withDescription("Read the key from one line of stdin, not at a hidden prompt; for the preset aws, ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
@@ -2084,6 +2091,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               ...input.host.flatMap((host) => ["--host", host]),
               ...input.inject.flatMap((line) => ["--inject", line]),
               ...input.env.flatMap((envName) => ["--env", envName]),
+              ...input.ask.flatMap((rule) => ["--ask", rule]),
               ...input.deny.flatMap((rule) => ["--deny", rule]),
               ...(signIn === undefined ? [] : googleSignInFlags(signIn)),
               ...(input.stdin ? ["--stdin"] : []),

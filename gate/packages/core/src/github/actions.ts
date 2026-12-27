@@ -140,6 +140,7 @@ export { GrantCap, GrantLimit } from "../grant"
 /** GitHub's action metadata: the generic `ActionMeta` over its condition keys. */
 export type ActionMeta = GenericActionMeta<ConditionKey>
 
+const min15Uses5: GrantLimit = { minutes: 15, uses: 5 }
 const hour20: GrantLimit = { minutes: 60, uses: 20 }
 const hour50: GrantLimit = { minutes: 60, uses: 50 }
 /**
@@ -449,11 +450,20 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
     "secret",
   ]),
   "variable.write": ask("Set, rename or delete an Actions or agent variable", "none", ["repo", "variable"]),
-  "repo.create": ask("Create a repository", "none", ["owner"]),
+  "repo.create": withCapReason(
+    ask("Create a repository", min15Uses5, ["owner"]),
+    "Creating repositories caps at 15 min and 5 uses under an explicit owner or repo prefix for short-lived project scaffolding.",
+  ),
   "repo.fork": ask("Fork a repository", "none", ["owner"]),
   "gist.write": ask("Create or edit a gist", "none", []),
-  "repo.settings": deny("Repo settings, topics, merge options", ["repo"]),
-  "repo.protection": deny("Branch protection, rulesets, required checks", ["repo"]),
+  "repo.settings": withCapReason(
+    { ...deny("Repo settings, topics, merge options", ["repo"]), grantCap: min15Uses5 },
+    "Repository settings stay denied by default and cap at 15 min and 5 uses when a policy rule asks instead of denies.",
+  ),
+  "repo.protection": withCapReason(
+    { ...deny("Branch protection, rulesets, required checks", ["repo"]), grantCap: min15Uses5 },
+    "Branch protection and rulesets stay denied by default and cap at 15 min and 5 uses when a policy rule asks instead of denies.",
+  ),
   "repo.admin": deny("Pages, environment config, Actions permissions, other repo admin", [
     "repo",
   ]),

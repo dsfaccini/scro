@@ -52,10 +52,19 @@ describe("actions", () => {
     }
   })
 
-  it("never lets a deny-default action be granted", () => {
+  it("keeps deny-default actions ungrantable except bounded repo-scaffolding actions", () => {
+    const scaffolding = new Set(["repo.settings", "repo.protection"])
     for (const name of actionNames) {
-      if (actions[name].defaultMode === "deny") assert.strictEqual(actions[name].grantCap, "none", name)
+      if (actions[name].defaultMode !== "deny") continue
+      if (scaffolding.has(name)) {
+        assert.deepStrictEqual(actions[name].grantCap, { minutes: 15, uses: 5 }, name)
+        assert.isString(actions[name].capReason, name)
+      } else {
+        assert.strictEqual(actions[name].grantCap, "none", name)
+      }
     }
+    assert.deepStrictEqual(actions["repo.create"].grantCap, { minutes: 15, uses: 5 })
+    assert.isString(actions["repo.create"].capReason)
   })
 
   it("mirrors the defaults and grant caps in docs/actions.md", () => {
@@ -68,8 +77,13 @@ describe("actions", () => {
     const documented = table.flatMap((line) => {
       const [, names = "", , modeCell = "", grantCell = ""] = line.split("|")
       const mode = /^(locked deny|allow|ask|deny)\b/.exec(modeCell.replaceAll("**", "").trim())?.[1] ?? modeCell.trim()
-      const limit = /^(\d+) h, (\d+) uses\b/.exec(grantCell.trim())
-      const grants = limit === null ? (grantCell.trim() === "—" ? "none" : grantCell.trim()) : `${Number(limit[1]) * 60} min, ${limit[2]} uses`
+      const limit = /^(\d+) (h|min), (\d+) uses\b/.exec(grantCell.trim())
+      const grants =
+        limit === null
+          ? grantCell.trim() === "—"
+            ? "none"
+            : grantCell.trim()
+          : `${limit[2] === "h" ? Number(limit[1]) * 60 : Number(limit[1])} min, ${limit[3]} uses`
       return [...names.matchAll(/`([a-z_.]+)`/g)].map((m) => [m[1] ?? "", `${mode}; ${grants}`])
     })
     assert.strictEqual(documented.length, actionNames.length)

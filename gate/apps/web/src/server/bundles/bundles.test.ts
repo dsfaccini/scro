@@ -544,4 +544,97 @@ describe("grant bundles", () => {
       }
     }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
   )
+
+  it.effect("allows bounded 15m/5u GitHub repo-scaffolding bundles (repo.create prefix, repo.settings, repo.protection) and rejects wildcards or over-cap limits", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+
+      // Under default policy, repo.settings and repo.protection are denied -> bundle proposal is refused.
+      const deniedDefault = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "scaffold-denied",
+        members: [
+          {
+            gate: "github",
+            scope: { action: "repo.settings", repo: "octo/demo", wholeRepo: false, targets: {} },
+            defaultLimit: { minutes: 15, uses: 5 },
+            maxLimit: { minutes: 15, uses: 5 },
+          },
+        ],
+      })
+      assert.strictEqual(deniedDefault.status, 409)
+      assert.include(JSON.stringify(deniedDefault.body), "denied by the standing policy")
+
+      // Sign a policy that sets repo.settings and repo.protection to ask on octo/*.
+      const askScaffolding: Policy = {
+        ...basePolicy,
+        rules: [
+          ...basePolicy.rules,
+          { action: "repo.settings", repo: "octo/*", mode: "ask" },
+          { action: "repo.protection", repo: "octo/*", mode: "ask" },
+        ],
+      }
+      assert.strictEqual((yield* signPolicy(browser, phone, { base: 1, policy: askScaffolding, confirmLoosening: true })).status, 200)
+
+      // Bare wildcard on repo.create or prefix on repo.settings or wholeRepo=true or >15m/5u are rejected.
+      for (const badMember of [
+        { gate: "github", scope: { action: "repo.create", repo: "*", wholeRepo: false, targets: {} }, defaultLimit: { minutes: 15, uses: 5 }, maxLimit: { minutes: 15, uses: 5 } },
+        { gate: "github", scope: { action: "repo.settings", repo: "octo/demo*", wholeRepo: false, targets: {} }, defaultLimit: { minutes: 15, uses: 5 }, maxLimit: { minutes: 15, uses: 5 } },
+        { gate: "github", scope: { action: "repo.protection", repo: "octo/demo", wholeRepo: true, targets: {} }, defaultLimit: { minutes: 15, uses: 5 }, maxLimit: { minutes: 15, uses: 5 } },
+        { gate: "github", scope: { action: "repo.create", repo: "octo/demo*", wholeRepo: false, targets: {} }, defaultLimit: { minutes: 16, uses: 5 }, maxLimit: { minutes: 16, uses: 5 } },
+      ]) {
+        const bad = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+          name: "scaffold-bad",
+          members: [badMember],
+        })
+        assert.strictEqual(bad.status, 409, JSON.stringify(badMember))
+      }
+
+      // Valid multi-repo scaffolding bundle: repo.create prefix + settings/protection on explicit repos.
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "scaffold-demo",
+        description: "Bootstrap octo/demo and octo/demo-private",
+        members: [
+          {
+            gate: "github",
+            scope: { action: "repo.create", repo: "octo/demo*", wholeRepo: false, targets: {} },
+            defaultLimit: { minutes: 15, uses: 5 },
+            maxLimit: { minutes: 15, uses: 5 },
+          },
+          {
+            gate: "github",
+            scope: { action: "repo.settings", repo: "octo/demo", wholeRepo: false, targets: {} },
+            defaultLimit: { minutes: 15, uses: 5 },
+            maxLimit: { minutes: 15, uses: 5 },
+          },
+          {
+            gate: "github",
+            scope: { action: "repo.settings", repo: "octo/demo-private", wholeRepo: false, targets: {} },
+            defaultLimit: { minutes: 15, uses: 5 },
+            maxLimit: { minutes: 15, uses: 5 },
+          },
+          {
+            gate: "github",
+            scope: { action: "repo.protection", repo: "octo/demo", wholeRepo: false, targets: {} },
+            defaultLimit: { minutes: 15, uses: 5 },
+            maxLimit: { minutes: 15, uses: 5 },
+          },
+        ],
+      })
+      assert.strictEqual(propRes.status, 201, JSON.stringify(propRes.body))
+      const prop = Schema.decodeUnknownSync(ProposalResp)(yield* readJson(propRes)).proposal
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, prop.id)).status, 200)
+
+      const actRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/scaffold-demo/requests", {})
+      assert.strictEqual(actRes.status, 201, JSON.stringify(actRes.body))
+      const act = Schema.decodeUnknownSync(ActivationResp)(yield* readJson(actRes))
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, act.id)).status, 200)
+
+      const now = yield* nowRead(browser)
+      const bundleRow = now.allowed.find((x) => x.kind === "bundle" && x.templateName === "scaffold-demo")
+      assert.isDefined(bundleRow)
+      if (bundleRow?.kind === "bundle") {
+        assert.strictEqual(bundleRow.activeCount, 4)
+      }
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
 })
