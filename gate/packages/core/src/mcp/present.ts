@@ -140,6 +140,10 @@ export const mcpApprovalContext = (
   for (const f of intent.facts) {
     if (f.key.startsWith("unshown:trimmed:")) lines.push(contextLine("Unshown", f.value, "warning"))
   }
+  const meta = factValue(intent, "unshown:meta")
+  if (meta !== undefined) lines.push(contextLine("Unshown", meta, "warning"))
+  const argsTrunc = factValue(intent, "unshown:args_truncated")
+  if (argsTrunc !== undefined) lines.push(contextLine("Unshown", argsTrunc, "warning"))
   const omitted = factValue(intent, "unshown:fields")
   if (omitted !== undefined) lines.push(contextLine("Unshown", omitted, "info"))
   const reason = offer === null ? mcpNoGrantReason(policy, intent) : undefined
@@ -193,6 +197,12 @@ export const mcpStopAskingDrafts = (
         anyOf: [],
       })
     }
+  } else if (action.action === "mcp.prompt_get" && action.prompt !== undefined && !action.prompt.includes("*")) {
+    candidates.push({
+      reach: "resource",
+      rule: { action: "mcp.prompt_get", credential: action.credential, prompt: action.prompt, mode: "allow" },
+      anyOf: [],
+    })
   }
   if (candidates.length === 0) return []
   return ruleDraftsWith(mcpPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })

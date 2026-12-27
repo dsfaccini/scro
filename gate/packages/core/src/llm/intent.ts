@@ -109,14 +109,22 @@ export const findingText = (
   }
 }
 
+const pathnameOf = (rawUrl: string): string | undefined => {
+  const m = /^https:\/\/[^/?#]+(\/[^?#]*)/.exec(rawUrl)
+  return m?.[1]
+}
+
 export const llmFacts = (
   call: AuthorizeRequest,
   classification: LlmClassification,
   visibility: PayloadVisibility,
 ): ReadonlyArray<IntentFact> => {
+  const isOther = classification.actions.some((a) => a.action === "llm.other")
+  const otherPath = isOther ? pathnameOf(classification.url) : undefined
   const baseFacts: ReadonlyArray<IntentFact> = [
     { key: "llm:provider", label: "Provider", value: classification.provider, code: true },
     { key: "llm:operation", label: "Operation", value: classification.operationId, code: true },
+    ...(otherPath === undefined ? [] : [{ key: "llm:path", label: "Path", value: otherPath, code: true }]),
   ]
   const appendFindingsAndLoopholes = (findings: ReadonlyArray<LlmFinding>): ReadonlyArray<IntentFact> => [
     ...findings.map((finding, i): IntentFact => {

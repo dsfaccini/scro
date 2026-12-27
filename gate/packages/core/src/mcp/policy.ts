@@ -198,7 +198,12 @@ export const mcpRuleReach = (rule: McpRule): string => {
   }
   if (rule.action === "mcp.resource_read" && rule.uri !== undefined) {
     const srv = rule.credential === undefined ? "" : ` on ${rule.credential}`
-    return revealInvisible(`read resource ${rule.uri}${srv}`)
+    const verb = rule.uri.includes("*") ? "read resources matching" : "read resource"
+    return revealInvisible(`${verb} ${rule.uri}${srv}`)
+  }
+  if (rule.action === "mcp.prompt_get" && rule.prompt !== undefined) {
+    const srv = rule.credential === undefined ? "" : ` on ${rule.credential}`
+    return revealInvisible(`get prompt ${rule.prompt}${srv}`)
   }
   return revealInvisible(`do ${rule.action} on ${scopeText(rule)}`)
 }
