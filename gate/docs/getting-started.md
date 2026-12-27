@@ -346,8 +346,9 @@ Three routes, and what each exposes:
    `.env` files, `~/.aws`, `gh`, git's credential and config files,
    `~/.terraform.d` and `~/.terraformrc`, other CLIs' credential files, agent
    harnesses' MCP configs (remote MCP servers and real tokens; the harnesses
-   are in [agent-machine.md](agent-machine.md#10-retire-the-old-tokens))
-   and the current repo's `.gitmodules`, never a value. Run it
+   are in [agent-machine.md](agent-machine.md#10-retire-the-old-tokens)),
+   the MCP logins that some of them store, and the current repo's
+   `.gitmodules`, never a value. Run it
    in each project folder the agents work in: it reads the `.env` files, git
    config and MCP configs of the folder it runs in. It looks for saved proxy
    passwords, including machine tokens and forwarder secrets. Keychain
@@ -355,6 +356,13 @@ Three routes, and what each exposes:
    belongs to scro before removing it. Doctor also notes possible proxy CA
    certificates in a keychain or a Linux trust store. It suggests removal
    for a fingerprint match to the current proxy CA.
+   A stored MCP login for a service scro gates, such as
+   `mcp.cloudflare.com`, is a bypass even after you delete the server from
+   the harness's config. If you deleted the server from Claude Code, Codex or
+   opencode, first add it back with the same name and URL, run the logout
+   command doctor names, then delete it again. On macOS, Claude
+   Code and Codex can keep MCP logins in the Keychain, which doctor cannot
+   inspect: check them with `/mcp` in Claude Code and `codex mcp list`.
    A credential helper's own store, a local gateway with its own
    token, claude.ai connectors and other harnesses' MCP configs it cannot
    read. What it cannot tell is a

@@ -951,7 +951,8 @@ https://scro.dev/docs/llms.txt lists every page.
 - **Bypasses left on this machine.** Run `scro doctor`: it lists each
   bypass it finds, such as a real token, a GitHub SSH remote or a remote MCP
   server for GitHub, where each is and what to do, never a value. It exits 2 when it
-  finds one. It also prints doctor notes, such as a remote MCP server for a
+  finds one. An MCP login that a harness stored for a service scro gates is a
+  bypass too, even after the server left the harness's config. It also prints doctor notes, such as a remote MCP server for a
   service scro does not gate, which leave the exit code at 0: tell the
   person about each. Run it in each project folder
   the agents work in: it reads the `.env` files, git config and MCP configs of
@@ -1151,7 +1152,7 @@ names and seals what they keep with their passkey.
 | `scro setup gateway [--agent ID] [--new-secret] [--remove] [--watch-mcp]` | Sets up the loopback gateway (`scro gateway`) for apps that ignore `HTTPS_PROXY` or trust only system certificates, and for remote HTTP/OAuth MCP servers outside `scro run`. `--watch-mcp` opts in to watching user-scope MCP configs and auto-adopting newly added servers. Writes the gateway file at mode 0600, installs the user service and starts it. Keep `HTTPS_PROXY` for agents. Never print the gateway file. |
 | `scro mcp adopt [--remove] [--in-place] [--dry-run] [--agent ID]` | Adopts Antigravity, Claude Code, Codex, and Pax MCP configs onto `scro gateway` loopback URLs and `scro mcp wrap`, sealing inline plaintext API keys to the vault without printing secrets. Never edits git-tracked repo files without `--in-place`. `--remove` restores original entries cleanly. |
 | `scro mcp wrap --name SERVER [--agent ID] [--credential ID] -- CMD [ARGS...]` | Wraps a local `stdio` MCP server with scro's env file, CA bundle, `NODE_USE_ENV_PROXY=1`, and inline JSON-RPC tool-call authorization through `POST https://scro.agent/v1/agent/mcp/authorize`. |
-| `sudo scro setup forwarder [--enroll (--vault URL \| --proxy HOST:PORT --ca-sha256 SHA256) [--replace TOKEN_ID]] --user NAME [--agent ID] [--new-secret \| --refresh-ca SHA256 \| --upgrade \| --remove] [--confinement none\|sandbox] [--lease-pool START-END] [--stdin]` | For an admin, from a terminal that is not the agents': enrolls a hardware-bound machine key (`--enroll`, 1-tap `machine_offer`) or installs a setup line into the local token forwarder (`scro forwarder`) under its own OS user (`_scro` on macOS, `scro` on Linux) so agents hold only a loopback forwarder secret, never the machine token or machine key. |
+| `sudo scro setup forwarder [--enroll (--vault URL \| --proxy HOST:PORT --ca-sha256 SHA256) [--replace TOKEN_ID]] --user NAME [--agent ID] [--new-secret \| --refresh-ca SHA256 \| --upgrade \| --remove] [--confinement none\|sandbox] [--lease-pool START-END] [--stdin]` | For an admin, from a terminal that is not the agents': enrolls a hardware-bound machine key (`--enroll`, 1-tap `machine_offer`) or installs a setup line into the local token forwarder (`scro forwarder`) under its own OS user (`_scro` on macOS, `scro` on Linux) so agents hold only a loopback forwarder secret, never the machine token or machine key. It protects little when `NAME` is an administrator or the person's own login: setup warns, and prints the commands for an OS user of the agents' own. |
 
 Every command takes `--json`. The list commands (`scro key list`, `scro approval list`,
 `scro grant list`, `scro branch list`, `scro policy actions` and `scro policy proposals`) also take `--table` for aligned columns.

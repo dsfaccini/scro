@@ -169,11 +169,27 @@ On a tailnet host reaching only `:8080`, pass `--proxy HOST:PORT --ca-sha256 SHA
 (from **Proxy CA**) instead of `--vault`. Add `--agent ID` to pick a machine
 name or `--replace TOKEN_ID` to replace a token in one tap. Setup checks that
 `NAME` is not root, has no passwordless `sudo`, and is not in a root-equivalent
-group (`docker`, `lxd`, `incus`, `libvirt`, `disk`; warns on passworded `sudo`),
-generates a P-256 key (`secure_enclave`, `tpm2`, or `forwarder`), prints an
+group (`docker`, `lxd`, `incus`, `libvirt`, `disk`), generates a P-256 key (`secure_enclave`, `tpm2`, or `forwarder`), prints an
 8-digit code (plus `#machine-offer=<id>` URL and QR code with `--vault`), and
 after one passkey tap installs `_scro`/`scro` and writes `NAME`'s env file with
 `http://AGENT:scrofw_…@localhost:PORT`.
+
+Setup warns, and goes on, when the token forwarder protects little for `NAME`:
+`NAME` is the person's own login, or an administrator (`sudo` with a password,
+or group `admin`, `sudo` or `wheel`). For an administrator, one prompt the
+person approves, with a password or Touch ID, lets an agent read the token
+store. In the person's own login, an agent shares the login session and can act
+as the person there. To protect the token, run the agents as an OS user of their own, with no `sudo` and in none of
+these groups, and set up the forwarder for that user:
+
+```sh
+sudo sysadminctl -addUser agents -password -           # macOS
+sudo useradd --create-home --shell /bin/bash agents    # Linux
+sudo scro setup forwarder --enroll --user agents --vault https://vault.example.com
+```
+
+When the env file held a direct machine token before, setup says to revoke it
+only while it is still active. When it cannot check, it says how to tell.
 
 With an existing setup line, run `sudo scro setup forwarder --user NAME` and
 paste it at the hidden prompt (or `--stdin`). Use `--new-secret` to rotate a
@@ -261,7 +277,7 @@ remote and a remote MCP server that reaches a gated service without a
 placeholder. `scro doctor` lists each bypass it finds in
 the environment, shell rc files, `.env` files, CLI credential files
 (`~/.aws`, `gh`, `~/.terraform.d`, `~/.terraformrc` and others), the MCP
-configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Copilot CLI, opencode, Gemini CLI, Windsurf, Factory, pi, Zed, Cline, Roo Code, Amp, Continue, Goose, Antigravity and Pax (remote MCP servers and real tokens), MCP OAuth token stores (`.credentials.json`, `mcp-oauth-tokens-v2.json`, encrypted Pax `credentials-mcp-*.enc`, and macOS Keychain attributes),
+configs of Claude Code, Claude Desktop, Codex, Cursor, VS Code, Copilot CLI, opencode, Gemini CLI, Windsurf, Factory, pi, Zed, Cline, Roo Code, Amp, Continue, Goose, Antigravity and Pax (remote MCP servers and real tokens), the MCP logins that harnesses store (below),
 git's config files and the current repo's `.gitmodules` — where each is
 and what to do, never a value. It exits 2 when it finds one. It prints what
 it cannot tell is a bypass, such as a remote MCP server for a service scro
@@ -274,6 +290,22 @@ removal when a certificate's fingerprint matches `~/.config/scro/ca.pem`.
 On Linux, doctor checks the trust bundles before suggesting removal from a
 trust store. On macOS, it reads only Keychain item attributes. Verify reported
 password items in Keychain Access and look there for older session labels.
+
+A harness keeps its login to a remote MCP server after you delete the server
+from its config. `scro doctor` reads the stored logins of Claude Code and Codex
+(`.credentials.json`), opencode (`mcp-auth.json` and `opencode.db`), and Gemini
+CLI and Antigravity (`mcp-oauth-tokens-v2.json`), and names each by its server's
+host. It reads no other harness's stored logins. A login for a service scro
+gates, or one whose server host doctor cannot identify, is a bypass, and doctor
+says how to log out. The logout commands of
+Claude Code, Codex and opencode take only a server in the config: if you deleted
+it, first add it back with the same name and URL, then log out and delete it
+again. A login for any other remote server is a doctor note; a loopback server
+is no finding. Doctor
+cannot read Pax's encrypted logins (`credentials-mcp-*.enc`) or the ones Claude
+Code and Codex keep in the macOS Keychain. It notes that they may exist: check
+them with `/mcp` in Claude Code, `codex mcp list` in a shell, and
+`/mcp auth logout` in Pax.
 
 Check the credential helper's own store, local gateways, claude.ai connectors
 and other harnesses' MCP configs separately. Once the agents can reach the
