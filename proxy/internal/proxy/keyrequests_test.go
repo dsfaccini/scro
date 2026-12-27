@@ -309,15 +309,25 @@ func TestRequestRules(t *testing.T) {
 		},
 		Env: []string{"MULTI_API_KEY"},
 	}
+	oa := presets.OpenAI()
+	askOnlyPreset := store.Credential{
+		ID:     "openai-askonly1",
+		Allow:  nil,
+		Ask:    oa.Allow,
+		Deny:   oa.Deny,
+		Inject: oa.Inject,
+		Env:    oa.Env,
+	}
 	h.state.mu.Lock()
 	h.state.creds = append(h.state.creds,
 		customCred,
 		multiSchemeCustom,
+		askOnlyPreset,
 		store.Credential{ID: "cloudflare-ypaaqvqu", Allow: cf.Allow, Deny: cf.Deny, Inject: cf.Inject, Gate: cf.Gate, Env: cf.Env},
 		store.Credential{ID: "custom-other111", Allow: customCred.Allow, Deny: customCred.Deny, Inject: customCred.Inject, Env: []string{"OTHER_API_KEY"}},
 	)
 	tok := h.state.tokens[h.tokenID]
-	tok.Credentials = append(slices.Clone(tok.Credentials), "custom-abc12345", "custom-multi999", "cloudflare-ypaaqvqu")
+	tok.Credentials = append(slices.Clone(tok.Credentials), "custom-abc12345", "custom-multi999", "openai-askonly1", "cloudflare-ypaaqvqu")
 	h.state.tokens[h.tokenID] = tok
 	h.state.mu.Unlock()
 
@@ -334,6 +344,8 @@ func TestRequestRules(t *testing.T) {
 		"remove missing rule":        {`{"credential":"custom-abc12345","rules":{"remove_allow":[{"host":"api.example.com","methods":["DELETE"],"path":"/v1/nope"}]}}`, http.StatusBadRequest, "bad_request"},
 		"new host without --host":    {`{"credential":"custom-abc12345","rules":{"allow":[{"host":"api2.example.com","methods":["GET"],"path":"/v1/**"}]}}`, http.StatusBadRequest, "bad_request"},
 		"widen preset credential":    {`{"credential":"cloudflare-ypaaqvqu","rules":{"hosts":["api2.example.com"],"allow":[{"host":"api2.example.com","methods":["GET"],"path":"/v1/**"}]}}`, http.StatusBadRequest, "bad_request"},
+		"widen ask-only preset":      {`{"credential":"openai-askonly1","rules":{"hosts":["api2.example.com"],"allow":[{"host":"api2.example.com","methods":["GET"],"path":"/v1/**"}]}}`, http.StatusBadRequest, "bad_request"},
+		"inject on ask-only preset":  {`{"credential":"openai-askonly1","rules":{"inject":[{"host":"api.openai.com","scheme":"header","name":"x-api-key"}]}}`, http.StatusBadRequest, "bad_request"},
 		"widen to gated host":        {`{"credential":"custom-abc12345","rules":{"hosts":["api.github.com"],"allow":[{"host":"api.github.com","methods":["GET"],"path":"/repos/**"}]}}`, http.StatusBadRequest, "bad_request"},
 		"host without rule":          {`{"credential":"custom-abc12345","rules":{"hosts":["api2.example.com"],"allow":[{"host":"api.example.com","methods":["POST"],"path":"/v1/items"}]}}`, http.StatusBadRequest, "bad_request"},
 		"ambiguous multi-scheme":     {`{"credential":"custom-multi999","rules":{"hosts":["c.example.com"],"allow":[{"host":"c.example.com","methods":["GET"],"path":"/v1/**"}]}}`, http.StatusBadRequest, "bad_request"},

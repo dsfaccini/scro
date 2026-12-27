@@ -7823,10 +7823,10 @@ function rulesDiff(stored, rules, gate = "", { warnAuthPaths = false } = {}) {
     return a.filter((r) => !keep.has(key(r)));
   };
   const items = (xs, text, cls = "plain") => h("ul", { class: cls }, xs.map((x) => h("li", null, text(x))));
-  const had = new Set(stored.allow.map((r) => pageHost(r.host)));
-  const hosts = [...new Set(rules.allow.map((r) => pageHost(r.host)))].filter((x) => !had.has(x));
   const storedAsk = stored.ask || [];
   const nextAsk = rules.ask || [];
+  const had = new Set([...stored.allow, ...storedAsk].map((r) => pageHost(r.host)));
+  const hosts = [...new Set([...rules.allow, ...nextAsk].map((r) => pageHost(r.host)))].filter((x) => !had.has(x));
   const change = {
     allowAdded: minus(rules.allow, stored.allow),
     askRemoved: minus(storedAsk, nextAsk),

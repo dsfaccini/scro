@@ -773,4 +773,17 @@ test("analyzeRulesProposal computes canonical diff and warns on host widening, a
   assert.equal(narrow.changed, true);
   assert.equal(narrow.widens, false);
   assert.deepEqual(narrow.warnings, []);
+
+  // Equivalent UTC instant with a non-UTC offset does not emit a false-positive stale_base warning.
+  const sameOffset = rm.analyzeRulesProposal(
+    { ...stored, updated_at: "2026-12-26T12:00:00+02:00" },
+    {
+      allow: stored.allow,
+      ask: [{ host: "api.example.com", methods: ["DELETE"], path: "/v1/items/*" }],
+      deny: stored.deny,
+      inject: stored.inject,
+    },
+    { replace: false, baseUpdatedAt: "2026-12-26T10:00:00Z" },
+  );
+  assert.equal(sameOffset.warnings.some((w) => w.kind === "stale_base"), false);
 });

@@ -1035,6 +1035,13 @@ function formatInjectBrief(i) {
   return [displayRuleHost(i.host), i.scheme, i.name].filter(Boolean).join(" ");
 }
 
+function sameTimestampInstant(a, b) {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) return ta === tb;
+  return a === b;
+}
+
 // analyzeRulesProposal computes the canonical set diff between a stored
 // credential and a proposed credential.set_rules payload, plus warnings when
 // hosts widen, auth-bearing paths change, broad wildcards are added,
@@ -1074,7 +1081,7 @@ export function analyzeRulesProposal(stored, proposed, { replace = false, baseUp
   const injectRemoved = minus(storedInject, nextInject, injectSetKey);
 
   const warnings = [];
-  if (baseUpdatedAt && stored?.updated_at && baseUpdatedAt !== stored.updated_at) {
+  if (baseUpdatedAt && stored?.updated_at && !sameTimestampInstant(baseUpdatedAt, stored.updated_at)) {
     warnings.push({
       kind: "stale_base",
       tone: "warn",
