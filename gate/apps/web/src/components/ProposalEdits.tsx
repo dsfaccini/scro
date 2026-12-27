@@ -1,4 +1,4 @@
-import { chatopsMatchOf, type PolicyEdit, revealInvisible } from "@scro/core/github"
+import { chatopsMatchOf, chatopsWordReposOf, type PolicyEdit, revealInvisible } from "@scro/core/github"
 import { capText, chatopsMatchText, ruleLoopholes, ruleScope } from "../lib/policy-view"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 
@@ -22,11 +22,19 @@ const editDisplay = (edit: PolicyEdit): { readonly label: string; readonly detai
     case "RemoveMergeLabel":
       return { label: "Remove merge label", detail: revealInvisible(edit.label) }
     case "AddChatopsCommand": {
-      const match = chatopsMatchOf(edit.chatops) === "word" ? ` (${chatopsMatchText("word")})` : ""
+      const parts = [
+        ...(chatopsMatchOf(edit.chatops) === "word" ? [chatopsMatchText("word")] : []),
+        ...(chatopsWordReposOf(edit.chatops).length > 0 ? [`whole word in ${chatopsWordReposOf(edit.chatops).join(", ")}`] : []),
+      ]
+      const match = parts.length === 0 ? "" : ` (${parts.join("; ")})`
       return { label: "Add chatops command", detail: `“${revealInvisible(edit.chatops.command)}”${match} → ${edit.chatops.action}` }
     }
     case "RemoveChatopsCommand": {
-      const match = chatopsMatchOf(edit.chatops) === "word" ? ` (${chatopsMatchText("word")})` : ""
+      const parts = [
+        ...(chatopsMatchOf(edit.chatops) === "word" ? [chatopsMatchText("word")] : []),
+        ...(chatopsWordReposOf(edit.chatops).length > 0 ? [`whole word in ${chatopsWordReposOf(edit.chatops).join(", ")}`] : []),
+      ]
+      const match = parts.length === 0 ? "" : ` (${parts.join("; ")})`
       return { label: "Remove chatops command", detail: `“${revealInvisible(edit.chatops.command)}”${match} → ${edit.chatops.action}` }
     }
     case "SetChatopsMatch":

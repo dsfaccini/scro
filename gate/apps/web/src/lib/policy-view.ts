@@ -11,6 +11,7 @@ import {
   type ChatopsCommand,
   type ChatopsMatch,
   chatopsMatchOf,
+  chatopsWordReposOf,
   defaultBranchToken,
   evaluateAction,
   gateLabelToken,
@@ -230,9 +231,14 @@ export const capText = (cap: GrantCap): string =>
 /** How a chatops command matches, in words (C187). */
 export const chatopsMatchText = (match: ChatopsMatch): string => (match === "word" ? "whole word" : "anywhere")
 
-/** A command's match in an edit's words: nothing for `anywhere`, as the policy shows it unless marked. */
-const chatopsEditMatch = (command: ChatopsCommand): string =>
-  chatopsMatchOf(command) === "word" ? ` (${chatopsMatchText("word")})` : ""
+/** A command's match and repo scope in an edit's words: nothing for plain `anywhere`. */
+const chatopsEditMatch = (command: ChatopsCommand): string => {
+  const parts: Array<string> = []
+  if (chatopsMatchOf(command) === "word") parts.push(chatopsMatchText("word"))
+  const repos = chatopsWordReposOf(command)
+  if (repos.length > 0) parts.push(`whole word in ${repos.join(", ")}`)
+  return parts.length === 0 ? "" : ` (${parts.join("; ")})`
+}
 
 /** One proposal edit in words: `AddRule allow pr.merge on repo acme/web`. Agent-written values show invisible characters. */
 export const editText = (edit: PolicyEdit): string => {
@@ -418,19 +424,43 @@ export const changeLines = (diff: PolicyDiff): ReadonlyArray<ChangeLine> => {
     ...diff.chatops.map((change, i) => {
       // The match shows only where a side is `word`; every other command matches anywhere, as before.
       const marked = change.beforeMatch === "word" || change.afterMatch === "word"
-      const side = (action: string | null, match: ChatopsMatch | null) =>
-        action === null ? "not recognized" : marked && match !== null ? `${action}, ${chatopsMatchText(match)}` : action
+      const beforeRepos = change.beforeWordRepos ?? []
+      const afterRepos = change.afterWordRepos ?? []
+      const side = (action: string | null, match: ChatopsMatch | null, repos: ReadonlyArray<string>) => {
+        if (action === null) return "not recognized"
+        const base = marked && match !== null ? `${action}, ${chatopsMatchText(match)}` : action
+        return repos.length === 0 ? base : `${base} (whole word in ${repos.join(", ")})`
+      }
       const command = `“${revealInvisible(change.command)}”`
-      // A match change alone, in what it does to a text that holds the command inside a longer word.
-      const effect =
-        change.before === null || change.after !== change.before || change.beforeMatch === change.afterMatch
-          ? ""
-          : change.afterMatch === "word"
-            ? `: a ${command} inside a longer word, such as a link, no longer counts as ${change.before}`
-            : `: a ${command} inside a longer word counts as ${change.before} too`
+      const beforeRepoSet = new Set(beforeRepos)
+      const afterRepoSet = new Set(afterRepos)
+      const addedRepos = afterRepos.filter((r) => !beforeRepoSet.has(r))
+      const removedRepos = beforeRepos.filter((r) => !afterRepoSet.has(r))
+      const matchChanged = change.beforeMatch !== change.afterMatch
+      // A match or repo-scope change alone, in what it does to texts holding the command.
+      const effects: Array<string> = []
+      if (change.before !== null && change.after === change.before) {
+        if (matchChanged) {
+          effects.push(
+            change.afterMatch === "word"
+              ? `a ${command} inside a longer word, such as a link, no longer counts as ${change.before}`
+              : `a ${command} inside a longer word counts as ${change.before} too`,
+          )
+        }
+        if (addedRepos.length > 0) {
+          effects.push(
+            `in ${addedRepos.join(", ")}, a ${command} inside a path, URL or inline code no longer counts as ${change.after}`,
+          )
+        } else if (removedRepos.length > 0 && !matchChanged) {
+          effects.push(
+            `in ${removedRepos.join(", ")}, a ${command} inside a path, URL or inline code counts as ${change.after} too`,
+          )
+        }
+      }
+      const effect = effects.length === 0 ? "" : `: ${effects.join("; ")}`
       return {
         key: `chatops-${i}`,
-        text: `chatops command ${command}: ${side(change.before, change.beforeMatch)} → ${side(change.after, change.afterMatch)}${effect}`,
+        text: `chatops command ${command}: ${side(change.before, change.beforeMatch, beforeRepos)} → ${side(change.after, change.afterMatch, afterRepos)}${effect}`,
         loosens: change.loosens,
         loopholes: [],
       }

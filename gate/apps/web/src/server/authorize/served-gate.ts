@@ -320,7 +320,7 @@ export interface ApprovalPages<T extends GateTypes, R> {
 }
 
 /** Kind of high-impact change flagged by `PolicyComparer.agentIssue`. */
-export type HighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "credential-map" | "grant-cap"
+export type HighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "chatops-scope" | "credential-map" | "grant-cap"
 
 /**
  * A high-impact change in `next` over `inForce` (requires a single-edit

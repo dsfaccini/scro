@@ -132,6 +132,7 @@ are absent in a week whose every counter read found the vault locked.
 | `policy_versions` | map gate id → bucket | Gate: `policy_versions` | A count |
 | `rules` | map gate id → bucket | Gate: rules of the policy in force | Never a pattern |
 | `listed_owners` | bucket | Gate: the GitHub policy's listed owners | Never a name |
+| `chatops_word_repos` | bucket | Gate: repo entries across `chatops[].wordRepos` in the GitHub policy in force (C-chatops-word-repos) | A count only; never a command or a repo name |
 | `grants_active` | map grant width → bucket | Gate: grants not expired, used up or revoked; widths of `GLOSSARY.md`, "grant width" | A count per width |
 | `frozen_branches` | bucket | Gate: `frozen_branches` now | Never a branch |
 | `machines_with_canaries` | bucket | **New count** in the proxy process: distinct enrolled machines with at least one `active` decoy in `canaries.json` (available while locked), served by the counter read | A count only; never a machine name, decoy id, path or HMAC tag |

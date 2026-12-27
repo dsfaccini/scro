@@ -1,11 +1,17 @@
 // Edits to a draft on the policy page. Each returns the new draft, or why the
 // edit makes an invalid policy, so the page can refuse it before review.
 import {
+  applicableEdits,
   applyEdits,
+  type ChatopsCommand,
+  type ChatopsFinding,
+  chatopsKey,
+  chatopsWordReposOf,
   type CredentialOwner,
   type Mode,
   Policy,
   type PolicyEdit,
+  RepoName,
   Rule,
   type Targets,
 } from "@scro/core/github"
@@ -56,6 +62,81 @@ export const setReadCredential = (draft: Policy, credential: string): DraftResul
   const { readCredential: _, ...rest } = draft
   const id = credential.trim().toLowerCase()
   return validate(id === "" ? rest : { ...rest, readCredential: id })
+}
+
+const withChatopsWordRepos = (entry: ChatopsCommand, wordRepos: ReadonlyArray<RepoName>): ChatopsCommand => {
+  const { wordRepos: _dropped, ...rest } = entry
+  return wordRepos.length === 0 ? rest : { ...rest, wordRepos }
+}
+
+/** Adds `repo` to `command`'s per-repo whole-word scope (owner-only draft edit, C-chatops-word-repos). */
+export const addChatopsWordRepo = (draft: Policy, command: string, repo: string): DraftResult => {
+  const parsed = Schema.decodeUnknownResult(RepoName)(repo.trim().toLowerCase())
+  if (Result.isFailure(parsed)) return Result.fail("Name the repo as owner/name.")
+  const key = chatopsKey(command)
+  const index = draft.chatops.findIndex((c) => chatopsKey(c.command) === key)
+  const known = draft.chatops[index]
+  if (known === undefined) return Result.fail(`chatops command ${key} is not in the policy`)
+  const current = chatopsWordReposOf(known)
+  if (current.includes(parsed.success)) return Result.fail(`${known.command} already matches as a whole word in ${parsed.success}`)
+  const next = [...current, parsed.success].sort()
+  return validate({ ...draft, chatops: draft.chatops.with(index, withChatopsWordRepos(known, next)) })
+}
+
+/** Removes `repo` from `command`'s per-repo whole-word scope, tightening that repo back to `match`. */
+export const removeChatopsWordRepo = (draft: Policy, command: string, repo: RepoName): DraftResult => {
+  const key = chatopsKey(command)
+  const index = draft.chatops.findIndex((c) => chatopsKey(c.command) === key)
+  const known = draft.chatops[index]
+  if (known === undefined) return Result.fail(`chatops command ${key} is not in the policy`)
+  const current = chatopsWordReposOf(known)
+  if (!current.includes(repo)) return Result.fail(`${known.command} is not scoped to ${repo}`)
+  const next = current.filter((r) => r !== repo)
+  return validate({ ...draft, chatops: draft.chatops.with(index, withChatopsWordRepos(known, next)) })
+}
+
+/**
+ * Applies a chatops discovery finding for `repo` to `policy`: where a
+ * discovered command already exists as `anywhere` with `repo` in `wordRepos`,
+ * tightens only `repo` back out of `wordRepos` (leaving other repos' scopes
+ * intact); otherwise applies the finding's edits as usual. Returns `undefined`
+ * when the policy already covers the finding.
+ */
+export const applyDiscoveryFinding = (
+  policy: Policy,
+  finding: ChatopsFinding,
+  repo?: string,
+): Policy | undefined => {
+  const normalized = repo === undefined ? undefined : Result.getOrUndefined(Schema.decodeUnknownResult(RepoName)(repo.trim().toLowerCase()))
+  let current = policy
+  let changed = false
+  const remaining: Array<PolicyEdit> = []
+  for (const edit of finding.edits) {
+    if (edit._tag === "AddChatopsCommand" && normalized !== undefined) {
+      const key = chatopsKey(edit.chatops.command)
+      const known = current.chatops.find((c) => chatopsKey(c.command) === key)
+      if (known !== undefined && known.match !== "word" && chatopsWordReposOf(known).length > 0) {
+        if (chatopsWordReposOf(known).includes(normalized)) {
+          const tightened = removeChatopsWordRepo(current, known.command, normalized)
+          if (Result.isSuccess(tightened)) {
+            current = tightened.success
+            changed = true
+          }
+        }
+        // In other repos, the command already matches `anywhere`; no edit needed.
+        continue
+      }
+    }
+    remaining.push(edit)
+  }
+  if (remaining.length > 0) {
+    const { applied, policy: next } = applicableEdits(current, remaining)
+    if (applied.length > 0) {
+      current = next
+      changed = true
+    }
+  }
+  return changed ? current : undefined
 }
 
 /** A rule from the add-rule form. Empty condition fields are left out. */

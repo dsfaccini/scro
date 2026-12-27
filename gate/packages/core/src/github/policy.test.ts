@@ -528,6 +528,64 @@ describe("chatops match (C187, docs/design/chatops-matching.md)", () => {
     assert.isFalse(decodes("starts"))
     assert.isFalse(decodes("Word"))
   })
+
+  it("C-chatops-word-repos: per-repo whole-word /deploy skips paths, URLs and inline code only in listed repos", () => {
+    const scoped: ReadonlyArray<ChatopsCommand> = defaultChatops.map((c) =>
+      c.command === "/deploy" ? { ...c, wordRepos: ["acme/docs"] } : c,
+    )
+    const commandsInRepo = (body: string, repo?: string) =>
+      chatopsCommandsIn(scoped, body, repo).map((c) => c.command)
+
+    // All 4 rows in a scoped repo:
+    assert.deepStrictEqual(commandsInRepo("See gate/docs/deploy/vm.md", "acme/docs"), [])
+    assert.deepStrictEqual(commandsInRepo("See https://vercel.com/docs/deployments", "acme/docs"), [])
+    assert.deepStrictEqual(commandsInRepo("Run `/deploy` to ship", "acme/docs"), [])
+    assert.deepStrictEqual(commandsInRepo("/deploy", "acme/docs"), ["/deploy"])
+
+    // Additional scoped-repo edge cases: standalone, double-backtick inline span, unclosed/escaped backticks, fenced block, adjacent text.
+    assert.deepStrictEqual(commandsInRepo("please /deploy now", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("Run `` `/deploy` `` to ship", "acme/docs"), [])
+    assert.deepStrictEqual(commandsInRepo("`unclosed /deploy", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("\\`/deploy\\`", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("```\n/deploy\n```", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("```sh\necho `/deploy`\n```", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("`first line\n/deploy\nthird line`", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("`first line\x0b/deploy\x0bthird line`", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("`first line\x85/deploy\x85third line`", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("`first line\f/deploy\x1cthird line`", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("x`foo`/deploy", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("`/deploy` and /deploy", "acme/docs"), ["/deploy"])
+    assert.deepStrictEqual(commandsInRepo("/dep\u200bloy", "acme/docs"), ["/deploy"])
+
+    // Non-scoped repos and requests without a repo keep `anywhere` (fail closed).
+    for (const repo of ["acme/other", undefined] as const) {
+      assert.deepStrictEqual(commandsInRepo("See gate/docs/deploy/vm.md", repo), ["/deploy"])
+      assert.deepStrictEqual(commandsInRepo("See https://vercel.com/docs/deployments", repo), ["/deploy"])
+      assert.deepStrictEqual(commandsInRepo("Run `/deploy` to ship", repo), ["/deploy"])
+      assert.deepStrictEqual(commandsInRepo("/deploy", repo), ["/deploy"])
+    }
+
+    // Longer-word note applies on non-scoped repos, not on scoped ones.
+    const deploy = scoped.find((c) => c.command === "/deploy")
+    assert.isDefined(deploy)
+    if (deploy === undefined) return
+    assert.isUndefined(chatopsLongerWord(deploy, "See gate/docs/deploy/vm.md", "acme/docs"))
+    assert.strictEqual(chatopsLongerWord(deploy, "See gate/docs/deploy/vm.md", "acme/other"), "gate/docs/deploy/vm")
+    assert.strictEqual(chatopsLongerWord(deploy, "See gate/docs/deploy/vm.md"), "gate/docs/deploy/vm")
+
+    // Schema rejects duplicate or non-exact repo entries in wordRepos.
+    const decodesWordRepos = (wordRepos: unknown) =>
+      Result.isSuccess(
+        Schema.decodeUnknownResult(Policy)({
+          ...base,
+          chatops: [{ command: "/deploy", action: "deployment.create", wordRepos }],
+        }),
+      )
+    assert.isTrue(decodesWordRepos(["acme/docs"]))
+    assert.isFalse(decodesWordRepos(["acme/*"]))
+    assert.isFalse(decodesWordRepos(["Acme/Docs"]))
+    assert.isFalse(decodesWordRepos(["acme/docs", "acme/docs"]))
+  })
 })
 
 describe("grantCapFor", () => {

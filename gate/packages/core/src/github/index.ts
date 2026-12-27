@@ -187,6 +187,7 @@ export {
   chatopsKey,
   chatopsLongerWord,
   chatopsMatchOf,
+  chatopsWordReposOf,
   Conditions,
   type Decision,
   defaultBranchToken,
@@ -382,6 +383,7 @@ export {
   WhoamiGithubLookupSource,
 } from "./agent-api"
 export {
+  canScopeChatopsWord,
   ChatopsFinding,
   discoverChatops,
   maxWorkflowFileBytes,

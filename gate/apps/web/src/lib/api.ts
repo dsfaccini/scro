@@ -10,6 +10,7 @@ import {
   Policy,
   ProposalChange,
   ProposalState,
+  RepoName,
 } from "@scro/core/github"
 import { Schema } from "effect"
 
@@ -129,6 +130,8 @@ export const PolicyDiff = Schema.Struct({
       after: Schema.NullOr(ActionName),
       beforeMatch: Schema.NullOr(ChatopsMatch),
       afterMatch: Schema.NullOr(ChatopsMatch),
+      beforeWordRepos: Schema.optionalKey(Schema.Array(RepoName)),
+      afterWordRepos: Schema.optionalKey(Schema.Array(RepoName)),
       loosens: Schema.Boolean,
     }),
   ),
