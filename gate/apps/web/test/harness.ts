@@ -407,12 +407,19 @@ const Begun = Schema.Struct({
   model: Schema.Struct({
     signed: Schema.Struct({ change: Schema.String, nonce: Schema.String }),
     context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String, tone: Schema.String })),
+    view: Schema.optionalKey(Schema.Array(Schema.Struct({ title: Schema.String, items: Schema.Array(Schema.Struct({ ref: Schema.String, label: Schema.String, style: Schema.String })) }))),
     /** A policy version's summary: whether it loosens, and the loosening lines the vault page lists. */
     summary: Schema.optionalKey(Schema.Struct({ loosens: Schema.Boolean, loosening: Schema.Array(Schema.String) })),
     grant: Schema.optionalKey(
       Schema.NullOr(
         Schema.Struct({
-          choices: Schema.Array(Schema.Struct({ width: Schema.String, scope: Schema.String })),
+          choices: Schema.Array(
+            Schema.Struct({
+              width: Schema.String,
+              scope: Schema.String,
+              cap: Schema.optionalKey(Schema.Struct({ minutes: Schema.Number, uses: Schema.Number })),
+            }),
+          ),
           chosen: Schema.NullOr(Schema.Struct({ width: Schema.String, minutes: Schema.Number })),
         }),
       ),
@@ -787,9 +794,13 @@ export const approve = (
   authenticator: SoftwareAuthenticator,
   approvalId: string,
   grant?: { readonly minutes: number; readonly uses: number; readonly wholeRepo?: boolean; readonly width?: string },
+  options?: { readonly supportsChoiceCap?: boolean },
 ) =>
   Effect.gen(function* () {
-    const begun = yield* begin("approval.begin", { approval_id: approvalId })
+    const begun = yield* begin("approval.begin", {
+      approval_id: approvalId,
+      ...(options?.supportsChoiceCap === true ? { supports_choice_cap: true } : {}),
+    })
     if (Result.isFailure(begun)) return begun.failure
     const { model, ceremony_id } = begun.success
     let grantText: string | null = null

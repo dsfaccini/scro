@@ -703,6 +703,23 @@ As A§3 "Parser spec", R§5:
   Object the Worker implements is a `durable_object_namespace` binding with
   no `script_name`, or with its own (inference). Built (step 3,
   `lookup.ts`).
+- **D1 database name (advisory, ask-only):** on `ask` when opening an
+  approval with a single asked D1 action (`d1.query`, `d1.write`, `d1.delete`)
+  whose `resource` starts with `d1/`, with one candidate credential, a
+  non-empty credential stamp, a 32-hex account id and a plain-segment
+  database id, the gate fetches
+  `GET /accounts/{account_id}/d1/database/{database_id}` through
+  `stampedResolver` and caches valid names for 5 minutes (at most 1,000
+  entries, keyed by credential, credential stamp, account and database id).
+  It requires `result.uuid === database_id`, non-empty text of at most 128
+  characters, and no control or invisible format characters. A failure,
+  mismatch or invalid name soft-fails silently to the UUID alone: it never
+  sets `lookupFailed`, adds to `unknown`, changes `action.resource`, enters
+  `cloudflareSignedKeys`, or runs on allowed, grant-covered, or joined calls.
+  The name is kept as the signed advisory fact `cloudflare:d1-name`, shown as
+  "Name from Cloudflare" under `Resource` on the approval view, and replaces
+  `d1/<uuid>` inline in single-action approval summaries (`d1.query on
+  d1/app-db`) (C-cloudflare-target-widening).
 - **R2 bucket:** `bucket/{jurisdiction}/{name}`, the jurisdiction from
   `cf-r2-jurisdiction`, `default` when absent.
 - **Fetch budget:** a call needs at most one zone lookup and 50 record
@@ -716,17 +733,19 @@ As A§3 "Parser spec", R§5:
   limit, which the person's agents and dashboard share; 60 spends a quarter.
 - **Fetch paths:** `SCRO_PROXY_GATE_CLOUDFLARE_FETCH_PATHS` lists
   `cloudflareFetchPaths` (`gate/packages/core/src/cloudflare/lookup.ts`):
-  the six lookups, `/client/v4/zones/*`,
+  the seven lookups, `/client/v4/zones/*`,
   `/client/v4/zones/*/dns_records/*`,
   `/client/v4/accounts/*/workers/workers/*`,
   `/client/v4/accounts/*/workers/scripts/*/settings`,
-  `/client/v4/accounts/*/workers/dispatch/namespaces/*/scripts/*/settings`
-  and `/client/v4/accounts/*/workers/services/*/environments/*/settings`;
+  `/client/v4/accounts/*/workers/dispatch/namespaces/*/scripts/*/settings`,
+  `/client/v4/accounts/*/workers/services/*/environments/*/settings`
+  and `/client/v4/accounts/*/d1/database/*`;
   and `/client/v4/accounts`, which no call reads: the store choice reads a
   new key's accounts there (§9, C370).
   The generic fetch `GET` serves them with the chosen credential's bearer
   token, with no query and no `%2F` (`proxy/internal/fetch`
-  `TestCloudflareFetch` checks the first four and the accounts path). The
+  `TestCloudflareFetch` checks the first four lookups, the D1 database
+  metadata lookup, and the accounts path). The
   proxy process refuses the variable while no preset names the gate
   `cloudflare`, so the list
   joined `gate/deploy/proxy-gate.env.example` with the preset's gate (step
@@ -768,12 +787,20 @@ A rule is `{action, account, zone, resource, when, mode}`:
   as far as the body and the lookup show).
 
 Grants scope by action, account, zone and resource, as G§4.4, at up to
-four widths: `exact`, this operation on these targets; `anyOperation`,
+five widths: `exact`, this operation on these targets; `anyOperation`,
 any operation of the same action on the same targets (including
 `recordType` on `dns.record_write` and `dns.record_delete`, where
 type-changing or renaming writes offer `exact` only), offered only where
-the action names a resource; and, for `ai.invoke` model calls with a
-pinned account (`resource` starting with `model/`), `modelFamily`
+the action names a resource; `anyResource`, on the four v1 data-plane
+actions (`d1.query`, `d1.write`, `kv.write`, `r2.object_write`) with a
+pinned account and a kind- and jurisdiction-pinned wildcard resource
+(`d1/*`, `kv/*`, or `bucket/<jurisdiction>/*`), capped at 15 min and 25
+uses (`d1.write`: 15 min and 10 uses), never preselected, never covering
+empty-resource creates (`d1-create-database`,
+`workers-kv-namespace-create-a-namespace`), and excluding
+`d1-time-travel-restore` (C-cloudflare-target-widening); and, for
+`ai.invoke` model calls with a pinned account (`resource` starting with
+`model/`), `modelFamily`
 (`targets.resource` set to `model/@cf/<vendor>/*` or
 `model/@hf/<vendor>/*`, derived structurally with no static catalog) and
 `anyModel` (`targets.resource` omitted, matching only `model/*` calls
@@ -814,12 +841,12 @@ the floor denies says so.
 | `analytics.query` | ask | 8 h, 200 | `POST /graphql` with `query` operations; `analytics_engine/sql`, `analytics/sql`. Loophole warning: answers can hold visitor addresses, paths and user agents (`firewallEventsAdaptive`, verified, R§6) | account, zone |
 | `secret.read` | ask, H | 15 min, 5 | The reads whose answer holds a secret (§8.6): Access apps and identity providers, Turnstile widgets, secondary DNS TSIGs, Stream live inputs and their outputs (`streamKey`), RealtimeKit meetings, recordings and livestreams (`stream_key`), MoQ relay tokens, origin TLS client certificates, Logpush job reads, Workers observability destinations (`headers`) | resource |
 | `data.read` | ask | 1 h, 100 | KV `values/{key_name}` `GET`, `metadata/{key_name}`, `bulk/get`; R2 object `GET`s; D1 `export` and its polls; Queues `pull`, `peek`, `preview`; `logs/received`, `logs/rayids/{ray_id}`; AI Gateway logged requests and responses; email security `raw` and `preview`; packet capture downloads; Images `blob`; Workflows instance reads; Workers Logs `telemetry/query`; Vectorize `query` and `get_by_ids`; AI Search `search` (R§6) | resource |
-| `d1.query` | ask | 1 h, 100 | `query`, `raw`: SQL may read or write | database |
-| `d1.write` | ask | 1 h, 20 | Database create, `PATCH`, `PUT`, `import` (with its `init`, `ingest` and poll steps), `time_travel/restore` (finding: overwrites), `undelete` | database |
+| `d1.query` | ask | 1 h, 100 (`anyResource`: 15 min, 25) | `query`, `raw`: SQL may read or write | database |
+| `d1.write` | ask | 1 h, 20 (`anyResource`: 15 min, 10; excludes create and `time_travel/restore`) | Database create, `PATCH`, `PUT`, `import` (with its `init`, `ingest` and poll steps), `time_travel/restore` (finding: overwrites), `undelete` | database |
 | `d1.delete` | ask | 1 h, 5 | Database `DELETE`: `undelete` brings it back (verified) | database |
-| `kv.write` | ask | 1 h, 100 | `values/{key_name}` `PUT`, `bulk` `PUT`; namespace create and rename | namespace |
+| `kv.write` | ask | 1 h, 100 (`anyResource`: 15 min, 25; excludes create) | `values/{key_name}` `PUT`, `bulk` `PUT`; namespace create and rename | namespace |
 | `kv.delete` | ask | 1 h, 20 | `values/{key_name}` `DELETE`, `bulk` `DELETE`, `bulk/delete` | namespace |
-| `r2.object_write` | ask | 1 h, 100 | `objects/{object_key+}` `PUT` | bucket, object |
+| `r2.object_write` | ask | 1 h, 100 (`anyResource`: 15 min, 25) | `objects/{object_key+}` `PUT` | bucket, object |
 | `r2.object_delete` | ask | 1 h, 20 | `objects` `DELETE`, `objects/{object_key+}` `DELETE` | bucket, object |
 | `r2.bucket_write` | ask | 1 h, 20 | Bucket create and `PATCH`, CORS, lock, local uploads, event notifications, Sippy, migration jobs | bucket |
 | `r2.bucket_delete` | ask | 1 h, 5 | Bucket `DELETE`: "the bucket must have no objects" (verified) | bucket |
@@ -985,9 +1012,21 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   approval preselects a grant at the row's cap and the width `exact`, since
   Cloudflare cancels an export that is not polled continuously (verified,
   R§9).
+- **Per-width cap negotiation:** `GET /api/health` advertises
+  `choice_cap_v1: true`, and `approval.begin` accepts optional
+  `supports_choice_cap?: boolean`. Clients without `supports_choice_cap:
+  true` receive no `anyResource` choice, no per-choice `cap` field, and no
+  `chosen.uses` field; a
+  stored `anyResource` pick drops to `chosen: null` (or `grant: null` if no
+  other choice remains) with an unsigned info context line explaining the
+  approve-once fallback, kept before context truncation. The vault page sends
+  `supports_choice_cap: true` and retries once without it on `400
+  bad_request` during rolling upgrades. `approval.finish`
+  (`checkedCloudflareGrant`) enforces `widthCaps` unconditionally
+  (C-cloudflare-target-widening).
 - **The presenter** points into the signed intent, as A§4: the zone and
   record before and after, the Worker and its secret bindings, the
-  findings. The vault page needs no new code (C15).
+  findings. The vault page needs no Cloudflare-specific code (C15).
 - **The policy page** gains a Cloudflare tab and `CloudflarePolicyPanel`,
   after the Google Cloud one. Both edit the policy as JSON in
   `JsonPolicyPanel`.

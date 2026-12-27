@@ -4,6 +4,7 @@
  */
 export {
   aiInvokeWidthCaps,
+  cloudflareAnyResourceWidthCaps,
   type CloudflareActionMeta,
   type CloudflareActionName,
   cloudflareActionNames,
@@ -33,6 +34,8 @@ export {
   type CloudflareWorkerCode,
 } from "./classify"
 export {
+  anyResourceExcludedOperations,
+  anyResourceTargetOf,
   checkedCloudflareGrant,
   CloudflareGrant,
   cloudflareGrantContains,
@@ -46,12 +49,15 @@ export {
   cloudflareGrantWidthsFor,
   CloudflareTargetsSchema,
   coveringCloudflareGrants,
+  isCloudflareAnyResourceAction,
   isCloudflareModelAction,
 } from "./grant"
 export { type HandRow, handRows } from "./hand-rows"
 export {
   buildCloudflareIntent,
   cloudflareActionWhere,
+  cloudflareD1NameFactKey,
+  cloudflareD1NameOf,
   cloudflareFacts,
   CloudflareIntent,
   CloudflareIntentAction,
@@ -71,6 +77,7 @@ export {
 } from "./intent"
 export {
   type CloudflareCallAction,
+  type CloudflareD1NameCache,
   cloudflareFetchPaths,
   type CloudflareLookupAnswer,
   CloudflareLookupFailed,
@@ -78,8 +85,10 @@ export {
   type CloudflareZone,
   type CloudflareZoneCache,
   classifyCloudflareWithLookups,
+  makeCloudflareD1NameCache,
   makeCloudflareZoneCache,
   qualifiedName,
+  resolveCloudflareD1Name,
   severalCredentialsMessage,
   unavailableCloudflareResolver,
 } from "./lookup"
@@ -126,6 +135,7 @@ export {
   maxCloudflareDiffWork,
 } from "./policy-diff"
 export {
+  anyResourceLabel,
   cloudflareApprovalContext,
   cloudflareAskedAction,
   type CloudflareGateTypes,

@@ -13,20 +13,22 @@
  * fails, so a zone route matches its rules in doubt and an ask that needs a
  * lookup is denied.
  */
-import { CloudflareLookupFailed, CloudflareResolver, makeCloudflareZoneCache, unavailableCloudflareResolver } from "@scro/core/cloudflare"
+import { CloudflareLookupFailed, CloudflareResolver, makeCloudflareD1NameCache, makeCloudflareZoneCache, unavailableCloudflareResolver } from "@scro/core/cloudflare"
 import { Effect, Option } from "effect"
 import { WebConfig } from "../config"
 import { fetchListenerUrl } from "../fetch-listener"
 import { brokerFetchBytes, type FetchListener } from "../github/read-through/broker-fetch"
 import { defaultFetchTimeout } from "../github/read-through/config"
 
-/** The zones this process has read. */
+/** The zones and advisory D1 database names this process has read. */
 const zones = makeCloudflareZoneCache()
+const d1Names = makeCloudflareD1NameCache()
 
 /** The resolver over one fetch listener. */
 export const brokerCloudflareResolver = (listener: FetchListener): CloudflareResolver["Service"] =>
   CloudflareResolver.of({
     zones,
+    d1Names,
     fetch: (credentialId, url) =>
       brokerFetchBytes(listener, credentialId, { method: "GET", url }).pipe(
         Effect.mapError((failed) => new CloudflareLookupFailed({ detail: `${URL.parse(url)?.pathname ?? url}: ${failed.detail}` })),

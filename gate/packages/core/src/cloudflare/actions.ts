@@ -76,7 +76,9 @@ export type CloudflareActionMeta = ActionMeta<CloudflareConditionKey>
 
 const limit = (minutes: number, uses: number): GrantLimit => ({ minutes, uses })
 const quarter5 = limit(15, 5)
+const quarter10 = limit(15, 10)
 const quarter20 = limit(15, 20)
+const quarter25 = limit(15, 25)
 const hour5 = limit(60, 5)
 const hour20 = limit(60, 20)
 const hour100 = limit(60, 100)
@@ -91,9 +93,23 @@ const hours8_50k = limit(480, 50_000)
 export const aiInvokeWidthCaps = {
   exact: hours8_50k,
   anyOperation: hours8_50k,
+  anyResource: "none",
   modelFamily: hours8_50k,
   anyModel: hours4_10k,
-} as const satisfies Readonly<Record<string, GrantLimit>>
+} as const satisfies Readonly<Record<string, GrantCap>>
+
+/**
+ * Explicit per-width grant caps for the four v1 data-plane actions that offer
+ * kind- and jurisdiction-pinned `anyResource` grants. Only `anyResource` is
+ * listed so owner-raised policy `grantCaps` overrides continue to apply to
+ * `exact` and `anyOperation` without being clamped back to the default cap.
+ */
+export const cloudflareAnyResourceWidthCaps = {
+  "d1.query": { anyResource: quarter25 },
+  "d1.write": { anyResource: quarter10 },
+  "kv.write": { anyResource: quarter25 },
+  "r2.object_write": { anyResource: quarter25 },
+} as const satisfies Partial<Readonly<Record<CloudflareActionName, Readonly<Record<string, GrantLimit>>>>>
 
 const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none", conditions: ReadonlyArray<CloudflareConditionKey> = []): CloudflareActionMeta => ({
   description,
@@ -165,12 +181,24 @@ export const cloudflareActions: Readonly<Record<CloudflareActionName, Cloudflare
     "Scope the rule to named resources that hold no credential.",
   ), "Secret values work outside scro, so grants stay capped at 15 min and 5 uses."),
   "data.read": withCapReason(ask("Read stored data or logs: KV values, R2 objects, D1 exports, queue messages, request logs", hour100), "Reading stored data or logs can expose private records, so grants stay capped at 1 h and 100 uses."),
-  "d1.query": withCapReason(ask("Run SQL on a D1 database, which may read or write", hour100), "D1 queries can read or modify database rows, so grants stay capped at 1 h and 100 uses."),
-  "d1.write": withCapReason(ask("Create, change, import into or restore a D1 database", hour20), "Schema and database mutations can disrupt data integrity, so grants stay capped at 1 h and 20 uses."),
+  "d1.query": {
+    ...withCapReason(ask("Run SQL on a D1 database, which may read or write", hour100), "D1 queries can read or modify database rows, so grants stay capped at 1 h and 100 uses (15 min and 25 uses across any database)."),
+    widthCaps: cloudflareAnyResourceWidthCaps["d1.query"],
+  },
+  "d1.write": {
+    ...withCapReason(ask("Create, change, import into or restore a D1 database", hour20), "Schema and database mutations can disrupt data integrity, so grants stay capped at 1 h and 20 uses (15 min and 10 uses across any database)."),
+    widthCaps: cloudflareAnyResourceWidthCaps["d1.write"],
+  },
   "d1.delete": withCapReason(ask("Delete a D1 database, which undelete can bring back", hour5), "Deleting a D1 database interrupts traffic until restored, so grants stay capped at 1 h and 5 uses."),
-  "kv.write": withCapReason(ask("Write KV values, or create or rename a namespace", hour100), "KV writes overwrite live values across the edge, so grants stay capped at 1 h and 100 uses."),
+  "kv.write": {
+    ...withCapReason(ask("Write KV values, or create or rename a namespace", hour100), "KV writes overwrite live values across the edge, so grants stay capped at 1 h and 100 uses (15 min and 25 uses across any namespace)."),
+    widthCaps: cloudflareAnyResourceWidthCaps["kv.write"],
+  },
   "kv.delete": withCapReason(ask("Delete KV values", hour20), "Deleting KV keys removes live state immediately, so grants stay capped at 1 h and 20 uses."),
-  "r2.object_write": withCapReason(ask("Put an R2 object, which replaces any object at its key", hour100), "R2 writes overwrite stored objects, so grants stay capped at 1 h and 100 uses."),
+  "r2.object_write": {
+    ...withCapReason(ask("Put an R2 object, which replaces any object at its key", hour100), "R2 writes overwrite stored objects, so grants stay capped at 1 h and 100 uses (15 min and 25 uses across any bucket in the jurisdiction)."),
+    widthCaps: cloudflareAnyResourceWidthCaps["r2.object_write"],
+  },
   "r2.object_delete": withCapReason(ask("Delete R2 objects", hour20), "Deleting R2 objects can permanently remove data, so grants stay capped at 1 h and 20 uses."),
   "r2.bucket_write": withCapReason(ask("Create or change an R2 bucket's settings, CORS, lock, notifications or migrations", hour20), "Bucket setting changes affect access and retention across objects, so grants stay capped at 1 h and 20 uses."),
   "r2.bucket_delete": withCapReason(ask("Delete an empty R2 bucket", hour5), "Deleting a bucket removes its namespace and configuration, so grants stay capped at 1 h and 5 uses."),

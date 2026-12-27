@@ -15,13 +15,14 @@ import (
 
 // cloudflareFetchPaths are the gate cloudflare's lookups
 // (docs/design/cloudflare.md §8.4): a zone, a DNS record by id, a Workers v2
-// Worker and a Worker's settings; and the accounts a token reaches, which the
-// store choice reads (C365).
+// Worker, a Worker's settings, and an advisory D1 database metadata read; and
+// the accounts a token reaches, which the store choice reads (C370).
 var cloudflareFetchPaths = []string{
 	"/client/v4/zones/*",
 	"/client/v4/zones/*/dns_records/*",
 	"/client/v4/accounts/*/workers/workers/*",
 	"/client/v4/accounts/*/workers/scripts/*/settings",
+	"/client/v4/accounts/*/d1/database/*",
 	"/client/v4/accounts",
 }
 
@@ -61,6 +62,7 @@ func TestCloudflareFetch(t *testing.T) {
 		"/client/v4/zones/z/dns_records/372e67954025e0ba6aaa6d586b9e0b59",
 		"/client/v4/accounts/a/workers/workers/w",
 		"/client/v4/accounts/a/workers/scripts/api/settings",
+		"/client/v4/accounts/a/d1/database/db-uuid",
 		"/client/v4/accounts",
 	} {
 		decode(t, hs.do(t, seamSecret, fetchBody("cloudflare-gated", "GET", "https://"+cloudflare.Host+path, "")))
@@ -69,12 +71,22 @@ func TestCloudflareFetch(t *testing.T) {
 			t.Fatalf("%s: upstream %s %q", path, last.uri, last.header.Get("Authorization"))
 		}
 	}
-	for _, path := range []string{"/client/v4/zones/z/dns_records", "/client/v4/zones/z?x=1", "/client/v4/accounts/a/workers/scripts/api/content", "/client/v4/zones/a%2Fb"} {
+	for _, path := range []string{
+		"/client/v4/zones/z/dns_records",
+		"/client/v4/zones/z?x=1",
+		"/client/v4/accounts/a/workers/scripts/api/content",
+		"/client/v4/accounts/a/d1/database/db-uuid/query",
+		"/client/v4/accounts/a/d1/database/db-uuid/export",
+		"/client/v4/zones/a%2Fb",
+	} {
 		if code := get(path); code != http.StatusForbidden && code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want refused", path, code)
 		}
 	}
-	for range config.DefaultFetchGetPerMinute - 5 {
+	if code := hs.do(t, seamSecret, fetchBody("cloudflare-gated", "POST", "https://"+cloudflare.Host+"/client/v4/accounts/a/d1/database/db-uuid", "{}")).Code; code != http.StatusForbidden && code != http.StatusBadRequest {
+		t.Errorf("POST d1 database: status %d, want refused", code)
+	}
+	for range config.DefaultFetchGetPerMinute - 6 {
 		if code := get("/client/v4/zones/z"); code != http.StatusOK {
 			t.Fatalf("status %d inside the budget", code)
 		}

@@ -177,16 +177,52 @@ export const refuseMovedCredential = <T extends GateTypes>(
     return yield* notPending
   })
 
+/** Legacy-client offer shaping when `approval.begin` omits `supports_choice_cap: true`. */
+const shapeOfferForLegacyClient = (
+  offer: GrantOffer | null,
+  supportsChoiceCap: boolean,
+): { readonly offer: GrantOffer | null; readonly droppedAnyResource: boolean } => {
+  if (offer === null || supportsChoiceCap) return { offer, droppedAnyResource: false }
+  const keptChoices = offer.choices.filter((choice) => choice.width !== "anyResource")
+  const droppedAnyResource = keptChoices.length !== offer.choices.length
+  if (keptChoices.length === 0) return { offer: null, droppedAnyResource }
+  const choices = keptChoices.map(({ cap: _cap, ...rest }) => rest)
+  const chosen =
+    offer.chosen === null || !choices.some((choice) => choice.width === offer.chosen?.width)
+      ? null
+      : offer.chosen
+  return { offer: { ...offer, choices, chosen }, droppedAnyResource }
+}
+
+const legacyFallbackText = (action: string): string => {
+  if (action === "d1.query" || action === "d1.write") {
+    return "This version of the page cannot allow any database. It approves this request once."
+  }
+  if (action === "kv.write") {
+    return "This version of the page cannot allow any KV namespace. It approves this request once."
+  }
+  if (action === "r2.object_write") {
+    return "This version of the page cannot allow any R2 bucket. It approves this request once."
+  }
+  return "This version of the page cannot allow any resource. It approves this request once."
+}
+
 /**
  * The approval's render model and the nonce it carries, after begin's
  * refusals. With `grant` false, for a member of an approval group (C487),
  * it offers no grant, as under a policy that offers none: the tap approves
- * each request once.
+ * each request once. When `supportsChoiceCap` is not true, `anyResource`
+ * choices, per-choice `cap` members, and `chosen.uses` are omitted so strict
+ * legacy parsers keep working, and a stored `anyResource` pick drops to `null`
+ * with an unsigned info context line. `withChosen` and `chosenGrantLines` run
+ * against the unstripped offer so per-width cap validation and preview lines
+ * stay accurate for legacy clients too.
  */
 export const approvalModel = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
   record: ApprovalRecordOf<T["intent"], T["grantScope"]>,
   grant: boolean,
+  options?: { readonly supportsChoiceCap?: boolean },
 ) =>
   Effect.gen(function* () {
     if (record.state._tag === "Withdrawn") return yield* withdrawn
@@ -196,8 +232,18 @@ export const approvalModel = <T extends GateTypes>(
     }
     const policy = yield* gate.policy
     yield* refuseMovedCredential(gate, record, policy)
-    const offer = grant ? withChosen(gate.pages.grantOffer(policy, record.intent, record.chosen), record.chosen) : null
-    const context = yield* approvalContext(gate, record, policy, offer)
+    const supportsChoiceCap = options?.supportsChoiceCap === true
+    const rawOffer = grant ? gate.pages.grantOffer(policy, record.intent, record.chosen) : null
+    // Validate against unstripped rawOffer so per-width choice.cap checks and preview lines hold for legacy clients too.
+    const checkedOffer = grant ? withChosen(rawOffer, record.chosen, { includeUses: supportsChoiceCap }) : null
+    const { offer: wireOffer, droppedAnyResource } = shapeOfferForLegacyClient(checkedOffer, supportsChoiceCap)
+    const previewOffer = wireOffer?.chosen != null && checkedOffer !== null ? checkedOffer : null
+    const fallbackLine =
+      grant && droppedAnyResource && record.chosen?.width === "anyResource" && rawOffer !== null
+        ? [contextLine("Grant", legacyFallbackText(rawOffer.action), "info")]
+        : []
+    const baseContext = yield* approvalContext(gate, record, policy, wireOffer)
+    const context = [...fallbackLine, ...baseContext].slice(0, renderBounds.context)
     const nonce = yield* randomBase64Url(challengeNonceLength)
     const model: ApprovalModel = {
       v: renderModelVersion,
@@ -206,16 +252,20 @@ export const approvalModel = <T extends GateTypes>(
       request_id: record.requestId,
       signed: { change: record.intentText, nonce },
       view: gate.module.present.approval(record.intent),
-      context: [...context, ...(yield* chosenGrantLines(gate, record, policy, offer, renderBounds.context - context.length))],
-      grant: offer,
+      context: [...context, ...(yield* chosenGrantLines(gate, record, policy, previewOffer, renderBounds.context - context.length))],
+      grant: wireOffer,
     }
     yield* checkedModel(model)
     return { model, nonce }
   })
 
-const begin = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: ApprovalRecordOf<T["intent"], T["grantScope"]>) =>
+const begin = <T extends GateTypes>(
+  gate: ServedGate<T, GateServices>,
+  record: ApprovalRecordOf<T["intent"], T["grantScope"]>,
+  supportsChoiceCap: boolean,
+) =>
   Effect.gen(function* () {
-    const { model, nonce } = yield* approvalModel(gate, record, true)
+    const { model, nonce } = yield* approvalModel(gate, record, true, { supportsChoiceCap })
     const ceremonyId = yield* (yield* Ceremonies).begin({
       kind: "approval",
       schema: ApprovalCeremony,
@@ -225,11 +275,14 @@ const begin = <T extends GateTypes>(gate: ServedGate<T, GateServices>, record: A
   })
 
 export const approvalBegin = vaultCall(
-  Schema.Struct({ approval_id: Schema.String.check(Schema.isPattern(/^apr_[A-Za-z0-9_-]{16}$/)) }),
-  ({ approval_id }) =>
+  Schema.Struct({
+    approval_id: Schema.String.check(Schema.isPattern(/^apr_[A-Za-z0-9_-]{16}$/)),
+    supports_choice_cap: Schema.optionalKey(Schema.Boolean),
+  }),
+  ({ approval_id, supports_choice_cap }) =>
     Effect.gen(function* () {
       yield* expireOverdue
-      const begun = yield* findApprovalOn(approval_id, begin)
+      const begun = yield* findApprovalOn(approval_id, (gate, record) => begin(gate, record, supports_choice_cap === true))
       if (Option.isNone(begun)) return yield* notFound
       return begun.value
     }),
