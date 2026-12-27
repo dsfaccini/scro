@@ -14,9 +14,9 @@
  *     9. Vault key offer widening (key-check warning + `drop_deny` widening + unknown `--for`)
  *    10. Vault key request (`slack-user` preset warning + paste field)
  *
- * - `all-gates`: extends `smoke` with the remaining 8 gates (`github`,
- *   `googleworkspace`, `railway`, `fly`, `hetzner`, `ssbroker`, `llm`, `route`) so
- *   all 15 gates render across Gate App and Vault Page.
+ * - `all-gates`: extends `smoke` with the remaining 9 gates (`github`,
+ *   `googleworkspace`, `railway`, `fly`, `hetzner`, `ssbroker`, `polar`, `llm`,
+ *   `route`) so all 16 gates render across Gate App and Vault Page.
  */
 import { awsDefaultPolicy } from "@scro/core/aws"
 import type { PreviewFixture } from "./schema"
@@ -815,6 +815,60 @@ const EXTRA_GATE_FIXTURES: ReadonlyArray<PreviewFixture> = [
       facts: [
         { key: "llm:turns", label: "Conversation", value: "4 turns (1 system, 2 user, 1 assistant)", code: false },
         { key: "finding:0:llm-high-risk-tool", label: "Finding: High-risk model tools", value: "Request declares high-risk model tools: mcp_servers", code: false },
+      ],
+      agentText: [],
+    },
+  },
+  {
+    kind: "approval",
+    id: "polar-partial-refund",
+    title: "Polar partial refund on a subscription order",
+    gate: "polar",
+    agentId: "laptop-claude",
+    intent: {
+      version: 3,
+      agentId: "laptop-claude",
+      credential: { id: "polar-main" },
+      request: {
+        method: "POST",
+        url: "https://api.polar.sh/v1/refunds",
+        sentUrl: "https://api.polar.sh/v1/refunds/",
+        bodyHmac: HMAC_A,
+        bodyTruncated: false,
+      },
+      actions: [
+        {
+          action: "refund.create",
+          mode: "ask",
+          targets: {
+            credential: "polar-main",
+            route: "POST /v1/refunds",
+            order: "00000000-0000-4000-8000-000000000001",
+            customer: "00000000-0000-4000-8000-000000000005",
+            product: "00000000-0000-4000-8000-000000000006",
+            currency: "usd",
+            amount: 1250,
+            status: "partially_refunded",
+            refunded: 1000,
+          },
+        },
+      ],
+      facts: [
+        { key: "polar:title", label: "Request", value: "Refund 12.50 USD to Ada Example", code: false },
+        { key: "polar:summary", label: "Summary", value: "refund 12.50 USD on order 00000000-0000-4000-8000-000000000001", code: false },
+        { key: "polar:amount", label: "Refund", value: "12.50 USD plus tax", code: false },
+        { key: "polar:share", label: "Of the order", value: "Partial: 40.00 USD can be refunded", code: false },
+        { key: "polar:already", label: "Already refunded", value: "10.00 USD", code: false },
+        { key: "polar:text:customer", label: "Customer", value: "Ada Example", code: false },
+        { key: "polar:text:email", label: "Customer email", value: "ada@example.com", code: false },
+        { key: "polar:text:product", label: "Product", value: "Pro plan", code: false },
+        { key: "polar:date", label: "Order date", value: "2026-12-01", code: false },
+        { key: "polar:reason", label: "Reason", value: "Customer request", code: false },
+        { key: "polar:subscription", label: "Subscription", value: "Goes on: the refund does not end it", code: false },
+        { key: "polar:text:comment", label: "Comment", value: "Billed twice after the plan change on the first of the month", code: false },
+        { key: "polar:detail:fees", label: "Payment fees", value: "Polar does not return them", code: false },
+        { key: "polar:detail:order", label: "Order ID", value: "00000000-0000-4000-8000-000000000001", code: true },
+        { key: "polar:detail:customer", label: "Customer ID", value: "00000000-0000-4000-8000-000000000005", code: true },
       ],
       agentText: [],
     },

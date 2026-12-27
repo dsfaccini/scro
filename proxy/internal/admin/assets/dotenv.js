@@ -306,7 +306,7 @@ const PRESET_BY_ENV = new Map([
 
 // Presets whose hosts credential.put_many refuses (D134, C58): each key is
 // stored on its own with credential.put, which gives it the preset's gate.
-const SINGLE_ONLY = new Set(["github", "cloudflare", "railway", "railway-project", "fly", "hetzner-cloud", "slack", "slack-user", "google-workspace", "ss-broker"]);
+const SINGLE_ONLY = new Set(["github", "cloudflare", "railway", "railway-project", "fly", "hetzner-cloud", "slack", "slack-user", "polar", "google-workspace", "ss-broker"]);
 
 // Keys no agent should reach even through the proxy process, and why: no preset
 // takes them and the import refuses to store them.

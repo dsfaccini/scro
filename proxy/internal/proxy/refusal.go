@@ -17,6 +17,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
@@ -550,8 +551,9 @@ func fillTime(reason string, at time.Time) string {
 // or the registry's error envelope with the refusal's status
 // (docs/design/fly.md §5.3). On a host of the gate slack it takes the Web
 // API's error shape, with status 200 on slack.com and the refusal's status on
-// files.slack.com (slack.RefusalBody). On a host of the gate ssbroker it takes
-// the broker's error shape (ssbroker.RefusalBody). s is the connection the request came on.
+// files.slack.com (slack.RefusalBody). On api.polar.sh it takes Polar's error
+// shape with the refusal's status (polar.RefusalBody). On a host of the gate ssbroker it
+// takes the broker's error shape (ssbroker.RefusalBody). s is the connection the request came on.
 func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string, s *session) error {
 	status := refusals[kind].status
 	if s.fly {
@@ -572,6 +574,13 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 	}
 	if s.slack {
 		code, body := slack.RefusalBody(s.name, status, msg)
+		return writeSimple(bw, req, code, "application/json", body, true)
+	}
+	if s.polar {
+		if kind == refUpstreamFailed && req != nil && req.Method != http.MethodGet && req.Method != http.MethodHead {
+			status, msg = polar.LostStatus, polar.LostAnswer(pathOnly(req.RequestURI))
+		}
+		code, body := polar.RefusalBody(status, msg)
 		return writeSimple(bw, req, code, "application/json", body, true)
 	}
 	if s.mcp {

@@ -1,4 +1,4 @@
-import { formatInstanceScope, revealInvisible, withArticle } from "@scro/core"
+import { formatInstanceScope, offerNoun, revealInvisible, withArticle } from "@scro/core"
 import { Link } from "@tanstack/react-router"
 import { type ReactNode, useCallback, useEffect, useId, useRef } from "react"
 import type { FrozenBranchSummary } from "../lib/approval-api"
@@ -319,17 +319,20 @@ export function WaitingSection({
             </Link>
           ),
         }
-      case "offer":
+      case "offer": {
+        const noun = offerNoun(item)
         return {
           sentence: (
             <>
-              A {item.title} key from {revealInvisible(item.sender)}
+              {noun.charAt(0).toUpperCase()}
+              {noun.slice(1)} from {revealInvisible(item.sender)}
             </>
           ),
-          details: <p>Check that the code is the one scro key add printed.</p>,
+          details: <p>Check that the code is the one {item.batch ? "scro key add-batch" : "scro key add"} printed.</p>,
           meta: `code ${item.code} · waits until ${clockTime(item.expiresAt)}`,
-          button: resolveButton(item, "Review", `Review: ${withArticle(item.title)} key from ${revealInvisible(item.sender)}`),
+          button: resolveButton(item, "Review", `Review: ${noun} from ${revealInvisible(item.sender)}`),
         }
+      }
       case "passkey_offer":
         return {
           sentence: <>A passkey offer waits</>,

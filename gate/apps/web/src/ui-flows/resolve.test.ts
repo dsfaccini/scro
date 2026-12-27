@@ -10,6 +10,7 @@ const offer: ResolveTarget = {
   agentId: "laptop",
   at: 1,
   offerId: "O1",
+  batch: false,
   title: "DeepSeek",
   sender: "Mac",
   code: "4821 9930",

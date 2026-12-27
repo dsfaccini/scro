@@ -66,11 +66,11 @@ func TestGateRules(t *testing.T) {
 // gate googleworkspace, an Azure table host and Entra's token host carry gate
 // azure, api.cloudflare.com carries gate
 // cloudflare, backboard.railway.com carries gate railway, Fly.io's four
-// hosts carry gate fly, Slack's two carry gate slack, and those are the gates. The preset aws's two global hosts are its only hosts that are not
+// hosts carry gate fly, Slack's two carry gate slack, api.polar.sh carries gate polar, and those are the gates. The preset aws's two global hosts are its only hosts that are not
 // templates.
 func TestPresetGates(t *testing.T) {
 	t.Parallel()
-	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,llm,mcp,railway,slack,ssbroker" || len(presetGates.hosts) != 28 {
+	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,llm,mcp,polar,railway,slack,ssbroker" || len(presetGates.hosts) != 29 {
 		t.Fatalf("presetGates = %+v", presetGates)
 	}
 	for h, want := range map[string]string{
@@ -83,7 +83,8 @@ func TestPresetGates(t *testing.T) {
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",
 		"api.fly.io:443": "fly", "api.machines.dev:443": "fly", "registry.fly.io:443": "fly", "fly.io:443": "fly",
 		"api.hetzner.cloud:443": "hetzner",
-		"slack.com:443":         "slack", "files.slack.com:443": "slack", "www.slack.com:443": "",
+		"api.polar.sh:443":      "polar", "sandbox-api.polar.sh:443": "",
+		"slack.com:443": "slack", "files.slack.com:443": "slack", "www.slack.com:443": "",
 		"mcp.cloudflare.com:443": "", "mcp.railway.com:443": "", "mcp.fly.io:443": "", "api.githubcopilot.com:443": "",
 		"my-bucket.s3.amazonaws.com:443": "aws", "iam.amazonaws.com:8443": "", "bedrock-runtime.us-east-1.api.aws:443": "", "api.openai.com:443": "",
 	} {

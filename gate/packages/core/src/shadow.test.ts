@@ -18,6 +18,7 @@ import { llmDefaultPolicy, llmShadowWarnings } from "./llm"
 import { mcpDefaultPolicy, mcpShadowWarnings } from "./mcp"
 import { railwayDefaultPolicy, railwayShadowWarnings } from "./railway"
 import { classifyEmptyDiff } from "./shadow"
+import { polarDefaultPolicy, polarShadowWarnings } from "./polar"
 import { slackDefaultPolicy, slackShadowWarnings } from "./slack"
 import { ssbrokerDefaultPolicy, ssbrokerShadowWarnings } from "./ssbroker"
 
@@ -293,6 +294,7 @@ describe("incomparable stricter-rule shadow detection (#158)", () => {
     assert.deepStrictEqual(hetznerShadowWarnings(hetznerDefaultPolicy), [])
     assert.deepStrictEqual(llmShadowWarnings(llmDefaultPolicy), [])
     assert.deepStrictEqual(mcpShadowWarnings(mcpDefaultPolicy), [])
+    assert.deepStrictEqual(polarShadowWarnings(polarDefaultPolicy), [])
     assert.deepStrictEqual(slackShadowWarnings(slackDefaultPolicy), [])
     assert.deepStrictEqual(ssbrokerShadowWarnings(ssbrokerDefaultPolicy), [])
     assert.deepStrictEqual(workspaceShadowWarnings(workspaceDefaultPolicy), [])

@@ -88,6 +88,7 @@ describe("caching of the served files", () => {
       "LlmPolicyPanel",
       "McpPolicyPanel",
       "PgPolicyPanel",
+      "PolarPolicyPanel",
       "RailwayPolicyPanel",
       "SlackPolicyPanel",
       "SsbrokerPolicyPanel",

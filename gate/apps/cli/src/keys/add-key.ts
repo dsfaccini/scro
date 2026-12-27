@@ -148,12 +148,12 @@ const isOlderProxyStrictBody = (error: ClientError): boolean =>
   error.status === 400 && error.message.includes("exactly this route's members")
 
 /** An offer waits 10 min, and so long `scro add-key` waits for a locked vault before it gives up sending. */
-const offerMillis = 10 * 60_000
+export const offerMillis = 10 * 60_000
 
 /** The flow said why it stopped and exits with `code`. */
-class Stopped extends Schema.TaggedError<Stopped>()("Stopped", { code: Schema.Int }) {}
+export class Stopped extends Schema.TaggedError<Stopped>()("Stopped", { code: Schema.Int }) {}
 
-const say = (...lines: ReadonlyArray<string>) => Effect.forEach(lines, (line) => Console.log(line), { discard: true })
+export const say = (...lines: ReadonlyArray<string>) => Effect.forEach(lines, (line) => Console.log(line), { discard: true })
 
 /** The key's parts: for the preset aws the access key ID and the secret access key, else the key. */
 const readKey = (input: AddKeyInput) =>
@@ -175,7 +175,7 @@ const readKey = (input: AddKeyInput) =>
 export const flyMacaroons = (key: string): string => key.replace(/^FlyV1\s+/, "")
 
 /** Empties the clipboard when it holds the key or a part of it, and says so. */
-const emptyClipboard = (values: ReadonlyArray<string>) =>
+export const emptyClipboard = (values: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const clipboard = yield* Clipboard
     const held = yield* clipboard.read
@@ -186,9 +186,9 @@ const emptyClipboard = (values: ReadonlyArray<string>) =>
 /**
  * Repeats a call the locked vault refuses every 2 s, for up to 10 min after
  * the first refusal, and says so once: the key goes out once the person
- * unlocks (§5.2 `locked`).
+ * unlocks (§5.2 `locked`). `command` is what the person runs again.
  */
-const whileLocked = (preset: string) => {
+export const whileLocked = (command: string) => {
   let until: number | undefined
   return <A>(call: Effect.Effect<A, ClientError>): Effect.Effect<A, ClientError | Stopped> =>
     Effect.gen(function* () {
@@ -199,10 +199,10 @@ const whileLocked = (preset: string) => {
         const now = yield* Clock.currentTimeMillis
         if (until === undefined) {
           until = now + offerMillis
-          yield* say(`The vault is locked. Unlock it on your phone by ${clockTime(until)}; scro key add sends the key then.`)
+          yield* say(`The vault is locked. Unlock it on your phone by ${clockTime(until)}; ${command.split(" ").slice(0, 3).join(" ")} goes on then.`)
         }
         if (now + pollMillis > until) {
-          yield* say(`Not sent: the vault stayed locked. Unlock it, then run scro key add ${e(preset)} again.`)
+          yield* say(`Not sent: the vault stayed locked. Unlock it, then run ${command} again.`)
           return yield* new Stopped({ code: 1 })
         }
         yield* Effect.sleep(pollMillis)
@@ -345,7 +345,7 @@ const sendAndWait = (
 ) =>
   Effect.gen(function* () {
     const client = yield* ScroClient
-    const unlocked = whileLocked(input.preset)
+    const unlocked = whileLocked(`scro key add ${e(input.preset)}`)
     const sealKey = yield* unlocked(client.call("GET", keyPaths.sealKey, SealKeyReply, { noNonce: true }))
     const recipient = fromBase64Url(sealKey.seal_key_mlkem768_x25519 ?? sealKey.seal_key)
     const offerId = crypto.getRandomValues(new Uint8Array(16))
@@ -415,7 +415,7 @@ const checkOffer = (input: AddKeyInput, custom: CustomOffer | undefined) =>
         custom === undefined
           ? { preset: input.preset, allow: [], ...(input.gate === undefined ? {} : { gate: input.gate }), ...(input.env.length === 0 ? {} : { env: input.env }), ...forField }
           : { allow: input.allow, ...customMembers(custom), ...(input.gate === undefined ? {} : { gate: input.gate }), ...forField }
-      const check = whileLocked(input.preset)(client.call("POST", keyPaths.offerCheck, Schema.Struct({}), { noNonce: true, body }))
+      const check = whileLocked(`scro key add ${e(input.preset)}`)(client.call("POST", keyPaths.offerCheck, Schema.Struct({}), { noNonce: true, body }))
       // With --stdin, what the person types is the key's line: it must stay.
       return Effect.result(input.stdin ? Effect.map(check, (value) => ({ value, typed: false })) : keys.muted(check))
     }
@@ -857,7 +857,7 @@ const checkAgents = (input: AddKeyInput) =>
     const client = yield* ScroClient
     const keys = yield* KeyInput
     const answer = yield* Effect.result(
-      whileLocked(input.preset)(client.call("GET", keyPaths.agents, AgentsReply, { noNonce: true })),
+      whileLocked(`scro key add ${e(input.preset)}`)(client.call("GET", keyPaths.agents, AgentsReply, { noNonce: true })),
     )
     if (Result.isFailure(answer)) {
       if (answer.failure._tag === "Stopped") return answer.failure.code
@@ -1126,7 +1126,7 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
   Effect.gen(function* () {
     const client = yield* ScroClient
     const keys = yield* KeyInput
-    const unlocked = whileLocked(input.credentialId)
+    const unlocked = whileLocked(`scro key replace ${e(input.credentialId)}`)
     const check = unlocked(
       client.call("POST", keyPaths.offerCheck, ReplaceCheckReply, {
         noNonce: true,

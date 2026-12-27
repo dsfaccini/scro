@@ -1077,6 +1077,12 @@ func (k *keys) CheckOfferOverlap(preset string, env, forAgents []string) (code, 
 	return ov.Code, ov.CredentialID, ov.Message
 }
 
+// CheckBatchOverlap checks whether a batch's entries would give a stored token
+// one placeholder name twice.
+func (k *keys) CheckBatchOverlap(entries []keybox.BatchEntry) (code, message string) {
+	return k.admin.CheckBatchOverlap(entries)
+}
+
 // ReleaseCredentials removes credIDs from tokenID with no passkey tap.
 func (k *keys) ReleaseCredentials(tokenID, agentAddr string, credIDs []string) ([]string, []string, []string, error) {
 	return k.admin.ReleaseCredentials(tokenID, agentAddr, credIDs)

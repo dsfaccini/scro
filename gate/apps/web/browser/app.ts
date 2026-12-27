@@ -131,6 +131,35 @@ const slackAnswer = (envelope: string): string | undefined => {
     : JSON.stringify({ status: 200, headers: {}, body_b64: Buffer.from(JSON.stringify(body)).toString("base64url"), credential_stamp: "5a".repeat(16) })
 }
 
+const polarCustomer = { id: "00000000-0000-4000-8000-000000000005", name: "Ada Example", email: "ada@example.com" }
+const polarProductId = "00000000-0000-4000-8000-000000000006"
+/** Polar's answers by path: an order, a subscription and the plan it moves to. */
+const polarBodies: ReadonlyArray<readonly [string, unknown]> = [
+  [
+    "orders/00000000-0000-4000-8000-000000000001",
+    {
+      id: "00000000-0000-4000-8000-000000000001", status: "partially_refunded", total_amount: 6000, due_amount: 0, refunded_amount: 1000, refundable_amount: 4000, currency: "usd",
+      created_at: "2026-12-01T10:00:00Z", customer_id: polarCustomer.id, product_id: polarProductId, subscription_id: "00000000-0000-4000-8000-000000000004", customer: polarCustomer, product: { name: "Pro plan" },
+    },
+  ],
+  [
+    "subscriptions/00000000-0000-4000-8000-000000000004",
+    {
+      id: "00000000-0000-4000-8000-000000000004", status: "active", customer_id: polarCustomer.id, product_id: polarProductId, amount: 1900, currency: "usd", recurring_interval: "month",
+      current_period_end: "2027-01-15T00:00:00Z", seats: 5, customer: polarCustomer, product: { name: "Pro plan" },
+    },
+  ],
+  ["products/00000000-0000-4000-8000-000000000007", { id: "00000000-0000-4000-8000-000000000007", name: "Team plan", prices: [{ amount_type: "fixed", price_amount: 9900, price_currency: "usd" }] }],
+]
+
+/** The fake fetch answer to the Polar gate's lookups. */
+const polarAnswer = (envelope: string): string | undefined => {
+  const body = polarBodies.find(([path]) => envelope.includes(`"url":"https://api.polar.sh/v1/${path}"`))?.[1]
+  return body === undefined
+    ? undefined
+    : JSON.stringify({ status: 200, headers: {}, body_b64: Buffer.from(JSON.stringify(body)).toString("base64url"), credential_stamp: "5b".repeat(16) })
+}
+
 /** The Drive file the fake fetch listener knows, with the Google credential `workspace-me`. */
 const workspaceAnswer = (envelope: string): string | undefined => {
   if (!envelope.includes('"credential_id":"workspace-me","method":"GET"')) return undefined
@@ -232,7 +261,7 @@ const startFetchListener = (passkeys: ReadonlyArray<ProxyPasskey>, proxy: ProxyF
           envelope += chunk.toString()
         })
         request.on("end", () => {
-          const answer = callerIdentityAnswer(envelope) ?? repoAnswer(envelope) ?? variableAnswer(envelope) ?? cloudflareAccountsAnswer(envelope) ?? slackAnswer(envelope) ?? workspaceAnswer(envelope)
+          const answer = callerIdentityAnswer(envelope) ?? repoAnswer(envelope) ?? variableAnswer(envelope) ?? cloudflareAccountsAnswer(envelope) ?? slackAnswer(envelope) ?? polarAnswer(envelope) ?? workspaceAnswer(envelope)
           response.writeHead(answer === undefined ? 502 : 200, { "content-type": "application/json" })
           response.end(answer ?? "{}")
         })

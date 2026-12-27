@@ -33,6 +33,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
@@ -393,8 +394,9 @@ type wireResponse struct {
 // the gate fly, a deny outside the shape flyctl prints on its route
 // (checkFlyDeny), for a call of the gate hetzner, a deny outside Hetzner
 // Cloud's v1 error envelope (checkHetznerDeny), for a call of the gate slack,
-// a deny outside the Web API's error shape (checkSlackDeny), and for a call of
-// the gate mcp, a deny outside the JSON-RPC 2.0 shapes (checkMCPDeny).
+// a deny outside the Web API's error shape (checkSlackDeny), for a call of the
+// gate polar, a deny outside Polar's error shape (checkPolarDeny), and for a
+// call of the gate mcp, a deny outside the JSON-RPC 2.0 shapes (checkMCPDeny).
 func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err error) {
 	if r.Gate == "" {
 		return Decision{}, errors.New("authorize call: no gate")
@@ -603,6 +605,12 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		}
 		if r.Gate == ssbroker.Gate {
 			if err := checkSSBrokerDeny(deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
+		if r.Gate == polar.Gate {
+			if err := checkPolarDeny(deny); err != nil {
 				return Decision{}, fmt.Errorf("authorize call: %w", err)
 			}
 			return deny, nil

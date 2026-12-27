@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/route"
 	"log/slog"
 	"slices"
@@ -108,6 +109,9 @@ func TestDefaults(t *testing.T) {
 	}
 	if hg, ok := c.Gates["hetzner"]; !ok || len(hg.FetchPaths) != 1 || hg.FetchPaths[0] != "/v1/servers/*" || hg.FetchGetPerMinute != DefaultFetchGetPerMinute {
 		t.Fatalf("hetzner gate: %+v", hg)
+	}
+	if pg, ok := c.Gates["polar"]; !ok || !slices.Equal(pg.FetchPaths, polar.DefaultFetchPaths) || pg.FetchGetPerMinute != DefaultFetchGetPerMinute {
+		t.Fatalf("polar gate: %+v", pg)
 	}
 }
 

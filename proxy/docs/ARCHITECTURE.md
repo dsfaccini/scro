@@ -61,7 +61,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/store` | Persistent records (credentials, tokens, passkeys, cloud jobs, vault metadata) in `state.json`. |
 | `internal/audit` | Hash-chained append-only `audit.jsonl`. |
 | `internal/blocks` | The blocks in force, in `blocks.json`: start, lift, and the check before a request and before the credential is attached (see "Blocks"). |
-| `internal/admin` | Vault listener: JSON API, the relay, the request record read, the assertion check, passkey offers, the intake's changes, read and seal, `credential.add` and the credential offer and request reads, embedded vault page. Keeps the passkey list as last verified. |
+| `internal/admin` | Vault listener: JSON API, the relay, the request record read, the assertion check, passkey offers, the intake's changes, read and seal, `credential.add`, `credential.add_many`, the credential offer and request reads, a batch offer's reject, embedded vault page. Keeps the passkey list as last verified. |
 | `internal/fetch` | Fetch listener: `/v1/fetch`, with the AWS gate's fetch shapes, `/v1/passkeys`, `/v1/vault-state`, `/v1/credentials`, `/v1/token-expiries` and `/v1/notices`. |
 | `internal/sigv4` | The sigv4 host table, the AWS SigV4 signer with S3's rules, the AWS gate's declared headers, the refusals before the gate (`Check`) with the `aws-chunked` and reserved bucket suffix checks, the parse of an AWS key pair, the mint guard's markers, the object read check and the read-through fetch's floor (`docs/design/aws-proxy.md` §3 to §6, §8, §9). The proxy listener runs the checks before the gate, `Inject` signs with the signer, and `config` and `internal/fetch` check the floor. Pure. |
 | `internal/cloudflare` | What the proxy process knows of `api.cloudflare.com`: the declared headers, the checks before the gate (`Check`) and Cloudflare's v4 error envelope (`ErrorBody`), `docs/design/cloudflare.md` §7. Pure. |
@@ -71,6 +71,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/hetzner` | What the proxy process knows of `api.hetzner.cloud`: its gate id (`hetzner`), default read-through fetch path (`/v1/servers/*`), and Hetzner Cloud's v1 error envelope (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/slack` | What the proxy process knows of Slack's hosts, `slack.com` and `files.slack.com`: the Web API's error shape (`ErrorBody`, `RefusalBody`), the form of a stored token and the placeholders that tell a bot token's credential from a user token's (`CheckToken`, `KindOfPlaceholder`), and the gate `slack`'s closed list of lookups (`IsLookup`). Pure. |
 | `internal/ssbroker` | What the proxy process knows of the admin API of session-syncer's message broker: its gate id (`ssbroker`), the shape of the admin host a person names (`HostPattern`), the routes the preset allows (`Routes`), and the broker's error shape (`ErrorBody`, `RefusalBody`). Pure. |
+| `internal/polar` | What the proxy process knows of `api.polar.sh`: its gate id (`polar`), the declared header `polar-version`, the default read-through fetch paths of single items (`DefaultFetchPaths`), and Polar's error shape (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/e2b` | The E2B sandbox-create check on `api.e2b.app` (`POST /sandboxes`, `POST /v2/sandboxes`): refuses `iam`, `network.rules`, `network.egressProxy`, alternate spellings, duplicate keys, encodings and malformed bodies fail-closed while allowing ordinary sandbox creation (`LookupCreate`, `Check`, C-e2b-preset). Pure. |
 | `internal/streamroute` | The stream route table: the methods and paths on a gated host whose body the proxy listener streams upstream after the gate decides them without it (`Lookup`), `docs/design/fly.md` §7. Pure. |
 | `internal/passroute` | The pass route table: the methods and paths the proxy listener forwards with no credential and no gate call (`Lookup`). Pure. |
@@ -78,7 +79,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/lifetimecap` | The lifetime cap table: the routes that mint a client secret whose JSON body names its lifetime (`Lookup`), and the check that the body asks for at most the cap (`Check`), `docs/design/websocket.md` §8.1. Pure. |
 | `internal/sipcall` | The SIP call table: the routes whose JSON body may ask the provider to place a phone call over SIP (`Lookup`), and the check that the body names a transport the provider documents as other than SIP (`Check`), `docs/design/websocket.md` §8.4. Pure. |
 | `internal/wsframe` | The provider's half of a carried socket: reads its RFC 6455 frames, refuses the shapes `docs/design/websocket.md` §5 names, scrubs each message and writes it to the client as frames of at most 32 KiB (`Pump`), and writes the proxy process's own close frame (`Writer`). Pure. |
-| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `google-workspace`'s `googleworkspace`, `azure`'s `azure`, `cloudflare`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`, `ss-broker`'s `ssbroker`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
+| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `google-workspace`'s `googleworkspace`, `azure`'s `azure`, `cloudflare`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`, `polar`'s `polar`, `ss-broker`'s `ssbroker`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
 | `internal/azure` | What the proxy process knows about Azure: the host and audience table, the Azure root (`ParseRoot`), the exchange for Entra access tokens, held in memory only, the answer at `login.microsoftonline.com`, the checks before the gate, the gate's fetch paths and the mint guard. |
 | `internal/testing/softpasskey` | Software authenticator with PRF. Tests only. |
 | `internal/testing/brokeradmin` | Admin API client that does what the vault page does, with `softpasskey`. Tests and testkit only. |
@@ -253,7 +254,7 @@ For each HTTP request inside a terminated connection:
    `pg`, which routes on `pg.scro.agent` by target contract and operation
    kind) selects one candidate in the proxy process before calling the gate
    (`docs/design/credential-selection.md`) (C-placeholder-selection-default):
-   Cloudflare, Fly.io, Hetzner Cloud, Slack, `ssbroker`, direct LLM, remote MCP, generic
+   Cloudflare, Fly.io, Hetzner Cloud, Slack, `ssbroker`, Polar, direct LLM, remote MCP, generic
    ask-rule (`route`) and ungated credentials pick by placeholder when several
    match; Railway picks by placeholder and falls back to `RAILWAY_TOKEN` then
    `RAILWAY_API_TOKEN` when neither header is sent (`docs/design/railway.md`
@@ -306,8 +307,9 @@ For each HTTP request inside a terminated connection:
    only the shape the Railway CLI prints on its route, one of the gate
    `fly` only the shape flyctl prints on its route, one of the gate
    `hetzner` only Hetzner Cloud's v1 error envelope, one of the gate
-   `slack` only the Web API's error shape, and one of the gate `ssbroker`
-   only the broker's error shape, and every
+   `slack` only the Web API's error shape, one of the gate `polar` only
+   Polar's error shape, and one of the gate `ssbroker` only the broker's error
+   shape, and every
    deny carries `pending_approval` (`docs/seam.md` §1); any other deny →
    `503`. An
    unreachable gate process denies reads too: there is no degraded pass-through
@@ -419,7 +421,12 @@ refusal's own status (`docs/formats.md` "Deny shapes"). On `slack.com` and
 `files.slack.com` every refusal is the Web API's error shape with `error`
 `scro_denied`: with status `200` on `slack.com`, since Slack's Node SDK drops
 the body of any other status, and with the refusal's own status on
-`files.slack.com`, so no client saves a refusal as the file. On a host that a
+`files.slack.com`, so no client saves a refusal as the file. On
+`api.polar.sh` every refusal is Polar's error shape,
+`{"error": "ScroDenied", "detail": "scro: …"}`, with the refusal's own
+status; when Polar's answer to a write was lost, the status is `403`, since a
+client may resend after a 5xx by itself, and `detail` says what to read before
+sending it again. On a host that a
 credential of the gate `ssbroker` names, every refusal is the broker's error
 shape, `{"error": "scro_denied", "message": "scro: …"}`, with the refusal's
 own status. A gate's own
@@ -611,7 +618,7 @@ provider headers (D143), a second fixed list: `anthropic-version`,
 `x-goog-upload-header-content-length`, `x-goog-upload-header-content-type`,
 `x-goog-upload-file-name`, `http-referer`, `x-title`, `x-openrouter-title`,
 `x-openrouter-categories`, `x-hf-bill-to` (D158), `x-pinecone-api-version` (D166),
-and `typesafe-danger-zone-images`. With a gate they are dropped, so upstream
+`polar-version`, and `typesafe-danger-zone-images`. With a gate they are dropped, so upstream
 still sees exactly what the gate saw (D23). Neither list names a header
 that carries a credential. An own login (Request path, step 4) keeps every
 header but those for this hop, `Expect` and `Accept-Encoding`, and skips
@@ -716,7 +723,7 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `ss-broker` | the one host the person names (`{h}`) | `bearer` | `/v1/admin/` + `GET` `machines`, `machines/*`, `audit`, `directory`, `pending-devices`, `pending-devices/*`; `POST` `enroll`, `revoke`, `directory`; `DELETE` `pending-devices/*` | none |
 | `vultr` | `api.vultr.com` | `bearer` | `/v2/**` | `/v2/` + `users/**`, `apikeys/**`, `organizations/**`, `invitation/**`, `groups/**`, `roles/**`, `policies/**`, `role-trusts/**`, `assumed-roles/**`, `oidc/**`, `subaccounts/**`, `object-storage/*/regenerate-keys`, `registry/*/docker-credentials`, `registry/*/robots`, `registry/*/robot/**`, `kubernetes/clusters/*/config`, `databases/*/users/**`, `inference/**`, `vpns/*/endpoints/**`, `bare-metals/*/vnc`, `instances/*/reinstall`, `bare-metals/*/reinstall` |
 | `e2b` | `api.e2b.app` | `header` `X-API-Key` | Verified `ApiKeyAuth` routes under `/sandboxes`, `/v2/sandboxes`, `/snapshots`, `/templates`, `/default-templates`, `/v2/templates`, `/v3/templates`, `/volumes`, `/events/sandboxes`, `/teams/*/metrics`, `/unstable/templates/search`, `/unstable/builds` | `/api-keys/**`, `/secrets/**`, `/events/webhooks/**`, `PATCH` `/templates/*`, `PATCH` `/v2/templates/*`, `PUT` `/sandboxes/*/network`, `/admin/**`, `/nodes/**`, `/clusters/**`, `/unstable/admin/**`, `/unstable/management/**` |
-| `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; the writes that add without moving money, such as `POST` `/v1/products`, `/v1/checkouts`, `/v1/customers`, `/v1/events/ingest` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`, `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`, `refunds/**`; `PATCH` `subscriptions/*`; `POST` `PUT` `PATCH` `DELETE` `payouts/**`, `payout-accounts/**` |
+| `polar` | `api.polar.sh` | `bearer` | `GET` `/v1/**`; each write the gate `polar` classifies, by name, such as `POST` `/v1/products`, `/v1/refunds`, `PATCH` `/v1/subscriptions/*` | `/v1/` + `organization-access-tokens/**`, `personal_access_tokens/**`, `oauth2/**`; `POST` `cli/identity-token`, `customer-sessions/**`, `organizations/*/customer-session`; `POST` `PUT` `PATCH` `DELETE` `webhooks/endpoints/**`, `platforms/webhooks/endpoints/**`, `payouts/**`, `payout-accounts/**` |
 | `polar-sandbox` | `sandbox-api.polar.sh` | `bearer` | `/v1/**` | none |
 | `fal` | `fal.run`, `queue.fal.run`, `rest.alpha.fal.ai`, `api.fal.ai` | `key` | `fal.run/**`, `queue.fal.run/**`, `POST` `GET` `rest.alpha.fal.ai/storage/upload/**`, `GET` `api.fal.ai/v1/models/**`, `GET` `api.fal.ai/v1/openapi.json`, `GET` `api.fal.ai/v1/meta` | `api.fal.ai/v1/` + `keys/**`, `auth/**`, `secrets/**`, `admin/**`, `account/**`, `billing/**` |
 | `vercel` | `api.vercel.com` | `bearer` | `GET` reads across user, teams, projects (masked `v9`/`v10` env lists only), deployments, aliases, domains, DNS records, and webhooks; ask rules cover promotes, alias mutations, env var writes/deletes, DNS record mutations, webhook writes, and deployment creates/cancels/deletes | `POST` `PUT` `PATCH` `DELETE` `/*/user/tokens/**`, `/*/teams/*/members/**`, `/*/teams/*/invites/**`, `/*/access-groups/**`; `/*/oauth/**`; `GET` `/*/projects/*/env/*`, `/*/env/*`, `/*/registrar/domains/*/auth-code`; `POST` `/*/registrar/domains/*/buy`, `/*/registrar/domains/*/transfer`; `DELETE` `/*/teams/*`, `/*/projects/*`, `/*/domains/*` |
@@ -805,12 +812,11 @@ not its host, tells that a request needs the gate. A credential with this gate
 names one host, covers only `/v1/admin/` and sends a bearer token
 (`checkSSBroker`).
 
-Polar's two presets have no gate (C-polar-preset). `polar` names each write
-that changes or removes something with an ask rule, which the generic gate
-holds; a route that no allow, ask or deny rule names is refused. It denies a
-refund and a subscription change, since their bodies alone say how much money
-moves and the generic gate shows no body. `polar-sandbox` has no ask or deny
-rule.
+The preset `polar` carries the gate `polar` (C-polar-gate), which reads each
+write's body and looks up the order, subscription or customer it changes. The
+preset names each write the gate classifies; a route that no allow or deny
+rule names is refused. `polar-sandbox` has no gate and no ask or deny rule
+(C-polar-preset).
 
 Clients that do not go through the proxy process (D165, D166): `xai_sdk`, which
 pydantic-ai's `XaiProvider` uses, speaks gRPC over HTTP/2 and ignores an
@@ -1093,7 +1099,7 @@ uninitialized ──setup──▶ locked ──unlock(duration)──▶ unlock
   what an agent can do with the stored credentials: `token.mint`,
   `token.renew`, `token.replace`, `token.set_credentials` that adds a
   credential, `credential.set_tokens` that gives one, `token.set_cidrs`,
-  `credential.put`, `credential.put_many`, `credential.add`,
+  `credential.put`, `credential.put_many`, `credential.add`, `credential.add_many`,
   `credential.replace`, `credential.set_rules`, `jwt_trust.put`,
   `jwt_trust.remove` (C275) and `block.lift`. These get `403 approves_only` once its
   assertion verifies, and the vault page offers only the passkeys that unlock
@@ -1276,7 +1282,8 @@ A key made on a computer reaches the vault sealed to a seal key
 credential offers and credential requests in memory only.
 
 ```
-— ──send──▶ waiting ──credential.add / credential.replace──▶ stored
+— ──send──▶ waiting ──credential.add / add_many / replace──▶ stored
+               │ └──reject (a batch offer)──▶ rejected
                │                          │
                └── 10 min after send, lock, restart ──▶ closed
 ```
@@ -1372,13 +1379,29 @@ credential offers and credential requests in memory only.
   (`aws`, `gcp`, `google-workspace`, `azure`, `fly`, or `secret`). The box records the sender's machine name, token id and label
   and agent addr, and answers `201 {offer_id, code, for, expires_at,
   answers}`. At most 8 wait (`409 offers_full`); an id sent before → `409
-  offer_exists`. `result`, by the sending token only, answers `{state,
+  offer_exists`. A batch offer (`scro key add-batch`, C-batch-key-add) is
+  `POST /v1/credential-offers/batch` with `{offer_id, values, credentials}`:
+  `values` is 1 to 32 sealed keys, each `{enc, ciphertext}`; `credentials` is
+  2 to 32 entries, each `value`, the index of the key it stores, and the
+  members of a credential offer but the sealed key. Values are numbered by
+  first use, and entries that share one have the same kind of key: `aws`
+  shares only with `aws`, and `fly` only with `fly`. It takes a body of at
+  most 640 KiB, no `gcp`, `google-workspace`, `google-search-console`, `azure` or `mcp`
+  entry (`400 bad_request`, naming the entry), and answers `201 {offer_id,
+  code, expires_at}`. `POST /v1/credential-offers/batch/check` takes
+  `{credentials}` alone, at most 128 KiB, and answers `200 {}`, so the CLI refuses before it
+  reads a key. A batch answers no credential request. Its `result` adds
+  `credentials`, `[{credential_id, agents, env}]` in the entries' order once
+  stored, and its `state` may be `rejected`. `result`, by the sending token only, answers `{state,
   credential_id, agents, env}`; a closed or unknown offer → `404`.
 - The vault listener serves `GET /v1/credential-offers` (the waiting ones,
   to a browser with a read cookie, C302)
   and `GET /v1/credential-offers/{offer_id}` with a read cookie: everything but
   the sealed bytes, plus
-  `sealed_sha256` and the key's length. `seal_key` is in `GET /v1/status`
+  `sealed_sha256` and the key's length; a batch offer has `batch`, its entries
+  as such offers, each with its `value`. `DELETE
+  /v1/credential-offers/{offer_id}` with a read cookie rejects a batch offer
+  that waits and wipes its sealed bytes (`404` for another offer). `seal_key` is in `GET /v1/status`
   while unlocked. `POST /v1/check-key` (with a read cookie, while unlocked)
   opens a waiting offer (filling `env` from the stored credential for a replace
   offer) or a key the vault page sealed to a seal key, runs
@@ -1387,12 +1410,15 @@ credential offers and credential requests in memory only.
   `failed` or `not_checked` before the store tap; for a single-account
   Cloudflare key, it also reads the account's active Cloudflare policy state
   from the gate (`docs/seam.md`, "Cloudflare store-choice policy read") when
-  available.
+  available. For a batch offer it checks every entry and answers `{entries}`,
+  one result per entry; the box keeps each, and `credential.add_many` reads
+  them.
 - `credential.add` (`docs/formats.md`) stores the credential and adds it to
   the tokens it names with one commit and one audit record; `credential.replace`
   rotates a stored credential's secret in place, keeping its id, rules,
   placeholder names, tokens and policies; either one naming an offer moves the
-  offer to `stored` with its result.
+  offer to `stored` with its result. `credential.add_many` stores a batch
+  offer's credentials with one commit and one audit record, or none of them.
 - Every offer closes at a lock and at an unlock, since it lives in the window
   it was sent in, and at a restart. A closed offer's sealed bytes are wiped.
   Without an agent host, the reads and an action naming an offer → `404
@@ -1981,7 +2007,8 @@ credential offers and credential requests in memory only.
   fine pointer (D133).
 - Taps per flow: setup 2 (create, possession; 3 when the authenticator does not
   evaluate PRF at create), unlock 1, each gate ceremony 1, a new credential 1
-  (`credential.add`, its tokens with it), a credential offer 1, Edit secret 2 (read the vault key,
+  (`credential.add`, its tokens with it), a credential offer 1, a batch offer 1
+  for up to 32 credentials, Edit secret 2 (read the vault key,
   sign), `credential.put_many` 2 for up to 32 credentials (read the vault key
   and seal every secret, sign), `passkey.add` 4–5 for a passkey that unlocks
   (read the vault key, create, PRF if needed, possession, assertion) and 3 for
@@ -2100,7 +2127,7 @@ hand-offs and the checks; `make test-js` runs it against
 `internal/admin` on the vault listener. JSON in and out; binary values are
 base64url without padding. Every response has `Cache-Control: no-store`.
 Request bodies are at most 64 KiB, or 512 KiB for a challenge or action
-request whose action is `credential.put_many`, and decoded strictly: unknown
+request whose action is `credential.put_many` or `credential.add_many`, and decoded strictly: unknown
 members and trailing data → `400`. Errors are `{"error": code, "message": text}`; the
 message never echoes request data. Every response, page, API and relay alike, carries
 `Content-Security-Policy` (`default-src 'self'`, no inline script or style,
@@ -2143,6 +2170,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
 | `credential.put` | `assertion`, `ciphertext` |
 | `credential.put_many` | `assertion`, `ciphertexts` (one per item, in the action's order) |
 | `credential.add`, `credential.replace` | `assertion`, `sealed`; with `offer`, `assertion` only |
+| `credential.add_many` | `assertion` |
 | `passkey.add` | `assertion`, `registration`, `possession`; with `offer`, `assertion` only |
 | every other kind | `assertion` |
 
@@ -2218,7 +2246,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   credentials holds is refused with `409 name_taken`, since the setup
   lines give the name only the first holder's placeholder: `token.mint`,
   `token.replace`, `token.set_credentials`, `credential.set_tokens`,
-  `credential.add`, `credential.put` and `credential.set_env` at the challenge, and
+  `credential.add`, `credential.add_many`, `credential.put` and `credential.set_env` at the challenge, and
   `credential.put_many` at the action. Two credentials for GitHub or AWS may
   share a name. Every other gate and ungated credential requires a distinct
   placeholder name for each holder on one machine token
@@ -2238,7 +2266,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   that lists it, each with its record MAC sealed again (C463); a token from
   before C463 may still list it, and the page marks it deleted there. The proxy process checks only the id
   rule: the vault page assigns ids.
-- A credential stored by `credential.put`, `put_many`, `credential.add` or
+- A credential stored by `credential.put`, `put_many`, `credential.add`, `add_many` or
   `credential.replace` carries a key hint (C472), so the person can find the key on its
   provider's page. The proxy process sets it from the opened secret: the
   last 4 characters of a secret of at least 20 printable ASCII characters
@@ -2301,6 +2329,9 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   secret with the matching seal key, checks it as the intake checks a value and as an
   AWS key pair for `sigv4`, seals it under the vault key, and commits the
   credential and each token's list with its record MAC at once.
+- `credential.add_many` (`offer`, `credentials`) stores every credential of a
+  batch offer under `credential.add`'s checks, all or none ("Keys from a
+  machine", C-batch-key-add).
 - `credential.replace` (`id`, `sealed_sha256`, `offer`) rotates a stored
   credential's secret in place from a secret sealed to a seal key.
   It opens the sealed secret, checks its shape
@@ -2320,7 +2351,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   app's offer, its possession and the offer list work either way.
 - Status codes: `400` invalid request or content, `401` nonce, assertion,
   registration or possession fails, `403` wrong setup code or vault key,
-  `token.set_credentials`, `credential.set_tokens` or a `credential.add` with
+  `token.set_credentials`, `credential.set_tokens`, or a `credential.add` or `credential.add_many` with
   `tokens` turned off (`action_off`), a signer that approves
   only for an action that needs a passkey that unlocks (`approves_only`), or a
   passkey record MAC (`passkey_mac`) or the state (`state_mac`) does not verify,
@@ -2522,7 +2553,8 @@ together with the gate PM.
   injection off the table gets `403` too.
 - A fetch `GET` path must match the gate's `SCRO_PROXY_GATE_{ID}_FETCH_PATHS`
   (segment globs, comma-separated) as well as the allowlist. When the variable
-  is unset, `hetzner` defaults to `/v1/servers/*` and `route` defaults to
+  is unset, `hetzner` defaults to `/v1/servers/*`, `polar` to
+  `polar.DefaultFetchPaths` and `route` defaults to
   `/api/v2/device/*,/v1/servers/*` and the Polar item paths in
   `route.DefaultFetchPaths`, and `azure` to `azure.DefaultFetchPaths`; for any other gate an empty list denies
   every fetch `GET`. `GET /graphql` is refused, and so is a fetch `GET` URL

@@ -1,0 +1,135 @@
+{
+  "comment": "Polar's error shape on api.polar.sh (docs/formats.md \"Deny shapes\"). accepted: denies of the gate polar the proxy process passes to the agent, byte for byte as polar.ErrorBody writes them, which the gate's deny answers must produce. refused: one deny per rule the proxy process fails closed on, with its own 503 refusal. refusals: the proxy process's own refusals there. internal/proxy TestPolarVectors writes this file (go test ./internal/proxy -run TestPolarVectors -update); internal/gate TestPolarDenyVectors runs accepted and refused.",
+  "accepted": [
+    {
+      "name": "policy deny",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: denied refund 12.50 USD on order <id> & more by policy\"}"
+    },
+    {
+      "name": "ask refusal",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": true,
+      "body": "{\"error\":\"ScroApprovalPending\",\"detail\":\"scro: refund 12.50 USD on order 4ab8d3b1-6a2e-4c55-9d0f-0c3f3a1c2b7e is waiting for approval (approval apr_0123456789abcdef).\"}"
+    },
+    {
+      "name": "two lines",
+      "status": 409,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: its refunded amount was 0 and is now 500\\nAsk again: the approval covered the request as it was.\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "200",
+      "status": 200,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: x\"}"
+    },
+    {
+      "name": "429",
+      "status": 429,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: x\"}"
+    },
+    {
+      "name": "503",
+      "status": 503,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: x\"}"
+    },
+    {
+      "name": "text/plain",
+      "status": 403,
+      "content_type": "text/plain",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: x\"}"
+    },
+    {
+      "name": "pending with ScroDenied",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": true,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: x\"}"
+    },
+    {
+      "name": "not pending with ScroApprovalPending",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroApprovalPending\",\"detail\":\"scro: x\"}"
+    },
+    {
+      "name": "another error",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"NotPermitted\",\"detail\":\"scro: x\"}"
+    },
+    {
+      "name": "an extra member",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: x\",\"x\":1}"
+    },
+    {
+      "name": "a key twice",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"error\":\"ScroDenied\",\"detail\":\"scro: x\"}"
+    },
+    {
+      "name": "no detail",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\"}"
+    },
+    {
+      "name": "a detail that is not a string",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":[\"scro: x\"]}"
+    },
+    {
+      "name": "no scro prefix",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"x\"}"
+    },
+    {
+      "name": "a control character",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: x\\ty\"}"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "vault locked",
+      "status": 503,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: vault locked; ask the person to open an unlock window on the vault page\"}"
+    },
+    {
+      "name": "deny rule",
+      "status": 403,
+      "content_type": "application/json",
+      "pending_approval": false,
+      "body": "{\"error\":\"ScroDenied\",\"detail\":\"scro: no credential allows POST /v1/customer-sessions/: a deny rule matches; this route is not available through the proxy process\"}"
+    }
+  ]
+}

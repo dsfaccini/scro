@@ -63,7 +63,7 @@ const goneWords = (target: ResolveTarget) => {
     case "offer":
       return (
         <>
-          The {target.title} key from {revealInvisible(target.sender)} no longer waits.
+          The {target.batch ? target.title : `${target.title} key`} from {revealInvisible(target.sender)} no longer {target.batch ? "wait" : "waits"}.
         </>
       )
     case "request":

@@ -762,6 +762,12 @@ export async function credentialOfferCode(offerId, sealedHex) {
   return offerCode(await sha256(concat(utf8.encode("scro/v1/credential-offer-code"), new Uint8Array([0]), bytes(offerId), sealed)));
 }
 
+// batchSealedSha256 is a batch offer's sealed SHA-256, which its code covers:
+// SHA-256 over its values' sealed SHA-256s in the values' order, hex.
+export function batchSealedSha256(sealedHexes) {
+  return sha256Hex(concat(...sealedHexes.map((hex) => new Uint8Array(hex.match(/../g).map((x) => parseInt(x, 16))))));
+}
+
 // openIntake opens an upload for the intake intakeId names: info is
 // "cram/v1/intake" ‖ 0x0A ‖ intake id, aad empty (docs/intake.md §2).
 export function openIntake({ privateKey, publicKey, intakeId, enc, ciphertext }) {

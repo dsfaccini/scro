@@ -50,12 +50,18 @@ test("handoff: a finish refused because the request changed reads the new one", 
 });
 
 test("addKey: one tap from the offer to stored, a request waits for a key or hands a stored one to Edit credentials, and a cancelled prompt goes back to the store screen", () => {
-  assert.deepEqual(Object.keys(addKeyFlow.table).filter((s) => !Object.keys(addKeyFlow.table[s]).length), ["done", "gone", "dismissed", "handedToEdit"]);
+  assert.deepEqual(Object.keys(addKeyFlow.table).filter((s) => !Object.keys(addKeyFlow.table[s]).length), ["done", "rejected", "gone", "dismissed", "handedToEdit"]);
   assert.deepEqual(pathTo(addKeyFlow, "handedToEdit"), ["request", "useStored"]);
   assert.equal(addKeyFlow.step("waitingForKey", "pasted"), "ready");
   assert.deepEqual(pathTo(addKeyFlow, "done"), ["offer", "tap", "signed", "stored"]);
   assert.equal(addKeyFlow.step("prompting", "cancelled"), "ready");
   assert.throws(() => addKeyFlow.step("reading", "tap"), IllegalTransition);
+});
+
+test("addKey: a batch is rejected from the store screen or after a refusal, never while a tap or a store is under way", () => {
+  assert.equal(addKeyFlow.step("ready", "reject"), "rejected");
+  assert.equal(addKeyFlow.step("failed", "reject"), "rejected");
+  for (const state of ["prompting", "storing", "done"]) assert.throws(() => addKeyFlow.step(state, "reject"), IllegalTransition);
 });
 
 test("a flow whose edge leads to no state of its table is refused", () => {

@@ -213,7 +213,7 @@ func TestGates(t *testing.T) {
 		if err := store.ValidateGate(p.Gate); err != nil {
 			t.Errorf("%s gate %q: %v", p.Name, p.Gate, err)
 		}
-		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "azure": "azure", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "ss-broker": "ssbroker", "mcp": "mcp"}[p.Name]
+		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "azure": "azure", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "ss-broker": "ssbroker", "polar": "polar", "mcp": "mcp"}[p.Name]
 		if p.Gate != want {
 			t.Errorf("%s gate = %q, want %q", p.Name, p.Gate, want)
 		}
@@ -225,8 +225,8 @@ func TestGates(t *testing.T) {
 			gateOf[h] = p.Gate
 		}
 	}
-	if got := Gates(); strings.Join(got, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,mcp,railway,slack,ssbroker" {
-		t.Errorf("Gates() = %v, want [aws azure cloudflare fly gcp github googleworkspace hetzner mcp railway slack ssbroker]", got)
+	if got := Gates(); strings.Join(got, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,mcp,polar,railway,slack,ssbroker" {
+		t.Errorf("Gates() = %v, want [aws azure cloudflare fly gcp github googleworkspace hetzner mcp polar railway slack ssbroker]", got)
 	}
 	// A host template is not a host: the preset aws adds its two global
 	// hosts, and the sigv4 host table gives every other AWS host its gate;
@@ -243,15 +243,15 @@ func TestGates(t *testing.T) {
 		"management.azure.com:443": "azure", "login.microsoftonline.com:443": "azure",
 		"api.cloudflare.com:443": "cloudflare", "backboard.railway.com:443": "railway",
 		"api.fly.io:443": "fly", "api.machines.dev:443": "fly", "registry.fly.io:443": "fly", "fly.io:443": "fly",
-		"api.hetzner.cloud:443": "hetzner", "slack.com:443": "slack", "files.slack.com:443": "slack",
+		"api.hetzner.cloud:443": "hetzner", "slack.com:443": "slack", "files.slack.com:443": "slack", "api.polar.sh:443": "polar",
 		"gmail.googleapis.com:443": "googleworkspace", "www.googleapis.com:443": "googleworkspace",
 	} {
 		if hosts[h] != want {
 			t.Errorf("GatedHosts()[%s] = %q, want %s", h, hosts[h], want)
 		}
 	}
-	if len(hosts) != 28 {
-		t.Errorf("GatedHosts() = %v, want 28 gated hosts", hosts)
+	if len(hosts) != 29 {
+		t.Errorf("GatedHosts() = %v, want 29 gated hosts", hosts)
 	}
 }
 

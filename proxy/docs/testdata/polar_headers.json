@@ -1,0 +1,6 @@
+{
+  "description": "The headers the proxy process forwards on api.polar.sh besides the forwarded set, for a credential with the gate polar (docs/seam.md §1). names are the declared headers: forwarded, sent on the authorize call and covered by the request hash. internal/polar TestHeadersFile pins internal/polar to this file; the gate polar reads its version header by this name.",
+  "names": [
+    "polar-version"
+  ]
+}

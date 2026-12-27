@@ -52,6 +52,7 @@ export const expectedPolicyGates: ReadonlyArray<string> = [
   "hetzner",
   "slack",
   "ssbroker",
+  "polar",
   "llm",
   "mcp",
   "pg",
@@ -465,6 +466,14 @@ export const policyMatrixScenario: RehearsalScenario = {
         v1Diff: ["broker.machine.revoke", `ci-${suffix}`, "ask → allow"],
         v2Rule: { action: "broker.pending_device.delete", mode: "allow" },
         v2Diff: ["broker.pending_device.delete", "ask → allow"],
+      },
+      {
+        gate: "polar",
+        displayName: "Polar",
+        v1Rule: { action: "subscription.cancel", product: "00000000-0000-4000-8000-000000000006", mode: "allow" },
+        v1Diff: ["subscription.cancel", "00000000-0000-4000-8000-000000000006", "ask → allow"],
+        v2Rule: { action: "catalog.change", product: "00000000-0000-4000-8000-000000000006", mode: "allow" },
+        v2Diff: ["catalog.change", "00000000-0000-4000-8000-000000000006", "ask → allow"],
       },
     ]
 

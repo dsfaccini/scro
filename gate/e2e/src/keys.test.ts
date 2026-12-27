@@ -236,4 +236,79 @@ describe("scro add-key: a key sealed on the computer, stored with one tap, used 
     expect(readFileSync(envFile(), "utf8")).toContain(`\nexport DEEPSEEK_API_KEY=scro-${stored.id}\n`)
     expect((await vault.call("GET", "/v1/credential-requests", Requests)).requests).toEqual([])
   })
+
+  it("stores a batch from scro key add-batch with one credential.add_many, a shared key once per credential, and a rejected batch not at all (C-batch-key-add)", async () => {
+    const Batches = Schema.Struct({
+      offers: Schema.Array(Schema.Struct({ offer_id: Schema.String, preset: Schema.String, sealed_sha256: Schema.String, batch: Schema.optionalKey(Schema.Array(Schema.Struct({ preset: Schema.String, label: Schema.String, value: Schema.Number, for: Schema.Array(Schema.String), env: Schema.optionalKey(Schema.Array(Schema.String)), sealed_sha256: Schema.String }))) })),
+    })
+    const waitingBatch = () =>
+      waitFor("a batch", 30_000, async () => {
+        const offer = (await vault.call("GET", "/v1/credential-offers", Batches)).offers.find((o) => o.preset === "batch")
+        return offer?.batch === undefined ? undefined : { ...offer, batch: offer.batch }
+      })
+    const shared = `ts_e2e_${randomBytes(16).toString("hex")}`
+    const own = `ts_e2e_${randomBytes(16).toString("hex")}`
+    const file = join(stack.agent.home, "keys.json")
+    writeFileSync(
+      file,
+      JSON.stringify({
+        credentials: [
+          { preset: "typesafe", label: "batch read", key_name: "team", for: [agentId], env: ["BATCH_READ_KEY"] },
+          { preset: "typesafe", label: "batch write", key_name: "team", for: [agentId], env: ["BATCH_WRITE_KEY"] },
+          { preset: "typesafe", label: "batch own", env: ["BATCH_OWN_KEY"] },
+        ],
+      }),
+    )
+    const sending = () => scro(["key", "add-batch", file, "--stdin"], `${shared}\n${own}\n`)
+
+    const before = (await vault.call("GET", "/v1/credentials", StoredCredentials)).credentials.length
+    const refusing = sending()
+    const refused = await waitingBatch()
+    await vault.call("DELETE", `/v1/credential-offers/${refused.offer_id}`, Schema.Unknown)
+    const rejected = await refusing.done
+    expect([rejected.code, rejected.stdout.trim().split("\n").at(-1)]).toEqual([1, "Nothing was stored: the person rejected the batch."])
+    expect((await vault.call("GET", "/v1/credentials", StoredCredentials)).credentials.length).toBe(before)
+
+    const adding = sending()
+    const code = await printedCode(adding)
+    const offer = await waitingBatch()
+    expect(offer.batch.map((e) => [e.label, e.value])).toEqual([["batch read", 0], ["batch write", 0], ["batch own", 1]])
+    expect(await page.batchSealedSha256([offer.batch[0]?.sealed_sha256 ?? "", offer.batch[2]?.sealed_sha256 ?? ""])).toBe(offer.sealed_sha256)
+    expect(await page.credentialOfferCode(page.fromB64u(offer.offer_id), offer.sealed_sha256)).toBe(code)
+    await vault.call("POST", "/v1/check-key", Schema.Unknown, { offer: offer.offer_id })
+    const p = await preset("typesafe")
+    const token = await agentToken()
+    const credentials = offer.batch.map((e) => {
+      const id = page.assignCredentialId(p.name, () => false)
+      return {
+        id,
+        sealed_sha256: e.sealed_sha256,
+        allow: p.allow,
+        deny: p.deny,
+        inject: p.inject,
+        gate: "",
+        group: "",
+        env: e.env ?? p.env,
+        placeholder: `scro-${id}`,
+        label: e.label,
+        ...(e.for.length === 0 ? {} : { tokens: [token.id] }),
+      }
+    })
+    await vault.act({ kind: "credential.add_many", offer: offer.offer_id, credentials }, Schema.Unknown)
+    const added = await adding.done
+    expect([added.code, added.stderr]).toEqual([0, ""])
+    for (const c of credentials) expect(added.stdout).toContain(`  ${c.id} (${c.label}). `)
+    const [read, write, alone] = credentials.map((c) => c.id)
+    const held = (await agentToken()).credentials
+    expect([read, write, alone].map((id) => id !== undefined && held.includes(id))).toEqual([true, true, false])
+    expect(readFileSync(envFile(), "utf8")).toContain(`\nexport BATCH_WRITE_KEY=scro-${write}\n`)
+
+    const ca = join(stack.agent.home, ".config", "scro", "ca.pem")
+    const count = () => stack.keyApis?.requests.filter((r) => r.host === "api.typesafe.ai").length ?? 0
+    const start = count()
+    const fetched = await scro(["run", "--", "sh", "-c", `for k in "$BATCH_READ_KEY" "$BATCH_WRITE_KEY"; do curl -sS --proxy-cacert '${ca}' --cacert '${ca}' -o /dev/null -w '%{http_code} ' -H "Authorization: Bearer $k" https://api.typesafe.ai/v1/models; done`]).done
+    expect([fetched.code, fetched.stdout.trim()]).toEqual([0, "200 200"])
+    const seen = (stack.keyApis?.requests.filter((r) => r.host === "api.typesafe.ai") ?? []).slice(start)
+    expect(seen.map((r) => r.authorization)).toEqual([`Bearer ${shared}`, `Bearer ${shared}`])
+  })
 })

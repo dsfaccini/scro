@@ -20,6 +20,7 @@ import { hetznerGate } from "./hetzner/gate"
 import { llmGate } from "./llm/gate"
 import { mcpGate } from "./mcp/gate"
 import { pgGate } from "./pg/gate"
+import { polarGate } from "./polar/gate"
 import { railwayGate } from "./railway/gate"
 import { routeGate } from "./route/gate"
 import { slackGate } from "./slack/gate"
@@ -38,6 +39,7 @@ export const gates = new Map([
   [hetznerGate.module.id, handlerFor(hetznerGate)],
   [slackGate.module.id, handlerFor(slackGate)],
   [ssbrokerGate.module.id, handlerFor(ssbrokerGate)],
+  [polarGate.module.id, handlerFor(polarGate)],
   [llmGate.module.id, handlerFor(llmGate)],
   [mcpGate.module.id, handlerFor(mcpGate)],
   [pgGate.module.id, handlerFor(pgGate)],
@@ -60,6 +62,7 @@ export const servedGates = [
   anyGate(hetznerGate),
   anyGate(slackGate),
   anyGate(ssbrokerGate),
+  anyGate(polarGate),
   anyGate(llmGate),
   anyGate(mcpGate),
   anyGate(pgGate),

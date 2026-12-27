@@ -297,7 +297,7 @@ func TestGatePicksAllowlist(t *testing.T) {
 			t.Errorf("GatePicks(%q, %q) = false, want true", gate, gate)
 		}
 	}
-	for _, gate := range []string{"", "cloudflare", "gcp", "googleworkspace", "azure", "railway", "fly", "slack", "hetzner", "llm", "mcp", "pg", "route", "future"} {
+	for _, gate := range []string{"", "cloudflare", "gcp", "googleworkspace", "azure", "railway", "fly", "slack", "hetzner", "polar", "llm", "mcp", "pg", "route", "future"} {
 		if GatePicks(store.Credential{Gate: gate}, store.Credential{Gate: gate}) {
 			t.Errorf("GatePicks(%q, %q) = true, want false", gate, gate)
 		}

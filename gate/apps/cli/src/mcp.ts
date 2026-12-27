@@ -102,7 +102,7 @@ export class ToolFailure extends Schema.TaggedError<ToolFailure>()("ToolFailure"
 
 const optionalText = (description: string) => Schema.optionalKey(Schema.String.annotate({ description }))
 
-const gateParameter = optionalText("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, ssbroker, llm or mcp")
+const gateParameter = optionalText("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, ssbroker, polar, llm or mcp")
 
 /** The gate a tool call names, or `undefined` for GitHub's. */
 const otherGate = (gate: string | undefined): string | undefined => (isGitHubGate(gate) ? undefined : gate)
@@ -444,7 +444,7 @@ export const skillUri = "skill://scro/SKILL.md"
  * the server's tools. Keep them short, and leave the rest to the skill.
  */
 export const instructions = [
-  "scro gates what you may do on GitHub, AWS, Google Cloud, Google Workspace, Azure, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Session Syncer's message broker, and any credential with ask rules on the generic gate. Your requests to them go through the scro proxy, which asks the gate first.",
+  "scro gates what you may do on GitHub, AWS, Google Cloud, Google Workspace, Azure, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Session Syncer's message broker, Polar, and any credential with ask rules on the generic gate. Your requests to them go through the scro proxy, which asks the gate first.",
   "A request is allowed, denied with a message that starts with scro: and says why, or needs the person's approval with a passkey on their approver device.",
   `Before you work on a gated service, read the resource ${skillUri}, the scro agent skill: it says what to do about scro's messages and which of its reference resources to read for each service.`,
   "Use can before a GitHub step you are unsure of; it covers GitHub only.",

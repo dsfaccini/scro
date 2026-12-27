@@ -359,6 +359,8 @@ func (h *Handler) apply(r *http.Request, a parsedAction, req *actionRequest, rea
 		err = h.credentialSetTokens(a, body, req, signer)
 	case *credentialAddAction:
 		resp, err = h.credentialAdd(a, body, req, signer)
+	case *credentialAddManyAction:
+		resp, err = h.credentialAddMany(a, body, req, signer)
 	case *credentialReplaceAction:
 		resp, err = h.credentialReplace(a, body, req, signer)
 	case *passkeyAddAction:
@@ -589,6 +591,7 @@ var widening = map[string]string{
 	KindCredentialPut:       "storing a credential",
 	KindCredentialPutMany:   "storing credentials",
 	KindCredentialAdd:       "storing a credential",
+	KindCredentialAddMany:   "storing credentials",
 	KindCredentialReplace:   "replacing a credential",
 	KindCredentialSetRules:  "changing a credential's rules",
 	KindCredentialSetTokens: "giving a credential to a machine",

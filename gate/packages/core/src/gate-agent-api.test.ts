@@ -8,6 +8,7 @@ import { azureEditGuide, AzurePolicyEdit } from "./azure"
 import { gcpEditGuide, GcpPolicyEdit } from "./gcp"
 import { workspaceEditGuide, WorkspacePolicyEdit } from "./googleworkspace"
 import { hetznerEditGuide, HetznerPolicyEdit } from "./hetzner"
+import { polarEditGuide, PolarPolicyEdit } from "./polar"
 import { railwayEditGuide, RailwayPolicyEdit } from "./railway"
 import { slackEditGuide, SlackPolicyEdit } from "./slack"
 import { ssbrokerEditGuide, SsbrokerPolicyEdit } from "./ssbroker"
@@ -23,6 +24,7 @@ const guides: ReadonlyArray<readonly [string, ReadonlyArray<GateEditGuideOf<obje
   ["hetzner", hetznerEditGuide, HetznerPolicyEdit],
   ["slack", slackEditGuide, SlackPolicyEdit],
   ["ssbroker", ssbrokerEditGuide, SsbrokerPolicyEdit],
+  ["polar", polarEditGuide, PolarPolicyEdit],
 ]
 
 describe("each gate's edit guide", () => {

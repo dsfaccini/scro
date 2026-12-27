@@ -50,7 +50,7 @@ A remote proxy that attaches stored credentials only to requests that match that
 
 - `gh`, `gcloud`, `wrangler`, and the AWS CLI write real credentials into files and the keychain. Those copies have to leave the machine.
 - A person seals each new credential from an approver device, while a window is open. The proxy stores it encrypted under the vault key. `scro key import` may carry the credential to that device, encrypted to a one-time key the device made. The local file then gets a placeholder.
-- A person may also seal a new or replacement credential on their own computer with `scro key add` or `scro key replace`, to the seal key the proxy derives from the vault key. The approver device stores it with one tap, after the person checks its code.
+- A person may also seal a new or replacement credential on their own computer with `scro key add`, `scro key add-batch` or `scro key replace`, to the seal key the proxy derives from the vault key. The approver device stores it with one tap, after the person checks its code. A batch is stored whole or not at all.
 - An agent factory does not reach the vault origin where the network can keep it off, such as the tailnet policy's ACL. On the person's own machines an agent can reach it, and opens nothing there: every vault change needs the person's passkey tap, and the person approves only prompts they started (C153).
 - No process on the machine watches for new credentials. `scro key import` uploads ciphertext only, and only when the person runs it with a code from the approver device.
 - Until sequester runs, the file on disk is the leak.
@@ -92,6 +92,6 @@ A remote proxy that attaches stored credentials only to requests that match that
 
 - SSH keys, `git+ssh`, and browser cookies.
 - A sandbox runner, a conversation store, or any other part of OneCLI beyond the CONNECT proxy, the vault, and scro's policy and approval UI.
-- A local MITM, a local service that holds or watches for credentials, or a local uploader other than `scro key import`, `scro key add` and `scro key replace`.
+- A local MITM, a local service that holds or watches for credentials, or a local uploader other than `scro key import`, `scro key add`, `scro key add-batch` and `scro key replace`.
 - Using an OIDC login as the vault unlock.
 - Writing a vaulted key into another platform's secrets, such as a Worker secret or `fly secrets set`, for a deployed service. That service sends its requests through scro with its own machine token and placeholder, or holds an API key of its own (C568).

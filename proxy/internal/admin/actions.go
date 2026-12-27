@@ -88,6 +88,9 @@ const (
 	// KindCredentialAdd stores a new credential from a secret sealed to the
 	// seal key and adds it to the tokens it names, with one tap (C219).
 	KindCredentialAdd = "credential.add"
+	// KindCredentialAddMany stores every credential of a batch offer with one
+	// assertion, or none of them (C-batch-key-add).
+	KindCredentialAddMany = "credential.add_many"
 	// KindCredentialReplace replaces a stored credential's secret in place from
 	// a secret sealed to the seal key, keeping its id, rules, placeholder names,
 	// tokens and policies.
@@ -536,6 +539,7 @@ var actionKinds = map[string]func() actionBody{
 	KindCredentialSetEnv:         func() actionBody { return &credentialSetEnvAction{} },
 	KindCredentialSetTokens:      func() actionBody { return &credentialSetTokensAction{} },
 	KindCredentialAdd:            func() actionBody { return &credentialAddAction{} },
+	KindCredentialAddMany:        func() actionBody { return &credentialAddManyAction{} },
 	KindCredentialReplace:        func() actionBody { return &credentialReplaceAction{} },
 	KindPasskeyAdd:               func() actionBody { return &passkeyAddAction{} },
 	KindPasskeyRemove:            func() actionBody { return &passkeyRemoveAction{} },

@@ -378,7 +378,6 @@ test("presetForEnv maps the phase-3 names", () => {
     TS_API_KEY: "tailscale",
     VULTR_API_KEY: "vultr",
     E2B_API_KEY: "e2b",
-    POLAR_ACCESS_TOKEN: "polar",
     FAL_KEY: "fal",
     VERCEL_TOKEN: "vercel",
     PLANETSCALE_SERVICE_TOKEN: "planetscale",
@@ -404,6 +403,8 @@ test("presetForEnv maps the phase-3 names", () => {
   assert.deepEqual(presetForEnv("SLACK_USER_TOKEN"), { kind: "single", preset: "slack-user" });
   // A Hetzner Cloud token carries the gate hetzner, which credential.put_many refuses.
   assert.deepEqual(presetForEnv("HCLOUD_TOKEN"), { kind: "single", preset: "hetzner-cloud" });
+  // A Polar token carries the gate polar, which credential.put_many refuses.
+  assert.deepEqual(presetForEnv("POLAR_ACCESS_TOKEN"), { kind: "single", preset: "polar" });
   assert.deepEqual(presetForEnv("PYDANTIC_AI_GATEWAY_BASE_URL"), { kind: "host", preset: "pydantic-ai-gateway" });
   assert.deepEqual(presetForEnv("PAIG_BASE_URL"), { kind: "host", preset: "pydantic-ai-gateway" });
   assert.deepEqual(presetForEnv("TYPESAFE_BASE_URL"), { kind: "host", preset: "typesafe" });

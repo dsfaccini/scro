@@ -50,6 +50,7 @@ import {
   workspacePolicyRules,
 } from "@scro/core/googleworkspace"
 import { HetznerGrantScope, HetznerPolicy, hetznerPolicyRules, hetznerWidthCapFor } from "@scro/core/hetzner"
+import { PolarGrantScope, PolarPolicy, polarPolicyRules } from "@scro/core/polar"
 import { SlackGrantScope, SlackPolicy, slackPolicyRules, slackWidthCapFor } from "@scro/core/slack"
 import { SsbrokerGrantScope, SsbrokerPolicy, ssbrokerPolicyRules, ssbrokerUnnamedTargets } from "@scro/core/ssbroker"
 import { McpGrantScope, McpPolicy, mcpPolicyRules } from "@scro/core/mcp"
@@ -339,6 +340,24 @@ export const evaluateScopeMode = (
         unresolved: [],
         unnamed: ssbrokerUnnamedTargets(scope.action),
         unshown: [],
+      }).decision.mode
+    }
+    case "polar": {
+      const p = decodeWith(PolarPolicy, policy)
+      const s = decodeWith(PolarGrantScope, full)
+      if (Option.isNone(p) || Option.isNone(s)) return null
+      const { action, credential, customer, product, benefit, change } = s.value
+      return evaluateActionWorkWith(polarPolicyRules, p.value, agentId, {
+        action,
+        targets: {
+          credential,
+          route: "",
+          ...(customer === undefined ? {} : { customer }),
+          ...(product === undefined ? {} : { product }),
+          ...(benefit === undefined ? {} : { benefit }),
+          ...(change === undefined ? {} : { change }),
+        },
+        unresolved: [],
       }).decision.mode
     }
     case "mcp": {

@@ -27,9 +27,13 @@
   for the vault page. The credential id is the one `scro key request`
   printed, or the end of the name's placeholder value: `cloudflare-ypaaqvqu`
   in `scro-cloudflare-ypaaqvqu`.
-- Never ask the person to run `scro key add` or `scro key replace` in this
+- When the person has several keys to add, write them the file of
+  `scro key add-batch` with each credential's preset, label, machines and
+  names, and never a key. They save it on the computer where they watch the
+  agents and run the command there: one tap then stores them all.
+- Never ask the person to run `scro key add`, `scro key add-batch` or `scro key replace` in this
   machine's terminal: anything running as their user here, a terminal
-  multiplexer or another agent included, can read what they type. Both belong
+  multiplexer or another agent included, can read what they type. Each belongs
   on a computer where they watch the agents.
 
 ## Change this machine's credentials

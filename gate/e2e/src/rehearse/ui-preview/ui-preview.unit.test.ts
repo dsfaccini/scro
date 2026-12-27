@@ -17,6 +17,7 @@ import { parseLlmIntent } from "@scro/core/llm"
 import { parseMcpIntent } from "@scro/core/mcp"
 import { parsePgIntent } from "@scro/core/pg"
 import { parseRailwayIntent } from "@scro/core/railway"
+import { parsePolarIntent } from "@scro/core/polar"
 import { RouteIntent } from "@scro/core/route"
 import { parseSlackIntent } from "@scro/core/slack"
 import { parseSsbrokerIntent } from "@scro/core/ssbroker"
@@ -50,6 +51,8 @@ const gateIntentParser = (gate: GateId, canonical: string): boolean => {
       return Result.isSuccess(parseSlackIntent(canonical))
     case "ssbroker":
       return Result.isSuccess(parseSsbrokerIntent(canonical))
+    case "polar":
+      return Result.isSuccess(parsePolarIntent(canonical))
     case "llm":
       return Result.isSuccess(parseLlmIntent(canonical))
     case "mcp":
@@ -69,7 +72,7 @@ describe("ui-fixture-preview schema and built-in packs", () => {
     expect(all.length).toBeGreaterThan(smoke.length)
   })
 
-  it("covers all 15 gates in ALL_GATES_FIXTURES with valid canonical intents", () => {
+  it("covers all 16 gates in ALL_GATES_FIXTURES with valid canonical intents", () => {
     const coveredGates = new Set<GateId>()
     for (const fixture of ALL_GATES_FIXTURES) {
       if (fixture.kind !== "approval") continue

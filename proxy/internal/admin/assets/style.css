@@ -2608,6 +2608,8 @@ button.fold-view-btn:hover:not(:disabled) { background: var(--muted); color: var
 :is(#key-done, #cc-done) > * + * { margin-top: var(--space-1); }
 :is(#key-done, #cc-done) > .row { margin-top: var(--space-5); }
 :is(#key-done, #cc-done) > .row > [data-close] { margin-left: auto; }
+#batch-entries .bulk-item { border-radius: var(--radius-xl); }
+#batch-entries .bulk-item-title { font-size: var(--text-lg); }
 :is(#key-main, #change-creds-main) > .key-foot {
   position: sticky;
   bottom: 0;
@@ -2618,6 +2620,9 @@ button.fold-view-btn:hover:not(:disabled) { background: var(--muted); color: var
   border-top: 1px solid var(--border);
   box-shadow: none;
 }
+/* A batch is long: its buttons come after every card, so the person passes them all. */
+:is(#key-main, #change-creds-main) > .key-foot.in-flow { position: static; }
+#key-reject-ask > .row { margin-top: var(--space-3); }
 
 /* R21 known-device confirmation & review surfaces. */
 .match-code-box {

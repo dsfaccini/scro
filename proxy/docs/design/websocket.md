@@ -504,7 +504,7 @@ mints a key, a secret or a webhook.
 ## 10. What stays out
 
 - Every credential with a gate: github, aws, gcp, googleworkspace, azure,
-  cloudflare, railway, fly, hetzner, slack, ssbroker. The hosts of §4 step 3 refuse an upgrade before the match; on a
+  cloudflare, railway, fly, hetzner, slack, ssbroker, polar. The hosts of §4 step 3 refuse an upgrade before the match; on a
   GitHub Enterprise host, step 5 refuses the gated credential. `railway
   logs` without `--lines` still fails.
 - A credential whose injection is `sigv4`, `google_oauth`, `azure_oauth` or `flyv1`.

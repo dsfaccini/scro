@@ -110,6 +110,11 @@ scro covers today:
   publishing the machine directory and deleting a pending device ask you.
   Store its admin token with
   `scro key add ss-broker --host broker-admin.example.com --label LABEL --for AGENT`.
+- **Polar** (`polar`), deciding each API call by its action and, for a
+  subscription, by what its body changes: a refund, a charge or a plan change
+  asks, and the approval shows what it changes, for whom, and the amount
+  of a refund or a charge
+  ([guide](docs/guides/polar.md)).
 - **MCP servers** (`mcp`), for remote Streamable HTTP servers, deciding each
   JSON-RPC request by its action, such as calling a tool, reading a resource,
   or fetching a prompt.

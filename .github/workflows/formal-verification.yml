@@ -29,6 +29,7 @@ on:
       - gate/apps/web/src/server/hetzner/**
       - gate/apps/web/src/server/slack/**
       - gate/apps/web/src/server/ssbroker/**
+      - gate/apps/web/src/server/polar/**
       - gate/apps/web/src/server/mcp/**
       - gate/apps/web/src/server/pg/**
       - gate/apps/web/src/server/db/migrations/**

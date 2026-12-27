@@ -63,6 +63,7 @@ blocked machine. Every other proxy message has its row here:
 | `asks for a client secret`, `asks for a call in`, `asks for a call with` | scro checks one field of this body. Change the request as the message says, then send it again. |
 | `asks for a phone call over SIP`, `cannot tell from SIP` | scro places no phone call. When the task is a phone call, hand it to the person; send `transport.type` `"webrtc"` only for a browser call. |
 | `rules changed … WebSocket opened`, `no byte either way`, `sent a WebSocket frame` | Open the WebSocket again when you need it. |
+| `Polar may have done it` | Read what the message names. Send the request again only when Polar did not do it. |
 
 A WebSocket through scro can close with a reason that starts with `scro:`.
 Act on it by its row, here or in `SKILL.md`. When the reason says to open the WebSocket
