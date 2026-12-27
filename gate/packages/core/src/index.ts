@@ -351,7 +351,17 @@ export {
   withRequestBodyHmac,
 } from "./intent-schema"
 export { loosestMode, Mode, strictestMode } from "./mode"
-export { Glob, globMatches, globMatchesFolded, globRank } from "./pattern"
+export {
+  distinguishingGlobValue,
+  Glob,
+  globMatches,
+  globMatchesFolded,
+  globRank,
+  type GlobSampleCell,
+  globSampleChars,
+  sampleGlobCells,
+  type SampleGlobOptions,
+} from "./pattern"
 export {
   type ActionDecisionOf,
   type ActionMeta,

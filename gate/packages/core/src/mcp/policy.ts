@@ -17,9 +17,10 @@ import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { agentDimension, makeShadowChecker } from "../shadow"
 import { Mode } from "../mode"
-import { Glob, globMatches, globRank } from "../pattern"
+import { Glob, globMatches, globRank, sampleGlobCells } from "../pattern"
 import {
   type ActionDecisionOf,
+  actionPatternMatches,
   actionPatternSchema,
   type DecisionOf,
   evaluateActionWorkWith,
@@ -225,51 +226,78 @@ export interface McpGrantCapChange {
   readonly loosens: boolean
 }
 
+export const maxMcpDiffWork = 250_000
+
 export interface McpPolicyDiff {
   readonly modes: ReadonlyArray<McpModeChange>
+  readonly tooLargeToCompare: boolean
   readonly grantCaps: ReadonlyArray<McpGrantCapChange>
 }
 
 const strictness: Record<Mode, number> = { allow: 0, ask: 1, deny: 2 }
 
-const sampleValues = (patterns: ReadonlyArray<string>): ReadonlyArray<{ readonly label: string; readonly value: string }> => {
-  const seen = new Set<string>()
-  const out: Array<{ readonly label: string; readonly value: string }> = []
-  const add = (label: string, value: string) => {
-    if (seen.has(value)) return
-    seen.add(value)
-    out.push({ label, value })
-  }
-  for (const p of patterns) {
-    if (p === "*") continue
-    if (!p.endsWith("*")) add(p, p)
-    else add(p, `${p.slice(0, -1)}sample`)
-  }
-  add("(other)", "__other_unmatched__")
-  return out
+const ruleKey = (rule: McpRule): string => Result.getOrElse(canonicalJson(rule), () => JSON.stringify(rule))
+
+const ruleCounts = (rules: ReadonlyArray<McpRule>): Map<string, number> => {
+  const m = new Map<string, number>()
+  for (const r of rules) m.set(ruleKey(r), (m.get(ruleKey(r)) ?? 0) + 1)
+  return m
 }
 
-export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy): McpPolicyDiff => {
-  const allRules = [...before.rules, ...after.rules]
-  const creds = sampleValues(allRules.flatMap((r) => (r.credential === undefined ? [] : [r.credential])))
-  const tools = sampleValues(allRules.flatMap((r) => (r.tool === undefined ? [] : [r.tool])))
-  const uris = sampleValues(allRules.flatMap((r) => (r.uri === undefined ? [] : [r.uri])))
-  const prompts = sampleValues(allRules.flatMap((r) => (r.prompt === undefined ? [] : [r.prompt])))
-  const agents = sampleValues(allRules.flatMap((r) => (r.when?.agent === undefined ? [] : [r.when.agent])))
-  const modes: Array<McpModeChange> = []
+const rulesDiffer = (a: ReadonlyArray<McpRule>, b: ReadonlyArray<McpRule>): boolean => {
+  const ca = ruleCounts(a)
+  const cb = ruleCounts(b)
+  if (ca.size !== cb.size) return true
+  for (const [k, n] of ca) {
+    if (cb.get(k) !== n) return true
+  }
+  return false
+}
 
+export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy, work: number = maxMcpDiffWork): McpPolicyDiff => {
+  const grantCaps: Array<McpGrantCapChange> = []
   for (const action of mcpActionNames) {
+    const b = mcpGrantCapFor(before, action)
+    const n = mcpGrantCapFor(after, action)
+    const same = b === n || (b !== "none" && n !== "none" && b.minutes === n.minutes && b.uses === n.uses)
+    if (!same) grantCaps.push({ action, before: b, after: n, loosens: !capWithin(n, b) })
+  }
+
+  let left = work
+  const modes: Array<McpModeChange> = []
+  let tooLargeToCompare = false
+
+  outer: for (const action of mcpActionNames) {
+    const matches = (r: McpRule) => actionPatternMatches("mcp.list", r.action, action, undefined)
+    const was = before.rules.filter(matches)
+    const now = after.rules.filter(matches)
+    if (!rulesDiffer(was, now)) continue
+    const relevant = [...was, ...now]
+    const creds = sampleGlobCells(relevant.flatMap((r) => (r.credential === undefined ? [] : [r.credential])))
     const targets =
       action === "mcp.tool_call"
-        ? tools
+        ? sampleGlobCells(relevant.flatMap((r) => (r.tool === undefined ? [] : [r.tool])))
         : action === "mcp.resource_read"
-          ? uris
+          ? sampleGlobCells(relevant.flatMap((r) => (r.uri === undefined ? [] : [r.uri])))
           : action === "mcp.prompt_get"
-            ? prompts
+            ? sampleGlobCells(relevant.flatMap((r) => (r.prompt === undefined ? [] : [r.prompt])))
             : [{ label: "(any)", value: "" }]
+    const agents = sampleGlobCells(
+      relevant.flatMap((r) => (r.when?.agent === undefined ? [] : [r.when.agent])),
+      { caseFold: true },
+    )
+    if (creds === undefined || targets === undefined || agents === undefined) {
+      tooLargeToCompare = true
+      break outer
+    }
     for (const c of creds) {
       for (const t of targets) {
         for (const a of agents) {
+          left -= 1
+          if (left < 0) {
+            tooLargeToCompare = true
+            break outer
+          }
           const call: McpCallAction = {
             action,
             targets: {
@@ -289,23 +317,29 @@ export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy): McpPolicyDif
             scalarArgs: [],
             omittedArgs: [],
           }
-          const b = evaluateActionWorkWith(mcpPolicyRules, before, a.value, call).decision.mode
-          const n = evaluateActionWorkWith(mcpPolicyRules, after, a.value, call).decision.mode
-          if (b !== n) {
+          const b = evaluateActionWorkWith(mcpPolicyRules, before, a.value, call)
+          const n = evaluateActionWorkWith(mcpPolicyRules, after, a.value, call)
+          left -= b.work + n.work
+          if (left < 0) {
+            tooLargeToCompare = true
+            break outer
+          }
+          if (b.decision.mode !== n.decision.mode) {
             modes.push({
               action,
               credential: c.label,
               target: t.label,
               agent: a.label,
-              before: b,
-              after: n,
-              loosens: strictness[n] < strictness[b],
+              before: b.decision.mode,
+              after: n.decision.mode,
+              loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
             })
           }
         }
       }
     }
   }
+  if (tooLargeToCompare) return { modes: [], tooLargeToCompare: true, grantCaps }
   // Detect schema-pinned allow rule additions/removals that sample without a matching schemaSha256 would otherwise miss.
   const isMcpActionName = Schema.is(McpActionNameSchema)
   const sameRule = (x: McpRule, y: McpRule) => sameJson(x, y)
@@ -334,19 +368,11 @@ export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy): McpPolicyDif
     })
   }
   modes.sort((x, y) => Number(y.loosens) - Number(x.loosens))
-
-  const grantCaps: Array<McpGrantCapChange> = []
-  for (const action of mcpActionNames) {
-    const b = mcpGrantCapFor(before, action)
-    const n = mcpGrantCapFor(after, action)
-    const same = b === n || (b !== "none" && n !== "none" && b.minutes === n.minutes && b.uses === n.uses)
-    if (!same) grantCaps.push({ action, before: b, after: n, loosens: !capWithin(n, b) })
-  }
-  return { modes, grantCaps }
+  return { modes, tooLargeToCompare: false, grantCaps }
 }
 
 export const mcpDiffLoosens = (diff: McpPolicyDiff): boolean =>
-  diff.modes.some((m) => m.loosens) || diff.grantCaps.some((g) => g.loosens)
+  diff.tooLargeToCompare || diff.modes.some((m) => m.loosens) || diff.grantCaps.some((g) => g.loosens)
 
 const formatCap = (cap: GrantCap): string => (cap === "none" ? "no grant" : `${cap.minutes} min, ${cap.uses} uses`)
 
@@ -373,13 +399,19 @@ export const mcpChangeLines = (
     })),
   ].toSorted((a, b) => Number(b.loosens) - Number(a.loosens))
 
+export type McpAgentProposalIssue =
+  | { readonly _tag: "HighImpact"; readonly kind: "allow" | "grant-cap"; readonly change: string }
+  | { readonly _tag: "TooLarge" }
+
 export const mcpAgentProposalIssue = (
   before: McpPolicy,
   after: McpPolicy,
-): { readonly _tag: "HighImpact"; readonly kind: "allow" | "grant-cap"; readonly change: string } | undefined => {
+  work: number = maxMcpDiffWork,
+): McpAgentProposalIssue | undefined => {
   const raisedCap = raisedGrantCapIssue(mcpActionNames, meta, before, after)
   if (raisedCap !== undefined) return { _tag: "HighImpact", kind: "grant-cap", change: raisedCap }
-  const diff = mcpPolicyDiff(before, after)
+  const diff = mcpPolicyDiff(before, after, work)
+  if (diff.tooLargeToCompare) return { _tag: "TooLarge" }
   for (const m of diff.modes) {
     if (m.loosens && m.after === "allow" && isMcpHighImpact(m.action)) {
       return {
@@ -397,6 +429,7 @@ export const mcpRuleWarnings = (
   after: McpPolicy,
   diff: McpPolicyDiff = mcpPolicyDiff(before, after),
 ): ReadonlyArray<{ readonly change: string; readonly loophole: Loophole }> => {
+  if (diff.tooLargeToCompare) return []
   const warned = new Set(diff.modes.filter((m) => m.loosens && m.after === "allow").map((m) => m.action))
   return after.rules
     .filter((rule) => rule.mode === "allow" && !before.rules.some((had) => sameJson(had, rule)))
@@ -407,22 +440,34 @@ export const mcpRuleWarnings = (
     )
 }
 
-export const mcpPolicyChangePresentation = (before: McpPolicy, after: McpPolicy): PolicyChangePresentation => {
-  const diff = mcpPolicyDiff(before, after)
+export const mcpPolicyChangePresentation = (
+  before: McpPolicy,
+  after: McpPolicy,
+  work: number = maxMcpDiffWork,
+): PolicyChangePresentation => {
+  const diff = mcpPolicyDiff(before, after, work)
   const lines = mcpChangeLines(diff)
   const looseningLines = lines.filter((l) => l.loosens).map((l) => boundText(l.text, renderBounds.text))
   const tighteningCount = lines.filter((l) => !l.loosens).length
   const shown = looseningLines.slice(0, renderBounds.loosening)
-  const loopholes: Array<{ readonly change: string; readonly loophole: Loophole }> = []
-  for (const m of diff.modes) {
-    if (!m.loosens || m.after !== "allow") continue
-    const lp = mcpActions[m.action].loophole
-    if (lp !== undefined) loopholes.push({ change: `${m.action} on ${m.credential}`, loophole: lp })
-  }
+  const loopholes: Array<{ readonly change: string; readonly loophole: Loophole }> = diff.tooLargeToCompare
+    ? after.rules
+        .filter((rule) => rule.mode === "allow" && !before.rules.some((had) => sameJson(had, rule)))
+        .flatMap((rule) =>
+          loopholesOf(mcpPolicyRules, rule.action).map(({ loophole }) => ({
+            change: `${rule.action}: allow`,
+            loophole,
+          })),
+        )
+    : diff.modes.flatMap((m) => {
+        if (!m.loosens || m.after !== "allow") return []
+        const lp = mcpActions[m.action].loophole
+        return lp === undefined ? [] : [{ change: `${m.action} on ${m.credential}`, loophole: lp }]
+      })
   return {
     summary: {
       loosens: mcpDiffLoosens(diff),
-      too_large: false,
+      too_large: diff.tooLargeToCompare,
       loosening: shown,
       loosening_omitted: Math.max(0, looseningLines.length - shown.length),
       tightening_count: tighteningCount,
@@ -513,7 +558,7 @@ export const mcpEditsWithoutEffect = (policy: McpPolicy, edits: ReadonlyArray<Mc
     const next = applyMcpEdits(current, [edit])
     if (Result.isFailure(next)) continue
     const diff = mcpPolicyDiff(current, next.success)
-    if (diff.modes.length === 0 && diff.grantCaps.length === 0) out.push(index)
+    if (!diff.tooLargeToCompare && diff.modes.length === 0 && diff.grantCaps.length === 0) out.push(index)
     current = next.success
   }
   return out

@@ -430,7 +430,7 @@ export const hetznerPolicyPages: PolicyPages<HetznerGateTypes> = {
     review: (baseline, next) => {
       const diff = hetznerPolicyDiff(baseline, next)
       const loosens = hetznerDiffLoosens(diff)
-      return { loosens, json: { loosens, tooLarge: false, lines: hetznerChangeLines(diff), ruleWarnings: hetznerRuleWarnings(baseline, next, diff) } }
+      return { loosens, json: { loosens, tooLarge: diff.tooLargeToCompare, lines: hetznerChangeLines(diff), ruleWarnings: hetznerRuleWarnings(baseline, next, diff) } }
     },
     agentIssue: (baseline, next) => hetznerAgentProposalIssue(baseline, next),
     noEffect: (baseline, _next, edits) => hetznerEditsWithoutEffect(baseline, edits),
