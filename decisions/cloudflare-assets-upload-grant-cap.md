@@ -1,4 +1,4 @@
-- C-cloudflare-assets-upload-grant-cap [cloudflare,grants] Give Cloudflare `assets.upload` a timed grant cap of 15 min and 5 uses (matching `worker.deploy`, `worker.settings_write`, and `worker.route_write`) — lets a Worker deploy grant bundle cover a full Wrangler deploy with static assets in one approval while keeping upload-token grants short-lived and scoped to one resource.
+- C-cloudflare-assets-upload-grant-cap [cloudflare,grants] Give Cloudflare `assets.upload` a 15 min / 5 use grant cap (matching `worker.settings_write` and `worker.route_write`) — lets a Worker deploy bundle cover static assets while keeping upload-token grants short-lived and resource-scoped (partly superseded by C-cloudflare-worker-deploy-uses).
 
 Partly supersedes `C-allow-default-grant-caps`. Also updates the illustrative `grantCap = "none"` example in `decisions/grant-bundles.md`.
 

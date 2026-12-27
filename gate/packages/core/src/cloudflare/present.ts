@@ -15,7 +15,7 @@ import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
 import { grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
-import { unshownContext, unshownItem } from "../unshown"
+import { truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
 import {
   approvalTitle,
   boundText,
@@ -29,7 +29,7 @@ import {
   type ViewItem,
   type ViewSection,
 } from "../render-model"
-import { anyOperation, anySentence, modelSentence, namedTarget, sentenceLabel } from "../sentence"
+import { anyOperation, anySentence, modelSentence, namedTarget, sentenceLabel, sentenceVerbs } from "../sentence"
 import { cloudflareActions } from "./actions"
 import { type CloudflareGrant, cloudflareGrantIssue, type CloudflareGrantScope, cloudflareGrantScopeOf, type CloudflareGrantWidth, cloudflareGrantWidthsFor } from "./grant"
 import { type CloudflareIntent, type CloudflareIntentAction, cloudflareIntentAction } from "./intent"
@@ -80,7 +80,7 @@ const actionItems = (i: number, a: CloudflareIntentAction, prefix: string): Read
       : [code(`${at}/zone`, `${prefix}Zone from Cloudflare`)]),
     ...(a.zoneId === undefined ? [] : [code(`${at}/zoneId`, `${prefix}Zone id`)]),
     ...(a.account === undefined ? [] : [code(`${at}/account`, `${prefix}Account`)]),
-    ...(a.resource === undefined || a.resource === "" ? [] : [code(`${at}/resource`, `${prefix}Resource from the request or Cloudflare`)]),
+    ...(a.resource === undefined || a.resource === "" ? [] : [code(`${at}/resource`, `${prefix}Resource`)]),
     ...(a.object === undefined ? [] : [supplied(`${at}/object`, `${prefix}Object key`)]),
     ...(a.key === undefined ? [] : [supplied(`${at}/key`, `${prefix}KV key`)]),
     ...(a.keys === undefined ? [] : [{ ref: `${at}/keys`, label: label(`${prefix}KV keys: how many, and the first ten`), style: "document" } satisfies ViewItem]),
@@ -96,8 +96,12 @@ const actionItems = (i: number, a: CloudflareIntentAction, prefix: string): Read
   ]
 }
 
+const isPreview = (key: string) => key.startsWith("cloudflare:preview:")
+
 const factItems = (intent: CloudflareIntent, keep: (key: string) => boolean): ReadonlyArray<ViewItem> =>
-  intent.facts.flatMap((f, i): ReadonlyArray<ViewItem> => (keep(f.key) ? [{ ref: `/facts/${i}/value`, label: label(f.label), style: f.code ? "code" : "plain" }] : []))
+  intent.facts.flatMap((f, i): ReadonlyArray<ViewItem> =>
+    keep(f.key) ? [{ ref: `/facts/${i}/value`, label: label(f.label), style: isPreview(f.key) ? "agent" : f.code ? "code" : "plain" }] : [],
+  )
 
 const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewSection> => {
   let budget = renderBounds.items
@@ -117,8 +121,274 @@ const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith(
  * record before and after and Worker code, the operation and the
  * credential; what scro found; the other actions; the request.
  */
-/** An operation id's operation words: `worker-delete-script-secret` reads "Worker delete script secret"; a hand row's `scro:` prefix stays out. */
-export const cloudflareOperationWords = (operationId: string): string => operationWords(operationId.replace(/^scro:/, ""))
+/** Concise verb-first titles for common Cloudflare operations whose OpenAPI slug is opaque or noisy. */
+const cloudflareExactTitles: Readonly<Record<string, string>> = {
+  "zones-post": "Create zone",
+  "zones-0-get": "Get zone",
+  "zones-0-patch": "Update zone",
+  "zones-0-delete": "Delete zone",
+  "zones-0-hold-post": "Create zone hold",
+  "zones-0-hold-patch": "Update zone hold",
+  "zones-0-hold-delete": "Delete zone hold",
+  "zone-purge": "Purge cache",
+  "zone-purge-delete": "Purge cache",
+  "zone-environment-purge": "Purge environment cache",
+  "zone-environment-purge-delete": "Purge environment cache",
+  graphql: "Query GraphQL analytics",
+  "edge-preview-session": "Start Worker preview session",
+  "zone-edge-preview-session": "Start Worker preview session",
+  "edge-preview-upload": "Upload Worker preview",
+  "script-routes-put": "Update Worker routes",
+  "script-domains-changeset": "Update Worker custom domains",
+  "script-domains-records-put": "Update Worker custom domains",
+  "domains-records-delete": "Delete Worker custom domain",
+  "service-delete": "Delete Worker",
+  "d1-query-database": "Query D1 database",
+  "d1-raw-database-query": "Query D1 database",
+  "d1-create-database": "Create D1 database",
+  "d1-update-database": "Update D1 database",
+  "d1-update-partial-database": "Update D1 database",
+  "d1-delete-database": "Delete D1 database",
+  "d1-export-database": "Export D1 database",
+  "d1-import-database": "Import D1 database",
+  "r2-put-object": "Put R2 object",
+  "r2-delete-object": "Delete R2 object",
+  "r2-create-bucket": "Create R2 bucket",
+  "r2-create-bucket-by-name": "Create R2 bucket",
+  "r2-patch-bucket": "Update R2 bucket",
+  "r2-delete-bucket": "Delete R2 bucket",
+  "r2-put-bucket-lifecycle-configuration": "Update R2 lifecycle rules",
+  "r2-put-bucket-public-policy": "Update R2 public access",
+  "workers-kv-namespace-write-key-value-pair-with-metadata": "Write KV key",
+  "workers-kv-namespace-write-multiple-key-value-pairs": "Write KV keys",
+  "workers-kv-namespace-delete-key-value-pair": "Delete KV key",
+  "workers-kv-namespace-delete-multiple-key-value-pairs": "Delete KV keys",
+  "workers-kv-namespace-delete-multiple-key-value-pairs-deprecated": "Delete KV keys",
+  "workers-kv-namespace-read-key-value-pair": "Read KV key",
+  "workers-kv-namespace-get-multiple-key-value-pairs": "Read KV keys",
+  "workers-kv-namespace-read-the-metadata-for-a-key": "Read KV key metadata",
+  "workers-kv-namespace-create-a-namespace": "Create KV namespace",
+  "workers-kv-namespace-rename-a-namespace": "Rename KV namespace",
+  "workers-kv-namespace-remove-a-namespace": "Delete KV namespace",
+  "post-zones-zone_id-logpush-jobs": "Create Logpush job",
+  "put-zones-zone_id-logpush-jobs-job_id": "Update Logpush job",
+  "delete-zones-zone_id-logpush-jobs-job_id": "Delete Logpush job",
+  "post-accounts-account_id-logpush-jobs": "Create Logpush job",
+  "put-accounts-account_id-logpush-jobs-job_id": "Update Logpush job",
+  "delete-accounts-account_id-logpush-jobs-job_id": "Delete Logpush job",
+  "put-zones-zone_id-activation_check": "Trigger zone activation check",
+  "dns-records-for-a-zone-create-dns-record": "Create DNS record",
+  "dns-records-for-a-zone-update-dns-record": "Update DNS record",
+  "dns-records-for-a-zone-patch-dns-record": "Update DNS record",
+  "dns-records-for-a-zone-delete-dns-record": "Delete DNS record",
+  "dns-records-for-a-zone-batch-dns-records": "Batch DNS records",
+  "dns-records-for-a-zone-import-dns-records": "Import DNS records",
+  "dns-records-for-a-zone-scan-dns-records": "Scan DNS records",
+  "email-routing-routing-rules-create-routing-rule": "Create email routing rule",
+  "email-routing-routing-rules-update-routing-rule": "Update email routing rule",
+  "email-routing-routing-rules-delete-routing-rule": "Delete email routing rule",
+  "email-routing-routing-rules-update-catch-all-rule": "Update email catch-all rule",
+  "worker-put-script-secret": "Put Worker script secret",
+  "worker-delete-script-secret": "Delete Worker script secret",
+  "access-applications-add-an-application": "Add Access application",
+  "access-applications-update-an-access-application": "Update Access application",
+  "access-applications-delete-an-access-application": "Delete Access application",
+}
+
+const crudVerbs: ReadonlySet<string> = new Set([
+  "add",
+  "create",
+  "delete",
+  "edit",
+  "get",
+  "list",
+  "patch",
+  "post",
+  "put",
+  "read",
+  "remove",
+  "replace",
+  "set",
+  "update",
+  "upload",
+  "write",
+])
+
+const actionVerbs: ReadonlySet<string> = new Set([
+  ...crudVerbs,
+  "apply",
+  "archive",
+  "assign",
+  "attach",
+  "authorize",
+  "cancel",
+  "change",
+  "clear",
+  "close",
+  "commit",
+  "complete",
+  "configure",
+  "confirm",
+  "convert",
+  "copy",
+  "deactivate",
+  "deploy",
+  "deregister",
+  "destroy",
+  "detach",
+  "disable",
+  "disconnect",
+  "dismiss",
+  "download",
+  "enable",
+  "execute",
+  "expire",
+  "export",
+  "fetch",
+  "fork",
+  "generate",
+  "import",
+  "insert",
+  "install",
+  "invalidate",
+  "invite",
+  "invoke",
+  "issue",
+  "link",
+  "lock",
+  "merge",
+  "mint",
+  "modify",
+  "move",
+  "open",
+  "pause",
+  "publish",
+  "purchase",
+  "purge",
+  "push",
+  "query",
+  "reboot",
+  "rebuild",
+  "register",
+  "reject",
+  "release",
+  "rename",
+  "renew",
+  "reopen",
+  "request",
+  "rerun",
+  "reset",
+  "resize",
+  "resolve",
+  "restart",
+  "restore",
+  "resume",
+  "retry",
+  "revoke",
+  "rotate",
+  "run",
+  "scale",
+  "schedule",
+  "search",
+  "send",
+  "start",
+  "stop",
+  "submit",
+  "subscribe",
+  "suspend",
+  "swap",
+  "sync",
+  "terminate",
+  "transfer",
+  "trigger",
+  "unarchive",
+  "unassign",
+  "undelete",
+  "undeploy",
+  "uninstall",
+  "unlink",
+  "unlock",
+  "unpublish",
+  "unsubscribe",
+  "upgrade",
+  "validate",
+  "verify",
+])
+
+const httpVerbs: ReadonlySet<string> = new Set(["get", "post", "put", "patch", "delete"])
+
+const capitalize = (text: string): string => (text === "" ? "" : `${text.charAt(0).toUpperCase()}${text.slice(1)}`)
+
+const keepAcronymLower = (word: string): string => (word.length > 1 && word === word.toUpperCase() ? word : word.toLowerCase())
+
+/**
+ * An operation id's operation words: strips `scro:`, OpenAPI path-param
+ * boilerplate (`zone_id`, `account_id`, `V4AccountsByAccount_id`) and
+ * redundant tag prefixes so common operations read as concise verb-first titles.
+ */
+export const cloudflareOperationWords = (operationId: string): string => {
+  const bare = operationId.replace(/^scro:/, "")
+  const exact = Object.hasOwn(cloudflareExactTitles, bare) ? cloudflareExactTitles[bare] : undefined
+  if (exact !== undefined) return exact
+  const brapi = /^brapi-(get|post|put|patch|delete)_(.+?)(?:-browser-rendering-deprecated)?$/i.exec(bare)
+  if (brapi !== null) {
+    const [, method = "", rest = ""] = brapi
+    const restWords = operationWords(rest).split(" ").filter((w) => w !== "")
+    const [firstWord = "", ...tail] = restWords
+    const firstLow = firstWord.toLowerCase()
+    if (actionVerbs.has(firstLow) && sentenceVerbs.has(firstLow)) {
+      return capitalize([firstLow, "browser", ...tail.map(keepAcronymLower)].join(" "))
+    }
+    const methodLow = method.toLowerCase()
+    const verb = methodLow === "delete" ? "delete" : methodLow === "get" ? "get" : "post"
+    return capitalize([verb, "browser", ...restWords.map(keepAcronymLower)].join(" "))
+  }
+  const cleaned = bare
+    .replace(/-\(-?deprecated\)?-?/gi, "-")
+    .replace(/-browser-rendering-deprecated$/i, "")
+    .replace(/-deprecated$/i, "")
+    .replace(/(?:^|[-_])v4(?=[-_A-Z])/gi, "")
+    .replace(/V4(?=(?:Accounts|Zones))/g, "")
+    .replace(/(?:^|[-_])(?:accounts|zones)[-_](?:by[-_])?(?:account|zone)[-_]?id(?=$|[-_A-Z])/gi, "")
+    .replace(/(?:Accounts|Zones)(?:By)?(?:Account|Zone)_?Id/gi, "")
+    .replace(/(?:^|[-_])(?:by[-_])?(?:account|zone)[-_]id(?=$|[-_])/gi, "")
+    .replace(/(?:By)?(?:Account|Zone)_?Id/gi, "")
+    .replace(/[-_](?:by[-_])?(?:job|rule|logo|stream|dataset|ray|query|domain|record|zone|account)_id(?=$|[-_])/gi, "")
+    .replace(/(?:By)?(?:Logo|Stream|Query|Domain|Job|Rule)_?Id(?=$|[A-Z])/gi, "")
+  const rawWords = operationWords(cleaned).split(" ").filter((w) => w !== "")
+  const words: Array<string> = []
+  for (const w of rawWords) {
+    const prev = words.at(-1)
+    if (prev === undefined || prev.toLowerCase() !== w.toLowerCase()) words.push(w)
+  }
+  const [head] = words
+  if (head === undefined) return operationWords(bare)
+  const firstLow = head.toLowerCase()
+  if (sentenceVerbs.has(firstLow)) {
+    const second = words[1]
+    if (httpVerbs.has(firstLow) && second !== undefined && words.length > 2 && actionVerbs.has(second.toLowerCase())) {
+      return capitalize(words.slice(1).join(" "))
+    }
+    return capitalize(words.join(" "))
+  }
+  let verbIdx = words.findIndex((w, i) => i > 0 && actionVerbs.has(w.toLowerCase()) && sentenceVerbs.has(w.toLowerCase()))
+  if (verbIdx > 0) {
+    const nextWord = words[verbIdx + 1]
+    if (nextWord !== undefined && crudVerbs.has(nextWord.toLowerCase()) && sentenceVerbs.has(nextWord.toLowerCase())) {
+      verbIdx += 1
+    }
+    const verb = (words[verbIdx] ?? "").toLowerCase()
+    const rest = words.slice(verbIdx + 1)
+    if (rest.length === 0) {
+      const prefix = words
+        .slice(0, verbIdx)
+        .filter((w, i) => !(i === 0 && (w.toLowerCase() === "accounts" || w.toLowerCase() === "zones")) && w !== "0")
+      return capitalize((prefix.length === 0 ? [verb] : [verb, ...prefix.map(keepAcronymLower)]).join(" "))
+    }
+    return capitalize([verb, ...rest].join(" "))
+  }
+  return capitalize(words.join(" "))
+}
 
 const approval = (intent: CloudflareIntent): ReadonlyArray<ViewSection> => {
   const hero = Math.max(
@@ -132,11 +402,13 @@ const approval = (intent: CloudflareIntent): ReadonlyArray<ViewSection> => {
       title: heroAction === undefined ? "Cloudflare request" : approvalTitle(cloudflareOperationWords(intent.request.operationId), cloudflareActions[heroAction.action].description),
       items: [
         ...unshownItem(intent.facts),
+        ...truncatedItem(intent.facts),
         ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "")),
         code("/request/operationId", "Cloudflare operation"),
         code("/credential/id", "Cloudflare credential"),
       ],
     },
+    { title: "Request details", items: factItems(intent, isPreview) },
     { title: "What scro found in the request", items: factItems(intent, isFinding) },
     { title: "Other actions in this request", items: others },
     {
@@ -257,6 +529,7 @@ export const cloudflareApprovalContext = (policy: CloudflarePolicy, intent: Clou
   const reason = offer === null ? cloudflareNoGrantReason(policy, intent) : undefined
   return [
     ...unshownContext(intent.facts),
+    ...truncatedContext(intent.facts),
     ...findings,
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
   ].slice(0, renderBounds.context)

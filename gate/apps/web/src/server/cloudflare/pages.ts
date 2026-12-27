@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { anyOperation, approvalSchemas, type ApprovalStateOf, ruleSentence, entityChipsFromAxes, type GrantError, GrantLimit, lowerRuleAndGrantCapPolicy, modelSentence, namedTarget, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis } from "@scro/core"
+import { anyOperation, anySentence, approvalSchemas, type ApprovalStateOf, entityChipsFromAxes, fact, type GrantError, GrantLimit, lowerRuleAndGrantCapPolicy, modelSentence, namedTarget, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis, type Sentence, shownName } from "@scro/core"
 import {
   cloudflareActions,
   applyCloudflareEdits,
@@ -38,6 +38,7 @@ import {
   cloudflarePolicyEnds,
   cloudflarePreselectedWidth,
   CloudflareProposalChange,
+  type CloudflareRule,
   cloudflareRuleReach,
   cloudflareScopeAxes,
   cloudflareScopeAxesForAction,
@@ -124,19 +125,21 @@ const isShown = (value: string | undefined): value is string => value !== undefi
 
 /** What a Cloudflare grant covers in one line: `worker.deploy (any operation) on worker/api`. */
 export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
-  const { resource, zone, account } = scope.targets
+  const { resource, zone, account, object, key } = scope.targets
   const shownZone = isShown(zone) ? zone : undefined
   const shownAccount = isShown(account) ? account : undefined
+  const shownItem = isShown(object) ? `object ${shownName(object)}` : isShown(key) ? `key ${shownName(key)}` : undefined
   if (scope.action === "ai.invoke" && (scope.width === "modelFamily" || scope.width === "anyModel" || resource?.startsWith("model/") === true)) {
     const how = scope.width === "exact" ? (scope.operationId ?? "this operation") : "any ai.invoke op"
     const target = scope.width === "anyModel" ? "any model" : (resource ?? "this model")
     const inAccount = shownAccount === undefined ? "" : ` in account ${shownAccount}`
     return `${scope.action} (${how}) on ${target}${inAccount}`
   }
+  const qualifiers = [...(shownItem === undefined ? [] : [shownItem]), ...(shownZone === undefined ? [] : [shownZone])]
   const where = isShown(resource)
-    ? shownZone === undefined
+    ? qualifiers.length === 0
       ? resource
-      : `${resource} (${shownZone})`
+      : `${resource} (${qualifiers.join(", ")})`
     : shownZone !== undefined
       ? `zone ${shownZone}`
       : shownAccount !== undefined
@@ -167,22 +170,33 @@ const widthWords = (policy: CloudflarePolicy, agentId: string, action: Cloudflar
   const scope = cloudflareGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
   if (scope === undefined) return undefined
   const cap = cloudflareGrantCapFor(policy, action.action, width)
+  const hasObject = isShown(action.object)
+  const hasKey = isShown(action.key)
   const chip =
     width === "modelFamily"
       ? stripCloudflareModelPrefix(scope.targets.resource ?? "Model family")
       : width === "anyModel"
         ? "Any model"
-        : width === "anyOperation"
-          ? "Any operation"
-          : "This operation"
+        : hasObject
+          ? width === "anyOperation"
+            ? "Any object"
+            : "This object"
+          : hasKey
+            ? width === "anyOperation"
+              ? "Any key"
+              : "This key"
+            : width === "anyOperation"
+              ? "Any operation"
+              : "This operation"
+  const dropItem = width === "anyOperation" && (hasObject || hasKey)
   const baseTarget =
-    operation !== undefined && action.unknown.includes("zone") && isShown(action.resource)
-      ? namedTarget(cloudflareTargetNames, action.resource)
+    operation !== undefined && isShown(action.resource) && (action.unknown.includes("zone") || dropItem)
+      ? `${namedTarget(cloudflareTargetNames, action.resource)}${!action.unknown.includes("zone") && isShown(action.zone) ? ` (${action.zone})` : ""}`
       : operation?.target
-  const sentenceTarget =
-    baseTarget !== undefined && width === "anyOperation" && isShown(scope.targets.recordType)
-      ? `${baseTarget} of type ${scope.targets.recordType}`
-      : baseTarget
+  const recordTypeClause: Sentence =
+    width === "anyOperation" && isShown(scope.targets.recordType)
+      ? [{ kind: "word", text: " " }, fact(`of type ${scope.targets.recordType}`)]
+      : []
   return {
     chip,
     reach: `do ${cloudflareGrantText(scope)}`,
@@ -194,10 +208,13 @@ const widthWords = (policy: CloudflarePolicy, agentId: string, action: Cloudflar
                 ...(width === "exact" ? { operation: operation.operation } : anyOperation(action.action, cloudflareReachWords[action.action])),
                 model: width === "anyModel" ? "any model" : stripCloudflareModelPrefix(scope.targets.resource ?? operation.target),
               })
-            : operationSentence(operation, {
-                any: width === "anyOperation",
-                ...(sentenceTarget === undefined ? {} : { target: sentenceTarget }),
-              }),
+            : [
+                ...operationSentence(operation, {
+                  any: width === "anyOperation",
+                  ...(baseTarget === undefined ? {} : { target: baseTarget }),
+                }),
+                ...recordTypeClause,
+              ],
         }),
     ...(cap === "none" ? {} : { cap }),
     ...(width === "modelFamily" || width === "anyModel" ? { tone: "warning" as const } : {}),
@@ -209,7 +226,28 @@ const stopAskingChip = (reach: string, resource: string | undefined, zone: strin
   if (reach === "anyModel") return "Any model"
   if (reach === "modelFamily") return resource === undefined ? "Model family" : stripCloudflareModelPrefix(resource)
   if (reach === "exact") return resource === undefined ? "This model" : stripCloudflareModelPrefix(resource)
-  return resource ?? (zone === undefined ? "" : `zone ${zone}`)
+  return resource !== undefined ? namedTarget(cloudflareTargetNames, resource) : zone === undefined ? "" : `zone ${zone}`
+}
+
+/**
+ * The approval sentence for a Cloudflare "from now on" rule: avoids doubled
+ * `in zone ... in account ...` prepositions and keeps `when` clauses separate
+ * from the `target` picker.
+ */
+const cloudflareDraftParts = (action: CloudflareCallAction, rule: CloudflareRule): Sentence => {
+  const account = rule.account ?? "*"
+  const target =
+    rule.resource !== undefined
+      ? `${namedTarget(cloudflareTargetNames, rule.resource)}${rule.zone === undefined ? "" : ` (${rule.zone})`} in account ${account}`
+      : rule.zone !== undefined
+        ? `zone ${rule.zone} (account ${account})`
+        : `anything in account ${account}`
+  const whenClauses = [
+    ...(rule.when?.recordType === undefined ? [] : [`of type ${rule.when.recordType}`]),
+    ...(rule.when?.secretBindings === undefined ? [] : [rule.when.secretBindings ? "whose code can read a secret" : "whose code can read no secret"]),
+  ]
+  const base = anySentence(action.action, cloudflareReachPhrase(action.action, rule.resource), target)
+  return whenClauses.length === 0 ? base : [...base, { kind: "word", text: " " }, fact(whenClauses.join(", "))]
 }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
@@ -252,7 +290,7 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
               model: draft.rule.resource === undefined || draft.rule.resource === "model/*" ? "any model" : stripCloudflareModelPrefix(draft.rule.resource),
             }),
           }
-        : { parts: ruleSentence(action.action, cloudflareRuleReach(draft.rule), cloudflareReachPhrase(action.action, draft.rule.resource), cloudflareTargetNames) }),
+        : { parts: cloudflareDraftParts(action, draft.rule) }),
       anyOf: draft.anyOf,
       highImpact: cloudflareAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
     })),
