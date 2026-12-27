@@ -7,32 +7,99 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const args = process.argv.slice(2)
-const surfaceIdx = args.indexOf("--surface")
-const surface = surfaceIdx >= 0 ? args[surfaceIdx + 1] : "all"
-if (!["all", "gate", "proxy"].includes(surface)) {
-  console.error(`check-ui-static: unknown --surface ${JSON.stringify(surface)} (expected all, gate, or proxy)`)
-  process.exit(1)
-}
 
-const failures = []
-const fail = (file, line, rule, detail) => {
-  failures.push(`${path.relative(repoRoot, file)}:${line} [${rule}] ${detail}`)
-}
-
-const read = (rel) => {
-  const full = path.join(repoRoot, rel)
-  return { full, text: fs.readFileSync(full, "utf8") }
-}
-
-// 1. Validate docs/design/tokens.json exists and parses cleanly.
-const tokensFile = read("docs/design/tokens.json")
-const tokens = JSON.parse(tokensFile.text)
-for (const group of ["light", "dark", "z"]) {
-  if (!tokens[group] || typeof tokens[group] !== "object") {
-    fail(tokensFile.full, 1, "tokens-schema", `missing "${group}" object in docs/design/tokens.json`)
+/**
+ * Check a single browser test source file for flake-prone Playwright patterns:
+ * - `no-raw-playwright-route`: raw `.route(`, `.unroute(`, or `.unrouteAll(`
+ *   outside the dedicated draining route helper file.
+ * - `no-raf-sync-delay`: `requestAnimationFrame` synchronization waits outside
+ *   explicitly waived paint/layout-flush sites.
+ * - `no-unawaited-hold-authorize`: fire-and-forget `holdAuthorize(` calls that
+ *   race ahead of pending-approval persistence.
+ *
+ * Returns an array of `{ line, rule, detail }` objects.
+ */
+export function checkBrowserSource(rel, text, { allowRawRoutes = false, checkHoldAuthorize = false, rafWaiver = undefined } = {}) {
+  const found = []
+  const lines = text.split("\n")
+  let rafLines = []
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (/^\s*(?:\/\/|\/?\*)/.test(line)) continue
+    // Strip trailing // line comments (without disturbing URLs like https://).
+    const code = line.replace(/(^|[^:])\/\/.*$/, "$1")
+    if (!allowRawRoutes && /\.(?:route|unroute|unrouteAll)\s*\(/.test(code)) {
+      found.push({
+        line: i + 1,
+        rule: "no-raw-playwright-route",
+        detail: "use the shared draining route helper (`setRoute`/`clearRoute`/`withRoute` or `setTargetRoute`/`clearTargetRoute`) instead of raw Playwright `.route()` / `.unroute()`",
+      })
+    }
+    if (/\brequestAnimationFrame\b/.test(code)) {
+      rafLines.push(i + 1)
+    }
+    if (checkHoldAuthorize && /\bholdAuthorize\s*\(/.test(code) && !/\b(?:await|return)\s+holdAuthorize\s*\(/.test(code)) {
+      found.push({
+        line: i + 1,
+        rule: "no-unawaited-hold-authorize",
+        detail: "`holdAuthorize(...)` must be awaited so pending approval persistence finishes before navigation",
+      })
+    }
   }
+  const allowedRaf = rafWaiver?.count ?? 0
+  if (rafLines.length > allowedRaf) {
+    for (const line of rafLines.slice(allowedRaf)) {
+      found.push({
+        line,
+        rule: "no-raf-sync-delay",
+        detail: "do not use `requestAnimationFrame` as a test synchronization delay; await an observable DOM or flow-commit attribute instead",
+      })
+    }
+  } else if (rafWaiver !== undefined && rafLines.length < allowedRaf) {
+    found.push({
+      line: 1,
+      rule: "no-raf-sync-delay",
+      detail: `\`${rel}\` has ${rafLines.length} requestAnimationFrame site(s), below its waiver of ${allowedRaf}; tighten or remove its waiver in scripts/check-ui-static.mjs`,
+    })
+  }
+  return found
 }
+
+const browserRafWaivers = {
+  "gate/apps/web/browser/axe.browser.ts": { count: 1, reason: "paint flush in audit() before axe contrast checks" },
+  "gate/apps/web/browser/phone.browser.ts": { count: 1, reason: "CSS popover geometry frame helper (`frames`) in C130 hint test" },
+  "proxy/e2e/browser/browser.mjs": { count: 1, reason: "shared `nextPaint` helper for media-emulation screenshots and resize layout" },
+  "proxy/e2e/browser/r21-browser-acceptance.mjs": { count: 49, reason: "legacy R21 negative-assertion settle waits; no new sites permitted" },
+}
+
+const browserRouteHelpers = new Set([
+  "gate/apps/web/browser/route.ts",
+  "proxy/e2e/browser/route.mjs",
+])
+
+export function runCheck(surface = "all") {
+  if (!["all", "gate", "proxy"].includes(surface)) {
+    throw new Error(`check-ui-static: unknown --surface ${JSON.stringify(surface)} (expected all, gate, or proxy)`)
+  }
+
+  const failures = []
+  const fail = (file, line, rule, detail) => {
+    failures.push(`${path.relative(repoRoot, file)}:${line} [${rule}] ${detail}`)
+  }
+
+  const read = (rel) => {
+    const full = path.join(repoRoot, rel)
+    return { full, text: fs.readFileSync(full, "utf8") }
+  }
+
+  // 1. Validate docs/design/tokens.json exists and parses cleanly.
+  const tokensFile = read("docs/design/tokens.json")
+  const tokens = JSON.parse(tokensFile.text)
+  for (const group of ["light", "dark", "z"]) {
+    if (!tokens[group] || typeof tokens[group] !== "object") {
+      fail(tokensFile.full, 1, "tokens-schema", `missing "${group}" object in docs/design/tokens.json`)
+    }
+  }
 
 /**
  * Strip CSS block comments while preserving line numbers (newlines inside
@@ -328,6 +395,26 @@ function checkRetired(rel) {
   }
 }
 
+function walkBrowserTests(relDir, { checkHoldAuthorize = false } = {}) {
+  const root = path.join(repoRoot, relDir)
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "out") continue
+    const rel = path.join(relDir, entry.name)
+    if (entry.isDirectory()) {
+      walkBrowserTests(rel, { checkHoldAuthorize })
+    } else if (/\.(?:[cm]?[jt]s)$/.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name)) {
+      const normalized = rel.split(path.sep).join("/")
+      const { full, text } = read(rel)
+      const issues = checkBrowserSource(normalized, text, {
+        allowRawRoutes: browserRouteHelpers.has(normalized),
+        checkHoldAuthorize: checkHoldAuthorize && normalized !== "gate/apps/web/browser/app.ts",
+        rafWaiver: Object.hasOwn(browserRafWaivers, normalized) ? browserRafWaivers[normalized] : undefined,
+      })
+      for (const issue of issues) fail(full, issue.line, issue.rule, issue.detail)
+    }
+  }
+}
+
 const sharedZ = {
   sticky: "--z-sticky",
   popover: "--z-popover",
@@ -383,6 +470,7 @@ if (surface === "all" || surface === "gate") {
   checkKnownVars("gate/apps/web/src/styles.css")
   checkRetired("gate/apps/web/src/styles.css")
   walkScripts("gate/apps/web/src")
+  walkBrowserTests("gate/apps/web/browser", { checkHoldAuthorize: true })
 }
 
 if (surface === "all" || surface === "proxy") {
@@ -437,9 +525,25 @@ if (surface === "all" || surface === "proxy") {
   })
   checkKnownVars("proxy/internal/admin/assets/style.css", ["--left", "--slot"])
   for (const file of ["style.css", "app.js", "index.html"]) checkRetired(`proxy/internal/admin/assets/${file}`)
+  walkBrowserTests("proxy/e2e/browser")
 }
 
-if (failures.length > 0) {
-  console.error(`check-ui-static (${surface}) failed with ${failures.length} issue(s):\n` + failures.join("\n"))
-  process.exit(1)
+  return failures
+}
+
+const isDirectRun = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isDirectRun) {
+  const args = process.argv.slice(2)
+  const surfaceIdx = args.indexOf("--surface")
+  const surface = surfaceIdx >= 0 ? args[surfaceIdx + 1] : "all"
+  try {
+    const failures = runCheck(surface)
+    if (failures.length > 0) {
+      console.error(`check-ui-static (${surface}) failed with ${failures.length} issue(s):\n` + failures.join("\n"))
+      process.exit(1)
+    }
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exit(1)
+  }
 }

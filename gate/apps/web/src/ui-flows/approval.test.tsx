@@ -1,11 +1,12 @@
 import { buildIntent, canonicalJson, defaultPolicy, evaluate } from "@scro/core/github"
-import { assert, describe, it } from "@effect/vitest"
+import { assert, describe, it, vi } from "@effect/vitest"
 import { Result } from "effect"
 import { createMemoryHistory, createRouter, RouterContextProvider } from "@tanstack/react-router"
 import { renderToStaticMarkup } from "react-dom/server"
 import { routeTree } from "../routeTree.gen"
 import { ApprovalScreen } from "../components/ApprovalScreen"
 import type { ApprovalDetail, ApprovalOptions, StopAskingReply } from "../lib/approval-api"
+import { endsAbout } from "../lib/duration"
 import { type ApprovalPage, type ApprovalPageEvent, type ApprovalPick, approvalFlow, approvalReads, keepPick, keptPick, nextStep, pickHolds, pickOnce } from "./approval"
 import { illegalMove, pathTo, readCommittedDecision } from "./flow"
 
@@ -393,22 +394,29 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
   })
 
   it("Deciding: the sentence with just once picked; what still asks and Approve follow the pick", () => {
-    const html = screen(states.Deciding)
-    assert.include(html, '<h1 class="ask-sentence">Let ')
-    assert.match(html, /<option value="0" selected="">just once<\/option>/)
-    assert.include(html, ">from now on (changes your policy)</option>")
-    assert.include(html, ">Review and approve</button>")
-    assert.notInclude(html, "still ask")
-    const granted = screen({ ...states.Deciding, pick: forAWhile })
-    assert.include(granted, "merge any PR into main of octo/hello")
-    assert.match(granted, /<b translate="no">until [^<]+<\/b>/)
-    assert.include(granted, '<b translate="no">100 times</b>')
-    assert.include(granted, "Pull requests that change CI, build or dependency files, or come from forks, still ask.")
-    assert.include(granted, ">Review and approve</button>")
-    const stop = screen({ ...states.Deciding, pick: { _tag: "StopAsking", reach: "owner" } })
-    assert.include(stop, ">Review the policy change</button>")
-    assert.include(stop, "every octo repo until you change it back.")
-    assert.include(stop, "Only you can make this change.")
+    const pinnedMidday = new Date(2026, 5, 15, 12, 0, 0)
+    vi.useFakeTimers()
+    vi.setSystemTime(pinnedMidday)
+    try {
+      const html = screen(states.Deciding)
+      assert.include(html, '<h1 class="ask-sentence">Let ')
+      assert.match(html, /<option value="0" selected="">just once<\/option>/)
+      assert.include(html, ">from now on (changes your policy)</option>")
+      assert.include(html, ">Review and approve</button>")
+      assert.notInclude(html, "still ask")
+      const granted = screen({ ...states.Deciding, pick: forAWhile })
+      assert.include(granted, "merge any PR into main of octo/hello")
+      assert.include(granted, `<b translate="no">until ${endsAbout(240, pinnedMidday.getTime())}</b>`)
+      assert.include(granted, '<b translate="no">100 times</b>')
+      assert.include(granted, "Pull requests that change CI, build or dependency files, or come from forks, still ask.")
+      assert.include(granted, ">Review and approve</button>")
+      const stop = screen({ ...states.Deciding, pick: { _tag: "StopAsking", reach: "owner" } })
+      assert.include(stop, ">Review the policy change</button>")
+      assert.include(stop, "every octo repo until you change it back.")
+      assert.include(stop, "Only you can make this change.")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("PolicyReview: the change and Sign version 8 on the vault page, and Back", () => {

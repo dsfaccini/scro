@@ -59,6 +59,7 @@ import {
   vaultOrigin,
   type VaultPlayer,
 } from "./app"
+import { clearRoute, setRoute, withRoute } from "./route"
 
 const phone = { width: 390, height: 844 }
 
@@ -256,7 +257,7 @@ describe("phone layout", () => {
       "https://api.github.com/repos/acme/widgets/issues/9/comments",
       JSON.stringify({ body: "@claude please review the flaky test fix, focus on the retry loop" }),
     )
-    holdAuthorize(origin, call, held.signal)
+    await holdAuthorize(origin, call, held.signal)
 
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']").first().click()
@@ -269,7 +270,7 @@ describe("phone layout", () => {
 
   it("approval-options §6.2: with a grant picked, its choices open in place and Approve stays on the first screen", async () => {
     const call = authorizeCall("laptop-claude", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "triage", color: "ff0000" }))
-    holdAuthorize(origin, call, held.signal)
+    await holdAuthorize(origin, call, held.signal)
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
     await pickWord(page, "How long", /^for 4 h/)
@@ -309,7 +310,7 @@ describe("phone layout", () => {
       const id = sensitive ? "apr_phone_merge_sensitive" : "apr_phone_merge"
       // The sensitive one waits in an approval group, whose button joins the two at the screen's end.
       const detail = { ...githubApproval(id, intentFor(sensitive)), group: sensitive ? [id, "apr_phone_merge_grouped"] : [] }
-      await page.route(read, (route) => route.fulfill({ json: detail }))
+      await setRoute(page, read, (route) => route.fulfill({ json: detail }))
       try {
         await page.goto(`${origin}/approvals/${detail.id}`)
         const approve = page.getByRole("button", { name: "Review and approve", exact: true })
@@ -334,7 +335,7 @@ describe("phone layout", () => {
         assert.isFalse(await full.isVisible())
         assert.deepStrictEqual(errors, [])
       } finally {
-        await page.unroute(read)
+        await clearRoute(page, read)
       }
     }
   })
@@ -365,7 +366,7 @@ describe("phone layout", () => {
       credential: { id: "github-main", owner: "acme" },
     }))
     const read = /\/api\/approval\?id=apr_phone_push$/
-    await page.route(read, (route) => route.fulfill({ json: detail }))
+    await setRoute(page, read, (route) => route.fulfill({ json: detail }))
     try {
       await page.goto(`${origin}/approvals/${detail.id}`)
       const approve = page.getByRole("button", { name: "Review and approve", exact: true })
@@ -380,7 +381,7 @@ describe("phone layout", () => {
       await fitsWidth("a push with a sensitive workflow path")
       assert.deepStrictEqual(errors, [])
     } finally {
-      await page.unroute(read)
+      await clearRoute(page, read)
     }
   })
 
@@ -455,7 +456,7 @@ describe("phone layout", () => {
       request.method() === "GET" && read.test(request.url()) ? "approval detail" : undefined,
     )
     try {
-      await page.route(read, async (route) => {
+      await setRoute(page, read, async (route) => {
         const response = await route.fetch()
         const source = await response.text()
         const body = JSON.stringify(JSON.parse(source, (key, value: unknown) => {
@@ -489,7 +490,7 @@ describe("phone layout", () => {
       throw error
     } finally {
       diagnostics.stop()
-      await page.unroute(read)
+      await clearRoute(page, read)
     }
   })
 
@@ -505,7 +506,7 @@ describe("phone layout", () => {
     const prepared = Promise.withResolvers<void>()
     const refreshed = Promise.withResolvers<void>()
     let reads = 0
-    await page.route(approvalRead, async (route) => {
+    await setRoute(page, approvalRead, async (route) => {
       const first = ++reads === 1
       const durations = first ? [60, 15, 120] : [60, 15]
       const response = await route.fetch()
@@ -536,7 +537,7 @@ describe("phone layout", () => {
       assert.strictEqual(reads, 1)
       initial.resolve()
       await refreshed.promise
-      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await page.locator('[data-flow="approval"][data-read-seq="2"]').waitFor()
       await pickWord(page, "How long", /^for 1 h/)
       const offered = await choices(page, "How long")
       assert.isFalse(offered.some((text) => text.startsWith("for 2 h")))
@@ -544,7 +545,7 @@ describe("phone layout", () => {
       assert.strictEqual(reads, 2)
     } finally {
       initial.resolve()
-      await page.unroute(approvalRead)
+      await clearRoute(page, approvalRead)
     }
   })
 
@@ -556,7 +557,7 @@ describe("phone layout", () => {
       let hold = false
       let durations = [60, 15, 120]
       let reads = 0
-      await page.route(approvalRead, async (route) => {
+      await setRoute(page, approvalRead, async (route) => {
         reads += 1
         const held = hold
         const offered = durations
@@ -615,7 +616,7 @@ describe("phone layout", () => {
       } finally {
         older.resolve()
         await page.evaluate(() => { Reflect.deleteProperty(document, "visibilityState") })
-        await page.unroute(approvalRead)
+        await clearRoute(page, approvalRead)
       }
     })
   }
@@ -623,7 +624,7 @@ describe("phone layout", () => {
   it("C-approval-page-return: shows a failed refresh until the approval is read again", async () => {
     const approvalRead = /\/api\/approval\?id=/
     let failRefresh = false
-    await page.route(approvalRead, async (route) => {
+    await setRoute(page, approvalRead, async (route) => {
       if (failRefresh) await route.fulfill({ status: 503, json: { error: "fixture_unavailable" } })
       else await route.continue()
     })
@@ -642,7 +643,7 @@ describe("phone layout", () => {
       await page.evaluate(() => window.dispatchEvent(new Event("pageshow")))
       await error.waitFor({ state: "hidden" })
     } finally {
-      await page.unroute(approvalRead)
+      await clearRoute(page, approvalRead)
     }
   })
 
@@ -707,7 +708,7 @@ describe("phone layout", () => {
       const hold = new AbortController()
       const tab = await page.context().newPage()
       try {
-        holdAuthorize(origin, labelCall, hold.signal)
+        await holdAuthorize(origin, labelCall, hold.signal)
         await tab.goto(`${origin}/approvals`)
         const link = tab.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first()
         await link.waitFor()
@@ -734,7 +735,7 @@ describe("phone layout", () => {
 
   it("reads the decided outcome after a deny commits with a pending reply held", async () => {
     const call = authorizeCall("laptop-claude", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "concurrent-deny", color: "ff0000" }))
-    holdAuthorize(origin, call, held.signal)
+    await holdAuthorize(origin, call, held.signal)
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
     await page.locator('[data-flow="approval"][data-event="Read"]').waitFor()
@@ -745,7 +746,7 @@ describe("phone layout", () => {
     const older = Promise.withResolvers<void>()
     const prepared = Promise.withResolvers<string>()
     let reads = 0
-    await page.route(approvalRead, async (route) => {
+    await setRoute(page, approvalRead, async (route) => {
       if (new URL(route.request().frame().url()).pathname !== approvalPath) {
         await route.continue()
         return
@@ -796,7 +797,7 @@ describe("phone layout", () => {
       assert.strictEqual(reads, 2)
     } finally {
       older.resolve()
-      await page.unroute(approvalRead)
+      await clearRoute(page, approvalRead)
     }
   })
 
@@ -826,7 +827,7 @@ describe("phone layout", () => {
     const heldRead = Promise.withResolvers<void>()
     const requested = Promise.withResolvers<void>()
     let reads = 0
-    await page.route(settingsRead, async (route) => {
+    await setRoute(page, settingsRead, async (route) => {
       const first = ++reads === 1
       if (first) {
         requested.resolve()
@@ -860,7 +861,7 @@ describe("phone layout", () => {
       assert.strictEqual(reads, 2, "a return while idle still refreshes")
     } finally {
       heldRead.resolve()
-      await page.unroute(settingsRead)
+      await clearRoute(page, settingsRead)
     }
   })
 
@@ -995,7 +996,7 @@ describe("phone layout", () => {
       const releaseAwsChunk = Promise.withResolvers<void>()
       const sawAwsChunk = Promise.withResolvers<void>()
       const awsChunkRoute = /\/assets\/AwsPolicyPanel-[^/]+\.js/
-      await page.route(awsChunkRoute, async (route) => {
+      await setRoute(page, awsChunkRoute, async (route) => {
         sawAwsChunk.resolve()
         await releaseAwsChunk.promise
         await route.continue()
@@ -1013,13 +1014,13 @@ describe("phone layout", () => {
         assert.deepStrictEqual(fetchedPanels, ["AwsPolicyPanel"], "picking AWS loads only AwsPolicyPanel")
       } finally {
         releaseAwsChunk.resolve()
-        await page.unroute(awsChunkRoute)
+        await clearRoute(page, awsChunkRoute)
       }
       // Persistent chunk failure shows ErrorBoundary with preserved gatePick, clears cleanly when switching away
       // without clicking Retry, resets so returning later loads fresh, and also recovers directly via Retry.
       const flyChunkRoute = /\/assets\/FlyPolicyPanel-[^/]+\.js/
       let failFly = true
-      await page.route(flyChunkRoute, async (route) => {
+      await setRoute(page, flyChunkRoute, async (route) => {
         if (failFly) {
           await route.abort("failed")
         } else {
@@ -1041,7 +1042,7 @@ describe("phone layout", () => {
         // Also verify direct in-place Retry recovery on a failed chunk.
         const gcpChunkRoute = /\/assets\/GcpPolicyPanel-[^/]+\.js/
         let failGcp = true
-        await page.route(gcpChunkRoute, async (route) => {
+        await setRoute(page, gcpChunkRoute, async (route) => {
           if (failGcp) {
             await route.abort("failed")
           } else {
@@ -1055,12 +1056,12 @@ describe("phone layout", () => {
           await page.getByRole("button", { name: "Retry" }).click()
           await page.getByRole("button", { name: "Edit the Google Cloud policy" }).waitFor()
         } finally {
-          await page.unroute(gcpChunkRoute)
+          await clearRoute(page, gcpChunkRoute)
         }
         await page.getByRole("combobox", { name: "Gate" }).selectOption("aws")
         await page.getByRole("button", { name: "Edit the AWS policy" }).waitFor()
       } finally {
-        await page.unroute(flyChunkRoute)
+        await clearRoute(page, flyChunkRoute)
       }
     } finally {
       page.off("request", onReq)
@@ -1111,7 +1112,7 @@ describe("phone layout", () => {
     // #188: AWS STS check region prefills from credentialRegions and restricts multi-region credentials to a <select>.
     const awsPolicyRoute = /\/api\/policy\?gate=aws$/
     const JsonRecord = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
-    await page.route(awsPolicyRoute, async (route) => {
+    await setRoute(page, awsPolicyRoute, async (route) => {
       const response = await route.fetch()
       const data = Schema.decodeUnknownSync(JsonRecord)(await response.text())
       await route.fulfill({
@@ -1146,7 +1147,7 @@ describe("phone layout", () => {
       assert.strictEqual(await manualRegion.evaluate((el) => el.tagName), "INPUT")
       assert.notStrictEqual(await manualRegion.getAttribute("placeholder"), "us-east-1")
     } finally {
-      await page.unroute(awsPolicyRoute)
+      await clearRoute(page, awsPolicyRoute)
     }
 
     await mapAwsCredential(page, origin, vault)
@@ -1181,7 +1182,7 @@ describe("phone layout", () => {
   })
 
   it("a Gmail send names its hidden external recipient above Approve, and the internal domains are edited from the phone", async () => {
-    holdAuthorize(origin, workspaceSendCall("laptop-claude"), held.signal)
+    await holdAuthorize(origin, workspaceSendCall("laptop-claude"), held.signal)
     await page.goto(`${origin}/approvals`)
     await page.locator("a[href^='/approvals/apr_']", { hasText: /mail\.send/ }).first().click()
     await page.locator(".ask-sentence").waitFor()
@@ -1210,10 +1211,10 @@ describe("phone layout", () => {
     await domains.getByText("Anyone can get an address at outlook.com, so it cannot be internal.").waitFor()
     await field.fill("Example.com")
     // A review that does not open says so in the card, beside the button that asked for it.
-    await page.route("**/api/policy/review", (route) => route.abort("internetdisconnected"))
-    await domains.getByRole("button", { name: "Add", exact: true }).click()
-    await domains.getByText("scro did not answer. Check your connection, then try again.").waitFor()
-    await page.unroute("**/api/policy/review")
+    await withRoute(page, "**/api/policy/review", (route) => route.abort("internetdisconnected"), async () => {
+      await domains.getByRole("button", { name: "Add", exact: true }).click()
+      await domains.getByText("scro did not answer. Check your connection, then try again.").waitFor()
+    })
     // Cancel leads back to the policy page, not to a JSON draft, with the domain still typed.
     await domains.getByRole("button", { name: "Add", exact: true }).click()
     await page.getByRole("button", { name: "Cancel", exact: true }).click()
@@ -1235,8 +1236,8 @@ describe("phone layout", () => {
   })
 
   it("an invitation shows its title, time and text, a file delete names the file, and a send to one address offers a grant", async () => {
-    const open = async (call: object, action: string, sentence: RegExp) => {
-      holdAuthorize(origin, call, held.signal)
+    const open = async (call: Parameters<typeof holdAuthorize>[1], action: string, sentence: RegExp) => {
+      await holdAuthorize(origin, call, held.signal)
       await page.goto(`${origin}/approvals`)
       await page.locator("a[href^='/approvals/apr_']", { hasText: action, hasNotText: "eve@evil.example" }).first().click()
       await page.locator(".ask-sentence").waitFor()
@@ -1350,16 +1351,22 @@ describe("phone layout", () => {
       await checkTargets(`the draft bar with "${message}"`)
     }
 
-    await page.route("**/api/policy/review", (route) => route.fulfill({ status: 409, json: { error: "The policy changed since this was made." } }))
-    await failsInBar("The policy changed since you opened it.")
-    await page.unroute("**/api/policy/review")
+    await withRoute(
+      page,
+      "**/api/policy/review",
+      (route) => route.fulfill({ status: 409, json: { error: "The policy changed since this was made." } }),
+      () => failsInBar("The policy changed since you opened it."),
+    )
     await barFailure.getByRole("button", { name: "Reload" }).click()
     await barFailure.waitFor({ state: "detached" })
     assert.strictEqual(await json.inputValue(), text)
 
-    await page.route("**/api/policy/review", (route) => route.abort("internetdisconnected"))
-    await failsInBar("scro did not answer. Check your connection, then try again.")
-    await page.unroute("**/api/policy/review")
+    await withRoute(
+      page,
+      "**/api/policy/review",
+      (route) => route.abort("internetdisconnected"),
+      () => failsInBar("scro did not answer. Check your connection, then try again."),
+    )
     await json.press("End")
     await json.press("Space")
     await barFailure.waitFor({ state: "detached" })
@@ -1540,38 +1547,16 @@ describe("phone layout", () => {
   it("C273: a policy change that would let a denied request through lists the deny with Ask me again, and signs only once it is lifted", async () => {
     // Stop asking is for every agent, so another agent's same request drafts a version that lets the denied one through.
     const openLabelAsk = async (agentId: string): Promise<string> => {
-      holdAuthorize(origin, authorizeCall(agentId, "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "wanted" })), held.signal)
-      // Wait for the held authorize call to persist the pending approval before navigating to /approvals.
-      await page.waitForFunction(
-        async (targetAgent) => {
-          const response = await fetch("/api/waiting")
-          if (!response.ok) return false
-          const body: unknown = await response.json()
-          if (body === null || typeof body !== "object" || !("items" in body) || !Array.isArray(body.items)) return false
-          return body.items.some(
-            (item: unknown) =>
-              item !== null &&
-              typeof item === "object" &&
-              "kind" in item &&
-              item.kind === "approval" &&
-              "agentId" in item &&
-              item.agentId === targetAgent &&
-              "approval" in item &&
-              item.approval !== null &&
-              typeof item.approval === "object" &&
-              "summary" in item.approval &&
-              typeof item.approval.summary === "string" &&
-              /label/.test(item.approval.summary),
-          )
-        },
-        agentId,
-        { timeout: 15_000 },
+      const approvalId = await holdAuthorize(
+        origin,
+        authorizeCall(agentId, "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "wanted" })),
+        held.signal,
       )
       await page.goto(`${origin}/approvals`)
-      await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
-      await page.locator('[data-flow="approval"][data-event="Read"]').waitFor()
+      await page.locator(`a[href='/approvals/${approvalId}']`).click()
+      await page.locator('[data-flow="approval"][data-read-seq="1"]').waitFor()
       await word(page, "How long").waitFor()
-      return new URL(page.url()).pathname.split("/").at(-1) ?? ""
+      return approvalId
     }
     let deniedApprovalId: string | undefined
     let lifted = false
@@ -1726,7 +1711,7 @@ describe("phone layout", () => {
         },
       }
       const routePattern = /\/api\/approval\?id=apr_rerun_words$/
-      await page.route(routePattern, (route) => route.fulfill({ json: detail }))
+      await setRoute(page, routePattern, (route) => route.fulfill({ json: detail }))
       try {
         await page.goto(`${origin}/approvals/apr_rerun_words`)
         // Always opens on just once, even with a last pick.
@@ -1757,7 +1742,7 @@ describe("phone layout", () => {
         await fitsWidth("a rerun from now on at 320px")
         await page.setViewportSize(phone)
       } finally {
-        await page.unroute(routePattern)
+        await clearRoute(page, routePattern)
       }
     }
 
@@ -2052,14 +2037,14 @@ describe("phone layout", () => {
       const llmToolDetail: ApprovalDetail = { ...gateApproval("apr_llm_tool", "llm", llmApprovalPages, llmAskPolicy, llmToolIntent, { summary: llmIntentSummary(llmToolIntent), view: llmPresenter.approval(llmToolIntent) }), options: null }
       const llmInvokeRoute = /\/api\/approval\?id=apr_llm_invoke$/
       const llmToolRoute = /\/api\/approval\?id=apr_llm_tool$/
-      await page.route(modelRoute, (route) => route.fulfill({ json: modelDetail }))
-      await page.route(guardrailRoute, (route) => route.fulfill({ json: guardrailDetail }))
-      await page.route(s3Route, (route) => route.fulfill({ json: s3Detail }))
-      await page.route(vertexRoute, (route) => route.fulfill({ json: vertexDetail }))
-      await page.route(cfAiRoute, (route) => route.fulfill({ json: cfAiDetail }))
-      await page.route(cfBrowserRoute, (route) => route.fulfill({ json: cfBrowserDetail }))
-      await page.route(llmInvokeRoute, (route) => route.fulfill({ json: llmOrDetail }))
-      await page.route(llmToolRoute, (route) => route.fulfill({ json: llmToolDetail }))
+      await setRoute(page, modelRoute, (route) => route.fulfill({ json: modelDetail }))
+      await setRoute(page, guardrailRoute, (route) => route.fulfill({ json: guardrailDetail }))
+      await setRoute(page, s3Route, (route) => route.fulfill({ json: s3Detail }))
+      await setRoute(page, vertexRoute, (route) => route.fulfill({ json: vertexDetail }))
+      await setRoute(page, cfAiRoute, (route) => route.fulfill({ json: cfAiDetail }))
+      await setRoute(page, cfBrowserRoute, (route) => route.fulfill({ json: cfBrowserDetail }))
+      await setRoute(page, llmInvokeRoute, (route) => route.fulfill({ json: llmOrDetail }))
+      await setRoute(page, llmToolRoute, (route) => route.fulfill({ json: llmToolDetail }))
       try {
         await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
         await page.setViewportSize(phone)
@@ -2108,7 +2093,7 @@ describe("phone layout", () => {
 
         // Verify entity-colored target chips on Now -> Waiting rows fit cleanly at 390px without overflow.
         const waitingRoute = /\/api\/waiting$/
-        await page.route(waitingRoute, async (route) => {
+        await setRoute(page, waitingRoute, async (route) => {
           const response = await route.fetch()
           const body = Schema.decodeUnknownSync(
             Schema.Struct({
@@ -2147,7 +2132,7 @@ describe("phone layout", () => {
           assert.isAtMost(chipRowHeight, 44, `compact chips must stay within 2 lines (got ${chipRowHeight}px)`)
           await saveShot("05-now-waiting-chips-light-390x844.png")
         } finally {
-          await page.unroute(waitingRoute)
+          await clearRoute(page, waitingRoute)
         }
 
         // GCP vertex.invoke composable scopes (#69 Part 2b) at 390x844
@@ -2261,14 +2246,14 @@ describe("phone layout", () => {
         await runAxe("Direct LLM tool_invoke finding light")
         await saveShot("18-llm-tool-invoke-light-390x844.png")
       } finally {
-        await page.unroute(modelRoute)
-        await page.unroute(guardrailRoute)
-        await page.unroute(s3Route)
-        await page.unroute(vertexRoute)
-        await page.unroute(cfAiRoute)
-        await page.unroute(cfBrowserRoute)
-        await page.unroute(llmInvokeRoute)
-        await page.unroute(llmToolRoute)
+        await clearRoute(page, modelRoute)
+        await clearRoute(page, guardrailRoute)
+        await clearRoute(page, s3Route)
+        await clearRoute(page, vertexRoute)
+        await clearRoute(page, cfAiRoute)
+        await clearRoute(page, cfBrowserRoute)
+        await clearRoute(page, llmInvokeRoute)
+        await clearRoute(page, llmToolRoute)
       }
     }
 
@@ -2365,8 +2350,8 @@ describe("phone layout", () => {
       }
       const pgApprovalRoute = "**/api/approval?id=apr_pg_demo"
       const pgExecRoute = "**/api/history/executions*"
-      await page.route(pgApprovalRoute, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(pgDetail) }))
-      await page.route(pgExecRoute, (route) =>
+      await setRoute(page, pgApprovalRoute, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(pgDetail) }))
+      await setRoute(page, pgExecRoute, (route) =>
         route.fulfill({
           status: 200,
           contentType: "application/json",
@@ -2430,8 +2415,8 @@ describe("phone layout", () => {
         await page.emulateMedia({ colorScheme: "light" })
         await page.setViewportSize(phone)
       } finally {
-        await page.unroute(pgApprovalRoute)
-        await page.unroute(pgExecRoute)
+        await clearRoute(page, pgApprovalRoute)
+        await clearRoute(page, pgExecRoute)
       }
     }
 

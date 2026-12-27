@@ -92,7 +92,7 @@ describe("the Azure gate on a phone", () => {
     const script = { type: "Microsoft.Resources/deploymentScripts", name: "seed", properties: { scriptContent: "az storage blob upload-batch --source ./seed" } }
     const held = new AbortController()
     try {
-      holdAuthorize(origin, authorizeCall("req_azureDeploy00000000001", deploy(template([rule, script]))), held.signal)
+      await holdAuthorize(origin, authorizeCall("req_azureDeploy00000000001", deploy(template([rule, script]))), held.signal)
       await page.goto(`${origin}/approvals`)
       const link = page.locator("a[href^='/approvals/apr_']", { hasText: /template\.deploy/ }).first()
       await link.waitFor()
@@ -130,7 +130,7 @@ describe("the Azure gate's network rule on a phone", () => {
     const rule = armCall("PUT", `${group}/providers/Microsoft.Network/networkSecurityGroups/web/securityRules/ssh`, { properties })
     const held = new AbortController()
     try {
-      holdAuthorize(origin, authorizeCall("req_azureRule0000000000001", rule), held.signal)
+      await holdAuthorize(origin, authorizeCall("req_azureRule0000000000001", rule), held.signal)
       await page.goto(`${origin}/approvals`)
       const link = page.locator("a[href^='/approvals/apr_']", { hasText: /network\.expose/ }).first()
       await link.waitFor()
