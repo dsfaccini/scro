@@ -18,7 +18,13 @@
  * which gcloud fills with a fresh invocation id on each run.
  */
 import { Effect, Result, Schema } from "effect"
-import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  authorizeRequestBody,
+  bodyPreviewLimitOf,
+  effectiveBodyPreviewLimit,
+  formatBodyPreviewLimit,
+} from "../authorize-request"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { canonicalJson } from "../intent"
 import { isJsonObject, parseStrictJson } from "../github/classify/json"
@@ -89,10 +95,15 @@ export const gcpRetryRequest = (call: Pick<AuthorizeRequest, "headers">): RetryR
 
 // ---------------------------------------------------------------- findings and loophole warnings
 
-export const findingText = (finding: GcpFinding): { readonly label: string; readonly text: string } => {
+export const findingText = (
+  finding: GcpFinding,
+  previewLimit: number = bodyPreviewLimitOf("gcp"),
+): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
-    case "body-not-read":
-      return { label: "Body not read past 64 KiB", text: "the body is longer than the 64 KiB scro reads, so a gs:// URI or service account past the cut is unseen" }
+    case "body-not-read": {
+      const cap = formatBodyPreviewLimit(previewLimit)
+      return { label: `Body not read past ${cap}`, text: `the body is longer than the ${cap} scro reads, so a gs:// URI or service account past the cut is unseen` }
+    }
     case "body-not-json":
       return { label: "Body not JSON", text: "the body is not strict JSON, so scro cannot see what it names" }
     case "no-object-name":
@@ -159,7 +170,7 @@ export const gcpFacts = (
         ...baseFacts,
         ...unshownFact(wholeBody),
         ...classification.findings.map((finding, i): IntentFact => {
-          const { label, text } = findingText(finding)
+          const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
           return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
         }),
         ...triggeredLoopholes(actions, classification.findings).flatMap((action): ReadonlyArray<IntentFact> => {
@@ -175,7 +186,7 @@ export const gcpFacts = (
           ...baseFacts,
           ...unshownFact(wholeBody),
           ...classification.findings.map((finding, i): IntentFact => {
-            const { label, text } = findingText(finding)
+            const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
             return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
           }),
           ...triggeredLoopholes(actions, classification.findings).flatMap((action): ReadonlyArray<IntentFact> => {
@@ -192,7 +203,7 @@ export const gcpFacts = (
         ...extracted.facts,
         ...truncatedAndUnshownFacts(extracted.unshown, extracted.truncated, maxChars, extracted.policyRedacted, visibility),
         ...allFindings.map((finding, i): IntentFact => {
-          const { label, text } = findingText(finding)
+          const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
           return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
         }),
         ...triggeredLoopholes(actions, allFindings).flatMap((action): ReadonlyArray<IntentFact> => {
@@ -209,7 +220,7 @@ export const gcpFacts = (
       ? []
       : [{ key: "gcp:body-members", label: "Body members", value: boundText(classification.bodyMembers.join(", "), 4096), code: true }]),
     ...classification.findings.map((finding, i): IntentFact => {
-      const { label, text } = findingText(finding)
+      const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
       return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
     }),
     ...triggeredLoopholes(actions, classification.findings).flatMap((action): ReadonlyArray<IntentFact> => {

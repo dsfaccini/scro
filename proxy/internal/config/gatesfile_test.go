@@ -63,3 +63,31 @@ func TestParseGatesFileConflictWithEnv(t *testing.T) {
 		t.Fatalf("GatesFile = %q", cfg.GatesFile)
 	}
 }
+
+func TestParseGatesFileBodyPreviewLimit(t *testing.T) {
+	gates, err := ParseGatesFile([]byte(
+		"SCRO_PROXY_GATE_CLOUDFLARE_BODY_PREVIEW_LIMIT=512KiB\n" +
+			"SCRO_PROXY_GATE_LLM_BODY_PREVIEW_LIMIT=2MiB\n",
+	))
+	if err != nil {
+		t.Fatalf("ParseGatesFile body preview limits: %v", err)
+	}
+	if gates["cloudflare"].BodyPreviewLimit != 512<<10 {
+		t.Errorf("cloudflare BodyPreviewLimit = %d, want %d", gates["cloudflare"].BodyPreviewLimit, 512<<10)
+	}
+	if gates["llm"].BodyPreviewLimit != 2<<20 {
+		t.Errorf("llm BodyPreviewLimit = %d, want %d", gates["llm"].BodyPreviewLimit, 2<<20)
+	}
+	if _, err := ParseGatesFile([]byte("SCRO_PROXY_GATE_AWS_BODY_PREVIEW_LIMIT=5MiB\n")); err == nil {
+		t.Fatal("expected error for over-cap body preview limit in gates file")
+	}
+	// SCRO_PROXY_BODY_PREVIEW_LIMIT in env coexists cleanly with SCRO_PROXY_GATES_FILE.
+	cfg, err := Parse([]string{
+		"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com",
+		"SCRO_PROXY_GATES_FILE=/etc/scro/proxy-gate.env",
+		"SCRO_PROXY_BODY_PREVIEW_LIMIT=256KiB",
+	})
+	if err != nil || cfg.BodyPreviewLimit != 256<<10 {
+		t.Fatalf("global body preview limit with gates file: %+v %v", cfg, err)
+	}
+}

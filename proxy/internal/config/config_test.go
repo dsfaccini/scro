@@ -91,8 +91,11 @@ func TestDefaults(t *testing.T) {
 		t.Fatalf("gates: %+v", c.Gates)
 	}
 	g, ok := c.Gates["github"]
-	if len(c.Gates) != 12 || !ok || g.ID != "github" || len(g.FetchQueries) != 0 || len(g.FetchPaths) != 0 || g.FetchGetPerMinute != DefaultFetchGetPerMinute {
+	if len(c.Gates) != 13 || !ok || g.ID != "github" || len(g.FetchQueries) != 0 || len(g.FetchPaths) != 0 || g.FetchGetPerMinute != DefaultFetchGetPerMinute {
 		t.Fatalf("gates: %+v", c.Gates)
+	}
+	if _, ok := c.Gates["llm"]; !ok {
+		t.Fatalf("llm gate missing: %+v", c.Gates)
 	}
 	if ag := c.Gates["azure"]; !slices.Equal(ag.FetchPaths, azure.DefaultFetchPaths) {
 		t.Fatalf("azure gate: %+v", ag)
@@ -147,6 +150,71 @@ func TestSlackFetchLists(t *testing.T) {
 	c, err := Parse(base("SCRO_PROXY_GATE_SLACK_FETCH_GET_PER_MINUTE=90"))
 	if err != nil || c.Gates["slack"].FetchGetPerMinute != 90 {
 		t.Fatalf("slack: %+v %v", c.Gates["slack"], err)
+	}
+}
+
+// TestBodyPreviewLimits checks global and per-gate body preview cap parsing.
+func TestBodyPreviewLimits(t *testing.T) {
+	c, err := Parse(base(
+		"SCRO_PROXY_BODY_PREVIEW_LIMIT=256KiB",
+		"SCRO_PROXY_GATE_CLOUDFLARE_BODY_PREVIEW_LIMIT=524288",
+		"SCRO_PROXY_GATE_LLM_BODY_PREVIEW_LIMIT=2MiB",
+		"SCRO_PROXY_GATE_GITHUB_BODY_PREVIEW_LIMIT=131072B",
+		"SCRO_PROXY_GATE_MCP_BODY_PREVIEW_LIMIT=4kib",
+		"SCRO_PROXY_GATE_AWS_BODY_PREVIEW_LIMIT=4mib",
+	))
+	if err != nil {
+		t.Fatalf("valid body preview limits rejected: %v", err)
+	}
+	if c.BodyPreviewLimit != 256<<10 {
+		t.Errorf("BodyPreviewLimit = %d, want %d", c.BodyPreviewLimit, 256<<10)
+	}
+	for id, want := range map[string]int{
+		"cloudflare": 524288,
+		"llm":        2 << 20,
+		"github":     131072,
+		"mcp":        4 << 10,
+		"aws":        4 << 20,
+		"railway":    0,
+	} {
+		if got := c.Gates[id].BodyPreviewLimit; got != want {
+			t.Errorf("gate %s BodyPreviewLimit = %d, want %d", id, got, want)
+		}
+	}
+	if !strings.Contains(c.String(), "body_preview_limit=262144") {
+		t.Errorf("String() missing body_preview_limit: %s", c.String())
+	}
+
+	// Empty is treated as unset.
+	cEmpty, err := Parse(base("SCRO_PROXY_BODY_PREVIEW_LIMIT=", "SCRO_PROXY_GATE_AWS_BODY_PREVIEW_LIMIT="))
+	if err != nil || cEmpty.BodyPreviewLimit != 0 || cEmpty.Gates["aws"].BodyPreviewLimit != 0 {
+		t.Fatalf("empty body preview limits: %+v %v", cEmpty, err)
+	}
+
+	for _, bad := range []string{
+		"0",
+		"-1",
+		"4095",
+		"3KiB",
+		"4194305",
+		"5MiB",
+		"64KB",
+		"1MB",
+		"1.5MiB",
+		" 64KiB",
+		"+64KiB",
+		"abc",
+		"99999999999999999999999",
+	} {
+		if _, err := Parse(base("SCRO_PROXY_BODY_PREVIEW_LIMIT=" + bad)); err == nil {
+			t.Errorf("SCRO_PROXY_BODY_PREVIEW_LIMIT=%q unexpectedly accepted", bad)
+		}
+		if _, err := Parse(base("SCRO_PROXY_GATE_CLOUDFLARE_BODY_PREVIEW_LIMIT=" + bad)); err == nil {
+			t.Errorf("SCRO_PROXY_GATE_CLOUDFLARE_BODY_PREVIEW_LIMIT=%q unexpectedly accepted", bad)
+		}
+	}
+	if _, err := Parse(base("SCRO_PROXY_GATE_UNKNOWN_BODY_PREVIEW_LIMIT=128KiB")); err == nil || !strings.Contains(err.Error(), "no preset names the gate unknown") {
+		t.Errorf("unknown gate body preview limit: %v", err)
 	}
 }
 
@@ -291,7 +359,7 @@ func TestGateProcess(t *testing.T) {
 		t.Fatalf("gate process: %+v", p)
 	}
 	g := c.Gates["github"]
-	if len(c.Gates) != 12 || g.ID != "github" || len(g.FetchQueries) != 2 || len(g.FetchPaths) != 2 || g.FetchPaths[1] != "/repos/*/*/pulls/*" || g.FetchGetPerMinute != 120 {
+	if len(c.Gates) != 13 || g.ID != "github" || len(g.FetchQueries) != 2 || len(g.FetchPaths) != 2 || g.FetchPaths[1] != "/repos/*/*/pulls/*" || g.FetchGetPerMinute != 120 {
 		t.Fatalf("github: %+v", g)
 	}
 	if cf := c.Gates["cloudflare"]; len(cf.FetchPaths) != 2 || cf.FetchPaths[1] != "/client/v4/zones/*/dns_records/*" {

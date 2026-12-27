@@ -25,6 +25,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/claim"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
+	"github.com/dsfaccini/scro/proxy/internal/llm"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/route"
@@ -49,6 +50,13 @@ const (
 	// requests per 5 minutes, which the person's agents and dashboard share,
 	// stay theirs (docs/design/cloudflare.md §8.4).
 	DefaultFetchGetPerMinute = 60
+
+	// MinBodyPreviewLimit is the smallest configurable request-body preview cap
+	// in bytes (4 KiB), rejecting accidental unitless small numbers.
+	MinBodyPreviewLimit = 4 << 10
+	// MaxBodyPreviewLimit is the largest configurable request-body preview cap
+	// in bytes (4 MiB), bounding authorize call memory on both proxy and gate.
+	MaxBodyPreviewLimit = 4 << 20
 )
 
 // Config is the proxy process's server settings.
@@ -122,6 +130,10 @@ type Config struct {
 	VaultPrivateApprovalPeers netip.Prefix
 	// GateTimeout bounds an authorize call and an agent host call.
 	GateTimeout time.Duration
+	// BodyPreviewLimit is SCRO_PROXY_BODY_PREVIEW_LIMIT: the proxy-wide default
+	// request-body preview cap in bytes (0 means the built-in 64 KiB default;
+	// github and azure keep at least 1 MiB unless explicitly overridden per gate).
+	BodyPreviewLimit int
 	// MaxWindow caps the unlock duration (D51).
 	MaxWindow time.Duration
 	// MaxTokenTTL caps a capability token's ttl_s (D50).
@@ -218,6 +230,9 @@ type Gate struct {
 	// too, the gate may make in a burst, refilled at this many a minute
 	// (D117). At least 1.
 	FetchGetPerMinute int
+	// BodyPreviewLimit is SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT: an explicit
+	// per-gate request-body preview cap in bytes (0 means unset).
+	BodyPreviewLimit int
 }
 
 // Secret holds a value that must never be printed. Every fmt verb, JSON and
@@ -272,6 +287,9 @@ func (c Config) String() string {
 	}
 	fmt.Fprintf(&b, " proxy_addr=%s vault_addr=%s fetch_addr=%s vault_tls=%t vault_plaintext_private_network=%t proxy_tls=%t require_proxy_protocol_v2=%t trusted_routers=%s proxy_hosts=%s self_addrs=%s vault_origin=%s rp_id=%s ui_origin=%s vault_trusted_proxy=%s gate_timeout=%s max_window=%s max_token_ttl=%s token_set_credentials=%t passkey_offers=%t breach_canaries=%t pg_broker=%t",
 		c.ProxyAddr, c.AdminAddr, c.FetchAddr, c.AdminTLSCert != "", c.AdminPlaintextPrivateNetwork, c.ProxyTLS, c.RequireProxyProtocolV2, strings.Join(routers, ","), strings.Join(c.ProxyHosts, ","), strings.Join(self, ","), c.AdminOrigin, c.RPID, c.UIOrigin, trusted, c.GateTimeout, c.MaxWindow, c.MaxTokenTTL, c.TokenSetCredentials, c.PasskeyOffers, c.BreachCanaries, c.PGBroker)
+	if c.BodyPreviewLimit > 0 {
+		fmt.Fprintf(&b, " body_preview_limit=%d", c.BodyPreviewLimit)
+	}
 	if p := c.GateProcess; p != nil {
 		fmt.Fprintf(&b, " gate_process=%s", p)
 	} else {
@@ -287,8 +305,13 @@ func (c Config) String() string {
 	sort.Strings(ids)
 	for _, id := range ids {
 		g := c.Gates[id]
-		fmt.Fprintf(&b, " gate[%s]={fetch_queries=%d fetch_paths=%d fetch_operations=%d fetch_subresources=%d fetch_get_per_minute=%d}",
-			id, len(g.FetchQueries), len(g.FetchPaths), len(g.FetchOperations), len(g.FetchSubresources), g.FetchGetPerMinute)
+		if g.BodyPreviewLimit > 0 {
+			fmt.Fprintf(&b, " gate[%s]={fetch_queries=%d fetch_paths=%d fetch_operations=%d fetch_subresources=%d fetch_get_per_minute=%d body_preview_limit=%d}",
+				id, len(g.FetchQueries), len(g.FetchPaths), len(g.FetchOperations), len(g.FetchSubresources), g.FetchGetPerMinute, g.BodyPreviewLimit)
+		} else {
+			fmt.Fprintf(&b, " gate[%s]={fetch_queries=%d fetch_paths=%d fetch_operations=%d fetch_subresources=%d fetch_get_per_minute=%d}",
+				id, len(g.FetchQueries), len(g.FetchPaths), len(g.FetchOperations), len(g.FetchSubresources), g.FetchGetPerMinute)
+		}
 	}
 	return b.String()
 }
@@ -521,6 +544,11 @@ func Parse(environ []string) (Config, error) {
 	}
 	if c.GateTimeout, err = parsePositiveDuration(get("SCRO_PROXY_GATE_TIMEOUT", "120s")); err != nil {
 		fail("SCRO_PROXY_GATE_TIMEOUT", err)
+	}
+	if v, ok := lookup("SCRO_PROXY_BODY_PREVIEW_LIMIT"); ok && v != "" {
+		if c.BodyPreviewLimit, err = parseBodyPreviewLimit(v); err != nil {
+			fail("SCRO_PROXY_BODY_PREVIEW_LIMIT", err)
+		}
 	}
 	if c.MaxWindow, err = parsePositiveDuration(get("SCRO_PROXY_MAX_WINDOW", "168h")); err != nil {
 		fail("SCRO_PROXY_MAX_WINDOW", err)
@@ -936,7 +964,7 @@ func parseGateProcess(lookup func(string) (string, bool)) (*GateProcess, []error
 
 // gateSuffixes are matched longest first so "_DASHBOARD_URL" wins over
 // "_URL".
-var gateSuffixes = []string{"_FETCH_GET_PER_MINUTE", "_FETCH_SUBRESOURCES", "_FETCH_OPERATIONS", "_DASHBOARD_URL", "_FETCH_QUERIES", "_FETCH_PATHS", "_AGENT_HOST", "_SECRET", "_URL"}
+var gateSuffixes = []string{"_FETCH_GET_PER_MINUTE", "_BODY_PREVIEW_LIMIT", "_FETCH_SUBRESOURCES", "_FETCH_OPERATIONS", "_DASHBOARD_URL", "_FETCH_QUERIES", "_FETCH_PATHS", "_AGENT_HOST", "_SECRET", "_URL"}
 
 // retiredGateSuffixes are the per-gate settings that one gate process
 // replaced, each with what to set instead.
@@ -956,7 +984,7 @@ var retiredGateSuffixes = map[string]string{
 // _FETCH_QUERIES for the gate aws and an AWS list for another gate, and either
 // of the first two for the gate slack, whose lookups are fixed (slack.IsLookup).
 func parseGates(env map[string]string) (map[string]Gate, error) {
-	known := slices.Compact(slices.Sorted(slices.Values(append(presets.Gates(), route.Gate))))
+	known := slices.Compact(slices.Sorted(slices.Values(append(presets.Gates(), route.Gate, llm.Gate))))
 	byID := map[string]map[string]string{}
 	var errs []error
 	keys := make([]string, 0, len(env))
@@ -1049,6 +1077,11 @@ func parseGates(env map[string]string) (map[string]Gate, error) {
 		if v, ok := vars["_FETCH_GET_PER_MINUTE"]; ok {
 			if g.FetchGetPerMinute, err = parseFetchGetPerMinute(v); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", key("_FETCH_GET_PER_MINUTE"), err))
+			}
+		}
+		if v, ok := vars["_BODY_PREVIEW_LIMIT"]; ok && v != "" {
+			if g.BodyPreviewLimit, err = parseBodyPreviewLimit(v); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", key("_BODY_PREVIEW_LIMIT"), err))
 			}
 		}
 		out[id] = g
@@ -1145,6 +1178,46 @@ func parseFetchGetPerMinute(v string) (int, error) {
 		return 0, errors.New("must be an integer of at least 1")
 	}
 	return n, nil
+}
+
+// parseBodyPreviewLimit parses a byte-size setting in [MinBodyPreviewLimit,
+// MaxBodyPreviewLimit]. Accepts decimal bytes ("262144") or binary unit
+// suffixes "B", "KiB" or "MiB" (case-insensitive, e.g. "256KiB", "2MiB").
+func parseBodyPreviewLimit(v string) (int, error) {
+	const help = "must be a byte size from 4KiB (4096) to 4MiB (4194304), such as 256KiB, 1MiB or 262144"
+	if v == "" {
+		return 0, errors.New(help)
+	}
+	lower := strings.ToLower(v)
+	var mult int64 = 1
+	numStr := lower
+	switch {
+	case strings.HasSuffix(lower, "mib"):
+		mult = 1 << 20
+		numStr = strings.TrimSuffix(lower, "mib")
+	case strings.HasSuffix(lower, "kib"):
+		mult = 1 << 10
+		numStr = strings.TrimSuffix(lower, "kib")
+	case strings.HasSuffix(lower, "b"):
+		numStr = strings.TrimSuffix(lower, "b")
+	}
+	if numStr == "" {
+		return 0, errors.New(help)
+	}
+	for i := 0; i < len(numStr); i++ {
+		if numStr[i] < '0' || numStr[i] > '9' {
+			return 0, errors.New(help)
+		}
+	}
+	n, err := strconv.ParseInt(numStr, 10, 64)
+	if err != nil || n <= 0 || n > int64(MaxBodyPreviewLimit)/mult {
+		return 0, errors.New(help)
+	}
+	bytes := n * mult
+	if bytes < MinBodyPreviewLimit || bytes > MaxBodyPreviewLimit {
+		return 0, errors.New(help)
+	}
+	return int(bytes), nil
 }
 
 // parseFetchPaths reads a comma-separated list of path globs; with aws each

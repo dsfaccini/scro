@@ -236,14 +236,15 @@ section 8 names, through the module's `lookups`.
    | `rest-xml` (S3) | the S3 matcher below | labels, query, headers, XML body for the configuration writes and `DeleteObjects` |
 
 4. **Targets** from the members the action table names, each with its account
-   (below). A truncated body (`body_truncated`, over 64 KiB):
+   (below). A truncated body (`body_truncated`, past the gate's effective
+   preview cap, `64 KiB` by default and configurable up to `4 MiB` via
+   C-configurable-body-preview-cap):
    - `query`, `ec2`, `json`: `Unclassified`; their operation or targets sit in the
-     body. The deny names the 64 KiB bound, so a `PutSecretValue` near the
-     65 536-byte value quota is told why (spar §3 G13; P§10 keeps
-     `BodyPreviewLimit`).
+     body. The deny names the effective preview cap (default `64 KiB`), so a
+     `PutSecretValue` near the 65 536-byte value quota is told why (spar §3 G13).
    - `rest-json`: `Unclassified`, since `roleArn` and `s3Location` sit in the
      body, but for the runtime calls of `bedrock.invoke`, which are `ask` with
-     the finding "body not read past 64 KiB" (below).
+     the finding "body not read" naming the effective preview cap (below).
    - S3 configuration writes and `DeleteObjects` (keys in
      `<Delete><Object><Key>`, verified in spar-11): `Unclassified`. S3 object
      writes classify from method, path, query and headers and do not need it

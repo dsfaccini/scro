@@ -15,7 +15,12 @@
  * - a body cut at 64 KiB only where §3 step 4 lets the call through.
  */
 import { Result } from "effect"
-import { type AuthorizeRequest, authorizeRequestBody } from "../../authorize-request"
+import {
+  type AuthorizeRequest,
+  authorizeRequestBody,
+  bodyPreviewLimitOf,
+  formatBodyPreviewLimit,
+} from "../../authorize-request"
 import type { Unclassified } from "../../gate-module"
 import { fold } from "../../fold"
 import { decodeUtf8, isJsonObject, type JsonValue, parseStrictJson } from "../../github/classify/json"
@@ -35,7 +40,10 @@ export { type ReadCode } from "./refusal"
 export { AwsDocument, type AwsList, type AwsStruct, type AwsValue } from "./values"
 
 /** What a reader reads off an authorize call. */
-export type ReadableCall = Pick<AuthorizeRequest, "method" | "url" | "headers" | "body_b64" | "body_truncated" | "signing">
+export type ReadableCall = Pick<
+  AuthorizeRequest,
+  "method" | "url" | "headers" | "body_b64" | "body_truncated" | "signing" | "body_preview_limit"
+>
 
 export interface AwsReadCall {
   readonly serviceModel: ServiceModelName
@@ -72,8 +80,10 @@ const operationNamed = (model: AwsServiceModel, name: string): AwsOperation => {
   return op ?? refuse("unknown-operation", `botocore at the gate's pin names no ${model.serviceModel} operation by that name`)
 }
 
-const truncated = (where: string): never =>
-  refuse("body-truncated", `${where}: the body is longer than the 64 KiB the gate reads, and what it needs sits in the body`)
+const truncated = (where: string, call: ReadableCall): never => {
+  const cap = formatBodyPreviewLimit(call.body_preview_limit ?? bodyPreviewLimitOf("aws"))
+  return refuse("body-truncated", `${where}: the body is longer than the ${cap} the gate reads, and what it needs sits in the body`)
+}
 
 const formContentTypes = ["application/x-www-form-urlencoded", "application/x-www-form-urlencoded; charset=utf-8"]
 
@@ -84,7 +94,7 @@ const readQuery = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, bod
   if (!formContentTypes.includes(call.headers["content-type"] ?? "")) {
     refuse("content-type", `a ${protocol} protocol body is application/x-www-form-urlencoded`)
   }
-  if (call.body_truncated) truncated(model.serviceModel)
+  if (call.body_truncated) truncated(model.serviceModel, call)
   const tree = formTree(parseForm(body))
   for (const name of tree.children.keys()) {
     if (name !== "Action" && name !== "Version" && (fold(name) === "action" || fold(name) === "version")) {
@@ -125,7 +135,7 @@ const readJson = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, body
     return refuse("x-amz-target", `a json protocol call names its operation in x-amz-target ${prefix}{Operation}`)
   }
   const op = operationNamed(model, target.slice(prefix.length))
-  if (call.body_truncated) truncated(op.name)
+  if (call.body_truncated) truncated(op.name, call)
   const value = json(body, op.name)
   const members = op.input === undefined ? noInput(op, Object.keys(value).length) : structFromJson(model, op.input.shape, value, op.name)
   return done(model, op, members)
@@ -168,7 +178,7 @@ const readRestJson = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, 
   const out: Array<readonly [string, AwsValue]> = [...located]
   let bodyTruncated = false
   if (call.body_truncated) {
-    if (!readsOnTruncated(model, op)) truncated(op.name)
+    if (!readsOnTruncated(model, op)) truncated(op.name, call)
     bodyTruncated = true
   }
   const payload = shape?.payload
@@ -218,7 +228,7 @@ const readS3 = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, body: 
   if (encoding !== undefined && (readsBody || !headerMemberNames(model, op).has("content-encoding"))) {
     refuse("content-encoding", `${op.name}: a content-encoding on a body the gate reads, or on an operation without object metadata`)
   }
-  if (readsBody && call.body_truncated) truncated(op.name)
+  if (readsBody && call.body_truncated) truncated(op.name, call)
   if (readsBody && body.length > 0 && !xmlContentTypes.includes(call.headers["content-type"])) {
     refuse("content-type", `${op.name}: an S3 configuration body is XML`)
   }

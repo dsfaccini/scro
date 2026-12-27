@@ -28,7 +28,7 @@
  */
 import { Effect, Result } from "effect"
 import { Base64Url, Hex } from "effect/encoding"
-import type { AuthorizeRequest } from "../../authorize-request"
+import { type AuthorizeRequest, effectiveBodyPreviewLimit, formatBodyPreviewLimit } from "../../authorize-request"
 import { sha256 } from "../../digest"
 import { fold } from "../../fold"
 import { ClassifyError, denied } from "./error"
@@ -294,7 +294,10 @@ export const canonicalize = (
     if (Result.isFailure(body)) return yield* denied("bad-body", "the body is not valid base64url")
     if (request.body_truncated) {
       if (!gitRpc && !isAssetUpload(parsed.host, parsed.segments)) {
-        return yield* denied("truncated-body", "the request body runs past the 1 MiB scro reads, and scro reads this body whole; send a smaller body")
+        return yield* denied(
+          "truncated-body",
+          `the request body runs past the ${formatBodyPreviewLimit(effectiveBodyPreviewLimit(request))} scro reads, and scro reads this body whole; send a smaller body`,
+        )
       }
     } else {
       const digest = Hex.encode(yield* sha256(body.success))

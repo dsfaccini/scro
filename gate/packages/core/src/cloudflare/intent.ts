@@ -22,7 +22,12 @@
  */
 import { Effect, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
-import type { AuthorizeRequest } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  bodyPreviewLimitOf,
+  effectiveBodyPreviewLimit,
+  formatBodyPreviewLimit,
+} from "../authorize-request"
 import { utf8 } from "../digest"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
@@ -170,10 +175,15 @@ export const cloudflareRetryRequest = (call: AuthorizeRequest): RetryRequest | u
 
 const named = (name: string | undefined) => (name === undefined ? "" : ` ${quoteSuppliedText(name)}`)
 
-export const findingText = (finding: CloudflareFinding): { readonly label: string; readonly text: string } => {
+export const findingText = (
+  finding: CloudflareFinding,
+  previewLimit: number = bodyPreviewLimitOf("cloudflare"),
+): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
-    case "body-not-read":
-      return { label: "Body not read past 64 KiB", text: "the body is longer than the 64 KiB scro reads, so what it names past the cut is unseen" }
+    case "body-not-read": {
+      const cap = formatBodyPreviewLimit(previewLimit)
+      return { label: `Body not read past ${cap}`, text: `the body is longer than the ${cap} scro reads, so what it names past the cut is unseen` }
+    }
     case "bindings-not-read":
       return { label: "Bindings not read", text: "scro could not read the Worker's metadata whole, so the code may read secrets and stores scro does not list" }
     case "secret-binding":
@@ -418,17 +428,20 @@ export const cloudflareFacts = (
   classification: CloudflareClassification,
   actions: ReadonlyArray<CloudflareCallAction>,
   call?: AuthorizeRequest,
-): ReadonlyArray<IntentFact> => [
-  { key: "cloudflare:operation", label: "Cloudflare operation", value: classification.operationId, code: true },
-  ...(call === undefined ? [] : previewBody(call).facts),
-  ...[...classification.findings.map(findingText), ...actions.flatMap((a) => keptFindings(a.kept ?? []))].map(
-    ({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: boundText(text, 4096), code: false }),
-  ),
-  ...triggeredLoopholes(actions.map((a) => a.action)).flatMap((action): ReadonlyArray<IntentFact> => {
-    const loophole = cloudflareActions[action].loophole
-    return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-  }),
-]
+): ReadonlyArray<IntentFact> => {
+  const previewLimit = call === undefined ? bodyPreviewLimitOf("cloudflare") : effectiveBodyPreviewLimit(call)
+  return [
+    { key: "cloudflare:operation", label: "Cloudflare operation", value: classification.operationId, code: true },
+    ...(call === undefined ? [] : previewBody(call).facts),
+    ...[...classification.findings.map((finding) => findingText(finding, previewLimit)), ...actions.flatMap((a) => keptFindings(a.kept ?? []))].map(
+      ({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: boundText(text, 4096), code: false }),
+    ),
+    ...triggeredLoopholes(actions.map((a) => a.action)).flatMap((action): ReadonlyArray<IntentFact> => {
+      const loophole = cloudflareActions[action].loophole
+      return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
+    }),
+  ]
+}
 
 const recordFields = ["name", "type", "content", "proxied"]
 

@@ -291,8 +291,9 @@ For each HTTP request inside a terminated connection:
    credential stamp, from the record step 7 opens), `agent_addr` (the agent
    connection's peer IP, so the gate can tell an approver on the agent's own
    network, D114), the forwarded headers and the gate's declared headers, the URL,
-   the body SHA-256 and the first 64 KiB of the body, 1 MiB on the gate
-   `github` (C-github-body-preview) and on the gate `azure`. `deny` → return the gate's
+   the body SHA-256 and the body preview (up to `64 KiB` by default, `1 MiB` on
+   `github` and `azure`, configurable from `4 KiB` to `4 MiB` globally or per
+   gate, C-github-body-preview, C-configurable-body-preview-cap). `deny` → return the gate's
    status, content type and body verbatim. A deny status is 400 to 599, or 200
    in one of the deny shapes (a GraphQL error for `POST /graphql`, a git push
    rejection for `POST …/git-receive-pack`, `docs/formats.md` "Deny shapes",

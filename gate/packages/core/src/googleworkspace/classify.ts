@@ -21,7 +21,14 @@
  *   of a file it edits, is `unknown`: it matches no `allow` rule that names it.
  */
 import { Result } from "effect"
-import { type AuthorizeRequest, authorizeRequestBody, type MailAddress, type MailPreview } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  authorizeRequestBody,
+  bodyPreviewLimitOf,
+  formatBodyPreviewLimit,
+  type MailAddress,
+  type MailPreview,
+} from "../authorize-request"
 import type { ClassifiedCall, Unclassified } from "../gate-module"
 import { contentTypes, type GoogleBody, member, multipartMetadata, readJson, stringMember } from "../gcp/body"
 import { queryValue, unclassified } from "../gcp/query"
@@ -32,7 +39,10 @@ import type { WorkspaceDocumentName } from "./model"
 import { readWorkspaceLine, type WorkspaceRequestLine } from "./read"
 
 /** What the classifier reads of an authorize call. */
-export type WorkspaceCall = Pick<AuthorizeRequest, "method" | "url" | "headers" | "body_b64" | "body_truncated" | "mail" | "google_account">
+export type WorkspaceCall = Pick<
+  AuthorizeRequest,
+  "method" | "url" | "headers" | "body_b64" | "body_truncated" | "body_preview_limit" | "mail" | "google_account"
+>
 
 /** Every target an action can name. */
 export const workspaceTargetKinds = [
@@ -208,9 +218,12 @@ const readBody = (call: WorkspaceCall, line: WorkspaceRequestLine): Result.Resul
     return readJson(bytes, call.body_truncated)
   })
 
-const unreadable = (body: GoogleBody): Unclassified =>
+const unreadable = (body: GoogleBody, previewLimit: number): Unclassified =>
   body._tag === "Unread" && body.finding.kind === "body-not-read"
-    ? unclassified("body-not-read", "the body is longer than the 64 KiB scro reads, so scro cannot tell what the request does\nSend it with fewer or shorter fields.")
+    ? unclassified(
+        "body-not-read",
+        `the body is longer than the ${formatBodyPreviewLimit(previewLimit)} scro reads, so scro cannot tell what the request does\nSend it with fewer or shorter fields.`,
+      )
     : unclassified("body-not-json", "the body is not one JSON object with each name once, so scro cannot tell what the request does\nSend it as a JSON object.")
 
 /** The members that change who can share, copy or open a file. */
@@ -292,7 +305,9 @@ export const readWorkspaceCall = (call: WorkspaceCall): Result.Result<WorkspaceR
     if (carriesMessage && call.mail === undefined) return yield* refuse("no-preview", "the call carries no preview of the message, so nobody can see what it would send\nTell the person: the proxy process did not read the message.")
     const read = carriesMessage ? Result.succeed<GoogleBody>({ _tag: "None" }) : readBody(call, line)
     const body = yield* read
-    if (bodyDecides.test(id) && (body._tag === "Unread" || (body._tag === "Json" && !isJsonObject(body.value)))) return yield* Result.fail(unreadable(body))
+    if (bodyDecides.test(id) && (body._tag === "Unread" || (body._tag === "Json" && !isJsonObject(body.value)))) {
+      return yield* Result.fail(unreadable(body, call.body_preview_limit ?? bodyPreviewLimitOf("googleworkspace")))
+    }
     if (bodyDecides.test(id) && body._tag === "Json") {
       const name = ["action", ...declineMembers].reduce((found, name) => found ?? misspelled(member(body.value, name)), misspelled(body.value))
       if (name !== undefined) return yield* refuse("body-shape", `the body names ${name}\nSpell it ${decidingByFold.get(name.toLowerCase()) ?? name}.`)

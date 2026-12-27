@@ -18,7 +18,7 @@
  *   classified only on a row that is one; on any other it is refused.
  */
 import { Result } from "effect"
-import { authorizeRequestBody } from "../authorize-request"
+import { authorizeRequestBody, bodyPreviewLimitOf, formatBodyPreviewLimit } from "../authorize-request"
 import type { ClassifiedCall, Unclassified } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
 import type { FlyActionName } from "./actions"
@@ -188,7 +188,12 @@ export const classifyFlyCall = (call: FlyCall): Result.Result<FlyClassification,
     if (call.body_streamed === true && !streamedRow) return refuse("streamed", "a streamed body on a route that is not a stream route")
     switch (m.kind) {
       case "graphql": {
-        if (call.body_truncated) return refuse("graphql", "a GraphQL document past the 64 KiB the call carries")
+        if (call.body_truncated) {
+          return refuse(
+            "graphql",
+            `a GraphQL document past the ${formatBodyPreviewLimit(call.body_preview_limit ?? bodyPreviewLimitOf("fly"))} the call carries`,
+          )
+        }
         const body = jsonBody(call)
         if (body === undefined) return refuse("graphql", "a GraphQL request with no body")
         const reading = readFlyGraphql(body)

@@ -100,6 +100,7 @@ counter with no source this week is absent.
 | `network` | enum `public`, `tailnet`, `unknown` | `SCRO_HOST_NETWORK`, which `compose.yml` would pass to the gate process (new line) | The network model's name |
 | `proxy_mount_wait` | flag | Proxy configuration: `SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT` is positive | One bit; no mount path or timeout |
 | `proxy_seam_secret_file` | flag | Proxy configuration: `SCRO_PROXY_SEAM_SECRET_FILE` is set | One bit; no secret, file path or contents |
+| `proxy_body_preview_overrides` | map `default`, `github`, `aws`, `azure`, `gcp`, `googleworkspace`, `cloudflare`, `railway`, `fly`, `hetzner`, `slack`, `mcp`, `llm`, `route` → flag | **New count** from proxy configuration: `SCRO_PROXY_BODY_PREVIEW_LIMIT` (`default`) or `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT` (gate id) is configured away from its built-in default (C-configurable-body-preview-cap) | Closed key list (`default` plus gate registry ids) and booleans only; no byte size or payload content |
 | `gate_seam_secret_file` | flag | Gate configuration: `SCRO_GATE_SEAM_SECRET_FILE` is set | One bit; no secret, file path or contents |
 
 Not sent: the operating system, always Linux in the gate's image; the host's
