@@ -94,6 +94,16 @@ const decodeWith = <A>(schema: Schema.Codec<A, unknown>, value: unknown): Option
     onFailure: () => Option.none(),
   })
 
+const githubScopeTargets = (scope: typeof GithubGrantScope.Type) => {
+  if (scope.action === "repo.create") {
+    const owner = scope.repo.slice(0, scope.repo.indexOf("/"))
+    if (scope.repo.endsWith("/*")) return { owner, ...scope.targets }
+    const sampleRepo = scope.repo.endsWith("*") ? scope.repo.slice(0, -1) : scope.repo
+    return { owner, repo: sampleRepo, ...scope.targets }
+  }
+  return { repo: scope.repo, ...scope.targets }
+}
+
 /**
  * Evaluates a grant member's standing policy mode using the exact same
  * `evaluateActionWorkWith` engine as match time (zero casts, strict schema
@@ -113,10 +123,7 @@ export const evaluateScopeMode = (
       const s = decodeWith(GithubGrantScope, full)
       if (Option.isNone(p) || Option.isNone(s)) return null
       const scope = s.value
-      const targets = {
-        repo: scope.repo,
-        ...scope.targets,
-      }
+      const targets = githubScopeTargets(scope)
       const initial = evaluateActionWorkWith(githubPolicyRules, p.value, agentId, {
         action: scope.action,
         targets,
@@ -385,9 +392,10 @@ const memberMetaFlags = <T extends GateTypes, R>(
     const s = decodeWith(GithubGrantScope, { ...stripActivationFields(scopeObj), agentId: "validation", limit: { minutes: 1, uses: 1 } })
     if (Option.isSome(s)) {
       const gh = s.value
-      const ex = grantExclusions({ action: gh.action, targets: { repo: gh.repo, ...gh.targets } })
+      const ghTargets = githubScopeTargets(gh)
+      const ex = grantExclusions({ action: gh.action, targets: ghTargets })
       const droppedSensitive = ex.optional.includes("sensitive") && gh.targets.sensitive !== false
-      const highImpact = onlyThePerson({ action: gh.action, targets: { repo: gh.repo, ...gh.targets } }) || droppedSensitive
+      const highImpact = onlyThePerson({ action: gh.action, targets: ghTargets }) || droppedSensitive
       const loophole = toBundleLoophole(grantLoophole(gh))
       return { highImpact, loophole }
     }
@@ -454,11 +462,17 @@ export const validateTemplateMember = (input: {
       if (Result.isFailure(decoded)) {
         return fail("invalid_scope", decoded.failure)
       }
-      // Enforce GitHub exclusions (forced, fork, tagRun fixed; sensitive opt-in).
+      // Enforce GitHub exclusions (forced, fork, tagRun fixed; sensitive opt-in) and disallow wholeRepo widening on repo-scaffolding actions.
       if (served.module.id === "github") {
         const gh = decodeWith(GithubGrantScope, { ...cleanScope, agentId: input.agentId, limit: maxLimit })
         if (Option.isNone(gh)) return fail("invalid_scope", "Invalid GitHub grant scope.")
-        const ex = grantExclusions({ action: gh.value.action, targets: { repo: gh.value.repo, ...gh.value.targets } })
+        if (
+          gh.value.wholeRepo &&
+          (gh.value.action === "repo.create" || gh.value.action === "repo.settings" || gh.value.action === "repo.protection")
+        ) {
+          return fail("invalid_scope", `GitHub ${action} cannot use wholeRepo widening; set wholeRepo: false.`)
+        }
+        const ex = grantExclusions({ action: gh.value.action, targets: githubScopeTargets(gh.value) })
         for (const key of ex.fixed) {
           if (gh.value.targets[key] !== false) {
             return fail("exclusion_required", `GitHub ${action} must keep exclusion ${key}: false.`)
@@ -641,11 +655,17 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
         `${member.gate} ${member.action} limit (${limit.minutes} min, ${limit.uses} uses) exceeds current grant cap (${cap.minutes} min, ${cap.uses} uses).`,
       )
     }
-    // Check GitHub fixed exclusions strictly.
+    // Check GitHub fixed exclusions strictly and disallow wholeRepo widening on repo-scaffolding actions.
     if (served.module.id === "github") {
       const gh = decodeWith(GithubGrantScope, { ...cleanScope, agentId, limit })
       if (Option.isNone(gh)) return failFloor("invalid_scope", "Invalid GitHub grant scope.")
-      const ex = grantExclusions({ action: gh.value.action, targets: { repo: gh.value.repo, ...gh.value.targets } })
+      if (
+        gh.value.wholeRepo &&
+        (gh.value.action === "repo.create" || gh.value.action === "repo.settings" || gh.value.action === "repo.protection")
+      ) {
+        return failFloor("invalid_scope", `GitHub ${member.action} cannot use wholeRepo widening; set wholeRepo: false.`)
+      }
+      const ex = grantExclusions({ action: gh.value.action, targets: githubScopeTargets(gh.value) })
       for (const key of ex.fixed) {
         if (gh.value.targets[key] !== false) {
           return failFloor("exclusion_required", `GitHub ${member.action} must keep exclusion ${key}: false.`)

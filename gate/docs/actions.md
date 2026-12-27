@@ -56,10 +56,11 @@ resolver lookup through the proxy process's read-through fetch.
 | `environment.approve` | Approve or reject a pending deployment | ask | none | repo, environment |
 | `secret.write` | Set or delete an Actions, Dependabot or agent secret, or an org private registry; Codespaces secrets are `codespace.access` | ask | none | repo, secret |
 | `variable.write` | Set, rename or delete an Actions or Copilot agent variable; the target is the variable, and the approval page shows its value now, the new value and the hosts it names (D178). GitHub's GraphQL has no variables | ask | none | repo, variable |
-| `repo.create` / `repo.fork` | Create or fork a repository | ask | none | owner |
+| `repo.create` | Create a repository | ask | 15 min, 5 uses; scoped to an explicit `owner/*`, `owner/prefix*`, or `owner/name` (none offered on single-request approvals; use grant bundles) | owner |
+| `repo.fork` | Fork a repository | ask | none | owner |
 | `gist.write` | Create or edit a gist | ask | none | — |
-| `repo.settings` | Repo settings, including visibility, topics, merge options | deny | none | repo |
-| `repo.protection` | Branch protection, rulesets, required checks | deny | none | repo |
+| `repo.settings` | Repo settings, including visibility, topics, merge options | deny | 15 min, 5 uses; applies only when a policy rule asks instead of denies | repo |
+| `repo.protection` | Branch protection, rulesets, required checks | deny | 15 min, 5 uses; applies only when a policy rule asks instead of denies | repo |
 | `repo.admin` | Pages, environments config, Actions permissions, other repo admin | deny | none | repo |
 | `org.admin` | Org settings, members, teams | deny | none | owner |
 | `account.activity` | Stars, watches, notifications | allow | — | — |
@@ -368,6 +369,15 @@ page. Some grants are narrower than the cap says (D121):
   asking" rule (C-github-grant-scoping).
 - An `advisory.publish` grant covers every advisory of its repo: the gate
   keeps no advisory as a target (C223).
+- A `repo.create` grant caps at 15 min and 5 uses, requires `wholeRepo: false`
+  with empty `targets`, and scopes strictly to an explicit `owner/*`,
+  `owner/prefix*`, or `owner/name` (never `*` and never a glob in the owner);
+  prefix and exact scopes fail closed when a request names no valid repo slug.
+  Single-request `repo.create` approvals offer no grant, and none of
+  `repo.create`, `repo.settings`, or `repo.protection` offers `wholeRepo`
+  widening or a "Stop asking" rule. `repo.settings` and `repo.protection` keep
+  `deny` by default, cap at 15 min and 5 uses when a policy rule asks instead
+  of denies, and require an exact `owner/repo` (C-repo-scaffolding-grant-caps).
 - Every `git.push` grant keeps out a force push, and every `workflow.rerun`
   grant a rerun of a tag's run (C230, C251). A grant or rule with an
   exclusion covers only a request whose fact the gate read: a push whose

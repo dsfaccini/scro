@@ -99,6 +99,7 @@ const stopAskingWithoutGrant: ReadonlySet<ActionName> = new Set(["tag.push", "wo
 const offersNoRule = (policy: Policy, action: ClassifiedAction): boolean => {
   if (isLocked(action.action) || action.action === "read") return true
   if (action.action === "bot.invoke" || action.targets.command !== undefined || action.targets.renamedFrom !== undefined) return true
+  if (action.action === "repo.create" || action.action === "repo.settings" || action.action === "repo.protection") return true
   if (stopAskingWithoutGrant.has(action.action)) {
     return policy.grantCaps.some((g) => g.action === action.action && g.cap === "none")
   }

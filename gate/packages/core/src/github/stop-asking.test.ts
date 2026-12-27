@@ -194,6 +194,20 @@ describe("approval-options §6.4: Stop asking", () => {
     assert.strictEqual(mode(botDraft.policy, act("review.dismiss", { repo: "acme/web", pr: 14, author: "alice" })), "ask")
   })
 
+  it("offers no Stop asking rule for repo.create, repo.settings, or repo.protection", () => {
+    const askScaffolding: Policy = {
+      ...base,
+      rules: [
+        ...base.rules,
+        { action: "repo.settings", repo: "acme/*", mode: "ask" },
+        { action: "repo.protection", repo: "acme/*", mode: "ask" },
+      ],
+    }
+    assert.deepStrictEqual(drafts(askScaffolding, act("repo.create", { owner: "acme", repo: "acme/proj" })), [])
+    assert.deepStrictEqual(drafts(askScaffolding, act("repo.settings", { repo: "acme/proj" })), [])
+    assert.deepStrictEqual(drafts(askScaffolding, act("repo.protection", { repo: "acme/proj", branch: "main" })), [])
+  })
+
   it("offers Stop asking for tag.push, workflow.dispatch, and status.set under grantCaps: [], and withholds it when policy.grantCaps explicitly sets cap: none", () => {
     const cases: ReadonlyArray<ClassifiedAction> = [
       act("tag.push", { repo: "acme/web", tag: "box-123", forced: false }),

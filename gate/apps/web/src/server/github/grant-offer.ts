@@ -70,7 +70,9 @@ export const grantOffer = (policy: Policy, intent: Intent): GrantOffer | null =>
  */
 export const checkedGrant = (policy: Policy, intent: Intent, text: string): Result.Result<GrantScope, string> => {
   const action = askedAction(intent)
-  if (action === undefined) return Result.fail("This approval cannot create a grant.")
+  if (action === undefined || action.action === "repo.create") {
+    return Result.fail("This approval cannot create a grant.")
+  }
   const { optional } = grantExclusions(action)
   const expectedGroup = groupOf("instanceId" in intent ? intent.instanceId : undefined)
   return checkedGrantWith({

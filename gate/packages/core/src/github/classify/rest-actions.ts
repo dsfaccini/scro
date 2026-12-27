@@ -918,6 +918,20 @@ const updateRepo: Handler = (ctx) =>
     return actions
   })
 
+const rawRepoSlugShape = /^[A-Za-z0-9_.-]+$/
+
+const repoSlugFromName = (name: string | undefined): string | undefined => {
+  if (name === undefined || name === "." || name === ".." || !rawRepoSlugShape.test(name)) return undefined
+  return name.toLowerCase()
+}
+
+const withCreatedRepo = (action: ClassifiedAction, name: string | undefined): ClassifiedAction => {
+  const owner = action.targets.owner
+  const slug = repoSlugFromName(name)
+  if (owner === undefined || slug === undefined) return action
+  return { ...action, targets: { ...action.targets, repo: `${owner}/${slug}` } }
+}
+
 /** The owner a body field names, or the token's user when it names none (D83). */
 const ownerFromBody =
   (action: ActionName, field: string): Handler =>
@@ -930,7 +944,30 @@ const ownerFromBody =
       return one(act(action, { owner }))
     })
 
-const createForViewer: Handler = () => Effect.map(viewerOwner("repo.create"), one)
+const createForViewer: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["name"]))
+    const name = yield* fromResult(optionalString(body, "name"))
+    const base = yield* viewerOwner("repo.create")
+    return one(withCreatedRepo(base, name))
+  })
+
+const createInOrg: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["name"]))
+    const name = yield* fromResult(optionalString(body, "name"))
+    return one(withCreatedRepo(act("repo.create", ctx.targets), name))
+  })
+
+const createUsingTemplate: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["owner", "name"]))
+    const owner = (yield* fromResult(optionalString(body, "owner")))?.toLowerCase()
+    const name = yield* fromResult(optionalString(body, "name"))
+    if (owner === undefined) return one(withCreatedRepo(yield* viewerOwner("repo.create"), name))
+    if (!/^[a-z0-9_.-]+$/.test(owner)) return yield* denied("bad-owner", "the owner is not a valid login")
+    return one(withCreatedRepo(act("repo.create", { owner }), name))
+  })
 
 // ------------------------------------------------------------------- tables
 
@@ -1030,7 +1067,8 @@ const handlers: { readonly [operationId: string]: Handler } = {
 
   "repos/update": updateRepo,
   "repos/create-fork": ownerFromBody("repo.fork", "organization"),
-  "repos/create-using-template": ownerFromBody("repo.create", "owner"),
+  "repos/create-in-org": createInOrg,
+  "repos/create-using-template": createUsingTemplate,
   "repos/create-for-authenticated-user": createForViewer,
 }
 
@@ -1253,7 +1291,6 @@ const fixedActions: ReadonlyArray<[string, ActionName]> = [
     "private-registries/update-org-private-registry",
     "private-registries/delete-org-private-registry",
   ]),
-  ...fixed("repo.create", ["repos/create-in-org"]),
   ...fixed("gist.write", [
     "gists/create",
     "gists/update",

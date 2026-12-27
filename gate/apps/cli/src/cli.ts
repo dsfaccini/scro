@@ -1823,7 +1823,9 @@ const setupCommand = Command.make("setup").pipe(
 const rules = (flag: string, texts: ReadonlyArray<string>) =>
   Effect.forEach(texts, (text) => {
     const rule = parseRule(text)
-    return rule === undefined
+    return rule === undefined ||
+      rule.methods.some((m) => m !== "*" && !/^[A-Z]+$/.test(m)) ||
+      (rule.methods.includes("*") && rule.methods.length > 1)
       ? Effect.fail(
           new UsageError({
             message: `${flag} takes a rule as the vault page writes one, METHODS host/path, such as "POST api.cloudflare.com/client/v4/accounts/*/cfd_tunnel/*/token"; got ${JSON.stringify(text)}`,
@@ -1841,6 +1843,7 @@ const customOffer = (input: {
   readonly host: ReadonlyArray<string>
   readonly inject: ReadonlyArray<string>
   readonly env: ReadonlyArray<string>
+  readonly ask: ReadonlyArray<string>
   readonly deny: ReadonlyArray<string>
   readonly allow: ReadonlyArray<string>
   readonly region: ReadonlyArray<string>
@@ -1849,14 +1852,14 @@ const customOffer = (input: {
   Effect.gen(function* () {
     const usage = (message: string) => new UsageError({ message })
     if (input.preset !== "custom") {
-      if (input.host.length + input.inject.length + input.deny.length > 0) {
-        return yield* usage("--host, --inject and --deny go with scro key add custom: a preset's key takes its preset's hosts and injections")
+      if (input.host.length + input.inject.length + input.ask.length + input.deny.length > 0) {
+        return yield* usage("--host, --inject, --ask and --deny go with scro key add custom: a preset's key takes its preset's hosts and injections")
       }
       return undefined
     }
-    if (input.region.length + input.dropDeny.length > 0) return yield* usage("scro key add custom takes no --region or --drop-deny: write its rules with --allow and --deny")
-    if (input.host.length === 0 || input.allow.length === 0 || input.inject.length === 0) {
-      return yield* usage("scro key add custom needs --host, --allow and --inject: the hosts the key reaches, what it may do there, and how it is sent")
+    if (input.region.length + input.dropDeny.length > 0) return yield* usage("scro key add custom takes no --region or --drop-deny: write its rules with --allow, --ask and --deny")
+    if (input.host.length === 0 || (input.allow.length === 0 && input.ask.length === 0) || input.inject.length === 0) {
+      return yield* usage("scro key add custom needs --host, --allow or --ask, and --inject: the hosts the key reaches, what it may do there, and how it is sent")
     }
     const hosts = input.host.map((host) => host.toLowerCase())
     const inject: Array<Injection> = []
@@ -1867,6 +1870,7 @@ const customOffer = (input: {
     }
     return {
       hosts: [...new Set(hosts)],
+      ask: yield* rules("--ask", input.ask),
       deny: yield* rules("--deny", input.deny),
       inject,
       env: [...new Set(input.env)].sort(),
@@ -1978,7 +1982,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       // Left out at a terminal, and with --wizard, a list that narrows as you type.
       preset: Argument.Literals("preset", addKeyPresets).pipe(
         Argument.withDescription(
-          "The key's preset, such as openai, anthropic, aws, gcp or typesafe, or custom for a service with no preset: --host, --allow and --inject then say where it goes. Left out at a terminal, pick it from a list that narrows as you type.",
+          "The key's preset, such as openai, anthropic, aws, gcp or typesafe, or custom for a service with no preset: --host, --allow (or --ask) and --inject then say where it goes. Left out at a terminal, pick it from a list that narrows as you type.",
         ),
         orAsk(Prompt.AutoComplete({ message: "Preset (type to narrow)", choices: addKeyPresets.map((p) => ({ title: p, value: p })) })),
       ),
@@ -2053,6 +2057,11 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         Flag.atLeast(0),
         askedWith("custom", "optional", "The name agents read the key from, such as EXAMPLE_API_KEY. The phone shows it in red."),
       ),
+      ask: Flag.String("ask").pipe(
+        Flag.withDescription("For custom: an ask rule that prompts the person before forwarding, as the vault page writes rules: METHODS host/path. The phone shows it in red. Repeat for several."),
+        Flag.atLeast(0),
+        askedWith("custom", "optional"),
+      ),
       deny: Flag.String("deny").pipe(Flag.withDescription("For custom: a deny rule, as the vault page writes rules: METHODS host/path. Repeat for several."), Flag.atLeast(0), askedWith("custom", "optional")),
       stdin: Flag.Boolean("stdin").pipe(
         Flag.withDescription("Read the key from one line of stdin, not at a hidden prompt; for the preset aws, ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
@@ -2124,6 +2133,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               ...input.host.flatMap((host) => ["--host", host]),
               ...input.inject.flatMap((line) => ["--inject", line]),
               ...input.env.flatMap((envName) => ["--env", envName]),
+              ...input.ask.flatMap((rule) => ["--ask", rule]),
               ...input.deny.flatMap((rule) => ["--deny", rule]),
               ...(signIn === undefined ? [] : googleSignInFlags(signIn)),
               ...(input.stdin ? ["--stdin"] : []),

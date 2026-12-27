@@ -188,7 +188,7 @@ export const githubPresenter: GatePresenter<GithubGateTypes> = {
       items: [
         { ref: "/action", label: "Action", style: "code" },
         { ref: "/agentId", label: "Machine name", style: "code" },
-        { ref: "/repo", label: "Repository", style: "code" },
+        { ref: "/repo", label: scope.action === "repo.create" && scope.repo.endsWith("*") ? "Owner / prefix" : "Repository", style: "code" },
         { ref: "/wholeRepo", label: "Any target in the repo", style: "plain" },
         ...(scope.anyCommit === true ? [{ ref: "/anyCommit", label: "Any commit", style: "plain" } satisfies ViewItem] : []),
         ...(scope.anyWorkflow === true ? [{ ref: "/anyWorkflow", label: "Any workflow", style: "plain" } satisfies ViewItem] : []),

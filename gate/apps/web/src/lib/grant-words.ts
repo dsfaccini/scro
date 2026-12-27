@@ -45,6 +45,11 @@ export const grantTargetText = (targets: GrantTargets): string => grantTargetPhr
  * no issue or PR says it covers any, fork PRs and PRs opened later included.
  */
 export const grantScopeText = (scope: Pick<GrantScope, "action" | "repo" | "wholeRepo" | "targets">): string => {
+  if (scope.action === "repo.create") {
+    if (scope.repo.endsWith("/*")) return `repo.create under ${scope.repo}`
+    if (scope.repo.endsWith("*")) return `repo.create matching ${scope.repo}`
+    return `repo.create ${scope.repo}`
+  }
   const text = grantTargetText(scope.targets)
   const still = grantStillAsks(scope)
   const asks = still.length === 0 ? "" : `; still asks: ${still.join(", ")}`
@@ -93,6 +98,10 @@ export const grantReach = (
       const on = targets.pr === undefined ? " of any pull request" : ` of pull request ${targets.pr}`
       return `dismiss or delete any review${by}${on} in ${repo}`
     }
+    case "repo.create":
+      if (repo.endsWith("/*")) return `create repositories under ${repo.slice(0, -2)}`
+      if (repo.endsWith("*")) return `create repositories matching ${repo}`
+      return `create repository ${repo}`
     default:
       return `do ${grantScopeText(scope)}`
   }

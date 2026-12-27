@@ -246,7 +246,7 @@ func CheckCustomOffer(o keybox.Offer) error {
 	}
 	for h := range hosts {
 		if !named[h] {
-			return fmt.Errorf("host %s has no allow rule", h)
+			return fmt.Errorf("host %s has no allow or ask rule", h)
 		}
 	}
 	for _, r := range o.Deny {
@@ -749,10 +749,11 @@ type credentialOfferView struct {
 	Regions  []string           `json:"regions"`
 	Allow    []allowlist.Rule   `json:"allow"`
 	DropDeny []allowlist.Rule   `json:"drop_deny"`
-	// Hosts, Deny and Inject are a Custom offer's; [] for a preset's. Env
+	// Hosts, Ask, Deny and Inject are a Custom offer's; [] for a preset's. Env
 	// is a Custom offer's names, or a preset offer's own; [] for the
 	// preset's.
 	Hosts        []string              `json:"hosts"`
+	Ask          []allowlist.Rule      `json:"ask"`
 	Deny         []allowlist.Rule      `json:"deny"`
 	Inject       []store.Injection     `json:"inject"`
 	Env          []string              `json:"env"`
@@ -789,7 +790,7 @@ func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	v := credentialOfferView{
 		OfferID: o.ID, State: o.State.String(), Preset: o.Preset, Title: title, Label: o.Label, Folder: o.Folder,
 		For: nonNilStrings(o.For), Regions: nonNilStrings(o.Regions), Allow: nonNilRules(o.Allow), DropDeny: nonNilRules(o.DropDeny),
-		Hosts: nonNilStrings(o.Hosts), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, AzureRoot: o.AzureRoot, Gate: o.Gate, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces,
+		Hosts: nonNilStrings(o.Hosts), Ask: nonNilRules(o.Ask), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, AzureRoot: o.AzureRoot, Gate: o.Gate, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces,
 		AgentID: o.Sender.AgentID, TokenID: o.Sender.TokenID, TokenLabel: o.Sender.TokenLabel, AgentAddr: o.Sender.AgentAddr,
 		SentAt: o.SentAt, ExpiresAt: o.ExpiresAt, SealedSHA256: hex.EncodeToString(o.SealedSHA256[:]),
 		Length: max(len(o.Ciphertext)-16, 0),

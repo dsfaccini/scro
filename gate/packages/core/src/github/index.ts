@@ -245,6 +245,7 @@ export {
   noGrantReason,
   offeredGrantWidths,
   pinnedGrantTargets,
+  RepoCreateGrantScopePattern,
   useGrant,
 } from "./grant"
 export {

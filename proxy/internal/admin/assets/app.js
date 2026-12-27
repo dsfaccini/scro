@@ -1021,6 +1021,7 @@ const FIELD_LABELS = {
   alerts_s: "Expiry alerts",
   alg: "Algorithm",
   allow: "Allow rules",
+  ask: "Ask rules",
   canary_policy: "Breach detection policy",
   incident_id: "Incident id",
   ciphertext_sha256: "Sealed secret",
@@ -1107,6 +1108,7 @@ async function describeField(key, value, action) {
     case "alg":
       return ALG_NAMES[String(value)] || String(value);
     case "allow":
+    case "ask":
     case "deny":
       return list(value.map(ruleText));
     case "inject":
@@ -2943,7 +2945,7 @@ function addIntro(action) {
     const names = agentNames(action.tokens || []);
     return `Stores this OAuth 2.1 credential for ${names.length ? names.join(", ") : host}. You sign the sealed secret's hash.`;
   }
-  const hosts = [...new Set(action.allow.map((r) => r.host))];
+  const hosts = [...new Set([...action.allow, ...(action.ask || [])].map((r) => r.host))];
   const names = agentNames(action.tokens || []);
   const reach = names.length ? `lets ${names.join(", ")} use it` : "no machine uses it yet";
   return `Stores it for ${hosts.join(", ") || "no host"} only and ${reach}. You sign the sealed secret's hash.`;
@@ -9246,7 +9248,14 @@ const mcpOfferPreset = (o) => ({ name: "mcp", title: o.title, allow: o.allow || 
 // offer's rules are its own.
 function keyRules(k) {
   const p = k.preset;
-  if (p.name === CUSTOM_PRESET || (k.offer && p.name === "mcp")) return { allow: k.offer.allow, deny: k.offer.deny, inject: k.offer.inject };
+  if (p.name === CUSTOM_PRESET || (k.offer && p.name === "mcp")) {
+    return {
+      allow: k.offer.allow,
+      ...(k.offer.ask && k.offer.ask.length ? { ask: k.offer.ask } : {}),
+      deny: k.offer.deny,
+      inject: k.offer.inject,
+    };
+  }
   const base = hasTemplates(p) ? fillPreset(p, { [offerParam(p)]: k.offer.regions }) : { allow: p.allow, deny: p.deny, inject: p.inject };
   const key = (r) => v.canonicalize(r);
   const dropped = new Set(k.offer.drop_deny.map(key));
@@ -9294,7 +9303,8 @@ function widenings(o) {
   if (o.preset === CUSTOM_PRESET || o.preset === "mcp") {
     return [
       ["Hosts", red(o.hosts, mono)],
-      ["Allow rules", red(o.allow, ruleText)],
+      ...(o.allow.length ? [["Allow rules", red(o.allow, ruleText)]] : []),
+      ...((o.ask || []).length ? [["Ask rules", red(o.ask, ruleText)]] : []),
       ...(o.deny.length ? [["Deny rules", red(o.deny, ruleText)]] : []),
       ["How the key is sent", red(o.inject, injectText)],
       ["Placeholder names", o.env.length ? red(o.env, mono) : h("p", { class: "danger" }, "None")],

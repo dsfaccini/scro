@@ -112,7 +112,7 @@ export const ReplaceCheckReply = Schema.Struct({
 })
 export type ReplaceCheckReply = typeof ReplaceCheckReply.Type
 
-/** An allow or deny rule as the proxy process encodes it. */
+/** An allow, ask or deny rule as the proxy process encodes it. */
 export const Rule = Schema.Struct({ host: Schema.String, methods: Schema.Array(Schema.String), path: Schema.String })
 export type Rule = typeof Rule.Type
 

@@ -582,12 +582,18 @@ describe("classifyGraphql", () => {
       }),
     )
 
-    it.effect("repo creation acts under the owner it names", () =>
+    it.effect("repo creation acts under the owner and repo slug it names", () =>
       Effect.gen(function* () {
         const [action] = yield* one(
           `mutation { createRepository(input: {name: "x", visibility: PUBLIC, ownerId: "${ids.org}"}) { clientMutationId } }`,
         )
-        assert.deepStrictEqual(action?.targets, { nodeId: ids.org, owner: "acme" })
+        assert.deepStrictEqual(action?.targets, { nodeId: ids.org, owner: "acme", repo: "acme/x" })
+        for (const badName of [" proj", "\\u00a0proj", ".", "..", "\\u212Ait-evil"]) {
+          const [omitted] = yield* one(
+            `mutation { createRepository(input: {name: "${badName}", visibility: PRIVATE, ownerId: "${ids.org}"}) { clientMutationId } }`,
+          )
+          assert.deepStrictEqual(omitted?.targets, { nodeId: ids.org, owner: "acme" }, badName)
+        }
       }),
     )
 

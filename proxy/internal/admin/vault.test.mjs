@@ -426,6 +426,71 @@ test("openManualKeyEntry prefills template fields (aws, gcp, azure) and refuses 
   assert.equal(mcpOpened, 0);
 });
 
+test("custom credential offers preserve ask rules in keyRules and show Ask rules in red widenings", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const keyRulesFn = app.match(/function keyRules\(k\)\s*\{[\s\S]*?\n\}/);
+  const wideningsFn = app.match(/function widenings\(o\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(keyRulesFn, "keyRules found in app.js");
+  assert.ok(wideningsFn, "widenings found in app.js");
+  const h = (tag, attrs, children) => ({ tag, attrs, children });
+  const ctx = runInNewContext(`${keyRulesFn[0]}\n${wideningsFn[0]}\n({ keyRules, widenings })`, {
+    CUSTOM_PRESET: "custom",
+    h,
+    mono: (x) => x,
+    ruleText: (r) => `${r.methods.join(",")} ${r.host}${r.path}`,
+    injectText: (i) => `${i.host} ${i.scheme}`,
+  });
+
+  const allow = [{ host: "team.example.com", methods: ["GET"], path: "/api/**" }];
+  const ask = [{ host: "team.example.com", methods: ["DELETE"], path: "/api/devices/*" }];
+  const deny = [{ host: "team.example.com", methods: ["*"], path: "/api/admin/**" }];
+  const inject = [{ host: "team.example.com", scheme: "bearer" }];
+
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+  const mixedOffer = { preset: "custom", hosts: ["team.example.com"], allow, ask, deny, inject, env: ["TEAM_API_KEY"] };
+  assert.deepEqual(plain(ctx.keyRules({ preset: { name: "custom" }, offer: mixedOffer })), { allow, ask, deny, inject });
+  const mixedRows = plain(ctx.widenings(mixedOffer));
+  assert.deepEqual(mixedRows.map(([label]) => label), [
+    "Hosts",
+    "Allow rules",
+    "Ask rules",
+    "Deny rules",
+    "How the key is sent",
+    "Placeholder names",
+  ]);
+
+  const askOnlyOffer = { preset: "custom", hosts: ["team.example.com"], allow: [], ask, deny: [], inject, env: [] };
+  assert.deepEqual(plain(ctx.keyRules({ preset: { name: "custom" }, offer: askOnlyOffer })), { allow: [], ask, deny: [], inject });
+  const askOnlyRows = plain(ctx.widenings(askOnlyOffer));
+  assert.deepEqual(askOnlyRows.map(([label]) => label), [
+    "Hosts",
+    "Ask rules",
+    "How the key is sent",
+    "Placeholder names",
+  ]);
+
+  const addIntroFn = app.match(/function addIntro\(action\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(addIntroFn, "addIntro found in app.js");
+  const introCtx = runInNewContext(`${addIntroFn[0]}\naddIntro`, {
+    originHostname: (x) => x,
+    agentNames: (ids) => ids,
+  });
+  assert.equal(
+    introCtx({ allow: [], ask, tokens: ["buildbox"] }),
+    "Stores it for team.example.com only and lets buildbox use it. You sign the sealed secret's hash.",
+  );
+  assert.equal(
+    introCtx({
+      allow: [{ host: "read.example.com", methods: ["GET"], path: "/v1/**" }],
+      ask: [{ host: "write.example.com", methods: ["DELETE"], path: "/v1/*" }],
+      tokens: [],
+    }),
+    "Stores it for read.example.com, write.example.com only and no machine uses it yet. You sign the sealed secret's hash.",
+  );
+  assert.match(app, /\bask:\s*"Ask rules"/);
+  assert.match(app, /case "allow":\s*\n\s*case "ask":\s*\n\s*case "deny":/);
+});
+
 test("cloud-job block dialog retains disconnected/linked runs, preselects linked run, and shows run id + hint (#160)", () => {
   const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
   const shortFn = app.match(/^function shortRunId\([^)]*\) \{[\s\S]*?^\}/m);
