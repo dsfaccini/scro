@@ -9123,11 +9123,11 @@ let ak = null;
 // "Start again" so an id shown before storing is never silently discarded.
 const offerCredentialIds = new Map();
 
-function credentialIdForKeyRun(source, presetName) {
+function credentialIdForKeyRun(source, presetName, used = []) {
   const key = source.offerId ? `offer:${source.offerId}` : source.requestId ? `request:${source.requestId}` : null;
   const cached = key ? offerCredentialIds.get(key) : null;
-  if (cached && !credentials.some((c) => c.id === cached) && !retiredIds.includes(cached)) return cached;
-  const id = newCredentialId(presetName);
+  if (cached && !credentials.some((c) => c.id === cached) && !retiredIds.includes(cached) && !used.includes(cached)) return cached;
+  const id = newCredentialId(presetName, used);
   if (key) offerCredentialIds.set(key, id);
   return id;
 }
@@ -9282,12 +9282,15 @@ async function takeOffer(k, o) {
 // missing are the machines an entry names that have no token.
 function takeBatch(k, o) {
   k.preset = { name: "batch", title: o.title, gate: "", env: [] };
+  const used = [];
   k.batch = o.batch.map((e, i) => {
     const preset = e.preset === CUSTOM_PRESET ? customPreset(e) : (presetCache || []).find((p) => p.name === e.preset);
     const run = newKeyRun({ offerId: `${o.offer_id}:${i}` });
     if (!preset) return null;
+    const id = credentialIdForKeyRun(run.source, preset.name, used);
+    used.push(id);
     const machines = setCredentialsOn() ? tokens.filter((t) => e.for.includes(t.agent_id)) : [];
-    return { ...run, preset, offer: e, id: credentialIdForKeyRun(run.source, preset.name), label: e.label, folder: e.folder || "",
+    return { ...run, preset, offer: e, id, label: e.label, folder: e.folder || "",
       picked: new Set(machines.map((t) => t.id)), missing: e.for.filter((a) => !machines.some((t) => t.agent_id === a)), check: null };
   });
   return !k.batch.includes(null);
@@ -9461,12 +9464,19 @@ function updateKeyClash(k) {
   box.hidden = false;
 }
 
+function enableBatchReject() {
+  for (const id of ["key-reject", "key-reject-confirm", "key-reject-cancel"]) {
+    const el = $(id);
+    if (el) el.disabled = false;
+  }
+}
+
 function updateKeyButton(k) {
   const button = $("key-store");
   if (!button) return;
   if (k.batch) {
     button.disabled = !k.ch || (!k.widened && k.batch.some(batchWidens));
-    $("key-reject").disabled = false;
+    enableBatchReject();
     return;
   }
   if (k.replaces) {
@@ -9701,7 +9711,7 @@ function renderBatchReady(k) {
     setCredentialsOn() ? null : h("p", { class: "hint" }, "Changing a machine's credentials is off on this proxy process, so this stores the keys alone; add a machine for them after."),
     missing.length ? h("p", { class: "banner warn", id: "batch-missing" },
       h("strong", null, `No machine is named ${andList(missing)}.`),
-      ` ${andList(k.batch.filter((e) => e.missing.length).map((e) => e.label))} ${k.batch.filter((e) => e.missing.length).length === 1 ? "is" : "are"} stored without it.`) : null,
+      ` ${andList(k.batch.filter((e) => e.missing.length).map((e) => e.label))} ${k.batch.filter((e) => e.missing.length).length === 1 ? "is" : "are"} stored without ${missing.length === 1 ? "it" : "them"}.`) : null,
     github,
     warningBlock(actionMintWarnings(presetCache, keyAction(k)), "key-warn"),
     red.length ? h("section", { class: "tap-danger", "aria-label": "Changes in red" },
@@ -10091,7 +10101,7 @@ const ADD_KEY_VIEWS = {
     const err = k.error;
     const text = err instanceof PageError ? err.message : String(err);
     const box = $("key-failed");
-    if (k.batch) $("key-reject").disabled = false;
+    if (k.batch) enableBatchReject();
     else if (isRejectedSealedOffer(k)) {
       const cliCmd = k.replaces ? `scro key replace ${k.replaces.id}` : `scro key add ${(k.preset && k.preset.name) || "custom"}`;
       if (k.offer.mcp_oauth || (!k.replaces && k.preset && k.preset.name === "mcp")) {

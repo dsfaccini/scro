@@ -3169,11 +3169,16 @@ expect("store a batch: one tap stores three credentials, the shared key under tw
   [batchTaps, batchResult, batchStored, batchToken]);
 await capture("key-batch-stored");
 await page.click('#key-done button:has-text("Done")');
-// Reject drops the whole batch without a tap.
+// Reject drops the whole batch without a tap, also after a cancelled passkey prompt.
 const beforeReject = await credentialIds();
 const rejected = await sendBatch(["sk-or-v1-browser-check-batch-reject"], batchSpec.slice(0, 2).map((c, i) => ({ ...c, env: [`REJECT_KEY_${i}`] })));
 await openLink(`#offer=${rejected.id}`);
 await keyAt("ready");
+await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
+await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: false });
+await page.click("#key-store");
+await page.waitForSelector('#key-view[data-state="ready"][data-event="cancelled"]', { timeout: 15000 });
+await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
 await page.click("#key-reject");
 await page.waitForSelector("#key-reject-ask:not([hidden])");
 await capture("key-batch-reject-ask");

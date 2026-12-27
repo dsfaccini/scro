@@ -191,8 +191,14 @@ const readBatchFile = (file: string) =>
       const handle = await open(path, "r").catch(() => undefined)
       if (handle === undefined) return undefined
       try {
-        const { buffer, bytesRead } = await handle.read(Buffer.alloc(maxFileBytes + 1))
-        return bytesRead > maxFileBytes ? undefined : buffer.toString("utf8", 0, bytesRead)
+        const buffer = Buffer.alloc(maxFileBytes + 1)
+        let total = 0
+        while (total <= maxFileBytes) {
+          const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null)
+          if (bytesRead === 0) break
+          total += bytesRead
+        }
+        return total > maxFileBytes ? undefined : buffer.toString("utf8", 0, total)
       } catch {
         return undefined
       } finally {
@@ -387,7 +393,7 @@ const sendBatch = (entries: ReadonlyArray<BatchEntry>, secrets: ReadonlyArray<Ui
     const sealed: ReadonlyArray<Sealed> = yield* Effect.tryPromise({
       try: () => Promise.all(secrets.map((secret, i) => sealOffer({ recipient, offerId: offerIdText, preset: batchValueUse(i), secret }))),
       catch: () => new UsageError({ message: `the proxy process sent an invalid seal key, so ${command} sent nothing` }),
-    })
+    }).pipe(Effect.ensuring(Effect.sync(() => secrets.forEach((secret) => secret.fill(0)))))
     const code = yield* Effect.promise(async () => offerCode(offerId, await batchSealedSha256(await Promise.all(sealed.map(sealedSha256)))))
     const offer = yield* unlocked(
       client.call("POST", keyPaths.batch, BatchReply, {

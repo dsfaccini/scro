@@ -4,7 +4,7 @@
 |---|---|
 | `scro whoami` | Your machine name, the credentials your token currently uses, policy versions across policy-bearing gates (all in `--json`/MCP, signed gates in text), active blocks on this caller and the approval site. Run it first when scro calls fail. |
 | `scro key list` | The credentials this machine's token can use: credential id, service, label and placeholder names. |
-| `scro key presets` | The preset names, one per line. `custom` is only for `scro key add`. |
+| `scro key presets` | The preset names, one per line. `custom` is only for `scro key add` and `scro key add-batch`. |
 | `scro key release ID_OR_PRESET ...` | Drops one or more credentials from this machine's token immediately (no passkey tap) and rewrites the env file: see `references/keys.md`. |
 | `scro key request PRESET_OR_IDS... [--env NAME] [--release ID_OR_PRESET ...] [--timeout 100s]` | Asks the person for a key of a preset, or sends a one-tap change prompt naming stored credential ids to add (and optionally `--release` to remove), and waits until applied: see `references/keys.md`. `--env` asks for a second key under names of its own. For `cloudflare`, `--permission KEY:TYPE` preselects a permission group on the person's token page: see `references/cloudflare.md`. |
 | `scro key names CREDENTIAL_ID --env NAME [--timeout 100s]` | Asks the person to give a credential this machine uses new placeholder names; prints the vault page's link and waits until it has them: see `references/keys.md`. |

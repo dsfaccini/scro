@@ -347,3 +347,57 @@ func TestCredentialAddManyReject(t *testing.T) {
 	status, resp = b.do("DELETE", "/v1/credential-offers/"+base64.RawURLEncoding.EncodeToString(one), nil)
 	wantError(t, "an offer of one key", status, resp, 404, "not_found")
 }
+
+// TestBatchOverlapAndSingleOfferRefusal verifies CheckBatchOverlap detects
+// intra-batch and existing-credential placeholder clashes while allowing
+// gate-selected presets (github), and verifies single credential.add/replace
+// actions cannot target a batch offer id.
+func TestBatchOverlapAndSingleOfferRefusal(t *testing.T) {
+	t.Parallel()
+	b := newBatchEnv(t)
+
+	// Intra-batch clash on default OPENAI_API_KEY for the same machine.
+	code, msg := b.h.CheckBatchOverlap([]keybox.BatchEntry{
+		{Offer: keybox.Offer{Preset: "openai", Label: "a", For: []string{"buildbox"}}, Value: 0},
+		{Offer: keybox.Offer{Preset: "openai", Label: "b", For: []string{"buildbox"}}, Value: 1},
+	})
+	if code != "name_taken" || !strings.Contains(msg, "OPENAI_API_KEY") || strings.Contains(msg, "Edit placeholders") {
+		t.Fatalf("intra-batch clash = %q %q", code, msg)
+	}
+
+	// Gate-selected presets (github) may share placeholder names on one machine.
+	if code, msg := b.h.CheckBatchOverlap([]keybox.BatchEntry{
+		{Offer: keybox.Offer{Preset: "github", Label: "org-a", For: []string{"buildbox"}}, Value: 0},
+		{Offer: keybox.Offer{Preset: "github", Label: "org-b", For: []string{"buildbox"}}, Value: 1},
+	}); code != "" {
+		t.Fatalf("two github entries clashed: %q %q", code, msg)
+	}
+
+	// Store a batch, then check a new batch clashing with a stored credential on buildbox.
+	o := b.sendBatch(1)
+	b.check(o)
+	b.mustAct(b.action(o), b.signer, nil, nil)
+	code, msg = b.h.CheckBatchOverlap([]keybox.BatchEntry{
+		{Offer: keybox.Offer{Preset: "typesafe", Label: "dup", Env: []string{"READ_API_KEY"}, For: []string{"buildbox"}}, Value: 0},
+		{Offer: keybox.Offer{Preset: "openai", Label: "other", Env: []string{"OTHER_OPENAI_KEY"}, For: []string{"buildbox"}}, Value: 1},
+	})
+	if code != "name_taken" || !strings.Contains(msg, "READ_API_KEY") {
+		t.Fatalf("existing-credential clash = %q %q", code, msg)
+	}
+
+	// Single credential.add and credential.replace refuse a waiting batch offer id.
+	waiting := b.sendBatch(2)
+	singleAdd := addAction("typesafe-dddddddd", presets.TypeSafe(), waiting.Batch.Values[0].Enc, waiting.Batch.Values[0].Ciphertext, []string{"OTHER_KEY"})
+	singleAdd["offer"] = webauthn.Base64URL(waiting.ID)
+	status, resp := b.tryAct(singleAdd, b.signer, nil)
+	wantError(t, "credential.add naming batch offer", status, resp, 404, "not_found")
+
+	singleReplace := map[string]any{
+		"kind":          admin.KindCredentialReplace,
+		"id":            "typesafe-aaaaaaaa",
+		"sealed_sha256": hex.EncodeToString(waiting.SealedSHA256[:]),
+		"offer":         webauthn.Base64URL(waiting.ID),
+	}
+	status, resp = b.tryAct(singleReplace, b.signer, nil)
+	wantError(t, "credential.replace naming batch offer", status, resp, 404, "not_found")
+}

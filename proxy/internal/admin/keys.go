@@ -353,7 +353,7 @@ func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer
 		return keybox.Offer{}, keysOff()
 	}
 	o, err := h.o.Keys.Offer(a.Offer)
-	if err != nil || o.State != keybox.Waiting {
+	if err != nil || o.State != keybox.Waiting || o.Batch != nil {
 		return keybox.Offer{}, noCredentialOffer()
 	}
 	if hex.EncodeToString(o.SealedSHA256[:]) != a.SealedSHA256 {
@@ -623,7 +623,7 @@ func (h *Handler) checkReplace(st store.State, a *credentialReplaceAction) (stor
 		return store.Credential{}, keybox.Offer{}, keysOff()
 	}
 	o, err := h.o.Keys.Offer(a.Offer)
-	if err != nil || o.State != keybox.Waiting {
+	if err != nil || o.State != keybox.Waiting || o.Batch != nil {
 		return store.Credential{}, keybox.Offer{}, noCredentialOffer()
 	}
 	if hex.EncodeToString(o.SealedSHA256[:]) != a.SealedSHA256 {
