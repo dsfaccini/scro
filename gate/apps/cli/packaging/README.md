@@ -22,7 +22,7 @@ Or run it once with `npx ${npm}` or `uvx ${pypi}`.
 
 `${command} setup skill` writes the skill to `~/.claude/skills/scro/` for Claude
 Code, where `~/.claude` exists, and to `~/.agents/skills/scro/` for Codex,
-opencode, Gemini CLI and pi, and prints each file it wrote. No other command
+opencode, Gemini CLI and pi, and prints each `SKILL.md` it wrote. No other command
 writes a skill.
 
 `${command} run` and `${command} doctor` need 0.2.0 or later, `${command} setup skill`
@@ -60,6 +60,7 @@ ${command} policy check pr.merge acme/web#12       # dry run: exit 0 allow, 2 as
 ${command} approval wait apr_x1y2z3                # wait for the person's decision
 ${command} policy propose edits.json --reason "…"  # nothing changes until the person signs
 ${command} session init --label worker-1 --ttl 1h  # start a narrowed local forwarder session
-${command} skill                                   # the agent skill: what each scro message means
+${command} skill                                   # the agent skill: what to do about each scro message
+${command} skill aws                               # one of its references
 ${command} mcp                                     # the same operations as MCP tools over stdio
 ```

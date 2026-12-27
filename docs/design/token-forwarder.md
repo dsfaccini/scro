@@ -489,7 +489,7 @@ root or its own OS user.
 | `gate/apps/cli/src/proxy-refusal.ts` | already sends its `CONNECT` over plain TCP to an `http:` proxy and reads the listener's reason when the forwarder passes the `407` on as it came; adds `machineTokenStatus` and `tokenStatusIn` for §4.5's active-token check over the pinned proxy CA |
 | `proxy/internal/admin/assets` | the vault page's setup line and its commands after a mint (§4.6) |
 | the proxy listener, the gate process | nothing |
-| `gate/skills/scro/SKILL.md` | "machine token missing, unknown or expired": the row's check prints no `scro_` for a forwarder line, whose password starts with `scrofw_`; then the forwarder holds the token, and the person runs its setup again; a connection to `localhost` on the forwarder's port that is refused or hangs: the forwarder may be down, tell the person; "Never print the env file" stays, for the forwarder secret |
+| `gate/skills/scro/references/proxy-messages.md` | "machine token missing, unknown or expired": the row's check prints no `scro_` for a forwarder line, whose password starts with `scrofw_`; then the forwarder holds the token, and the person runs its setup again; a connection to `localhost` on the forwarder's port that is refused or hangs: the forwarder may be down, tell the person; "Never print the env file" stays, for the forwarder secret |
 | `gate/docs/agent-machine.md` | §4.6's question; step 6's forwarder variant; "Never print the env file" |
 | `proxy/PRODUCT.md` | "Machine" and "Out of scope", as Q1 decides; "Machine token" names the forwarder as the first half of the hardware binding |
 | `docs/design/telemetry.md` §2.7 | settled: no marker is added, so forwarded `CONNECT`s are not counted |

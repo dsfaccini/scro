@@ -145,7 +145,8 @@ pinned models do not name is denied.
   [docs/deploy/gcp.md](docs/deploy/gcp.md) (a Google Cloud VM),
   [docs/deploy/unsupported.md](docs/deploy/unsupported.md) (Cloudflare Workers,
   scale-to-zero, more than one instance).
-- [skills/scro/SKILL.md](skills/scro/SKILL.md): the agent skill.
+- [skills/scro/SKILL.md](skills/scro/SKILL.md): the agent skill, with one
+  file per service or task in `skills/scro/references/`.
   `scro setup skill` installs it for the agents on a machine, so they read
   deny messages, pin merges, wait on approvals and propose policy changes
   instead of retrying.

@@ -14,7 +14,7 @@
 # nothing; with registry_version it also runs `registry` against that published
 # version. A push to main that changes the packaging or the agent skill builds
 # and installs on linux-x64 only. Each install runs `scro setup skill` and
-# checks that it writes gate/skills/scro/SKILL.md of the commit built, which
+# checks that it writes gate/skills/scro/ of the commit built, which
 # bun build embeds. The tag's Linux x64 registry install also runs the first
 # approval and late retry smoke.
 #
@@ -40,7 +40,7 @@ on:
       - gate/apps/cli/native/**
       - gate/apps/cli/package.json
       - gate/bun.lock
-      - gate/skills/scro/SKILL.md
+      - gate/skills/scro/**
   workflow_dispatch:
     inputs:
       registry_version:
@@ -507,9 +507,10 @@ jobs:
         run: echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
       - id: names
         run: jq -r '"command=\(.command)", "npm=\(.npm)", "pypi=\(.pypi)"' apps/cli/packaging/names.json >> "$GITHUB_OUTPUT"
-      # The skill each package must write with `scro setup skill`.
+      # The skill each package must write with `scro setup skill`: one hash over
+      # SKILL.md and every reference, by path and content.
       - id: skill
-        run: echo "sha256=$(shasum -a 256 skills/scro/SKILL.md | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+        run: echo "sha256=$(cd skills/scro && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       # A push to main installs on linux-x64 only; a tag and a dispatch on all four.
       - id: platforms
         env:
@@ -593,9 +594,9 @@ jobs:
             home="$(mktemp -d)"
             mkdir "$home/.claude"
             HOME="$home" "$@" setup skill
-            for file in "$home/.claude/skills/scro/SKILL.md" "$home/.agents/skills/scro/SKILL.md"; do
-              sum="$(shasum -a 256 "$file" | cut -d ' ' -f 1)"
-              echo "$file: $sum"
+            for dir in "$home/.claude/skills/scro" "$home/.agents/skills/scro"; do
+              sum="$(cd "$dir" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d ' ' -f 1)"
+              echo "$dir: $sum"
               [[ "$sum" == "$SKILL_SHA256" ]]
             done
           }
@@ -924,9 +925,9 @@ jobs:
             trap 'rm -rf "$home"' EXIT
             mkdir "$home/.claude"
             HOME="$home" "$@" setup skill
-            for file in "$home/.claude/skills/scro/SKILL.md" "$home/.agents/skills/scro/SKILL.md"; do
-              sum="$(shasum -a 256 "$file" | cut -d ' ' -f 1)"
-              echo "$file: $sum"
+            for dir in "$home/.claude/skills/scro" "$home/.agents/skills/scro"; do
+              sum="$(cd "$dir" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d ' ' -f 1)"
+              echo "$dir: $sum"
               [[ "$sum" == "$SKILL_SHA256" ]]
             done
           )

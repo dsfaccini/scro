@@ -56,5 +56,5 @@ that also creates a store, a queue consumer or a container asks for those too
   id. The agent runs `scro approval wait` with that id, and runs
   `wrangler deploy` again once you approved.
 
-[Agent skill](../../gate/skills/scro/SKILL.md), "Work on Cloudflare", is what
+[Agent skill](../../gate/skills/scro/references/cloudflare.md), "Work on Cloudflare", is what
 the agent reads about Cloudflare requests.

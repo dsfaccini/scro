@@ -16,6 +16,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Clock, ConfigProvider, Effect, Fiber, Layer, Queue, Schema, Sink, Stdio, Stream } from "effect"
 import { ScroClient } from "./client"
 import { asToolWords, instructions, mcpServer, skillUri } from "./mcp"
+import { referenceFiles } from "./setup/skill-files"
 
 const JsonRpcReply = Schema.Struct({
   id: Schema.optionalKey(Schema.Union([Schema.Number, Schema.String, Schema.Null])),
@@ -126,12 +127,15 @@ describe("scro mcp", () => {
         Effect.flatMap((reply) => Schema.decodeUnknownEffect(Schema.Struct({ resources: Schema.Array(Schema.Struct({ uri: Schema.String })) }))(reply.result)),
         Effect.orDie,
       )
-      assert.deepStrictEqual(listed.resources.map((r) => r.uri), [skillUri])
-      const read = yield* request("resources/read", { uri: skillUri }).pipe(
-        Effect.flatMap((reply) => Schema.decodeUnknownEffect(Schema.Struct({ contents: Schema.Array(Schema.Struct({ uri: Schema.String, text: Schema.String })) }))(reply.result)),
-        Effect.orDie,
-      )
-      assert.strictEqual(read.contents[0]?.text, readFileSync(new URL("../../../skills/scro/SKILL.md", import.meta.url), "utf8"))
+      const paths = ["SKILL.md", ...Object.keys(referenceFiles)]
+      assert.deepStrictEqual(listed.resources.map((r) => r.uri).sort(), paths.map((path) => `skill://scro/${path}`).sort())
+      for (const path of paths) {
+        const read = yield* request("resources/read", { uri: `skill://scro/${path}` }).pipe(
+          Effect.flatMap((reply) => Schema.decodeUnknownEffect(Schema.Struct({ contents: Schema.Array(Schema.Struct({ uri: Schema.String, text: Schema.String })) }))(reply.result)),
+          Effect.orDie,
+        )
+        assert.strictEqual(read.contents[0]?.text, readFileSync(new URL(`../../../skills/scro/${path}`, import.meta.url), "utf8"), path)
+      }
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   )
 

@@ -521,7 +521,7 @@ Each phase updates the context it touches:
 - `gate/docs/agent-machine.md`, `proxy/docs/deploy.md` "Running agents
   unattended", and `gate/docs/deploy/README.md` and `tailnet.md` on cloud
   sandboxes and the tailnet model.
-- The agent skill `gate/skills/scro/SKILL.md`: the restart refusal.
+- The agent skill (`gate/skills/scro/references/proxy-messages.md`): the restart refusal.
 - `docs/design/telemetry.md` §2: a counter for sandbox token mints.
 
 ## 9. The product owner's decisions (2026-12-09)
