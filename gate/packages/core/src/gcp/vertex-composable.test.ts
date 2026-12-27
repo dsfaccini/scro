@@ -28,7 +28,9 @@ import {
 } from "./grant"
 import { buildGcpIntent, gatherGcpIntent } from "./intent"
 import { evaluateGcp, gcpDefaultPolicy, gcpGrantCapFor, type GcpPolicy } from "./policy"
-import { gcpAskedAction, gcpGrantOffer, vertexInvokeGrantSentence } from "./present"
+import { gcpPolicyDiff } from "./policy-diff"
+import { gcpAskedAction, gcpGrantOffer, gcpOperationWords, vertexInvokeGrantSentence } from "./present"
+import { gcpLocationAxis } from "./scope-axes"
 import { gcpPolicyEnds, gcpRuleChip, gcpRuleReach, gcpStopAskingDrafts } from "./stop-asking"
 
 const call = (method: string, url: string, body: object = {}): AuthorizeRequest => ({
@@ -137,15 +139,16 @@ describe("GCP vertex.invoke composable scopes (#69 Part 2b)", () => {
     }),
   )
 
-  it("omits anyModel on endpoint-only calls and keeps destructive/non-inference actions restricted (C5)", () => {
+  it("omits anyModel and exactAnyLocation on endpoint-only calls and keeps destructive/non-inference actions restricted (C5)", () => {
     const endpoint = classifyAction(endpointPredict)
-    assert.deepStrictEqual(offeredGcpGrantWidths(askPolicy, endpoint), ["exact", "exactAnyOp", "exactAnyLocation"])
+    assert.deepStrictEqual(offeredGcpGrantWidths(askPolicy, endpoint), ["exact", "exactAnyOp"])
     const wr = classifyAction(writeObj)
     assert.deepStrictEqual(offeredGcpGrantWidths(askPolicy, wr), ["exact"])
     // `object.delete` has built-in `grantCap: "none"`, so none-wins rejects overrides.
     const del = classifyAction(deleteObj)
     assert.deepStrictEqual(offeredGcpGrantWidths({ grantCaps: [{ action: "object.delete", cap: { minutes: 60, uses: 5 } }] }, del), [])
     assert.isTrue(Result.isFailure(gcpGrantScopeFor(askPolicy, { agentId: "laptop", action: endpoint, width: "anyModel", limit: { minutes: 60, uses: 10 } })))
+    assert.isTrue(Result.isFailure(gcpGrantScopeFor(askPolicy, { agentId: "laptop", action: endpoint, width: "exactAnyLocation", limit: { minutes: 60, uses: 10 } })))
   })
 
   it("enforces fail-closed matchers and target-retention schema invariants (C1, C2)", () => {
@@ -175,6 +178,20 @@ describe("GCP vertex.invoke composable scopes (#69 Part 2b)", () => {
         operationMatch: "anyAction",
         targets: { project: "p1", model: "google/gemini-2.5-flash" },
         resource: "projects/p1/locations/us-central1/publishers/google/models/gemini-2.5-flash",
+        limit: { minutes: 60, uses: 10 },
+      }),
+    )
+    // Rejects anyLocation grant targeting a regional endpoint.
+    assert.throws(() =>
+      decode({
+        agentId: "laptop",
+        action: "vertex.invoke",
+        method: "aiplatform.projects.locations.endpoints.predict",
+        width: "exactAnyLocation",
+        locationMatch: "any",
+        operationMatch: "anyAction",
+        targets: { project: "p1", endpoint: "123456" },
+        resource: "",
         limit: { minutes: 60, uses: 10 },
       }),
     )
@@ -228,7 +245,7 @@ describe("GCP vertex.invoke composable scopes (#69 Part 2b)", () => {
     }),
   )
 
-  it.effect("drafts 4 honest (model x location) Stop-asking reaches without whole-project mislabels", () =>
+  it.effect("drafts 4 honest (model x location) Stop-asking reaches scoped to model calls (never matching endpoints)", () =>
     Effect.gen(function* () {
       const intent = yield* intentOf(askPolicy, geminiGenerate)
       const drafts = gcpStopAskingDrafts(askPolicy, intent)
@@ -246,6 +263,54 @@ describe("GCP vertex.invoke composable scopes (#69 Part 2b)", () => {
       }
       assert.strictEqual(gcpRuleChip(drafts[0]?.rule ?? { action: "vertex.invoke", mode: "allow" }), "model google/gemini-2.5-flash in us-central1")
       assert.strictEqual(gcpRuleChip(drafts[3]?.rule ?? { action: "vertex.invoke", mode: "allow" }), "any model, any location")
+      assert.strictEqual(gcpRuleReach(drafts[2]?.rule ?? { action: "vertex.invoke", mode: "allow" }), "do vertex.invoke on any model in us-central1 of project p1")
+      assert.strictEqual(gcpRuleReach(drafts[3]?.rule ?? { action: "vertex.invoke", mode: "allow" }), "do vertex.invoke on any model in any location of project p1")
+
+      const anyModelDraft = drafts.find((d) => d.reach === "anyModel") ?? assert.fail("missing anyModel draft")
+      const anyModelAnyLocDraft = drafts.find((d) => d.reach === "anyModelAnyLocation") ?? assert.fail("missing anyModelAnyLocation draft")
+      assert.deepStrictEqual(anyModelDraft.rule.when, { model: "*" })
+      assert.deepStrictEqual(anyModelAnyLocDraft.rule.when, { model: "*" })
+
+      const claudeAction = classifyAction(claudeOtherLocation)
+      const epAction = classifyAction(endpointPredict)
+      // anyModelAnyLocation allows other models in other locations, but never matches deployed endpoints.
+      assert.strictEqual(evaluateGcp(anyModelAnyLocDraft.policy, { agentId: "laptop", actions: [claudeAction] }).mode, "allow")
+      assert.strictEqual(evaluateGcp(anyModelAnyLocDraft.policy, { agentId: "laptop", actions: [epAction] }).mode, "ask")
+      assert.strictEqual(evaluateGcp(anyModelDraft.policy, { agentId: "laptop", actions: [epAction] }).mode, "ask")
+
+      // Policy diff reports loosening for models and preserves ask on (none) (endpoint calls).
+      const diff = gcpPolicyDiff(askPolicy, anyModelAnyLocDraft.policy)
+      assert.isTrue(diff.modes.some((m) => m.action === "vertex.invoke" && m.where.model === "(other)" && m.before === "ask" && m.after === "allow"))
+      assert.isFalse(diff.modes.some((m) => m.action === "vertex.invoke" && m.where.model === "(none)" && m.after === "allow"))
     }),
   )
+
+  it.effect("labels endpoint-only project Stop-asking drafts honestly as any model or endpoint", () =>
+    Effect.gen(function* () {
+      const intent = yield* intentOf(askPolicy, endpointPredict)
+      const drafts = gcpStopAskingDrafts(askPolicy, intent)
+      assert.deepStrictEqual(
+        drafts.map((d) => d.reach),
+        ["resource", "project"],
+      )
+      const projectDraft = drafts.find((d) => d.reach === "project") ?? assert.fail("missing project draft")
+      assert.strictEqual(gcpRuleReach(projectDraft.rule), "do vertex.invoke on any model or endpoint in any location of project p1")
+      assert.strictEqual(gcpRuleChip(projectDraft.rule), "any model or endpoint, any location")
+    }),
+  )
+
+  it("aligns gcpLocationAxis id with modelSentence and formats Vertex operation words without doubled nouns", () => {
+    assert.strictEqual(gcpLocationAxis.id, "region")
+    assert.strictEqual(gcpLocationAxis.label, "Location")
+    assert.strictEqual(gcpLocationAxis.targetSlot, "location")
+    assert.strictEqual(gcpLocationAxis.observable?.dimension, "location")
+
+    assert.strictEqual(gcpOperationWords("aiplatform.projects.locations.endpoints.chat.completions"), "Chat completions")
+    assert.strictEqual(gcpOperationWords("aiplatform.projects.locations.endpoints.invoke.invoke"), "Invoke endpoint")
+    assert.strictEqual(gcpOperationWords("aiplatform.projects.locations.publishers.models.invoke.invoke"), "Invoke model")
+    assert.strictEqual(gcpOperationWords("aiplatform.projects.locations.endpoints.deployedModels.invoke.invoke"), "Invoke deployed model")
+    assert.strictEqual(gcpOperationWords("aiplatform.projects.locations.endpoints.openapi.completions"), "OpenAPI completions")
+    assert.strictEqual(gcpOperationWords("aiplatform.projects.locations.endpoints.openapi.embeddings"), "OpenAPI embeddings")
+    assert.strictEqual(gcpOperationWords("aiplatform.projects.locations.endpoints.openapi.responses"), "OpenAPI responses")
+  })
 })

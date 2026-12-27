@@ -13,7 +13,8 @@
  *   method (`operationMatch: "anyAction"`), matching AWS Bedrock's Option A.
  * - Widened scopes omit the widened target slot and clear `resource` to `""`.
  * - Endpoint-only `vertex.invoke` calls (`targets.model === undefined`) omit
- *   `anyModel` widths and never match `anyModel` grants.
+ *   `anyModel` and `anyLocation` widths and never match them (numeric Vertex
+ *   endpoint IDs are regional).
  * - Destructive actions (`object.delete`, `bucket.write`, `iam.*`,
  *   `project.*`, `vertex.spend_commit`, etc.) emit `exact` only (C5).
  */
@@ -124,6 +125,9 @@ export const GcpGrantScope = Schema.Struct({
     if (got.locationMatch === "any" && scope.targets.location !== undefined) {
       return "an anyLocation grant must omit targets.location"
     }
+    if (got.locationMatch === "any" && scope.targets.endpoint !== undefined) {
+      return "an anyLocation grant does not apply to regional endpoints"
+    }
     if ((got.modelMatch === "any" || got.locationMatch === "any") && scope.resource !== "") {
       return "a widened model or location grant must clear resource"
     }
@@ -154,6 +158,9 @@ export const gcpGrantWidthIssue = (action: GcpAction, width: GcpGrantWidth): str
   const m = gcpWidthMatchers(width)
   if (m.modelMatch === "any" && action.targets.model === undefined) {
     return "an anyModel grant requires a model target and never applies to endpoint-only calls"
+  }
+  if (m.locationMatch === "any" && action.targets.model === undefined) {
+    return "an anyLocation grant requires a model target because Vertex endpoint IDs are regional"
   }
   if (m.locationMatch === "any" && action.targets.location === undefined) {
     return "an anyLocation grant requires a location target on the approved call"

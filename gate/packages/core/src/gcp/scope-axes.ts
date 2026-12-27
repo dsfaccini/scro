@@ -42,7 +42,7 @@ export const gcpEndpointAxis: ScopeAxis = {
 }
 
 export const gcpLocationAxis: ScopeAxis = {
-  id: "location",
+  id: "region",
   label: "Location",
   targetSlot: "location",
   tone: "b",
