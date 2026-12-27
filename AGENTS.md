@@ -162,12 +162,15 @@ scro.
   3. Autonomous rehearsal (`bun run rehearse <scenario>` in `gate/`): run during iteration whenever a change crosses process, origin, browser, relay, cache-header or real-CLI boundaries, or when reproducing a multi-component bug against local test upstreams is faster than mocking.
   4. Cross-process Vitest seam suite (`bun run e2e` in `gate/`, `make e2e` in `proxy/`): run for full pre-merge seam regression coverage.
 - Before you run or extend autonomous rehearsal, read `gate/agent_docs/rehearse.md`.
-- For each new surface, consider TLA+ before choosing tests. Use a model
+- For each new surface, or any concurrency, ordering, or restart bug or flake,
+  consider TLA+ before choosing tests. Use a model
   when a property depends on the order of events, such as concurrent
   requests or recovery after a restart. See `verification/README.md`.
   In the pull request description or direct-to-main commit message, name
   the properties the model checks or explain why tests can cover the
   relevant behavior directly.
+- Synchronize tests with events, barriers, or an injected clock rather than
+  sleeps or raised timeouts.
 - Test user workflows and observable experience through their real entry
   points. Keep a check that can fail for each security or performance
   invariant the change affects. Remove cases another test already covers
