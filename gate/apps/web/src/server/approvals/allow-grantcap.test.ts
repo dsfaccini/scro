@@ -59,6 +59,7 @@ import {
   RailwayResolver,
   unavailableRailwayResolver,
 } from "@scro/core/railway"
+import { ssbrokerActionNames, ssbrokerActions, ssbrokerGrantCapFor } from "@scro/core/ssbroker"
 import { Effect, Result, Schema } from "effect"
 import { Base64Url, Hex } from "effect/encoding"
 import { captured } from "../../../../../packages/core/src/aws/read/test-call"
@@ -84,6 +85,8 @@ const entriesOf = <A extends string>(
 const intentionallyNoneAllow: ReadonlySet<string> = new Set([
   // Untargeted catch-all with no server target; `hetznerGrantIssue` refuses grants without one.
   "hetzner.api.call",
+  // Reads of the broker name no machine, and a grant covers one machine.
+  "ssbroker.broker.read",
   // No repo target (`conditions: []`); GitHub grant scope requires `action.targets.repo`.
   "github.account.activity",
   // Transport/handshake/listing calls carry no tool/URI/prompt target; `mcpGrantWidthsFor` returns `[]`.
@@ -104,6 +107,7 @@ describe("allow-by-default grant caps across all gates", () => {
       ...entriesOf("railway", railwayActionNames, railwayActions, (name) => railwayGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("hetzner", hetznerActionNames, hetznerActions, (name) => hetznerGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("slack", slackActionNames, slackActions, (name) => slackGrantCapFor({ grantCaps: [] }, name)),
+      ...entriesOf("ssbroker", ssbrokerActionNames, ssbrokerActions, (name) => ssbrokerGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("polar", polarActionNames, polarActions, (name) => polarGrantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("github", githubActionNames, githubActions, (name) => grantCapFor({ grantCaps: [] }, name)),
       ...entriesOf("mcp", mcpActionNames, mcpActions, (name) => mcpGrantCapFor({ grantCaps: [] }, name)),

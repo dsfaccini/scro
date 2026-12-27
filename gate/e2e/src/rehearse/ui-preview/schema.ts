@@ -2,9 +2,9 @@
  * Strict Effect Schema definitions for arbitrary UI preview fixtures.
  *
  * Supports:
- * - `approval`: any of the 15 gates (`github`, `aws`, `gcp`, `googleworkspace`,
- *   `azure`, `cloudflare`, `railway`, `fly`, `hetzner`, `slack`, `polar`, `llm`,
- *   `mcp`, `pg`, `route`), provided either as a direct canonical intent JSON object or
+ * - `approval`: any of the 16 gates (`github`, `aws`, `gcp`, `googleworkspace`,
+ *   `azure`, `cloudflare`, `railway`, `fly`, `hetzner`, `slack`, `ssbroker`,
+ *   `polar`, `llm`, `mcp`, `pg`, `route`), provided either as a direct canonical intent JSON object or
  *   as a raw `/v1/authorize` (or `/v1/authorize-action`) call payload with
  *   optional fetch mocks and policy overrides.
  * - `credential-offer`: Vault credential offer / key-replace fixtures with
@@ -26,6 +26,7 @@ export const ALL_GATE_IDS = [
   "fly",
   "hetzner",
   "slack",
+  "ssbroker",
   "polar",
   "llm",
   "mcp",

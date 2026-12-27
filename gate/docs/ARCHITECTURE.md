@@ -68,8 +68,8 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
 
 1. The proxy process sends `POST /v1/authorize` with machine name, the candidate
    credentials and each one's credential stamp, method, URL, selected
-   headers, the body preview (up to 64 KiB by default, 1 MiB for `github` and
-   `azure`, configurable from 4 KiB to 4 MiB per C-github-body-preview and
+   headers, the body preview (up to 64 KiB by default, 1 MiB for `github`,
+   `azure` and `ssbroker`, configurable from 4 KiB to 4 MiB per C-github-body-preview and
    C-configurable-body-preview-cap), and the
    SHA-256 of the full body. The AWS
    gate first drops from its credential map each candidate whose credential

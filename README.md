@@ -105,6 +105,11 @@ scro covers today:
 - **Slack** (`slack`), deciding each Web API call by its method and, for a
   message, by who would see it: posting asks, and reading what a bot's
   conversations hold does not.
+- **Session Syncer's message broker** (`ssbroker`), for the admin API of a
+  broker you host: reads go through, and enrolling or revoking a broker machine,
+  publishing the machine directory and deleting a pending device ask you.
+  Store its admin token with
+  `scro key add ss-broker --host broker-admin.example.com --label LABEL --for AGENT`.
 - **Polar** (`polar`), deciding each API call by its action and, for a
   subscription, by what its body changes: a refund, a charge or a plan change
   asks, and the approval shows what it changes, for whom, and the amount

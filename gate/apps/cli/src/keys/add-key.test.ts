@@ -129,6 +129,30 @@ describe("scro add-key", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("sends ss-broker's one --host as its region, lowercase, and refuses any other shape before it reads the key", () =>
+    Effect.gen(function* () {
+      const { r, world } = yield* addKey({ offerResult: storedSecond(["buildbox"]) }, { typed: ["ss_admin_0123456789"] }, "ss-broker", "--host", "Broker-Admin.example.com", "--for", "buildbox")
+      assert.strictEqual(r.code, 0, printed(r))
+      assert.deepStrictEqual([world.offer?.["preset"], world.offer?.["regions"], world.offer?.["hosts"]], ["ss-broker", ["broker-admin.example.com"], undefined])
+      for (const [args, says] of [
+        [[], /needs one --host/],
+        [["--host", "a.example.com", "--host", "b.example.com"], /needs one --host/],
+        [["--host", "https://a.example.com"], /needs one --host/],
+        [["--host", "a.example.com:8443"], /needs one --host/],
+        [["--host", "192.0.2.1"], /needs one --host/],
+        [["--host", "*.example.com"], /needs one --host/],
+        [["--host", `${"a".repeat(60)}.`.repeat(4) + "example.com"], /needs one --host/],
+        [["--host", "a.example.com", "--region", "us-east-1"], /takes --host, not --region/],
+        [["--host", "a.example.com", "--ask", "GET a.example.com/**"], /--ask and --deny go with scro key add custom/],
+      ] as const) {
+        const bad = yield* addKey({}, { typed: ["k"] }, "ss-broker", ...args)
+        assert.strictEqual(bad.r.code, 1, args.join(" "))
+        assert.match(bad.r.err.join("\n"), says)
+        assert.deepStrictEqual([bad.asked, bad.world.calls], [[], []])
+      }
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("asks aws's two parts and joins them; with this machine among the agents, it rewrites its env file", () =>
     Effect.gen(function* () {
       const lines = [...githubLines, "export AWS_ACCESS_KEY_ID=scro-aws-k3n9x2ab", "export AWS_SECRET_ACCESS_KEY=scro-aws-k3n9x2ab"]

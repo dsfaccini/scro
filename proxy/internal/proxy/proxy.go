@@ -44,6 +44,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
@@ -849,6 +850,10 @@ type session struct {
 	// slack marks a credentialed host of the gate slack, where every refusal
 	// takes the Web API's error shape (slack.RefusalBody).
 	slack bool
+	// ssbroker marks a credentialed host carrying a credential of the gate
+	// ssbroker, where every refusal takes the broker's error shape
+	// (ssbroker.RefusalBody).
+	ssbroker bool
 	// polar marks a credentialed api.polar.sh, where every refusal takes
 	// Polar's error shape (polar.RefusalBody).
 	polar bool
@@ -1577,6 +1582,7 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 		s.slack = slack.IsHost(s.urlHost)
 		s.polar = polar.IsHost(s.urlHost)
 		hostCreds := p.namingHost(canonical)
+		s.ssbroker = slices.ContainsFunc(hostCreds, func(c store.Credential) bool { return c.Gate == ssbroker.Gate })
 		s.mcp = slices.ContainsFunc(hostCreds, func(c store.Credential) bool { return c.Gate == mcp.Gate })
 		s.mcpOAuth = slices.ContainsFunc(hostCreds, func(c store.Credential) bool {
 			return c.Gate == mcp.Gate && slices.ContainsFunc(c.Inject, func(in store.Injection) bool {

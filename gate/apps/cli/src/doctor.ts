@@ -75,10 +75,13 @@ export const doctorPlaces: ReadonlyArray<string> = [
   "cloudflared's origin certificate",
   "Railway's login",
   "flyctl's config",
+  "Session Syncer's broker key file",
   "~/.ssh/config",
   "the MCP configs of Claude Code and its plugins, Claude Desktop, Codex, Cursor, VS Code, Copilot CLI, opencode, Gemini CLI, Windsurf, Factory, pi, Zed, Cline, Roo Code, Amp, Continue and Goose",
   "the stored MCP logins of Claude Code, Codex, opencode, Gemini CLI, Antigravity and Pax",
 ]
+
+const brokerAdminWhat = "a Session Syncer broker admin token"
 
 /** Token prefixes of common services: a value with one is a token whatever its name. */
 const prefixes: ReadonlyArray<readonly [string, string]> = [
@@ -105,16 +108,18 @@ const prefixes: ReadonlyArray<readonly [string, string]> = [
   ["polar_oat_", "a Polar token"],
   ["polar_pat_", "a Polar token"],
   ["pscale_tkn_", "a PlanetScale service token"],
+  ["ss_admin_", brokerAdminWhat],
 ]
 
 /** A Slack address that posts, or starts a workflow, with no token. */
 const slackWebhook = /^https:\/\/hooks\.slack(-gov)?\.com\/(services|workflows|triggers)\/./i
 const slackWebhookWhat = "a Slack webhook URL"
 
-/** How to replace the Slack secrets no preset holds, by what they are. */
-const slackFixes: ReadonlyMap<string, string> = new Map([
+/** How to replace the secrets that need more than their placeholder, by what they are. */
+const fixes: ReadonlyMap<string, string> = new Map([
   [slackWebhookWhat, "It posts to Slack without scro. Remove it, delete the webhook in the Slack app's settings, and post with chat.postMessage and a bot token stored with the preset slack."],
   ["a Slack app-level token", "scro does not hold app-level tokens. Remove it, and store the app's bot token with the preset slack."],
+  [brokerAdminWhat, "It enrolls and revokes machines without scro. Store it with scro key add ss-broker --host HOST, run on your own computer, then remove it here."],
   ["a rotating Slack token", "scro does not refresh rotating tokens. Remove it, and store the bot token of an app without token rotation with the preset slack."],
 ])
 
@@ -288,7 +293,7 @@ const flyToken = /^(FlyV1\s+)?fm(2|1r|1a)_[A-Za-z0-9+/=_-]{16,}/
 
 /** The finding of a variable whose name, or whose value `what`, says how scro replaces it, or `undefined`. */
 const knownFinding = (name: string, what: string) => {
-  const fix = slackFixes.get(what)
+  const fix = fixes.get(what)
   if (fix !== undefined) return { what, fix }
   return cloudflareGlobalKey(name) ? globalKeyFinding : flyTokenNames.has(name) ? flyTokenFinding : railwayTokens.get(name)
 }
@@ -851,6 +856,38 @@ const fromRailwayLogin = Effect.gen(function* () {
     return typeof value === "string" && value !== "" && !isPlaceholder(value)
   })
   return held ? [...out, { source: displayPath(path, machine.home), what: "a Railway login of the railway CLI", fix: "Run railway logout." }] : out
+})
+
+/**
+ * Session Syncer's broker key file, `SESSION_SYNCER_BROKER_KEY_PATH` or
+ * `~/.config/session-syncer/broker-key.json`. The machine's own keys and
+ * `ss_host_` token belong in it and reach only the broker's message API, so
+ * they are no bypass; an admin token is. Others who can read the file can send
+ * messages as this machine.
+ */
+const fromSessionSyncer = Effect.gen(function* () {
+  const machine = yield* AgentMachine
+  const named = machine.env["SESSION_SYNCER_BROKER_KEY_PATH"]
+  const path =
+    named === undefined || named === ""
+      ? join(configHome(machine), "session-syncer", "broker-key.json")
+      : resolve(machine.cwd, named.replace(/^~(?=\/|$)/, machine.home))
+  const out: Array<Finding> = []
+  const source = displayPath(path, machine.home)
+  for (const line of yield* readCheckedLines(path, machine.home, out)) {
+    if (!/\bss_admin_[A-Za-z0-9_-]{8,}/.test(line.text)) continue
+    out.push({ source, line: line.number, what: brokerAdminWhat, fix: fixes.get(brokerAdminWhat) ?? "" })
+  }
+  const mode = yield* Effect.promise(() => stat(path).then((info) => (info.isFile() ? info.mode & 0o777 : 0), () => 0))
+  if ((mode & 0o077) !== 0) {
+    out.push({
+      source,
+      what: `this machine's Session Syncer broker key, which other users may read or write (mode ${mode.toString(8).padStart(4, "0")})`,
+      fix: "Run chmod 600 on the file.",
+      note: true,
+    })
+  }
+  return out
 })
 
 /** flyctl's config directory: `FLY_CONFIG_DIR`, else `~/.fly`. */
@@ -3814,6 +3851,7 @@ export const runDoctor = Effect.gen(function* () {
       () => "a WireGuard peer's private key of flyctl",
       "Delete its block under wire_guard_state. Remove the peer on Fly.io too (fly wireguard remove) if an agent may have read the key.",
     )),
+    ...(yield* fromSessionSyncer),
     ...(yield* fromSshConfig),
     ...(yield* fromMcpConfigs),
     ...(yield* fromMcpTokenStores),

@@ -59,7 +59,7 @@ export const sentenceVerbs: ReadonlySet<string> = new Set(
     "abort accept activate add advertise allocate apply approve archive assign associate attach authorize backup batch begin bulk " +
     "bundle buy cancel change charge clear close comment commit complete configure confirm converse convert copy count create " +
     "deactivate deallocate decode decrypt delete deploy deprovision deregister describe destroy detach disable disassociate " +
-    "dismiss download edit embed enable encrypt execute expire export extend fetch finish fork generate get give import insert " +
+    "dismiss download edit embed enable encrypt enroll execute expire export extend fetch finish fork generate get give import insert " +
     "install invalidate invite invoke issue join kick label leave list lock make mark merge mint modify monitor move open pass " +
     "patch pause pin post predict provision publish purchase purge push put query re-run read reboot rebuild register reject " +
     "release remove rename renew reopen replace replicate report request rerun reset resize resolve restart restore resume retry " +

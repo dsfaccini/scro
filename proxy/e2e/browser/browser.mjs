@@ -3747,6 +3747,52 @@ expect("GCP preset: no secret member reaches the page's text or a draft", !(awai
   && !(await page.evaluate(() => JSON.stringify(Object.entries(localStorage)))).includes("browser-check"), null);
 await page.keyboard.press("Escape");
 
+// ---- the preset ss-broker: the one admin host the person names ----
+await page.click('#nav a[href="#credentials"]');
+await page.click("#credential-add");
+await page.fill("#credential-search", "session syncer");
+await page.waitForSelector("#credential-choices [data-choice=ss-broker]");
+checks.brokerChoice = (await text("#credential-choices [data-choice=ss-broker]"))[0];
+await page.click("#credential-choices [data-choice=ss-broker]");
+await page.waitForSelector("#credential-form:not([hidden]) #host-fields:not([hidden])");
+checks.brokerForm = await page.evaluate(() => ({
+  focused: document.activeElement && document.activeElement.id,
+  hidden: ["template-fields", "key-pair-fields", "google-root-fields", "location-fields", "vault-fields"].every((id) => document.getElementById(id).hidden),
+  secret: !document.getElementById("cred-secret-field").hidden,
+  gate: document.getElementById("cred-gate").textContent,
+}));
+expect("Broker preset: the chooser says where it runs", /On the admin host you name\./.test(checks.brokerChoice) && !/\{h\}/.test(checks.brokerChoice), checks.brokerChoice);
+expect("Broker preset: the host first, then the secret, and gate ssbroker", checks.brokerForm.focused === "cred-host" && checks.brokerForm.hidden
+  && checks.brokerForm.secret && checks.brokerForm.gate === "ssbroker", checks.brokerForm);
+await page.fill("#cred-host", "https://broker-admin.example.com");
+checks.brokerRefused = (await text("#cred-host-error"))[0];
+expect("Broker preset: an address in place of a host is refused next to its field", /not a host name in lowercase with no port/.test(checks.brokerRefused), checks.brokerRefused);
+await page.fill("#cred-host", "a.example.com b.example.com");
+await page.fill("#cred-secret", "browser-check-broker-secret");
+await page.click("#credential-form button[type=submit]");
+await page.waitForSelector("#cred-host[aria-invalid=true]");
+expect("Broker preset: two hosts are refused before any tap", /^Name one host/.test((await text("#cred-host-error"))[0]) && await page.locator("#tap[open]").count() === 0, await text("#cred-host-error"));
+await page.fill("#cred-host", "broker-admin.example.com");
+checks.brokerRules = { allow: await page.inputValue("#cred-allow"), error: (await text("#cred-host-error"))[0] };
+expect("Broker preset: the host fills the ten admin rules", checks.brokerRules.error === "" && checks.brokerRules.allow.split("\n").length === 10
+  && checks.brokerRules.allow.split("\n").every((l) => / broker-admin\.example\.com\/v1\/admin\//.test(l)), checks.brokerRules);
+await capture("credential-ss-broker");
+const brokerId = await page.inputValue("#cred-id");
+await page.click("#credential-form button[type=submit]");
+await page.waitForSelector("#tap[open] .tap-body");
+await page.click("#tap-approve");
+await page.waitForSelector("#notice:not([hidden]) button", { timeout: 15000 });
+const brokerStored = await storedCredential(brokerId);
+expect("Broker preset: stored with gate ssbroker, a bearer token on its host alone", assigned("ss-broker").test(brokerId) && brokerStored && brokerStored.gate === "ssbroker"
+  && JSON.stringify(brokerStored.inject) === JSON.stringify([{ host: "broker-admin.example.com", scheme: "bearer" }])
+  && JSON.stringify(brokerStored.env) === JSON.stringify(["SS_BROKER_ADMIN_TOKEN"]), [brokerStored, await text("#error")]);
+await page.keyboard.press("Escape");
+await rowAction(credRow(brokerId), "Edit secret");
+await page.waitForSelector("#credential-form:not([hidden]) #host-fields:not([hidden])");
+checks.brokerReplace = { host: await page.inputValue("#cred-host"), focused: await page.evaluate(() => document.activeElement && document.activeElement.id) };
+expect("Broker preset: Replace keeps the Admin host field filled and focuses the secret", checks.brokerReplace.host === "broker-admin.example.com" && checks.brokerReplace.focused === "cred-secret", checks.brokerReplace);
+await page.keyboard.press("Escape");
+
 // ---- the preset azure: the service principal's JSON field, Key Vault names ----
 const AZURE_CLIENT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 await page.click('#nav a[href="#credentials"]');

@@ -205,7 +205,7 @@ func TestSecretPage(t *testing.T) {
 
 // TestGates pins each preset's gate (C4): GitHub's is github, AWS's is aws,
 // Google Cloud's is gcp, Google Workspace's is googleworkspace, Azure's is azure, Cloudflare's is cloudflare, both Railway presets'
-// is railway, Fly.io's is fly, both Slack presets' is slack, no other preset has one, every gate is a gate id, and a host belongs to one
+// is railway, Fly.io's is fly, both Slack presets' is slack, ss-broker's is ssbroker, no other preset has one, every gate is a gate id, and a host belongs to one
 // gate at most but Google's token host, so a host never names a gate and no gate at once.
 func TestGates(t *testing.T) {
 	gateOf := map[string]string{}
@@ -213,7 +213,7 @@ func TestGates(t *testing.T) {
 		if err := store.ValidateGate(p.Gate); err != nil {
 			t.Errorf("%s gate %q: %v", p.Name, p.Gate, err)
 		}
-		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "azure": "azure", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "polar": "polar", "mcp": "mcp"}[p.Name]
+		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "azure": "azure", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "ss-broker": "ssbroker", "polar": "polar", "mcp": "mcp"}[p.Name]
 		if p.Gate != want {
 			t.Errorf("%s gate = %q, want %q", p.Name, p.Gate, want)
 		}
@@ -225,8 +225,8 @@ func TestGates(t *testing.T) {
 			gateOf[h] = p.Gate
 		}
 	}
-	if got := Gates(); strings.Join(got, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,mcp,polar,railway,slack" {
-		t.Errorf("Gates() = %v, want [aws azure cloudflare fly gcp github googleworkspace hetzner mcp polar railway slack]", got)
+	if got := Gates(); strings.Join(got, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,mcp,polar,railway,slack,ssbroker" {
+		t.Errorf("Gates() = %v, want [aws azure cloudflare fly gcp github googleworkspace hetzner mcp polar railway slack ssbroker]", got)
 	}
 	// A host template is not a host: the preset aws adds its two global
 	// hosts, and the sigv4 host table gives every other AWS host its gate;
@@ -308,6 +308,8 @@ func TestPresetEnv(t *testing.T) {
 
 		"slack":      "SLACK_BOT_TOKEN",
 		"slack-user": "SLACK_USER_TOKEN",
+
+		"ss-broker": "SS_BROKER_ADMIN_TOKEN",
 
 		"e2b": "E2B_API_KEY",
 		"mcp": "MCP_API_KEY",

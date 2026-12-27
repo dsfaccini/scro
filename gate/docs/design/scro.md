@@ -198,7 +198,7 @@ Where the built shape differs from the plan above:
 
 **What reaches a gate today.** The call carries the URL exactly as sent,
 query included, and the body preview with its hash (first 64 KiB by default,
-1 MiB on `github` and `azure`, configurable from 4 KiB to 4 MiB globally or
+1 MiB on `github`, `azure` and `ssbroker`, configurable from 4 KiB to 4 MiB globally or
 per gate; C-github-body-preview, C-configurable-body-preview-cap,
 `docs/broker-contract.md` §1). So Query-protocol APIs (IAM, STS) already show
 their `Action=` to a gate, and so do S3 subresources (`?acl`, `?policy`,

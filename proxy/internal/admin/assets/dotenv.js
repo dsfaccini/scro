@@ -265,6 +265,8 @@ const PRESET_BY_ENV = new Map([
   // Bolt reads SLACK_BOT_TOKEN.
   ["SLACK_BOT_TOKEN", "slack"],
   ["SLACK_USER_TOKEN", "slack-user"],
+  // session-syncer's admin client reads SS_BROKER_ADMIN_TOKEN.
+  ["SS_BROKER_ADMIN_TOKEN", "ss-broker"],
   ["TS_API_KEY", "tailscale"],
   // @polar-sh/cli reads POLAR_ACCESS_TOKEN in production and the sandbox; an
   // import takes the gated-by-ask production preset.
@@ -304,7 +306,7 @@ const PRESET_BY_ENV = new Map([
 
 // Presets whose hosts credential.put_many refuses (D134, C58): each key is
 // stored on its own with credential.put, which gives it the preset's gate.
-const SINGLE_ONLY = new Set(["github", "cloudflare", "railway", "railway-project", "fly", "hetzner-cloud", "slack", "slack-user", "polar", "google-workspace"]);
+const SINGLE_ONLY = new Set(["github", "cloudflare", "railway", "railway-project", "fly", "hetzner-cloud", "slack", "slack-user", "polar", "google-workspace", "ss-broker"]);
 
 // Keys no agent should reach even through the proxy process, and why: no preset
 // takes them and the import refuses to store them.
@@ -809,6 +811,9 @@ export const REGION = "r";
 export const BUCKET = "b";
 export const LOCATION = "l";
 export const VAULT = "v";
+// HOST is the whole host a person names, dots and all, of the preset
+// ss-broker, which runs on a host of its own.
+export const HOST = "h";
 const GLOBAL_REGION = "us-east-1";
 
 // The bucket name suffixes S3 reserves for another kind of resource, which
@@ -817,8 +822,9 @@ export const RESERVED_BUCKET_SUFFIXES = ["-s3alias", "--ol-s3", ".mrap", "--x-s3
 
 // offerParam is the host param a credential offer's regions fill, as the
 // proxy process's presets.Preset.OfferParam: the preset gcp's location {l},
-// the preset azure's vault name {v}, else the preset aws's region {r}.
-export const offerParam = (p) => [LOCATION, VAULT].find((param) => p && p.host_params && p.host_params[param]) || REGION;
+// the preset azure's vault name {v}, the preset ss-broker's host {h}, else the
+// preset aws's region {r}.
+export const offerParam = (p) => [LOCATION, VAULT, HOST].find((param) => p && p.host_params && p.host_params[param]) || REGION;
 
 // paramOf returns the host param a template label names and the literal
 // suffix after it, "" or one that starts with "-"; ["", ""] for a literal label.
@@ -832,6 +838,11 @@ function paramOf(label) {
 
 // hasTemplates reports whether preset p's hosts hold host params.
 export const hasTemplates = (p) => Boolean(p && p.host_params && Object.keys(p.host_params).length);
+
+// anyHost reports whether preset p's hosts are whatever host a person names:
+// its credentials are told by their gate, never by their hosts
+// (presets.Preset.AnyHost in Go).
+export const anyHost = (p) => Boolean(p && p.host_params && p.host_params[HOST]);
 
 // templateService is a host template's first label that is not a whole host
 // param, with a param before its suffix dropped: for the preset aws, its
@@ -860,6 +871,7 @@ export const presetServices = (p) => [...new Set(p.allow.map((r) => templateServ
 export function paramError(p, param, value) {
   const pattern = p.host_params && p.host_params[param];
   if (!pattern || !new RegExp(pattern).test(value)) return "not a value this field takes";
+  if (param === HOST && value.length > 253) return "not a value this field takes";
   if (param === BUCKET && RESERVED_BUCKET_SUFFIXES.some((x) => value.toLowerCase().endsWith(x))) return "a suffix S3 reserves for another kind of resource";
   return null;
 }
@@ -867,6 +879,10 @@ export function paramError(p, param, value) {
 // bind returns the values host, a host name or host:443 in any case, fills
 // template with, or null; a host that is the template itself binds {}.
 function bind(p, template, host) {
+  if (template === `{${HOST}}`) {
+    const name = String(host).toLowerCase().replace(/:443$/, "");
+    return anyHost(p) && name.length <= 253 && new RegExp(p.host_params[HOST]).test(name) ? { [HOST]: name } : null;
+  }
   const tl = template.split(".");
   const hl = String(host).toLowerCase().replace(/:443$/, "").split(".");
   if (tl.length !== hl.length) return null;
@@ -886,8 +902,9 @@ function bind(p, template, host) {
   return values;
 }
 
-// namesHost reports whether host is one of p's hosts or fills one of its templates.
-export const namesHost = (p, host) => templates(p).some((t) => bind(p, t, host));
+// namesHost reports whether host is one of p's hosts or fills one of its
+// templates; never for a preset that takes any host.
+export const namesHost = (p, host) => !anyHost(p) && templates(p).some((t) => bind(p, t, host));
 
 // paramValues returns, per host param, the distinct values the hosts of
 // rules fill p's templates with, in rule order: the regions and bucket
@@ -1049,8 +1066,13 @@ export const serviceRules = (allow) => {
 // placeholder value apply to it (D163, presets.Of in Go). Railway's two
 // presets differ in their injection, as presets without a gate do, and Slack's
 // two, which share rules and injection, by c's placeholder (ofSlackKind);
-// another gate's presets stay named by host.
-export const presetsNaming = (presets, c) => (presets || []).filter((p) => serviceRules([...(c.allow || []), ...(c.ask || [])]).some((r) => namesHost(p, r.host)) && ((p.gate && p.gate !== "railway") || injectsAs(p, c.inject)) && ofSlackKind(p, c.placeholder));
+// another gate's presets stay named by host. A credential with the gate of a
+// preset that takes any host is of that preset alone.
+export const presetsNaming = (presets, c) => {
+  const own = c.gate ? (presets || []).filter((p) => anyHost(p) && p.gate === c.gate) : [];
+  return own.length ? own : presetsOnHosts(presets, c);
+};
+const presetsOnHosts = (presets, c) => (presets || []).filter((p) => serviceRules([...(c.allow || []), ...(c.ask || [])]).some((r) => namesHost(p, r.host)) && ((p.gate && p.gate !== "railway") || injectsAs(p, c.inject)) && ofSlackKind(p, c.placeholder));
 
 // SLACK_KIND is what a Slack credential's placeholder starts with: a bot
 // token's or a user token's.

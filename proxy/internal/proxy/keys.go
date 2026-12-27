@@ -19,6 +19,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -298,7 +299,8 @@ func checkOfferGate(gate string, preset presets.Preset, extraAllow []allowlist.R
 // checkOffer checks an offer's proposals against its preset: agent ids,
 // regions only for the preset aws, which needs at least one, the preset gcp,
 // whose regions are Vertex AI locations, and the preset azure, whose regions
-// are Key Vault names, a label and a
+// are Key Vault names, and the preset ss-broker, whose one region is the
+// broker's admin host, a label and a
 // folder by the store's rules, allow rules on the preset's hosts and deny
 // rules to drop that are the preset's. It returns the sorted, unique for and
 // regions.
@@ -327,12 +329,14 @@ func checkOffer(in offerBody, p presets.Preset) ([]string, []string, string) {
 		shape = regexp.MustCompile(p.HostParams[param])
 	}
 	for _, r := range in.Regions {
-		if !shape.MatchString(r) {
+		if !shape.MatchString(r) || (param == presets.HostParam && len(r) > ssbroker.MaxHostLen) {
 			switch param {
 			case presets.LocationParam:
 				return nil, nil, "regions holds a value that is not a Google Cloud location, such as us-central1"
 			case presets.VaultParam:
 				return nil, nil, "regions holds a value that is not a Key Vault name in lowercase, such as my-vault"
+			case presets.HostParam:
+				return nil, nil, "regions holds a value that is not a host name in lowercase with no port, such as broker-admin.example.com"
 			}
 			return nil, nil, "regions holds a value that is not an AWS region, such as us-east-1"
 		}
@@ -342,8 +346,10 @@ func checkOffer(in offerBody, p presets.Preset) ([]string, []string, string) {
 	// the preset azure names Resource Manager whatever the vaults.
 	case templated && len(in.Regions) == 0 && param == presets.RegionParam:
 		return nil, nil, "the preset " + p.Name + " needs at least one region: pass --region"
+	case param == presets.HostParam && len(in.Regions) != 1:
+		return nil, nil, "the preset " + p.Name + " needs exactly one host: pass --host"
 	case !templated && len(in.Regions) > 0:
-		return nil, nil, "only the presets aws, gcp and azure take regions"
+		return nil, nil, "only the presets aws, gcp, azure and ss-broker take regions"
 	}
 	filled := p.ForRegions(in.Regions)
 	hosts := filled.Hosts()

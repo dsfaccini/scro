@@ -6163,6 +6163,94 @@
       "placeholder": "scro",
       "setup": [],
       "host_params": {}
+    },
+    {
+      "name": "ss-broker",
+      "title": "Session Syncer broker",
+      "allow": [
+        {
+          "host": "{h}",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/admin/machines"
+        },
+        {
+          "host": "{h}",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/admin/machines/*"
+        },
+        {
+          "host": "{h}",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/admin/audit"
+        },
+        {
+          "host": "{h}",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/admin/directory"
+        },
+        {
+          "host": "{h}",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/admin/pending-devices"
+        },
+        {
+          "host": "{h}",
+          "methods": [
+            "GET"
+          ],
+          "path": "/v1/admin/pending-devices/*"
+        },
+        {
+          "host": "{h}",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/admin/enroll"
+        },
+        {
+          "host": "{h}",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/admin/revoke"
+        },
+        {
+          "host": "{h}",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v1/admin/directory"
+        },
+        {
+          "host": "{h}",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v1/admin/pending-devices/*"
+        }
+      ],
+      "deny": [],
+      "inject": [
+        {
+          "host": "{h}",
+          "scheme": "bearer"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {
+        "h": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.){1,8}[a-z]([a-z0-9-]{0,61}[a-z0-9])$"
+      }
     }
   ],
   "cases": [

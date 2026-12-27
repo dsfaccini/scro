@@ -213,7 +213,8 @@ stores the key only on the offer's hosts.
   `POST /v1/credential-offers`
   `{offer_id, preset, label, folder, for, regions, allow, drop_deny, enc, ciphertext}`,
   plus `google_root`, `{type, client_id | client_email}`, exactly for the
-  preset `gcp`, whose `regions` are Vertex AI locations (C335), and
+  preset `gcp`, whose `regions` are Vertex AI locations (C335) (the preset `ss-broker`
+  puts its one admin host in `regions`), and
   `{type, client_id, account, scopes}` for the preset `google-workspace`,
   whose key is a Google sign-in the CLI runs (`gate/apps/cli/src/keys/google-sign-in.ts`,
   `proxy/docs/formats.md`, "Google root offers").

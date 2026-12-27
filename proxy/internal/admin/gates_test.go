@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -69,7 +70,7 @@ func TestGateRules(t *testing.T) {
 // templates.
 func TestPresetGates(t *testing.T) {
 	t.Parallel()
-	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,llm,mcp,polar,railway,slack" || len(presetGates.hosts) != 29 {
+	if strings.Join(presetGates.gates, ",") != "aws,azure,cloudflare,fly,gcp,github,googleworkspace,hetzner,llm,mcp,polar,railway,slack,ssbroker" || len(presetGates.hosts) != 29 {
 		t.Fatalf("presetGates = %+v", presetGates)
 	}
 	for h, want := range map[string]string{
@@ -279,5 +280,37 @@ func TestCheckGoogleSearchConsoleRules(t *testing.T) {
 	tokenOnlyInject := []store.Injection{{Host: "oauth2.googleapis.com", Scheme: store.SchemeGoogleOAuth}}
 	if err := checkRules(tokenOnlyAllow, nil, []allowlist.Rule{}, tokenOnlyInject, ""); err == nil {
 		t.Fatal("oauth2.googleapis.com alone without gate gcp should be refused")
+	}
+}
+
+// TestCheckSSBroker checks that a credential with the gate ssbroker names one
+// broker admin host, only admin routes and a bearer injection.
+func TestCheckSSBroker(t *testing.T) {
+	t.Parallel()
+	const host = "broker-admin.example.com"
+	get := func(host, path string) allowlist.Rule {
+		return allowlist.Rule{Host: host, Methods: []string{"GET"}, Path: path}
+	}
+	bearer := func(host string) store.Injection { return store.Injection{Host: host, Scheme: store.SchemeBearer} }
+	filled := presets.SSBroker().ForRegions([]string{host})
+	for name, tc := range map[string]struct {
+		allow  []allowlist.Rule
+		deny   []allowlist.Rule
+		inject []store.Injection
+		err    string
+	}{
+		"the preset":       {filled.Allow, filled.Deny, filled.Inject, ""},
+		"no host filled":   {[]allowlist.Rule{get("10.1.2.3", "/v1/admin/audit")}, []allowlist.Rule{}, []store.Injection{bearer("10.1.2.3")}, "lowercase DNS name"},
+		"a port":           {[]allowlist.Rule{get(host+":8443", "/v1/admin/audit")}, []allowlist.Rule{}, []store.Injection{bearer(host + ":8443")}, "lowercase DNS name"},
+		"two hosts":        {[]allowlist.Rule{get(host, "/v1/admin/audit"), get("b.example.com", "/v1/admin/audit")}, []allowlist.Rule{}, []store.Injection{bearer(host), bearer("b.example.com")}, "one host per credential"},
+		"a data route":     {[]allowlist.Rule{get(host, "/v1/send")}, []allowlist.Rule{}, []store.Injection{bearer(host)}, "under /v1/admin/ only"},
+		"another scheme":   {[]allowlist.Rule{get(host, "/v1/admin/audit")}, []allowlist.Rule{}, []store.Injection{{Host: host, Scheme: store.SchemeToken}}, "bearer injection only"},
+		"another service":  {[]allowlist.Rule{get("api.github.com", "/v1/admin/audit")}, []allowlist.Rule{}, []store.Injection{bearer("api.github.com")}, "must carry gate github"},
+		"a deny elsewhere": {[]allowlist.Rule{get(host, "/v1/admin/audit")}, []allowlist.Rule{get("b.example.com", "/v1/admin/x")}, []store.Injection{bearer(host)}, "one host per credential"},
+	} {
+		err := checkRules(tc.allow, nil, tc.deny, tc.inject, "ssbroker")
+		if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%s: checkRules = %v, want %q", name, err, tc.err)
+		}
 	}
 }

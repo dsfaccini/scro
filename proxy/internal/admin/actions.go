@@ -27,6 +27,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -892,6 +893,9 @@ func checkRules(allow, ask, deny []allowlist.Rule, inject []store.Injection, gat
 	if err := checkMCP(inject, gate); err != nil {
 		return err
 	}
+	if err := checkSSBroker(slices.Concat(covered, deny), inject, gate); err != nil {
+		return err
+	}
 	if err := checkGoogle(inject, gate); err != nil {
 		return err
 	}
@@ -912,6 +916,33 @@ func checkMCP(inject []store.Injection, gate string) error {
 	for i, inj := range inject {
 		if inj.Scheme != store.SchemeMCPOAuth && !mcp.IsAllowedScheme(string(inj.Scheme)) {
 			return fmt.Errorf("inject %d: gate %s supports bearer, header, basic, token and mcp_oauth injections only, not %s", i, mcp.Gate, inj.Scheme)
+		}
+	}
+	return nil
+}
+
+// checkSSBroker checks that a credential carrying the gate ssbroker names one
+// host in its rules, in the shape of a broker's admin host, covers only the
+// broker's admin routes, and sends its key as a bearer token.
+func checkSSBroker(rules []allowlist.Rule, inject []store.Injection, gate string) error {
+	if gate != ssbroker.Gate {
+		return nil
+	}
+	host := rules[0].Host
+	if !ssbroker.ValidHost(host) {
+		return fmt.Errorf("gate %s takes a broker's admin host as a lowercase DNS name with no port, such as broker-admin.example.com", ssbroker.Gate)
+	}
+	for _, r := range rules {
+		if r.Host != host {
+			return fmt.Errorf("gate %s takes one host per credential, not %s and %s", ssbroker.Gate, host, r.Host)
+		}
+		if !strings.HasPrefix(r.Path, ssbroker.AdminPrefix) {
+			return fmt.Errorf("gate %s covers paths under %s only, not %s", ssbroker.Gate, ssbroker.AdminPrefix, r.Path)
+		}
+	}
+	for i, inj := range inject {
+		if inj.Scheme != store.SchemeBearer {
+			return fmt.Errorf("inject %d: gate %s supports a bearer injection only, not %s", i, ssbroker.Gate, inj.Scheme)
 		}
 	}
 	return nil

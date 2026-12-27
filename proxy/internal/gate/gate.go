@@ -38,11 +38,12 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
 // BodyPreviewLimit is how many leading body bytes the authorize call carries
-// by default, on every gate but github and azure.
+// by default, on every gate but github, azure and ssbroker.
 const BodyPreviewLimit = 64 << 10
 
 // GitHubBodyPreviewLimit is the github gate's default preview. It holds
@@ -55,6 +56,11 @@ const GitHubBodyPreviewLimit = 1 << 20
 // template of most deployments whole; the gate refuses a cut one, which could
 // hide a resource.
 const AzureBodyPreviewLimit = 1 << 20
+
+// SSBrokerBodyPreviewLimit is the ssbroker gate's default preview. A peer
+// directory holds about 5 KiB of post-quantum public keys per machine; the
+// gate refuses a cut one, which could hide a machine.
+const SSBrokerBodyPreviewLimit = 1 << 20
 
 // MinBodyPreviewLimit is the smallest configurable request-body preview cap
 // (4 KiB): minBodyPreviewLimit in gate/packages/core.
@@ -122,6 +128,11 @@ func (p PreviewLimits) Limit(gate string) int {
 	case azure.Gate:
 		if base < AzureBodyPreviewLimit {
 			return AzureBodyPreviewLimit
+		}
+		return base
+	case ssbroker.Gate:
+		if base < SSBrokerBodyPreviewLimit {
+			return SSBrokerBodyPreviewLimit
 		}
 		return base
 	}
@@ -588,6 +599,12 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		}
 		if r.Gate == slack.Gate {
 			if err := checkSlackDeny(r, deny); err != nil {
+				return Decision{}, fmt.Errorf("authorize call: %w", err)
+			}
+			return deny, nil
+		}
+		if r.Gate == ssbroker.Gate {
+			if err := checkSSBrokerDeny(deny); err != nil {
 				return Decision{}, fmt.Errorf("authorize call: %w", err)
 			}
 			return deny, nil

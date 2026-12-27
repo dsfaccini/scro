@@ -51,6 +51,7 @@ export const expectedPolicyGates: ReadonlyArray<string> = [
   "fly",
   "hetzner",
   "slack",
+  "ssbroker",
   "polar",
   "llm",
   "mcp",
@@ -85,7 +86,7 @@ interface JsonGateSpec {
 
 export const policyMatrixScenario: RehearsalScenario = {
   name: "policy-matrix",
-  summary: "All twelve policy gates (including FakeHetzner), unchanged first draft, disposable-SQLite ceremony expiry, v1->v2 and stale-draft checks",
+  summary: "All fourteen policy gates (including FakeHetzner), unchanged first draft, disposable-SQLite ceremony expiry, v1->v2 and stale-draft checks",
   run: async (ctx) => {
     const work = ctx.workDir
     const agentHome = join(work, "agent-home")
@@ -457,6 +458,14 @@ export const policyMatrixScenario: RehearsalScenario = {
         v1Diff: ["message.post", "C0REHEARSE1", "ask → allow"],
         v2Rule: { action: "channel.write", conversation: "C0REHEARSE1", mode: "allow" },
         v2Diff: ["channel.write", "C0REHEARSE1", "ask → allow"],
+      },
+      {
+        gate: "ssbroker",
+        displayName: "Session Syncer broker",
+        v1Rule: { action: "broker.machine.revoke", host: `ci-${suffix}`, mode: "allow" },
+        v1Diff: ["broker.machine.revoke", `ci-${suffix}`, "ask → allow"],
+        v2Rule: { action: "broker.pending_device.delete", mode: "allow" },
+        v2Diff: ["broker.pending_device.delete", "ask → allow"],
       },
       {
         gate: "polar",

@@ -14,12 +14,48 @@
  *     9. Vault key offer widening (key-check warning + `drop_deny` widening + unknown `--for`)
  *    10. Vault key request (`slack-user` preset warning + paste field)
  *
- * - `all-gates`: extends `smoke` with the remaining 8 gates (`github`,
- *   `googleworkspace`, `railway`, `fly`, `hetzner`, `polar`, `llm`, `route`) so all 15
- *   gates render across Gate App and Vault Page.
+ * - `all-gates`: extends `smoke` with the remaining 9 gates (`github`,
+ *   `googleworkspace`, `railway`, `fly`, `hetzner`, `ssbroker`, `polar`, `llm`,
+ *   `route`) so all 16 gates render across Gate App and Vault Page.
  */
 import { awsDefaultPolicy } from "@scro/core/aws"
 import type { PreviewFixture } from "./schema"
+
+/** One admin call to a Session Syncer message broker, as the `ssbroker` gate asks about it. */
+const ssbrokerFixture = (input: {
+  readonly id: string
+  readonly title: string
+  readonly method: string
+  readonly path: string
+  readonly action: string
+  readonly heading: string
+  readonly targets?: Readonly<Record<string, unknown>>
+  readonly facts: ReadonlyArray<readonly [key: string, label: string, value: string, code?: boolean]>
+  readonly findings?: ReadonlyArray<readonly [label: string, text: string, danger: boolean]>
+}): PreviewFixture => {
+  const url = `https://broker-admin.example.com/v1/admin/${input.path}`
+  return {
+    kind: "approval",
+    id: input.id,
+    title: input.title,
+    gate: "ssbroker",
+    agentId: "laptop-claude",
+    intent: {
+      version: 3,
+      agentId: "laptop-claude",
+      credential: { id: "ss-broker-main" },
+      request: { method: input.method, url, sentUrl: url, bodyHmac: HMAC_A, bodyTruncated: false },
+      actions: [{ action: input.action, mode: "ask", targets: { broker: "broker-admin.example.com", ...input.targets } }],
+      facts: [
+        { key: "ssbroker:title", label: "Action", value: input.heading, code: false },
+        ...input.facts.map(([key, label, value, code = false]) => ({ key: `ssbroker:${key}`, label, value, code })),
+        { key: "ssbroker:broker", label: "Broker", value: "broker-admin.example.com", code: true },
+        ...(input.findings ?? []).map(([label, value, danger], i) => ({ key: `finding:${i}:${danger ? "danger" : "effect"}`, label: `Finding: ${label}`, value, code: false })),
+      ],
+      agentText: [],
+    },
+  }
+}
 
 const HMAC_A = "a".repeat(64)
 const HMAC_B = "b".repeat(64)
@@ -650,6 +686,102 @@ const EXTRA_GATE_FIXTURES: ReadonlyArray<PreviewFixture> = [
       agentText: [],
     },
   },
+  ssbrokerFixture({
+    id: "ssbroker-enroll-controller",
+    title: "Broker enrollment of a controller, with its danger warning",
+    method: "POST",
+    path: "enroll",
+    action: "broker.machine.enroll",
+    heading: "Enroll laptop-2 as controller",
+    targets: { host: "laptop-2", tier: "controller", keyId: "e213e60038ea9150", tokenHash: "0123456789abcdef" },
+    facts: [
+      ["summary", "Summary", "enroll laptop-2 as controller on broker-admin.example.com"],
+      ["host", "Broker machine", "laptop-2", true],
+      ["tier", "Tier", "controller", true],
+      ["expires", "Expires", "never"],
+      ["projects", "Projects", "all"],
+      ["key", "Public key fingerprint", "e213e60038ea9150", true],
+      ["token", "Token hash starts with", "0123456789abcdef", true],
+    ],
+    findings: [["Controller", "A controller can send instructions to all your other machines, as you.", true], ["If already enrolled", "If this machine is already enrolled, approving replaces its keys, token and tier, and undoes a revoke.", false]],
+  }),
+  ssbrokerFixture({
+    id: "ssbroker-enroll-ephemeral",
+    title: "Broker enrollment of an ephemeral machine, which offers a grant",
+    method: "POST",
+    path: "enroll",
+    action: "broker.machine.enroll",
+    heading: "Enroll ci-runner-01 as ephemeral",
+    targets: {
+      host: "ci-runner-01",
+      tier: "ephemeral",
+      keyId: "e213e60038ea9150",
+      tokenHash: "0123456789abcdef",
+      expiresAtMs: Date.UTC(2027, 0, 5, 12),
+      projects: ["acme/api", "acme/web"],
+    },
+    facts: [
+      ["summary", "Summary", "enroll ci-runner-01 as ephemeral on broker-admin.example.com"],
+      ["host", "Broker machine", "ci-runner-01", true],
+      ["tier", "Tier", "ephemeral", true],
+      ["expires", "Expires", "2027-01-05 12:00 UTC"],
+      ["projects", "Projects", "acme/api, acme/web"],
+      ["key", "Public key fingerprint", "e213e60038ea9150", true],
+      ["token", "Token hash starts with", "0123456789abcdef", true],
+    ],
+    findings: [["If already enrolled", "If this machine is already enrolled, approving replaces its keys, token and tier, and undoes a revoke.", false]],
+  }),
+  ssbrokerFixture({
+    id: "ssbroker-directory-publish",
+    title: "Broker machine directory, active and revoked machines",
+    method: "POST",
+    path: "directory",
+    action: "broker.directory.publish",
+    heading: "Replace the machine directory",
+    targets: { directoryVersion: 7 },
+    facts: [
+      ["summary", "Summary", "replace the machine directory with version 7 on broker-admin.example.com"],
+      ["controllers", "Controllers", "laptop"],
+      ["revoked", "Revoked machines", "old-box"],
+      ["machine:laptop", "Machine laptop", "controller; key feeef59530e4f964; expires never; projects all"],
+      ["machine:buildbox", "Machine buildbox", "worker_box; key e26ba1cc8cdad51a; expires never; projects acme/api, acme/web"],
+      ["machine:old-box", "Machine old-box", "revoked from 2026-12-20 00:00 UTC; worker_box; key deeb3596bbfd86af; expires never; projects all"],
+      ["version", "Version", "7"],
+      ["issuer", "Issued by", "laptop", true],
+      ["issued", "Issued", "2026-12-27 00:00 UTC"],
+      ["root", "Root key fingerprint", "0011223344556677", true],
+      ["expires", "Directory expires", "2027-03-27 00:00 UTC"],
+    ],
+    findings: [["Replaces the whole directory", "This replaces the whole directory: machines trust only what it lists. scro does not check its signature or compare it with the last one.", true]],
+  }),
+  ssbrokerFixture({
+    id: "ssbroker-revoke",
+    title: "Broker machine revoke",
+    method: "POST",
+    path: "revoke",
+    action: "broker.machine.revoke",
+    heading: "Revoke buildbox",
+    targets: { host: "buildbox", statedTier: "worker_box" },
+    facts: [
+      ["summary", "Summary", "revoke buildbox on broker-admin.example.com"],
+      ["host", "Broker machine", "buildbox", true],
+      ["stated_tier", "Tier the request states, which the broker ignores", "worker_box", true],
+    ],
+    findings: [["Cut off at once", "The broker disconnects this machine and refuses it until it is enrolled again.", false]],
+  }),
+  ssbrokerFixture({
+    id: "ssbroker-pending-device-delete",
+    title: "Broker pending device delete",
+    method: "DELETE",
+    path: "pending-devices/dev-0a1b2c3d",
+    action: "broker.pending_device.delete",
+    heading: "Delete pending device dev-0a1b2c3d",
+    targets: { device: "dev-0a1b2c3d" },
+    facts: [
+      ["summary", "Summary", "delete pending device dev-0a1b2c3d on broker-admin.example.com"],
+      ["device", "Pending device", "dev-0a1b2c3d", true],
+    ],
+  }),
   {
     kind: "approval",
     id: "llm-direct-invoke",

@@ -6809,7 +6809,7 @@ describe("R21 Gate integration preparation against real Go scro-proxy (7a39bf4c 
         // deeper rollback (8/25) emits 1 new alert, ALL while keeping high-water `vault_witness` (`15/52`)!
         // Keep `commitReconcile` local during this synthetic gen-2 restart so the live gen-1 Go Proxy stays unfenced.
         await stack.restartGateRuntime({
-          fencePollEvery: "10 seconds",
+          fencePollEvery: "1 hour",
           deviceAuthorityWrapper: (base) => ({
             ...base,
             revocations: () =>

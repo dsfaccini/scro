@@ -20,6 +20,7 @@ import { railwayDefaultPolicy, railwayShadowWarnings } from "./railway"
 import { classifyEmptyDiff } from "./shadow"
 import { polarDefaultPolicy, polarShadowWarnings } from "./polar"
 import { slackDefaultPolicy, slackShadowWarnings } from "./slack"
+import { ssbrokerDefaultPolicy, ssbrokerShadowWarnings } from "./ssbroker"
 
 const accountId = "0123456789abcdef0123456789abcdef"
 
@@ -295,6 +296,7 @@ describe("incomparable stricter-rule shadow detection (#158)", () => {
     assert.deepStrictEqual(mcpShadowWarnings(mcpDefaultPolicy), [])
     assert.deepStrictEqual(polarShadowWarnings(polarDefaultPolicy), [])
     assert.deepStrictEqual(slackShadowWarnings(slackDefaultPolicy), [])
+    assert.deepStrictEqual(ssbrokerShadowWarnings(ssbrokerDefaultPolicy), [])
     assert.deepStrictEqual(workspaceShadowWarnings(workspaceDefaultPolicy), [])
     assert.deepStrictEqual(githubShadowWarnings(defaultPolicy(["acme"])), [])
   })
