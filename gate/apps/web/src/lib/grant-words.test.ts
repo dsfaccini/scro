@@ -42,6 +42,10 @@ describe("grant words", () => {
       grantReach({ ...scope, action: "review.dismiss", wholeRepo: true, targets: {} }),
       "dismiss or delete any review of any pull request in octo/hello",
     )
+    assert.strictEqual(
+      grantReach({ ...scope, action: "git.push", wholeRepo: true, targets: { forced: false, sensitive: false } }),
+      "push to any branch of octo/hello but its default branch or release/*",
+    )
     assert.strictEqual(stillAsksWords("comment.delete", "otherAuthors"), "comments by other people")
     assert.strictEqual(stillAsksWords("review.dismiss", "otherAuthors"), "reviews by other people")
   })

@@ -68,7 +68,7 @@ export const grantReach = (
   switch (action) {
     case "git.push":
       return scope.wholeRepo || targets.branch === undefined
-        ? `push to any branch of ${repo} but its default branch`
+        ? `push to any branch of ${repo} but its default branch or release/*`
         : `push to ${shown(targets.branch)} of ${repo}`
     case "pr.merge":
       return targets.pr === undefined

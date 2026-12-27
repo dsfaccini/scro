@@ -121,7 +121,7 @@ describe("the generic route gate", () => {
       const detail = yield* approvalDetail(browser, id)
       assert.strictEqual(detail.summary, summary)
       assert.strictEqual(detail.view[0]?.title, "API request")
-      assert.isTrue(detail.view[0]?.items.some((item) => item.label === "Path" && item.style === "agent"))
+      assert.isTrue(detail.view[0]?.items.some((item) => item.label === "Path" && item.style === "code"))
       const reply = yield* vaultCall("approval.begin", { approval_id: id })
       assert.strictEqual(reply.status, 200)
       const { model } = yield* decode(Schema.Struct({ model: Schema.Struct({ view: Schema.Array(Schema.Struct({ title: Schema.String })) }) }))(reply)

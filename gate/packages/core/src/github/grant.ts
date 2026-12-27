@@ -247,15 +247,14 @@ const isMerge = (action: ActionName): boolean => action === "pr.merge" || action
  * The exclusions a grant for this action carries (approval-options §6.5):
  * `fixed` always, `optional` in every grant the page offers now; a grant
  * signed before may have let them through. Every push grant keeps out force
- * pushes, and one to the default branch or `release/*` sensitive paths too;
- * a merge or auto-merge grant keeps out PRs from forks and sensitive paths;
- * a rerun grant keeps out a rerun of a tag's run, which can publish the
- * tagged commit again (C230).
+ * pushes and sensitive paths; a merge or auto-merge grant keeps out PRs from
+ * forks and sensitive paths; a rerun grant keeps out a rerun of a tag's run,
+ * which can publish the tagged commit again (C230).
  */
 export const grantExclusions = (
   action: GrantableAction,
 ): { readonly fixed: ReadonlyArray<ExclusionKey>; readonly optional: ReadonlyArray<ExclusionKey> } => {
-  if (action.action === "git.push") return { fixed: ["forced"], optional: highImpactPush(action.targets) ? ["sensitive"] : [] }
+  if (action.action === "git.push") return { fixed: ["forced"], optional: ["sensitive"] }
   if (isMerge(action.action)) return { fixed: ["fork"], optional: ["sensitive"] }
   if (action.action === "workflow.rerun") return { fixed: ["tagRun"], optional: [] }
   return { fixed: [], optional: [] }
@@ -372,6 +371,9 @@ export const grantWidthIssue = (
   const mergeIntoBase = isMerge(action.action) && action.targets.base !== undefined
   if (width === "anyPr" && !kindKeys.some((key) => action.targets[key] !== undefined) && !mergeIntoBase) {
     return `a ${action.action} grant for any issue or PR would cover anything in the repo`
+  }
+  if (width === "wholeRepo" && action.action === "git.push" && highImpactPush(action.targets)) {
+    return "git.push to the default branch or release/* is never granted for a whole repo"
   }
   const pinned = pinnedGrantTargets(action)
   if (width === "anyCommit") {
@@ -678,17 +680,22 @@ const widthAmong = (scope: GrantScope, pins: ReadonlyArray<GrantTargetKey>): Gra
   return pins.includes("pr") && scope.targets.pr === undefined ? "anyPr" : "exact"
 }
 
+/** Whether `branch` matches a high-impact push branch pattern such as `release/*`. */
+const isHighImpactBranch = (branch: string | undefined): boolean =>
+  branch !== undefined && highImpactPushBranches.some((pattern) => globMatches(pattern, branch))
+
 /**
  * Whether `outer` covers every request `inner` covers (in-force-now §4.2):
  * the same agent, action and repo; every target `outer` names, `inner` names
  * with the same value; every target `inner`'s requests pin, `outer` names or
  * drops by its width, as `grantCovers` asks of a request; and every exclusion
  * `outer` keeps out, `inner` keeps out too. So a grant for any branch but
- * the default contains no grant for pushes to the default branch, which it
- * never covers. Limits are left out: a new yes replaces a contained one that
- * would have lasted longer, which fails closed, one more ask at worst.
+ * the default or `release/*` contains no grant for pushes to those branches,
+ * which it never covers. Limits are left out: a new yes replaces a contained
+ * one that would have lasted longer, which fails closed, one more ask at worst.
  */
 export const grantContains = (outer: GrantScope, inner: GrantScope): boolean => {
+  if (outer.action === "git.push" && outer.wholeRepo && isHighImpactBranch(inner.targets.branch)) return false
   const pins = pinsOf(inner)
   return (
     outer.agentId.toLowerCase() === inner.agentId.toLowerCase() &&
@@ -705,8 +712,9 @@ export const grantContains = (outer: GrantScope, inner: GrantScope): boolean => 
  * Whether there is any request both `a` and `b` would cover (approval-scopes
  * §6.5, Q7): same agent (with compatible groups), action and repo; no target
  * named by both with different values; for pushes, both or neither are
- * default-branch grants; and every pin required by either is named or dropped
- * by both.
+ * default-branch grants and a whole-repo push grant does not overlap a
+ * `release/*` branch grant; and every pin required by either is named or
+ * dropped by both.
  */
 export const grantOverlaps = (a: GrantScope, b: GrantScope): boolean => {
   if (a.agentId.toLowerCase() !== b.agentId.toLowerCase()) return false
@@ -719,6 +727,9 @@ export const grantOverlaps = (a: GrantScope, b: GrantScope): boolean => {
     const aDefault = a.anyCommit === true || a.targets.sha !== undefined
     const bDefault = b.anyCommit === true || b.targets.sha !== undefined
     if (aDefault !== bDefault) return false
+    if ((a.wholeRepo && isHighImpactBranch(b.targets.branch)) || (b.wholeRepo && isHighImpactBranch(a.targets.branch))) {
+      return false
+    }
   }
   const pins = [...new Set([...pinsOf(a), ...pinsOf(b)])]
   const aWidth = widthAmong(a, pins)
@@ -744,6 +755,7 @@ export const excludedBy = (scope: GrantScope, request: { readonly agentId: strin
     grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
     grantRepoCovers(scope, action) &&
+    !(scope.action === "git.push" && scope.wholeRepo && highImpactPush(action.targets)) &&
     pinnedGrantTargets(action).every((key) => droppedPins(widthFor(scope, action)).includes(key) || scope.targets[key] !== undefined) &&
     grantTargetKeys.every((key) => scope.targets[key] === undefined || scope.targets[key] === action.targets[key])
   return near ? exclusionKeys.filter((key) => scope.targets[key] === false && exclusionFact(action, key) !== false) : []

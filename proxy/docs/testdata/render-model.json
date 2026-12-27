@@ -3675,9 +3675,9 @@
           "choices": [
             {
               "width": "exact",
-              "label": "Push to fix-typo of ada/hello. Still asks: force pushes",
+              "label": "Push to fix-typo of ada/hello. Still asks: force pushes, pushes that change CI, build or dependency files",
               "tone": "info",
-              "scope": "{\"action\":\"git.push\",\"agentId\":\"laptop-claude\",\"repo\":\"ada/hello\",\"targets\":{\"branch\":\"fix-typo\",\"forced\":false},\"wholeRepo\":false}",
+              "scope": "{\"action\":\"git.push\",\"agentId\":\"laptop-claude\",\"repo\":\"ada/hello\",\"targets\":{\"branch\":\"fix-typo\",\"forced\":false,\"sensitive\":false},\"wholeRepo\":false}",
               "view": [
                 {
                   "ref": "/action",
@@ -3710,6 +3710,11 @@
                   "style": "plain"
                 },
                 {
+                  "ref": "/targets/sensitive",
+                  "label": "Covers changes to sensitive paths",
+                  "style": "plain"
+                },
+                {
                   "ref": "/limit/minutes",
                   "label": "Minutes",
                   "style": "plain"
@@ -3723,9 +3728,9 @@
             },
             {
               "width": "wholeRepo",
-              "label": "Push to any branch of ada/hello but its default branch. Still asks: force pushes",
+              "label": "Push to any branch of ada/hello but its default branch or release/*. Still asks: force pushes, pushes that change CI, build or dependency files",
               "tone": "danger",
-              "scope": "{\"action\":\"git.push\",\"agentId\":\"laptop-claude\",\"repo\":\"ada/hello\",\"targets\":{\"forced\":false},\"wholeRepo\":true}",
+              "scope": "{\"action\":\"git.push\",\"agentId\":\"laptop-claude\",\"repo\":\"ada/hello\",\"targets\":{\"forced\":false,\"sensitive\":false},\"wholeRepo\":true}",
               "view": [
                 {
                   "ref": "/action",
@@ -3753,6 +3758,11 @@
                   "style": "plain"
                 },
                 {
+                  "ref": "/targets/sensitive",
+                  "label": "Covers changes to sensitive paths",
+                  "style": "plain"
+                },
+                {
                   "ref": "/limit/minutes",
                   "label": "Minutes",
                   "style": "plain"
@@ -3775,8 +3785,8 @@
           "uses": 250
         }
       },
-      "grant": "{\"action\":\"git.push\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":240,\"uses\":250},\"repo\":\"ada/hello\",\"targets\":{\"forced\":false},\"wholeRepo\":true}",
-      "challenge": "SvE3FwB0Y44yak7wgfBuC78mjj086eg_ykpzvIMTtFw",
+      "grant": "{\"action\":\"git.push\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":240,\"uses\":250},\"repo\":\"ada/hello\",\"targets\":{\"forced\":false,\"sensitive\":false},\"wholeRepo\":true}",
+      "challenge": "RJ-qd2xm1VfoiTwPXhKjLomUtJVrF_-MNSyv58YY4sI",
       "rows": [
         {
           "doc": "change",
@@ -3924,7 +3934,7 @@
         },
         {
           "doc": "grant",
-          "section": "Push to any branch of ada/hello but its default branch. Still asks: force pushes",
+          "section": "Push to any branch of ada/hello but its default branch or release/*. Still asks: force pushes, pushes that change CI, build or dependency files",
           "label": "Action",
           "ref": "/action",
           "style": "code",
@@ -3932,7 +3942,7 @@
         },
         {
           "doc": "grant",
-          "section": "Push to any branch of ada/hello but its default branch. Still asks: force pushes",
+          "section": "Push to any branch of ada/hello but its default branch or release/*. Still asks: force pushes, pushes that change CI, build or dependency files",
           "label": "Machine name",
           "ref": "/agentId",
           "style": "code",
@@ -3940,7 +3950,7 @@
         },
         {
           "doc": "grant",
-          "section": "Push to any branch of ada/hello but its default branch. Still asks: force pushes",
+          "section": "Push to any branch of ada/hello but its default branch or release/*. Still asks: force pushes, pushes that change CI, build or dependency files",
           "label": "Repository",
           "ref": "/repo",
           "style": "code",
@@ -3948,7 +3958,7 @@
         },
         {
           "doc": "grant",
-          "section": "Push to any branch of ada/hello but its default branch. Still asks: force pushes",
+          "section": "Push to any branch of ada/hello but its default branch or release/*. Still asks: force pushes, pushes that change CI, build or dependency files",
           "label": "Any target in the repo",
           "ref": "/wholeRepo",
           "style": "plain",
@@ -3956,7 +3966,7 @@
         },
         {
           "doc": "grant",
-          "section": "Push to any branch of ada/hello but its default branch. Still asks: force pushes",
+          "section": "Push to any branch of ada/hello but its default branch or release/*. Still asks: force pushes, pushes that change CI, build or dependency files",
           "label": "Covers force pushes",
           "ref": "/targets/forced",
           "style": "plain",
@@ -3964,7 +3974,15 @@
         },
         {
           "doc": "grant",
-          "section": "Push to any branch of ada/hello but its default branch. Still asks: force pushes",
+          "section": "Push to any branch of ada/hello but its default branch or release/*. Still asks: force pushes, pushes that change CI, build or dependency files",
+          "label": "Covers changes to sensitive paths",
+          "ref": "/targets/sensitive",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "grant",
+          "section": "Push to any branch of ada/hello but its default branch or release/*. Still asks: force pushes, pushes that change CI, build or dependency files",
           "label": "Minutes",
           "ref": "/limit/minutes",
           "style": "plain",
@@ -3972,7 +3990,7 @@
         },
         {
           "doc": "grant",
-          "section": "Push to any branch of ada/hello but its default branch. Still asks: force pushes",
+          "section": "Push to any branch of ada/hello but its default branch or release/*. Still asks: force pushes, pushes that change CI, build or dependency files",
           "label": "Uses",
           "ref": "/limit/uses",
           "style": "plain",
@@ -9008,12 +9026,12 @@
               {
                 "label": "Host",
                 "ref": "/facts/2/value",
-                "style": "agent"
+                "style": "code"
               },
               {
                 "label": "Path",
                 "ref": "/facts/3/value",
-                "style": "agent"
+                "style": "code"
               },
               {
                 "label": "Not shown here",
@@ -9066,7 +9084,7 @@
           "section": "API request",
           "label": "Host",
           "ref": "/facts/2/value",
-          "style": "agent",
+          "style": "code",
           "value": "api.example.test"
         },
         {
@@ -9074,7 +9092,7 @@
           "section": "API request",
           "label": "Path",
           "ref": "/facts/3/value",
-          "style": "agent",
+          "style": "code",
           "value": "/v1/widgets/fixture"
         },
         {
@@ -9355,12 +9373,12 @@
               {
                 "label": "Host",
                 "ref": "/facts/2/value",
-                "style": "agent"
+                "style": "code"
               },
               {
                 "label": "Path",
                 "ref": "/facts/3/value",
-                "style": "agent"
+                "style": "code"
               },
               {
                 "label": "Not shown here",
@@ -9413,7 +9431,7 @@
           "section": "API request",
           "label": "Host",
           "ref": "/facts/2/value",
-          "style": "agent",
+          "style": "code",
           "value": "api.example.test"
         },
         {
@@ -9421,7 +9439,7 @@
           "section": "API request",
           "label": "Path",
           "ref": "/facts/3/value",
-          "style": "agent",
+          "style": "code",
           "value": "/v1/widgets/fixture"
         },
         {

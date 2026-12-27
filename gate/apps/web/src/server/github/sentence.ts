@@ -41,7 +41,24 @@ const scopeSentence = (scope: Reach, operation: string, request = false): Senten
       if (scope.repo.endsWith("*")) return sentence`create repositories matching ${fact(scope.repo)}`
       return sentence`create repository ${fact(scope.repo)}`
     case "git.push":
-      return sentence`push to ${choice("branch", scope.wholeRepo || targets.branch === undefined ? "any branch but the default branch" : targets.branch)} of ${repo}`
+      return sentence`push to ${choice("branch", scope.wholeRepo || targets.branch === undefined ? "any branch but the default branch or release/*" : targets.branch)} of ${repo}`
+    case "branch.delete":
+      return sentence`delete ${choice("target", scope.wholeRepo || targets.branch === undefined ? "any branch" : `branch ${shownName(targets.branch)}`)} of ${repo}`
+    case "tag.push": {
+      const commit = scope.wholeRepo || targets.sha === undefined ? [] : sentence` at commit ${fact(targets.sha.slice(0, 7))}`
+      return sentence`push ${choice("target", scope.wholeRepo || targets.tag === undefined ? "any tag" : `tag ${shownName(targets.tag)}`)}${commit} to ${repo}`
+    }
+    case "tag.delete":
+      return sentence`delete ${choice("target", scope.wholeRepo || targets.tag === undefined ? "any tag" : `tag ${shownName(targets.tag)}`)} in ${repo}`
+    case "label.manage": {
+      if (scope.wholeRepo || targets.label === undefined) {
+        return sentence`create, rename or delete ${choice("target", "any label")} in ${repo}`
+      }
+      const verb = request
+        ? operation.replace(/\b(?:a\s+)?(?:repo\s+)?label\b$/i, "").trim() || "manage"
+        : "create, rename or delete"
+      return sentence`${choice("operation", verb)} ${choice("target", `label ${shownName(targets.label)}`)} in ${repo}`
+    }
     case "pr.merge":
       return sentence`merge ${pullRequest(targets.pr)} into ${fact(targets.base ?? "any branch")} of ${repo}`
     case "pr.auto_merge":
@@ -127,7 +144,23 @@ export const requestSentence = (intent: Intent): Sentence | undefined => {
       ? undefined
       : sentence`create the ${fact(visibility)} repository ${fact(shownName(repo))}`
   }
-  if (action.targets.variable !== undefined) return undefined
+  if (action.action === "variable.write") {
+    const { variable, repo, owner, environment, variableStore } = action.targets
+    if (variable === undefined) return undefined
+    const where = repo ?? owner
+    if (where === undefined) return undefined
+    const verb =
+      intent.request.method === "DELETE"
+        ? "delete"
+        : intent.request.method === "POST"
+          ? "create"
+          : intent.request.method === "PATCH"
+            ? "update"
+            : "set"
+    const store = variableStore === "actions" ? "Actions " : variableStore === "agents" ? "agent " : ""
+    const env = environment === undefined ? [] : sentence` in environment ${fact(shownName(environment))}`
+    return sentence`${choice("operation", `${verb} ${store}variable`)} ${fact(shownName(variable))}${env} in ${fact(where)}`
+  }
   const scope = grantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width: "exact" })
   if (scope === undefined) return undefined
   return scopeSentence(scope, titleWords(approvalTitle(intentOperationWords(intent), actions[action.action].description)), true)

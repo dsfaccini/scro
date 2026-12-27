@@ -288,20 +288,22 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   the scope; the page offers only the widths that cover more (D26, D155,
   D252, C190).
 - Exclusions `forced`, `sensitive`, `fork`, `tagRun` as `false` targets:
-  fixed for force pushes, fork PRs and reruns of a tag's run, sensitive paths
-  of a merge or a default-branch push (C-sentence-approval-form); an unknown fact never
-  covers, and a rule naming one is at most `ask` (C190, C230, C251).
+  fixed for force pushes, fork PRs and reruns of a tag's run, and included on
+  every newly offered merge, auto-merge and `git.push` grant for sensitive
+  paths (C-sentence-approval-form, C-github-grant-scoping); an unknown fact
+  never covers, and a rule naming one is at most `ask` (C190, C230, C251).
 - Caps: 24 h and 100 uses for the actions a person does all day, 250 uses
-  for `git.push`; 1 h and 20 uses for approving reviews, reruns, tags,
-  dispatches and advisory publishing, 50 for statuses; `docs/actions.md`
-  lists each (C190, C223).
+  for `git.push`; 1 h and 20 uses for approving reviews, reruns, tag deletes
+  and advisory publishing; `none` for tag pushes, dispatches and statuses;
+  `docs/actions.md` lists each (C190, C223, C-github-grant-scoping).
 - A gate label change gets only the exact grant, on a PR whose head is in the
   repo (D252→D265).
-- Tag pushes, statuses and dispatches pin their commit, so their approvals
-  offer no grant; release publishes and deletes get none (cap `none`).
-  Merges get any PR into their base, auto-merges and default-branch pushes
-  any commit. None of these ever gets a whole-repo grant (D121→D156, D203,
-  D252, D264, C190).
+- Tag pushes, statuses and dispatches pin their commit and have grant cap
+  `none` (while still offering Stop asking rules); release publishes and
+  deletes get none (cap `none`). Merges get any PR into their base,
+  auto-merges and default-branch pushes any commit, and `release/*` pushes
+  that branch (`exact`). None of these ever gets a whole-repo grant
+  (D121→D156, D203, D252, D264, C190, C-github-grant-scoping).
 - An advisory publish's grant covers every advisory of its repo (C223).
 - An action a chatops command triggers is never granted (D157). Nor is a
   rerun of a run GitHub names no branch for, as a fork PR's (C256).

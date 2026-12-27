@@ -776,6 +776,104 @@ test("Q4 renderLeadDocuments: 1-line disclosure with JSON / Signed document gist
   assert.equal(textDoc.children[0].children[1].children[0], "Signed document");
 });
 
+function loadRouteSentenceHelpers() {
+  const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const verbsMatch = /const SENTENCE_VERBS = new Set\([\s\S]*?\);/.exec(appSource);
+  const signedMatch = /function signedWords\([\s\S]*?\n\}/.exec(appSource);
+  const requestMatch = /function requestWords\([\s\S]*?\n\}/.exec(appSource);
+  const titleOnlyMatch = /function titleOnly\([\s\S]*?\n\}/.exec(appSource);
+  const titleWordsMatch = /function titleWords\([\s\S]*?\n\}/.exec(appSource);
+  const routeLinkMatch = /function routeEditRulesLink\([\s\S]*?\n\}/.exec(appSource);
+  assert.ok(verbsMatch && signedMatch && requestMatch && titleOnlyMatch && titleWordsMatch && routeLinkMatch, "route sentence helpers must exist in app.js");
+  const h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false) });
+  const breakable = (s) => s;
+  const rmStub = { reveal: (s) => rm.reveal(String(s)) };
+  const vStub = { CREDENTIAL_ID: /^[a-z0-9][a-z0-9._-]{0,63}$/ };
+  const src = `
+${verbsMatch[0]}
+const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
+const said = (value) => h("strong", { translate: "no" }, breakable(rm.reveal(String(value))));
+${titleWordsMatch[0]}
+${signedMatch[0]}
+${requestMatch[0]}
+${titleOnlyMatch[0]}
+${routeLinkMatch[0]}
+return { signedWords, requestWords, routeEditRulesLink };
+`;
+  return new Function("h", "breakable", "rm", "v", src)(h, breakable, rmStub, vStub);
+}
+
+const flattenText = (node) => {
+  if (node === null || node === undefined || node === false) return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(flattenText).join("");
+  return flattenText(node.children);
+};
+
+test("Vault route signedWords/requestWords use verified route:summary facts or targets.path, and routeEditRulesLink targets #credential=<id>", () => {
+  const { signedWords, requestWords, routeEditRulesLink } = loadRouteSentenceHelpers();
+  const routeRequest = (targets, facts, title = "API request") =>
+    flattenText(requestWords(
+      { model: { gate: "route" } },
+      { title, change: { actions: [{ action: "route.call", targets }], facts } },
+    ));
+
+  assert.equal(
+    routeRequest(
+      { host: "api.tailscale.com", method: "DELETE", path: "/api/v2/device/nX7kq2CNTRL", resource: "device/nX7kq2CNTRL" },
+      [{ key: "route:summary", label: "Summary", value: "delete Tailscale device bltest", code: false }],
+      "Delete a Tailscale device",
+    ),
+    "delete Tailscale device bltest",
+  );
+  assert.equal(
+    routeRequest(
+      { host: "api.tailscale.com", method: "POST", path: "/api/v2/device/nX7kq2CNTRL/expire", resource: "device/nX7kq2CNTRL" },
+      [{ key: "route:summary", label: "Summary", value: "expire Tailscale device bltest's key", code: false }],
+      "Expire a Tailscale device's key",
+    ),
+    "expire Tailscale device bltest's key",
+  );
+  assert.equal(
+    routeRequest(
+      { host: "api.hetzner.cloud", method: "DELETE", path: "/v1/servers/42", resource: "server/42" },
+      [{ key: "route:summary", label: "Summary", value: "delete Hetzner server bltest-vm", code: false }],
+      "Delete a Hetzner server",
+    ),
+    "delete Hetzner server bltest-vm",
+  );
+  assert.equal(
+    routeRequest(
+      { host: "api.polar.sh", method: "POST", path: "/v1/orders/ord_1/finalize" },
+      [{ key: "route:summary", label: "Summary", value: "charge Polar order of 12.50 USD for Alice", code: false }],
+      "Charge a Polar order",
+    ),
+    "charge Polar order of 12.50 USD for Alice",
+  );
+  assert.equal(
+    routeRequest(
+      { host: "api.example.com", method: "POST", path: "/v1/widgets/fixture" },
+      [{ key: "route:summary", label: "Summary", value: "POST api.example.com/v1/widgets/fixture", code: false }],
+    ),
+    "send a POST request to api.example.com/v1/widgets/fixture",
+  );
+  assert.equal(
+    flattenText(signedWords("github", "git.push", { repo: "octo/hello" }, { wholeRepo: true })),
+    "push to any branch but the default branch or release/* of octo/hello",
+  );
+
+  const link = routeEditRulesLink({ model: { gate: "route" } }, { credential: { id: "example-key" } });
+  assert.ok(link);
+  assert.equal(link.tag, "a");
+  assert.equal(link.attrs.href, "#credential=example-key");
+  assert.equal(link.attrs.target, "_blank");
+  assert.equal(link.attrs.rel, "noopener noreferrer");
+  assert.equal(link.attrs["aria-label"], "Edit rules for example-key");
+  assert.equal(flattenText(link), "Edit rules");
+  assert.equal(routeEditRulesLink({ model: { gate: "github" } }, { credential: { id: "github-octo" } }), null);
+  assert.equal(routeEditRulesLink({ model: { gate: "route" } }, { credential: { id: "../evil" } }), null);
+});
+
 test("analyzeRulesProposal computes canonical diff and warns on host widening, auth-bearing paths, wildcards, inject changes, and stale base", () => {
   assert.equal(rm.isAuthBearingPath("/v1/tokens/**"), true);
   assert.equal(rm.isAuthBearingPath("/oauth2/authorize"), true);

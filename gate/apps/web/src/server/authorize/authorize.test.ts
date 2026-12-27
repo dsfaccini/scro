@@ -1985,7 +1985,7 @@ describe("authorize: tag pushes (spar-01 §2.4)", () => {
     body: `${pkt(`${from} ${sha} refs/tags/${tag}\0 report-status side-band-64k object-format=sha1\n`)}0000PACK`,
   })
 
-  it.effect("persona-01 §2: a grant for this tag covers it at the approved commit only; moving the tag asks again", () => {
+  it.effect("persona-01 §2: tag.push refuses timed grants (grantCap none); approving once lets only that push through", () => {
     const world = new TestWorld()
     world.github = {
       ...world.github,
@@ -1999,12 +1999,11 @@ describe("authorize: tag pushes (spar-01 §2.4)", () => {
       const { browser, phone } = yield* signedIn
       const first = yield* Effect.forkChild(brokerCall(tagPush(shaB, "v1.4.0")))
       const [id = ""] = yield* pendingApprovals(browser)
-      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 20 })).status, 200)
+      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 20 })).status, 409)
+      assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
       assert.strictEqual((yield* Fiber.join(first)).decision, "allow")
       const rows = yield* SqlClient.SqlClient.pipe(Effect.flatMap((sql) => sql`SELECT scope FROM grants`))
-      const [row] = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ scope: Schema.String })))(rows)
-      assert.include(row?.scope ?? "", `"sha":"${shaB}"`)
-      assert.strictEqual((yield* brokerCall(tagPush(shaB, "v1.4.0"))).decision, "allow")
+      assert.strictEqual(rows.length, 0)
       const moved = yield* Effect.forkChild(brokerCall(tagPush(shaC, "v1.4.0", shaB)))
       const pending = yield* pendingApprovals(browser)
       assert.strictEqual(pending.length, 1)
