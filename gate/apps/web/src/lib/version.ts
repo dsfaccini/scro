@@ -1,10 +1,10 @@
 /**
- * The scro version a build runs, which the header shows. `git archive` fills
- * in the two strings below (`export-subst` in the root `.gitattributes`), and
- * every deployment's tree is an archive (docs/deploy/vm.md, "Operate"): the
- * nearest tag and the commits after it, such as `v0.3.1` or
- * `v0.3.1-4-g92077e7`, else the commit alone. A build from a checkout keeps
- * them as written and shows `dev`.
+ * The scro version a build runs, which the header shows. A release's image
+ * build writes its tag into `described` (`VERSION` in `apps/web/Dockerfile`).
+ * `git archive` fills in both strings (`export-subst` in the root
+ * `.gitattributes`): the nearest tag and the commits after it, such as
+ * `v0.3.1` or `v0.3.1-4-g92077e7`, else the commit alone. A build from a
+ * checkout keeps them as written and shows `dev`.
  */
 const described: string = "$Format:%(describe:tags)$"
 const commit: string = "$Format:%h$"

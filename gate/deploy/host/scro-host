@@ -17,8 +17,8 @@
 #   sudo scro-host rotate          after: the same, but the vault and the gate database stay
 #   sudo scro-host setup-code [--qr]  print the vault's one-time setup code; --qr adds a QR code
 #                                  of the vault page's link that fills it in
-#   sudo scro-host upgrade         stage the scro archive on stdin, build staged images and print
-#                                  the restart plan
+#   sudo scro-host upgrade         stage the deploy bundle's tar on stdin, pull its images (a source
+#                                  tree: build them) and print the restart plan
 #   sudo scro-host upgrade --apply swap the staged tree and images in, restart what changed
 #                                  for the first R21 cutover, run --apply with the staged kit
 #   sudo scro-host upgrade --rollback  swap the previous tree and images back in with no build
@@ -103,12 +103,17 @@ CADDY_STATE=/var/lib/scro-caddy
 
 r21_tree() { [[ -f ${1:-$DEPLOY}/admission-fence/compose.r21.yml ]]; }
 
+# source_tree DIR: DIR belongs to a source tree, whose images the kit builds. A deploy bundle leaves
+# compose.build.yml out, and its compose.yml pins the release's published images, which the kit pulls.
+source_tree() { [[ -f $1/compose.build.yml ]]; }
+
 # compose_at DIR ARGS...: docker compose on the deployment files in DIR, with this deployment's
 # deploy/.env and compose.local.yml. compose.yml names the project scro, so DIR does not change it.
 compose_at() {
   local dir=$1
   shift
   local files=(-f "$dir/compose.yml")
+  ! source_tree "$dir" || files+=(-f "$dir/compose.build.yml")
   [[ $(network) != tailnet ]] || files+=(-f "$dir/tailnet.yml")
   ! r21_tree "$dir" || files+=(-f "$dir/admission-fence/compose.r21.yml")
   [[ ! -f $DEPLOY/compose.local.yml ]] || files+=(-f "$DEPLOY/compose.local.yml")
@@ -561,8 +566,25 @@ EOF
   fi
 )
 
+# r21_ingress_binary: installs scro-ingress-fence, copied out of the release's proxy image, or built
+# from a tree that holds the proxy source.
 r21_ingress_binary() (
-  local version digest out
+  local version digest out image id=''
+  if [[ ! -f $SCRO/proxy/go.mod ]]; then
+    image=$(service_image "$SCRO" proxy)
+    digest="image $(docker image inspect -f '{{.Id}}' "$image")" || die "the proxy image $image is missing"
+    if [[ -x /usr/local/bin/scro-ingress-fence && -f $FENCE_ETC/ingress-build && $(cat "$FENCE_ETC/ingress-build") == "$digest" ]]; then
+      return
+    fi
+    trap '[[ -z $id ]] || docker rm "$id" >/dev/null; rm -f /usr/local/bin/scro-ingress-fence.next' EXIT
+    id=$(docker create "$image")
+    docker cp "$id:/scro-ingress-fence" /usr/local/bin/scro-ingress-fence.next
+    chown 0:0 /usr/local/bin/scro-ingress-fence.next
+    chmod 755 /usr/local/bin/scro-ingress-fence.next
+    mv /usr/local/bin/scro-ingress-fence.next /usr/local/bin/scro-ingress-fence
+    printf '%s\n' "$digest" >"$FENCE_ETC/ingress-build"
+    return
+  fi
   version=$(awk '$1 == "go" { print $2 }' "$SCRO/proxy/go.mod")
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid Proxy Go version"
   digest=$(cd "$SCRO/proxy" && find go.mod cmd/scro-ingress-fence internal -type f ! -name '*_test.go' -print0 |
@@ -654,10 +676,22 @@ svc.pop("build", None)
 print(json.dumps(svc, sort_keys=True).replace(os.environ["__ROOT"], "<scro>"))'
 }
 
-# tree_version [ROOT]: the scro version embedded in ROOT by git archive (export-subst in
-# gate/apps/web/src/lib/version.ts), or "dev" for a checkout or test tree.
+# tree_version [ROOT]: the release a deploy bundle's release.json names, else the scro version embedded
+# in ROOT by git archive (export-subst in gate/apps/web/src/lib/version.ts), or "dev" for a checkout
+# or test tree.
 tree_version() {
-  local f=${1:-$SCRO}/gate/apps/web/src/lib/version.ts
+  local f=${1:-$SCRO}/gate/apps/web/src/lib/version.ts release=${1:-$SCRO}/gate/deploy/release.json
+  if [[ -f $release ]]; then
+    python3 -c '
+import json, re, sys
+try:
+    v = json.load(open(sys.argv[1])).get("version", "")
+except Exception:
+    v = ""
+print(v if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", v) else "dev")
+' "$release"
+    return
+  fi
   [[ -f $f ]] || { echo dev; return; }
   python3 -c '
 import re, sys
@@ -758,6 +792,48 @@ record_images() {
   done <<<"$inputs" >"$IMAGES"
 }
 
+# image_recorded SVC IMG SUM: the kit built the image now tagged IMG from build inputs with hash SUM.
+image_recorded() {
+  grep -qxF "$1 $2 $3 $(docker image inspect -f '{{.Id}}' "$2" 2>/dev/null)" "$IMAGES" 2>/dev/null
+}
+
+# service_image ROOT SVC: the image reference SVC runs from the tree at ROOT.
+service_image() {
+  SCRO_IMAGE_TAG=local compose_at "$1/gate/deploy" config --format json |
+    __SVC=$2 python3 -c 'import json, os, sys; print(json.load(sys.stdin)["services"][os.environ["__SVC"]]["image"])'
+}
+
+# pull_images ROOT: pulls each published image the proxy and gate of the tree at ROOT run and this
+# host lacks. Containers keep running. An image ROOT builds is not pulled.
+pull_images() {
+  local root=$1 built svc ref
+  built=$(build_inputs "$root") || return
+  for svc in proxy gate; do
+    ! grep -q "^$svc " <<<"$built" || continue
+    ref=$(service_image "$root" "$svc") || return
+    docker image inspect "$ref" >/dev/null 2>&1 || {
+      log "pulling $ref"
+      docker pull -q "$ref" || return
+    }
+  done
+}
+
+# finish_images ROOT: makes ROOT's images ready when upgrade --apply did not. An older kit's --apply
+# neither pulls images nor reads compose.build.yml: its :local images are still the previous tree's.
+finish_images() {
+  local root=$1 inputs svc img sum
+  pull_images "$root" || return
+  inputs=$(build_inputs "$root") || return
+  while read -r svc img sum; do
+    [[ -n $svc ]] || continue
+    if ! image_recorded "$svc" "$img" "$sum"; then
+      stage_builds "$root" && promote_staged_images "$root" || return
+      break
+    fi
+  done <<<"$inputs"
+  record_images "$root"
+}
+
 # build_changed ROOT [ARGS...]: builds, with ARGS, each image of the tree at ROOT whose build inputs
 # changed since the kit built it, then records the images. An image whose inputs did not change keeps
 # its id, so compose keeps its container. A rebuild would not: compose writes its own version into
@@ -769,7 +845,7 @@ build_changed() {
   inputs=$(build_inputs "$root") || return
   while read -r svc img sum; do
     [[ -n $svc ]] || continue
-    grep -qxF "$svc $img $sum $(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null)" "$IMAGES" 2>/dev/null || todo+=("$svc")
+    image_recorded "$svc" "$img" "$sum" || todo+=("$svc")
   done <<<"$inputs"
   [[ ${#todo[@]} -eq 0 ]] || SCRO_IMAGE_TAG=local compose_at "$root/gate/deploy" build "$@" "${todo[@]}" || return
   record_images "$root"
@@ -794,7 +870,7 @@ stage_builds() {
   while read -r svc img sum; do
     [[ -n $svc ]] || continue
     staged=$(staged_tag "$img")
-    if grep -qxF "$svc $img $sum $(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null)" "$IMAGES" 2>/dev/null; then
+    if image_recorded "$svc" "$img" "$sum"; then
       [[ $staged == "$img" ]] || docker tag "$img" "$staged"
     else
       todo+=("$svc")
@@ -1259,9 +1335,10 @@ agent_route_ready() {
     wait_ready "http://$proxy_ip:8081/v1/status" && wait_gate_ready "http://$gate_ip:3000/api/health" 15
 }
 
-# start_scro [ARGS...]: builds, with ARGS, the images whose build inputs changed, then starts or
-# updates proxy, gate and Caddy.
+# start_scro [ARGS...]: pulls the published images this host lacks, or builds, with ARGS, those of a
+# source tree whose build inputs changed, then starts or updates proxy, gate and Caddy.
 start_scro() {
+  pull_images "$SCRO"
   build_changed "$SCRO" "$@"
   apply_restart
 }
@@ -1861,7 +1938,7 @@ cmd_install() {
     r21_model >/dev/null || die "invalid R21 Compose topology"
   fi
   setup_audit
-  log "build what changed, then start gate and proxy"
+  log "get the images, then start gate and proxy"
   start_scro
   log "done: sudo scro-host check, then sudo scro-host setup-code"
 }
@@ -1960,7 +2037,7 @@ print(c["volumes"][m[0]["source"]]["name"])') || return 1
 }
 
 # renew VOLUME...: deploy/.env again from install's settings only, with a new seam secret, scro's
-# containers and images removed and built again from the tree on disk, base images pulled, and the
+# containers and images removed and pulled again, or built again from a source tree, and the
 # named compose volumes deleted. Whoever had root until now could have copied or edited all of them.
 renew() {
   local k v keep=() names=() tmp
@@ -1984,7 +2061,7 @@ renew() {
   chmod 600 "$tmp"
   mv "$tmp" "$DEPLOY/.env"
   configure_scro
-  log "build again, base images pulled"
+  log "get the images again"
   start_scro --pull
 }
 
@@ -2024,46 +2101,80 @@ cmd_rotate() {
   log "done: a new seam secret, proxy CA and TLS keys. Unlock the vault. Machine tokens stay valid; each machine needs the new proxy CA, from Show setup lines of its token on the vault page; in the tailnet model, a DNS token to set"
 }
 
+# schema_facts ROOT: the gate migrations and the proxy stateVersion of the tree at ROOT, as JSON. A
+# deploy bundle lists them in release.json; a source tree holds the files. Fails closed when either
+# cannot be read.
+schema_facts() {
+  python3 -c '
+import json, os, re, sys
+root = sys.argv[1]
+release = os.path.join(root, "gate/deploy/release.json")
+migrations, state = None, None
+if os.path.exists(release):
+    try:
+        data = json.load(open(release))
+    except Exception:
+        sys.exit(f"scro-host: cannot roll back: could not read the migrations or stateVersion in {release}")
+    if isinstance(data, dict):
+        migrations = data.get("gateMigrations")
+        state = data.get("proxyStateVersion")
+    if not (
+        isinstance(migrations, list)
+        and migrations
+        and all(isinstance(m, str) and m for m in migrations)
+        and type(state) is int
+        and state >= 1
+    ):
+        sys.exit(f"scro-host: cannot roll back: could not read the migrations or stateVersion in {release}")
+else:
+    folder = os.path.join(root, "gate/apps/web/src/server/db/migrations")
+    if os.path.isdir(folder):
+        migrations = [f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f))]
+    store = os.path.join(root, "proxy/internal/store/store.go")
+    if os.path.isfile(store):
+        m = re.search(r"^\s*const\s+stateVersion\s*=\s*(\d+)\b", open(store).read(), re.M)
+        if not m:
+            sys.exit(f"scro-host: cannot roll back: could not read stateVersion in {store}")
+        state = int(m.group(1))
+    if not migrations or state is None:
+        sys.exit(f"scro-host: cannot roll back: could not read the migrations or stateVersion in {root}")
+print(json.dumps({"migrations": migrations, "state": state}))
+' "$1"
+}
+
 # rollback_check CUR OLD: refuses rollback across a new gate migration, a higher proxy
-# stateVersion, or a missing :previous image (Q10).
+# stateVersion, or a missing image of OLD (Q10).
 rollback_check() {
-  local cur=$1 old=$2 cur_mig old_mig added cur_store old_store inputs svc img prev
+  local cur=$1 old=$2 cur_facts old_facts inputs cur_built svc img need
   [[ -f $old/gate/deploy/compose.yml ]] || die "no previous tree at $old: nothing to roll back"
-  cur_mig=$cur/gate/apps/web/src/server/db/migrations
-  old_mig=$old/gate/apps/web/src/server/db/migrations
-  if [[ -d $cur_mig ]]; then
-    added=$(__CUR=$cur_mig __OLD=$old_mig python3 -c '
-import os
-cur = {f for f in os.listdir(os.environ["__CUR"]) if os.path.isfile(os.path.join(os.environ["__CUR"], f))}
-old = {f for f in os.listdir(os.environ["__OLD"]) if os.path.isfile(os.path.join(os.environ["__OLD"], f))} if os.path.isdir(os.environ["__OLD"]) else set()
-diff = sorted(cur - old)
-if diff:
-    print(", ".join(diff))
-')
-    [[ -z $added ]] || die "cannot roll back: this tree added gate migration(s) ($added) that $old does not have; fix forward instead"
-  fi
-  cur_store=$cur/proxy/internal/store/store.go
-  old_store=$old/proxy/internal/store/store.go
-  if [[ -f $cur_store && -f $old_store ]]; then
-    __CUR=$cur_store __OLD=$old_store python3 -c '
-import os, re, sys
-def read_ver(path):
-    m = re.search(r"^\s*const\s+stateVersion\s*=\s*(\d+)\b", open(path).read(), re.M)
-    if not m:
-        sys.exit(f"scro-host: cannot roll back: could not read stateVersion in {path}")
-    return int(m.group(1))
-c, o = read_ver(os.environ["__CUR"]), read_ver(os.environ["__OLD"])
-if c > o:
+  cur_facts=$(schema_facts "$cur") || exit 1
+  old_facts=$(schema_facts "$old") || exit 1
+  __CUR=$cur_facts __OLD=$old_facts __ROOT=$old python3 -c '
+import json, os, sys
+cur, old = json.loads(os.environ["__CUR"]), json.loads(os.environ["__OLD"])
+added = sorted(set(cur["migrations"] or []) - set(old["migrations"] or []))
+if added:
+    names, root = ", ".join(added), os.environ["__ROOT"]
+    sys.exit(f"scro-host: cannot roll back: this tree added gate migration(s) ({names}) that {root} does not have; fix forward instead")
+c, o = cur["state"], old["state"]
+if c is not None and o is not None and c > o:
     sys.exit(f"scro-host: cannot roll back: this tree raised proxy stateVersion from {o} to {c}; fix forward instead")
 ' || exit 1
-  fi
   inputs=$(build_inputs "$old") || die "cannot roll back: could not inspect $old"
+  cur_built=$(build_inputs "$cur") || die "cannot roll back: could not inspect $cur"
   while read -r svc img _; do
     [[ -n $svc ]] || continue
-    prev=$(previous_tag "$img")
-    [[ $prev == "$img" ]] || docker image inspect "$prev" >/dev/null 2>&1 ||
-      die "cannot roll back: previous image $prev for $svc is missing"
+    need=$(rollback_image "$cur_built" "$svc" "$img")
+    docker image inspect "$need" >/dev/null 2>&1 ||
+      die "cannot roll back: previous image $need for $svc is missing"
   done <<<"$inputs"
+  pull_images "$old" || die "cannot roll back: an image of $old is neither on this host nor pulled"
+}
+
+# rollback_image CUR_BUILT SVC IMG: the tag that holds the previous tree's image of SVC. The current
+# tree's build moved it to :previous; a current tree that pulls SVC's image left it at IMG.
+rollback_image() {
+  if grep -q "^$2 " <<<"$1"; then previous_tag "$3"; else echo "$3"; fi
 }
 
 lock_host_transition() {
@@ -2182,25 +2293,27 @@ cmd_cold_restore_cleanup() (
   result=success
 )
 
-# upgrade stages the archive on stdin, builds staged images, and prints the restart plan.
+# upgrade stages the deploy bundle's tar on stdin, pulls its images, or builds a source tree's as
+# :staged, and prints the restart plan.
 # upgrade --apply promotes :staged to :local (saving :previous), swaps the tree in, and runs the
 # new tree's kit for upgrade --finish. upgrade --rollback swaps the previous tree and :previous
 # images back in with no build.
 cmd_upgrade() {
-  local new=$SCRO.new old=$SCRO.old rolled=$SCRO.rolled-back f inputs svc img prev
+  local new=$SCRO.new old=$SCRO.old rolled=$SCRO.rolled-back f inputs cur_built svc img prev
   lock_host_transition || die "cannot lock the host transition"
   case ${1:-} in
     "")
-      [[ ! -t 0 ]] || die "pipe the scro archive in: git archive --prefix=scro/ SHA | ssh ... sudo scro-host upgrade"
+      [[ ! -t 0 ]] || die "pipe the release's deploy bundle in: gzip -dc scro-deploy-vX.Y.Z.tar.gz | ssh ... sudo scro-host upgrade"
       rm -rf "$new"
       mkdir -m 700 "$new"
       tar -x -C "$new" --strip-components=1
       [[ -f $new/gate/deploy/compose.yml ]] || die "the archive holds no gate/deploy/compose.yml"
       log "changes to the deployment files. Review, then: sudo scro-host upgrade --apply"
-      for f in compose.yml tailnet.yml Caddyfile caddy-dns/Caddyfile caddy-dns/Dockerfile proxy-gate.env.example host/scro-host host/upgrade-notice.py; do
+      for f in compose.yml compose.build.yml tailnet.yml Caddyfile caddy-dns/Caddyfile caddy-dns/Dockerfile proxy-gate.env.example host/scro-host host/upgrade-notice.py; do
         diff -uN "$DEPLOY/$f" "$new/gate/deploy/$f" || true
       done
-      log "building staged images"
+      pull_images "$new" || die "could not pull the images; nothing changed"
+      if source_tree "$new/gate/deploy"; then log "building staged images"; fi
       stage_builds "$new"
       print_restart_plan "$new"
       if ! diff -q "$HOST/scro-host" "$new/gate/deploy/host/scro-host" >/dev/null; then
@@ -2209,7 +2322,7 @@ cmd_upgrade() {
       ;;
     --apply)
       [[ ! -e /run/scro-host/upgrade-notice ]] || die "an upgrade is already in progress: finish it or roll it back"
-      [[ -f $new/gate/deploy/compose.yml ]] || die "nothing staged: pipe the archive into sudo scro-host upgrade first"
+      [[ -f $new/gate/deploy/compose.yml ]] || die "nothing staged: pipe the deploy bundle's tar into sudo scro-host upgrade first"
       if r21_tree "$new/gate/deploy"; then
         r21_nft_preflight
         r21_model "$new/gate/deploy" >/dev/null || die "invalid staged R21 Compose topology"
@@ -2217,8 +2330,10 @@ cmd_upgrade() {
       install -m 600 "$DEPLOY/.env" "$new/gate/deploy/.env"
       [[ ! -f $DEPLOY/compose.local.yml ]] || install -m 600 "$DEPLOY/compose.local.yml" "$new/gate/deploy/compose.local.yml"
       [[ ! -f $DEPLOY/versions.json ]] || install -m 644 "$DEPLOY/versions.json" "$new/gate/deploy/versions.json"
+      pull_images "$new" || die "could not pull the images; the running services did not change"
       ensure_staged_builds "$new"
       promote_staged_images "$new"
+      record_images "$new"
       rm -rf "$old"
       mv "$SCRO" "$old"
       mv "$new" "$SCRO"
@@ -2235,11 +2350,13 @@ cmd_upgrade() {
         notice_image=$(docker inspect -f '{{.Image}}' "$notice_image")
       fi
       inputs=$(build_inputs "$old") || die "cannot roll back: could not inspect $old"
+      cur_built=$(build_inputs "$SCRO") || die "cannot roll back: could not inspect $SCRO"
       while read -r svc img _; do
         [[ -n $svc ]] || continue
-        prev=$(previous_tag "$img")
+        prev=$(rollback_image "$cur_built" "$svc" "$img")
         [[ $prev == "$img" ]] || docker tag "$prev" "$img"
       done <<<"$inputs"
+      record_images "$old"
       install -m 600 "$DEPLOY/.env" "$old/gate/deploy/.env"
       [[ ! -f $DEPLOY/compose.local.yml ]] || install -m 600 "$DEPLOY/compose.local.yml" "$old/gate/deploy/compose.local.yml"
       [[ ! -f $DEPLOY/versions.json ]] || install -m 644 "$DEPLOY/versions.json" "$old/gate/deploy/versions.json"
@@ -2258,8 +2375,8 @@ cmd_upgrade() {
     --finish)
       # Audit watches follow the inode, so the rule on deploy/.env moved with the old tree.
       setup_audit
-      # --apply promoted this tree's images to :local; an older kit's --apply built :local directly.
-      record_images "$SCRO"
+      finish_images "$SCRO" ||
+        die "could not get the new images; the installed services are still running. Resume with sudo $KIT/scro-host upgrade --finish '${2:-}' $SCRO, or roll back with sudo scro-host upgrade --rollback"
       local proxy_id image_refs proxy_image gate_image
       proxy_id=$(compose ps -q proxy)
       image_refs=$(SCRO_IMAGE_TAG=local compose config --format json | python3 -c '
@@ -2363,8 +2480,9 @@ migrate() {
   # The old kit's defaults, which scro's differ from.
   [[ -n $(env_get SCRO_HOST_ADMIN) ]] || env_set SCRO_HOST_ADMIN cramadmin
   [[ $(network) != tailnet || -n $(env_get SCRO_HOST_TAILNET_TAG) ]] || env_set SCRO_HOST_TAILNET_TAG tag:cram
-  log "build scro while cram still runs"
-  build_changed "$SCRO" || { rm -f "$DEPLOY/.env"; die "the build failed; cram runs as before. Nothing changed"; }
+  log "get scro's images while cram still runs"
+  { pull_images "$SCRO" && build_changed "$SCRO"; } ||
+    { rm -f "$DEPLOY/.env"; die "could not get scro's images; cram runs as before. Nothing changed"; }
 
   log "stop cram: its containers and network go, its volumes and images stay. The vault locks"
   "$old/gate/deploy/host/cram-host" compose down

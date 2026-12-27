@@ -1,7 +1,12 @@
 # scro's two processes on one VM. docs/deploy/vm.md walks through it.
 #
 #   cp deploy/.env.example deploy/.env    # then fill it in
-#   docker compose -f deploy/compose.yml up -d --build
+#   docker compose -f deploy/compose.yml up -d
+#
+# A release's deploy bundle holds this file with both `unreleased` tags replaced
+# by the release's images, pinned by digest (scripts/build-deploy-bundle.mjs). A
+# checkout names no published image: build both from source by adding
+# `-f deploy/compose.build.yml` and `--build`.
 #
 # Compose reads deploy/.env for the ${...} values below. Each service gets only
 # the variables listed under its `environment`.
@@ -17,10 +22,7 @@ name: scro
 
 services:
   proxy:
-    build:
-      # The proxy process source in proxy/; it is not on a registry yet.
-      context: ${SCRO_PROXY_DIR:-../../proxy}
-    image: scro-proxy:${SCRO_IMAGE_TAG:-local}
+    image: ghcr.io/dsfaccini/scro-proxy:unreleased
     restart: unless-stopped
     stop_grace_period: 30s
     # The fetch lists: what the GitHub, AWS, Cloudflare, Railway and Fly gates
@@ -55,10 +57,7 @@ services:
       start_period: 10s
 
   gate:
-    build:
-      context: ..
-      dockerfile: apps/web/Dockerfile
-    image: scro-gate:${SCRO_IMAGE_TAG:-local}
+    image: ghcr.io/dsfaccini/scro-gate:unreleased
     restart: unless-stopped
     environment:
       # The UI origin. It never calls WebAuthn: every tap runs on the vault page.
