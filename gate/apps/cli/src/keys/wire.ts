@@ -193,10 +193,7 @@ export const parseRule = (text: string): Rule | undefined => {
   if (target === undefined || words.length === 0) return undefined
   const slash = target.indexOf("/")
   if (slash <= 0) return undefined
-  const methods = words.map((m) => m.toUpperCase())
-  if (methods.some((m) => m !== "*" && !/^[A-Z]+$/.test(m))) return undefined
-  if (methods.includes("*") && methods.length > 1) return undefined
-  return { host: target.slice(0, slash).toLowerCase(), methods, path: target.slice(slash) }
+  return { host: target.slice(0, slash).toLowerCase(), methods: words.map((m) => m.toUpperCase()), path: target.slice(slash) }
 }
 
 /** `HH:MM` on this machine's clock, as the person reads it beside the phone. */

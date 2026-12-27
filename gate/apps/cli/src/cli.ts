@@ -1793,7 +1793,9 @@ const setupCommand = Command.make("setup").pipe(
 const rules = (flag: string, texts: ReadonlyArray<string>) =>
   Effect.forEach(texts, (text) => {
     const rule = parseRule(text)
-    return rule === undefined
+    return rule === undefined ||
+      rule.methods.some((m) => m !== "*" && !/^[A-Z]+$/.test(m)) ||
+      (rule.methods.includes("*") && rule.methods.length > 1)
       ? Effect.fail(
           new UsageError({
             message: `${flag} takes a rule as the vault page writes one, METHODS host/path, such as "POST api.cloudflare.com/client/v4/accounts/*/cfd_tunnel/*/token"; got ${JSON.stringify(text)}`,
