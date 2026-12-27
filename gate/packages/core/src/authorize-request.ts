@@ -43,7 +43,7 @@ export const InstanceId = Schema.String.check(
   Schema.isPattern(/^[\x21-\x7e]{1,256}$/, { message: "expected a printable ASCII instance_id of 1 to 256 bytes" }),
 )
 
-/** The proxy process sends at most this many leading body bytes by default, on every gate but `github` and `azure`. */
+/** The proxy process sends at most this many leading body bytes by default, on every gate but `github`, `azure` and `ssbroker`. */
 export const bodyPreviewLimit = 64 * 1024
 
 /**
@@ -56,6 +56,9 @@ export const githubBodyPreviewLimit = 1024 * 1024
 
 /** The gate `azure`'s default preview: it holds a deployment's template whole, whose resources the classifier reads. */
 export const azureBodyPreviewLimit = 1024 * 1024
+
+/** The gate `ssbroker`'s default preview: it holds a peer directory whole, about 5 KiB of public keys per machine. */
+export const ssbrokerBodyPreviewLimit = 1024 * 1024
 
 /** Smallest configurable request-body preview cap in bytes (4 KiB): `MinBodyPreviewLimit` in `proxy/internal/gate`. */
 export const minBodyPreviewLimit = 4 * 1024
@@ -78,7 +81,7 @@ export interface BodyPreviewLimitsConfig {
 
 /** Built-in default preview cap in bytes for `gate`: `PreviewLimit` in `proxy/internal/gate`. */
 export const bodyPreviewLimitOf = (gate: string): number =>
-  gate === "github" ? githubBodyPreviewLimit : gate === "azure" ? azureBodyPreviewLimit : bodyPreviewLimit
+  gate === "github" ? githubBodyPreviewLimit : gate === "azure" ? azureBodyPreviewLimit : gate === "ssbroker" ? ssbrokerBodyPreviewLimit : bodyPreviewLimit
 
 /** Effective preview cap in bytes for `gate` given optional proxy-wide and per-gate overrides. */
 export const resolveBodyPreviewLimit = (gate: string, config?: BodyPreviewLimitsConfig): number => {
@@ -88,6 +91,7 @@ export const resolveBodyPreviewLimit = (gate: string, config?: BodyPreviewLimits
     config?.defaultOverride !== undefined && config.defaultOverride > 0 ? config.defaultOverride : bodyPreviewLimit
   if (gate === "github") return Math.max(base, githubBodyPreviewLimit)
   if (gate === "azure") return Math.max(base, azureBodyPreviewLimit)
+  if (gate === "ssbroker") return Math.max(base, ssbrokerBodyPreviewLimit)
   return base
 }
 

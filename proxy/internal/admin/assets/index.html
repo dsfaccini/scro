@@ -405,6 +405,13 @@
         </details>
       </div>
 
+      <!-- A service that runs on a host of its own, such as a Session Syncer broker. -->
+      <div class="field" id="host-fields" hidden>
+        <label for="cred-host">Admin host</label>
+        <input id="cred-host" name="host" class="mono" spellcheck="false" autocapitalize="none" autocorrect="off" autocomplete="off" placeholder="e.g. broker-admin.example.com" aria-describedby="cred-host-error">
+        <p class="field-error" id="cred-host-error" aria-live="polite"></p>
+      </div>
+
       <div class="field" id="cred-secret-field">
         <label for="cred-secret">Secret</label>
         <div class="secret-wrap">

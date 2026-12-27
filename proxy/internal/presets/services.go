@@ -9,6 +9,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
+	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
@@ -1451,5 +1452,29 @@ func MCP() Preset {
 		Deny:   []allowlist.Rule{},
 		Inject: []store.Injection{},
 		Env:    []string{"MCP_API_KEY"},
+	}
+}
+
+// SSBroker returns the preset of the admin API of session-syncer's message
+// broker, on the admin host the person names, with the broker's admin token as
+// a bearer token. It allows only the routes its gate classifies
+// (ssbroker.Routes), so the proxy process refuses any other. Reads go through;
+// enrolling or revoking a machine, publishing the peer directory and deleting
+// a pending device ask by the gate's policy. Each call returns fresh slices.
+func SSBroker() Preset {
+	var allow []allowlist.Rule
+	for _, r := range ssbroker.Routes {
+		allow = append(allow, rule(hostTemplate, []string{r.Method}, r.Path))
+	}
+	return Preset{
+		Name:   "ss-broker",
+		Title:  "Session Syncer broker",
+		Gate:   ssbroker.Gate,
+		Allow:  allow,
+		Deny:   []allowlist.Rule{},
+		Inject: []store.Injection{{Host: hostTemplate, Scheme: store.SchemeBearer}},
+		// The name session-syncer's admin client reads.
+		Env:        []string{"SS_BROKER_ADMIN_TOKEN"},
+		HostParams: map[string]string{HostParam: ssbroker.HostPattern},
 	}
 }

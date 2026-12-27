@@ -7,8 +7,8 @@ import { qrMatrix, qrPath } from "./qr.js";
 import * as rm from "./render-model.js";
 import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
-  AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup,
-  gatewayKeyHost, gatewayPlaceholder, hasTemplates, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
+  anyHost, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup,
+  gatewayKeyHost, gatewayPlaceholder, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
@@ -3235,6 +3235,7 @@ const PARAM_REFUSALS = {
   [BUCKET]: "not a bucket name of one DNS label: 3 to 63 of a-z, 0-9 and '-', with no dot",
   [LOCATION]: "not a Vertex AI location, such as us-central1, us or eu",
   [VAULT]: "not a Key Vault name: 3 to 24 of a-z, 0-9 and '-', starting with a letter",
+  [HOST]: "not a host name in lowercase with no port, such as broker-admin.example.com",
 };
 
 // ownFields reports whether the credential form shows fields of p's own.
@@ -3260,7 +3261,11 @@ function showTemplateFields(p, values = {}, services = null) {
   credentialTemplate = ownFields(p) ? p : null;
   const pair = keyPairPreset(credentialTemplate);
   const root = rootPreset(credentialTemplate);
-  $("template-fields").hidden = !credentialTemplate || Boolean(root);
+  const byHost = anyHost(credentialTemplate);
+  $("template-fields").hidden = !credentialTemplate || Boolean(root) || byHost;
+  $("host-fields").hidden = !byHost;
+  form.host.required = byHost;
+  form.host.value = (values[HOST] || []).join(" ");
   $("key-pair-fields").hidden = !pair;
   $("cred-secret-field").hidden = pair || Boolean(root);
   form.secret.required = !pair && !root;
@@ -3280,10 +3285,10 @@ function showTemplateFields(p, values = {}, services = null) {
     }
     $(`${r.el}-kind`).textContent = "";
   }
-  fill($("cred-services-list"), ...(credentialTemplate && !root ? presetServices(p).map((svc) => h("label", { class: "check" },
+  fill($("cred-services-list"), ...(credentialTemplate && !root && !byHost ? presetServices(p).map((svc) => h("label", { class: "check" },
     h("input", { type: "checkbox", name: "service", value: svc, checked: services === null || services.includes(svc) }),
     h("span", null, serviceTitle(svc)))) : []));
-  for (const [field, error] of [[form.regions, "cred-regions-error"], [form.buckets, "cred-buckets-error"], [form.key_id, "cred-key-id-error"],
+  for (const [field, error] of [[form.regions, "cred-regions-error"], [form.buckets, "cred-buckets-error"], [form.host, "cred-host-error"], [form.key_id, "cred-key-id-error"],
     [form.secret_key, "cred-secret-key-error"], [form.secret, "cred-secret-error"],
     ...Object.values(ROOT_PRESETS).flatMap((r) => [...(r.names ? [[form[r.names], `${r.namesEl}-error`]] : []), [form[r.field], `${r.el}-error`]])]) {
     field.removeAttribute("aria-invalid");
@@ -3304,7 +3309,8 @@ function readTemplateFields() {
   let bad = null;
   const root = rootPreset(credentialTemplate);
   const fields = root ? (root.names ? [[root.param, form[root.names], `${root.namesEl}-error`]] : [])
-    : [[REGION, form.regions, "cred-regions-error"], [BUCKET, form.buckets, "cred-buckets-error"]];
+    : anyHost(credentialTemplate) ? [[HOST, form.host, "cred-host-error"]]
+      : [[REGION, form.regions, "cred-regions-error"], [BUCKET, form.buckets, "cred-buckets-error"]];
   for (const [param, field, error] of fields) {
     values[param] = words(field.value);
     const refused = values[param].map((x) => [x, paramError(credentialTemplate, param, x)]).find(([, e]) => e);
@@ -3313,7 +3319,7 @@ function readTemplateFields() {
     $(error).textContent = message;
     if (refused && !bad) bad = { field, error, message };
   }
-  return { values, services: root ? null : pickedServices(), bad };
+  return { values, services: root || anyHost(credentialTemplate) ? null : pickedServices(), bad };
 }
 
 // fillTemplateRules writes the rules the template fields give into the rule
@@ -3338,6 +3344,11 @@ function checkTemplateFields() {
   }
   // A root preset has hosts that are always on, so it needs no name.
   if (rootPreset(credentialTemplate)) return;
+  if (anyHost(credentialTemplate)) {
+    if (t.values[HOST].length === 1) return;
+    markField(form.host, "cred-host-error", "name one host, such as broker-admin.example.com", true);
+    throw new PageError("bad_request", "name one admin host");
+  }
   if (!t.values[REGION].length) {
     markField(form.regions, "cred-regions-error", "name at least one region, such as us-east-1", true);
     throw new PageError("bad_request", "name at least one AWS region");
@@ -3462,7 +3473,7 @@ function renderChoices() {
   const presets = presetMatches(query);
   const sub = (text, mono) => h("span", { class: mono ? "combo-option-sub mono" : "combo-option-sub", translate: mono ? "no" : null }, text);
   const rows = [
-    ...presets.map((p) => [p.name, presetTitle(p), hasTemplates(p)
+    ...presets.map((p) => [p.name, presetTitle(p), anyHost(p) ? sub("On the admin host you name.") : hasTemplates(p)
       ? sub(`${andList(presetServices(p).map(serviceTitle).filter(Boolean))}${rootPreset(p) ? "." : ", in the regions you pick."}`)
       : sub([...new Set(p.allow.map((r) => r.host))].join(", "), true),
       null, () => chooseCredential(p)]),
@@ -3663,6 +3674,7 @@ function saveCredentialDraft() {
     buckets: f.buckets.value,
     locations: f.locations.value,
     vaults: f.vaults.value,
+    host: f.host.value,
     services: credentialTemplate ? pickedServices().join(" ") : "",
     agents: credentialReplacing ? "" : agentsPicked($("cred-agents-list")).join(" "),
     ...(!$("cred-llm-optin").hidden && f.llm_gate ? { llm_gate: f.llm_gate.checked } : {}),
@@ -3827,6 +3839,7 @@ function fillCredentialDialog(c) {
       form.buckets.value = str(draft.fields.buckets);
       form.locations.value = str(draft.fields.locations);
       form.vaults.value = str(draft.fields.vaults);
+      form.host.value = str(draft.fields.host);
       $("buckets-details").open = Boolean(form.buckets.value);
       const ticked = words(str(draft.fields.services));
       if (ticked.length) for (const box of $("cred-services-list").querySelectorAll("input")) box.checked = ticked.includes(box.value);
@@ -3854,7 +3867,8 @@ function focusCredentialDialog(c) {
   const form = $("credential-form");
   if (form.hidden) {
     if (matchMedia("(pointer: fine)").matches) focusChooser();
-  } else if (credentialTemplate && !rootPreset(credentialTemplate) && !c && !form.regions.value) focusOnFine(form.regions);
+  } else if (anyHost(credentialTemplate)) focusOnFine(form.host.value ? form.secret : form.host);
+  else if (credentialTemplate && !rootPreset(credentialTemplate) && !c && !form.regions.value) focusOnFine(form.regions);
   else focusOnFine(secretInput(form));
 }
 
@@ -3917,7 +3931,7 @@ function chooseCredential(p) {
   $("rules-details").open = !p;
   showCredentialStep("form");
   saveCredentialDraft();
-  (!p ? form.label : hasTemplates(p) && !rootPreset(p) ? form.regions : secretInput(form)).focus();
+  (!p ? form.label : anyHost(p) ? form.host : hasTemplates(p) && !rootPreset(p) ? form.regions : secretInput(form)).focus();
 }
 
 // ---- the .env import ----
@@ -9652,6 +9666,7 @@ function renderKeyReady(k) {
     h("div", { id: "key-check", role: "status" }),
     rootPreset(k.preset)?.field === "google_root" ? factList(googleOfferFacts(o)) : null,
     k.preset.name === "azure" ? [factList(azureOfferFacts(o)), h("p", { class: "hint" }, AZURE_ROLE_ADVICE)] : null,
+    anyHost(k.preset) ? factList([["Admin host", mono(o.regions[0] || "")]]) : null,
     o.mcp_oauth && o.mcp_oauth.cross_site_token_endpoint
       ? h("p", { class: "banner warn", id: "key-oauth-cross-site", role: "alert" },
           h("strong", null, "Cross-site token endpoint. "),
@@ -10359,7 +10374,7 @@ const shellWord = (s) => (/^[A-Za-z0-9_.,:/@%+=-]+$/.test(s) ? s : `'${s.replace
 // label the person typed; LABEL until they type one, since add-key needs a
 // label.
 const addKeyCommand = (p, r, label) =>
-  [`scro key add ${p.name}`, `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
+  [`scro key add ${p.name}`, ...(anyHost(p) ? ["--host HOST"] : []), `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
 
 function renderKeyWaiting(k) {
   const r = k.request;
@@ -12361,7 +12376,7 @@ const SENTENCE_VERBS = new Set((
   "abort accept activate add advertise allocate apply approve archive assign associate attach authorize backup batch begin bulk " +
   "bundle buy cancel change charge clear close comment commit complete configure confirm converse convert copy count create " +
   "deactivate deallocate decode decrypt delete deploy deprovision deregister describe destroy detach disable disassociate " +
-  "dismiss download edit embed enable encrypt execute expire export extend fetch finish fork generate get give import insert " +
+  "dismiss download edit embed enable encrypt enroll execute expire export extend fetch finish fork generate get give import insert " +
   "install invalidate invite invoke issue join kick label leave list lock make mark merge mint modify monitor move open pass " +
   "patch pause pin post predict provision publish purchase purge push put query re-run read reboot rebuild register reject " +
   "release remove rename renew reopen replace replicate report request rerun reset resize resolve restart restore resume retry " +
@@ -17092,7 +17107,7 @@ function init() {
     const field = $("rules-form")[f];
     if (field) field.addEventListener("input", () => markField(field, `rules-${f}-error`, ""));
   }
-  for (const f of ["regions", "buckets", "locations", "vaults"]) $("credential-form")[f].addEventListener("input", fillTemplateRules);
+  for (const f of ["regions", "buckets", "locations", "vaults", "host"]) $("credential-form")[f].addEventListener("input", fillTemplateRules);
   // Two presets share the Google root's field, so the chosen preset checks it.
   for (const { field: name, el } of [GOOGLE_ROOT, ROOT_PRESETS.azure]) {
     const field = $("credential-form")[name];

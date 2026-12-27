@@ -1171,6 +1171,45 @@ describe("scro doctor (A2)", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("flags a Session Syncer broker admin token, and passes the machine's own broker key unless others may read it", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(f.root, { recursive: true, force: true })))
+      f.gh(undefined)
+      const admin = ["ss_admin", "XXXXXXXXXXXXXXXXXXXXXXXX"].join("_")
+      const hostToken = ["ss_host", "buildbox", "YYYYYYYYYYYYYYYYYYYYYYYY"].join("_")
+      const path = "home/.config/session-syncer/broker-key.json"
+      const file = join(f.home, ".config", "session-syncer", "broker-key.json")
+      f.write(path, JSON.stringify({ version: 1, host_id: "buildbox", broker_token: hostToken }, null, 2))
+      chmodSync(file, 0o600)
+      const clean = yield* run({ SS_BROKER_ADMIN_TOKEN: "scro-ss-broker-k3n9x2ab" }, f)
+      assert.deepStrictEqual([clean.code, clean.out[0]], [0, "No bypass found on this machine."])
+      assert.isFalse(clean.out.some((line) => line.includes("broker-key.json")))
+
+      chmodSync(file, 0o640)
+      const open = yield* run({}, f)
+      assert.strictEqual(open.code, 0)
+      assert.strictEqual(
+        open.out[2],
+        "  ~/.config/session-syncer/broker-key.json: this machine's Session Syncer broker key, which other users may read or write (mode 0640). Run chmod 600 on the file.",
+      )
+
+      chmodSync(file, 0o600)
+      const moved = join(f.root, "home", "keys", "admin.json")
+      f.write("home/keys/admin.json", JSON.stringify({ broker_token: admin }, null, 2))
+      chmodSync(moved, 0o600)
+      f.write("home/project/.env", `BROKER=${admin}\n`)
+      const result = yield* run({ ANY_NAME: admin, SESSION_SYNCER_BROKER_KEY_PATH: "~/keys/admin.json" }, f)
+      assert.strictEqual(result.code, doctorFoundExitCode)
+      const fix = "It enrolls and revokes machines without scro. Store it with scro key add ss-broker --host HOST, run on your own computer, then remove it here."
+      assert.include(result.out, `  environment: ANY_NAME: a Session Syncer broker admin token. ${fix}`)
+      assert.include(result.out, `  ~/keys/admin.json line 2: a Session Syncer broker admin token. ${fix}`)
+      assert.strictEqual(result.out[0], "3 bypasses on this machine reach their services without scro:")
+      const printed = [...clean.out, ...open.out, ...result.out, ...result.err].join("\n")
+      for (const value of [admin, hostToken]) assert.notInclude(printed, value)
+    }).pipe(Effect.scoped),
+  )
+
   describe("Google credentials", () => {
     const refresh = "1//0realRefreshTokenQQQQQQQQQQQQQQQQ"
     const access = "ya29.a0realAccessTokenRRRRRRRRRRRRRRRR"

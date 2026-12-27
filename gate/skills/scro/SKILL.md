@@ -1,13 +1,13 @@
 ---
 name: scro
-description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud) or Slack (Slack SDKs, Bolt, slack.com/api) calls on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS ScroApprovalPending, Azure ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
+description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud), Slack (Slack SDKs, Bolt, slack.com/api) or Session Syncer broker admin calls on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS ScroApprovalPending, Azure ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack/Session Syncer broker scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
 ---
 
 # Working under scro
 
 scro decides what you may do on GitHub, AWS, Azure, Google Cloud, Google
 Workspace (Gmail, Drive and Calendar), Cloudflare, Railway, Fly.io, Hetzner
-Cloud and Slack. Every request to them from this machine goes through the
+Cloud, Slack and a Session Syncer broker. Every request to them from this machine goes through the
 scro proxy. The proxy asks the scro gate first and attaches the credential
 only when the gate allows the request. A key of another service, such as
 Tailscale, can carry ask rules: a request that matches one goes to the
@@ -19,7 +19,7 @@ one of three answers:
   phone or another device of theirs. scro holds the request while they
   decide; approved in time, your command completes as usual. It holds for up
   to 90 seconds on GitHub, Azure, Google Cloud, Google Workspace, Fly.io,
-  Hetzner Cloud and the generic gate, 50 seconds on Cloudflare and Railway,
+  Hetzner Cloud, a Session Syncer broker and the generic gate, 50 seconds on Cloudflare and Railway,
   and 25 seconds on Slack. On AWS, scro never holds: the request fails at
   once, and you send it again once the person approved it.
 - **deny**: the request fails with a message that says why.
@@ -46,6 +46,7 @@ Read a file when its row matches, before you run the command:
 | You run `hcloud` or call Hetzner Cloud's API | `references/hetzner.md` |
 | You run `polar` or call Polar's API | `references/polar.md` |
 | You call Slack's API, with an SDK, Bolt or `curl` | `references/slack.md` |
+| You enroll or revoke a machine on a Session Syncer broker, or call its admin API | `references/ss-broker.md` |
 | You run `e2b` | `references/e2b.md` |
 | You connect, adopt or call an MCP server through scro | `references/mcp.md` |
 | You use a PostgreSQL target on `pg.scro.agent`, or see a `SCRO_PG_`, `SCRO_PENDING_APPROVAL` or `SCRO_OUTCOME_UNKNOWN` code | `references/postgres.md` |
@@ -161,7 +162,7 @@ and no `scro:` line.
 ## Check before you act
 
 `scro policy check` checks GitHub requests only. It has no AWS, Azure, Google Cloud,
-Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, MCP or generic gate support yet.
+Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Session Syncer broker, MCP or generic gate support yet.
 
 Run `scro policy check` before a GitHub step whose answer you do not know:
 
@@ -203,7 +204,7 @@ When scro answers that approval `apr_…` is pending:
 
 Each service has its own policy. `--gate <gate>` names it: `github`, the
 default, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`,
-`fly`, `hetzner`, `slack`, `llm` or `mcp`. The MCP tools take it as `gate`.
+`fly`, `hetzner`, `slack`, `ssbroker`, `llm` or `mcp`. The MCP tools take it as `gate`.
 
 When the same kind of request keeps asking on a service other than GitHub,
 tell the person they can pick "from now on" on its approval page. It stops

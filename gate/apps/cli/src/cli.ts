@@ -1,6 +1,7 @@
 import { Clock, Console, Effect, FileSystem, Option, Ref, Result, Runtime, Schema } from "effect"
 import { Argument, CliConfig, Command, Flag, GlobalFlag, Param, Prompt, TerminalCapabilities } from "effect/cli"
 import { type AgentApproval, conditionTokens, editGuide } from "@scro/core/github"
+import { ssbrokerHostPattern } from "@scro/core/ssbroker"
 import packageJson from "../package.json" with { type: "json" }
 import { VerificationError } from "./attestation/encoding"
 import {
@@ -393,7 +394,7 @@ const whoamiCommand = Command.make("whoami", {}, () =>
 
 /** The gate whose policy a policy command reads or changes; without it, GitHub's. */
 const gateFlag = Flag.String("gate").pipe(
-  Flag.withDescription("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, llm or mcp"),
+  Flag.withDescription("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, ssbroker, llm or mcp"),
   Flag.optional,
 )
 
@@ -1853,9 +1854,16 @@ const customOffer = (input: {
 }) =>
   Effect.gen(function* () {
     const usage = (message: string) => new UsageError({ message })
+    if (input.preset === "ss-broker") {
+      const [host] = input.host
+      if (host === undefined || input.host.length > 1 || !ssbrokerHostPattern.test(host.toLowerCase())) {
+        return yield* usage("scro key add ss-broker needs one --host: the DNS name of the broker's admin host, such as broker-admin.example.com, with no scheme, port or path")
+      }
+      if (input.region.length > 0) return yield* usage("scro key add ss-broker takes --host, not --region")
+    }
     if (input.preset !== "custom") {
-      if (input.host.length + input.inject.length + input.ask.length + input.deny.length > 0) {
-        return yield* usage("--host, --inject, --ask and --deny go with scro key add custom: a preset's key takes its preset's hosts and injections")
+      if ((input.preset === "ss-broker" ? 0 : input.host.length) + input.inject.length + input.ask.length + input.deny.length > 0) {
+        return yield* usage("--host, --inject, --ask and --deny go with scro key add custom, and --host with ss-broker: a preset's key takes its preset's hosts and injections")
       }
       return undefined
     }
@@ -1955,10 +1963,10 @@ const signInOf = (input: {
     : Effect.succeed(undefined)
 }
 
-/** The wizard asks for it only with this preset, with `about` in place of its description. */
-const askedWith = (preset: (typeof addKeyPresets)[number], need: "required" | "optional", about?: string) =>
+/** The wizard asks for it only with this preset, or one of these, with `about` in place of its description. */
+const askedWith = (preset: (typeof addKeyPresets)[number] | ReadonlyArray<(typeof addKeyPresets)[number]>, need: "required" | "optional", about?: string) =>
   Param.annotate(Question, {
-    need: (answers) => (answers["preset"]?.includes(preset) === true ? need : "skip"),
+    need: (answers) => ([preset].flat().some((p) => answers["preset"]?.includes(p) === true) ? need : "skip"),
     ...(about === undefined ? {} : { about }),
   })
 
@@ -2032,7 +2040,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         Flag.atLeast(0),
         askedWith("azure", "optional"),
       ),
-      host: Flag.String("host").pipe(Flag.withDescription("For custom: a host the key reaches, such as team.example.com. Repeat for several."), Flag.atLeast(0), askedWith("custom", "required")),
+      host: Flag.String("host").pipe(Flag.withDescription("For custom: a host the key reaches, such as team.example.com. Repeat for several. For ss-broker: the broker's admin host, one."), Flag.atLeast(0), askedWith(["custom", "ss-broker"], "required")),
       allow: Flag.String("allow").pipe(
         Flag.withDescription(
           "An allow rule beside the preset's, on one of its hosts, as the vault page writes rules: METHODS host/path. The phone shows it in red. Repeat for several.",
@@ -2155,7 +2163,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               env: custom === undefined ? [...new Set(input.env)].sort() : [],
               folder: input.folder,
               stdin: input.stdin,
-              regions: file === undefined ? input.region : input.preset === "azure" ? input.vault : input.location,
+              regions: input.preset === "ss-broker" ? input.host.map((host) => host.toLowerCase()) : file === undefined ? input.region : input.preset === "azure" ? input.vault : input.location,
               allow,
               dropDeny,
               newAgent: input.newAgent,
@@ -2188,6 +2196,10 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       {
         command: "scro key add google-workspace --client client_secret.json --label personal --for buildbox",
         description: "Gmail, Drive and Calendar: sign in to Google with your own OAuth client",
+      },
+      {
+        command: "scro key add ss-broker --host broker-admin.example.com --label broker --for laptop",
+        description: "The admin token of a Session Syncer message broker, for its admin host alone",
       },
       {
         command: "scro key add custom --label team --host api.example.com --allow 'GET api.example.com/v1/**' --inject bearer --env EXAMPLE_API_KEY --for buildbox",

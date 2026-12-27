@@ -51,6 +51,7 @@ import {
 } from "@scro/core/googleworkspace"
 import { HetznerGrantScope, HetznerPolicy, hetznerPolicyRules, hetznerWidthCapFor } from "@scro/core/hetzner"
 import { SlackGrantScope, SlackPolicy, slackPolicyRules, slackWidthCapFor } from "@scro/core/slack"
+import { SsbrokerGrantScope, SsbrokerPolicy, ssbrokerPolicyRules, ssbrokerUnnamedTargets } from "@scro/core/ssbroker"
 import { McpGrantScope, McpPolicy, mcpPolicyRules } from "@scro/core/mcp"
 import { RailwayGrantScope, RailwayPolicy, railwayFactsRules } from "@scro/core/railway"
 import { Effect, Option, Result, Schema } from "effect"
@@ -322,6 +323,22 @@ export const evaluateScopeMode = (
           ...(resource === undefined ? {} : { resource }),
         },
         unresolved: [],
+      }).decision.mode
+    }
+    case "ssbroker": {
+      const p = decodeWith(SsbrokerPolicy, policy)
+      const s = decodeWith(SsbrokerGrantScope, full)
+      if (Option.isNone(p) || Option.isNone(s)) return null
+      const scope = s.value
+      const enroll = scope.action === "broker.machine.enroll"
+      return evaluateActionWorkWith(ssbrokerPolicyRules, p.value, agentId, {
+        action: scope.action,
+        broker: scope.broker,
+        host: scope.host,
+        targets: { broker: scope.broker, host: scope.host, ...(enroll ? { tier: scope.tier } : {}) },
+        unresolved: [],
+        unnamed: ssbrokerUnnamedTargets(scope.action),
+        unshown: [],
       }).decision.mode
     }
     case "mcp": {

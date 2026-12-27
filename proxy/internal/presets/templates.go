@@ -18,15 +18,27 @@ import (
 // credential.put sees only real hosts. A preset's HostParams name the params
 // and the pattern each value matches.
 
-// The host params of the preset aws, a region and a bucket name, and of the
-// preset gcp, a Google Cloud location; and of the preset azure, a Key Vault's
-// name.
+// The host params of the preset aws, a region and a bucket name; of the
+// preset gcp, a Google Cloud location; of the preset azure, a Key Vault's
+// name; and of the preset ss-broker, the whole host a person names.
 const (
 	RegionParam   = "r"
 	BucketParam   = "b"
 	LocationParam = "l"
 	VaultParam    = "v"
+	HostParam     = "h"
 )
+
+// hostTemplate is the template that is a whole host, dots and all: every
+// deployment of the service runs on a host of its own.
+const hostTemplate = "{" + HostParam + "}"
+
+// AnyHost reports whether p's hosts are whatever host a person names. Such a
+// preset is told by its credentials' gate, never by their hosts (Of).
+func (p Preset) AnyHost() bool {
+	_, ok := p.HostParams[HostParam]
+	return ok
+}
 
 // paramOf returns the host param a template label names and the literal
 // suffix after it, "" or one that starts with "-"; "", "" for a literal label.
@@ -96,6 +108,14 @@ func (p Preset) hostTemplates() []string {
 // template with, or false when it does not fill it. A literal host binds no
 // value.
 func (p Preset) bind(template, host string) (map[string]string, bool) {
+	if template == hostTemplate {
+		name := strings.TrimSuffix(strings.ToLower(host), ":443")
+		re, err := regexp.Compile(p.HostParams[HostParam])
+		if !p.AnyHost() || err != nil || !re.MatchString(name) {
+			return nil, false
+		}
+		return map[string]string{HostParam: name}, true
+	}
 	tl := strings.Split(template, ".")
 	hl := strings.Split(strings.TrimSuffix(strings.ToLower(host), ":443"), ".")
 	if len(tl) != len(hl) {

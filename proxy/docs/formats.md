@@ -571,7 +571,8 @@ or `googleworkspace`, only Google's error object (`docs/seam.md` §1); for a cal
 `railway`, only the Railway shape of its route below; for a call of the
 gate `fly`, only the Fly shape of its route below; for a call of the gate
 `hetzner`, only the Hetzner Cloud envelope below; for a call of the gate
-`slack`, only the Slack shape below. Any other deny is a
+`slack`, only the Slack shape below; for a call of the gate
+`ssbroker`, only the broker shape below. Any other deny is a
 failure → `503`.
 
 GraphQL error:
@@ -813,6 +814,24 @@ byte for byte. `internal/proxy` `TestSlackVectors` writes it
 (`go test ./internal/proxy -run TestSlackVectors -update`) and checks the
 refusals; `internal/gate` `TestSlackDenyVectors` runs the denies. The gate
 `slack`'s deny answers must produce the accepted bodies.
+
+A Session Syncer message broker, for a call of the gate `ssbroker`
+(`internal/gate` `checkSSBrokerDeny`), and for every refusal the proxy process
+itself writes on a host that a credential of that gate names
+(`internal/ssbroker` `ErrorBody`, `RefusalBody`):
+
+- A deny's `status` is 400 to 499 except `429`; a refusal keeps its own
+  status, a `502` or `503` among them. `content_type` is `application/json`.
+- `body` is at most 64 KiB of valid UTF-8 that the canonical-action parser
+  accepts, an object with exactly the strings `error` and `message`.
+- `error` is `"scro_denied"`, or `"scro_approval_pending"` for an ask refusal;
+  a refusal of the proxy process always uses `"scro_denied"`.
+- `message` starts `scro: ` and, decoded, is 1 to 4096 Unicode code points
+  with no control character except LF.
+
+```json
+{"error":"scro_approval_pending","message":"scro: waiting for approval..."}
+```
 
 ## Agent signature
 

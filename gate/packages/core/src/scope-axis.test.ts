@@ -15,6 +15,7 @@ import { githubScopeAxes } from "./github"
 import { workspaceScopeAxes } from "./googleworkspace"
 import { hetznerScopeAxes } from "./hetzner"
 import { slackScopeAxes } from "./slack"
+import { ssbrokerScopeAxes } from "./ssbroker"
 import { llmActions, llmGrantCapFor, LlmGrantWidth, llmScopeAxes } from "./llm"
 import { mcpScopeAxes } from "./mcp"
 import { composableGrantCapForWith, type ActionMeta } from "./policy"
@@ -35,6 +36,7 @@ describe("shared ScopeAxis descriptors (#69 Part 2)", () => {
     ["github", githubScopeAxes],
     ["hetzner", hetznerScopeAxes],
     ["slack", slackScopeAxes],
+    ["ssbroker", ssbrokerScopeAxes],
     ["llm", llmScopeAxes],
     ["mcp", mcpScopeAxes],
   ]

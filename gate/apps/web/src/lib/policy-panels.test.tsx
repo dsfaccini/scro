@@ -28,6 +28,7 @@ const nonDefaultPanelNames: ReadonlyArray<string> = [
   "PgPolicyPanel",
   "RailwayPolicyPanel",
   "SlackPolicyPanel",
+  "SsbrokerPolicyPanel",
 ]
 
 const nonGithubCoreModules: ReadonlyArray<string> = [
@@ -43,6 +44,7 @@ const nonGithubCoreModules: ReadonlyArray<string> = [
   "@scro/core/pg",
   "@scro/core/railway",
   "@scro/core/slack",
+  "@scro/core/ssbroker",
 ]
 
 describe("/policy code splitting and layout stability", () => {
@@ -71,8 +73,8 @@ describe("/policy code splitting and layout stability", () => {
     }
   })
 
-  it("registers all 12 lazy gate panels and deduplicates in-flight dynamic loads", () => {
-    assert.strictEqual(lazyGateIds.length, 12)
+  it("registers all 13 lazy gate panels and deduplicates in-flight dynamic loads", () => {
+    assert.strictEqual(lazyGateIds.length, 13)
     assert.isFalse(isLazyGateId("github"))
     assert.isFalse(isLazyGateId("unknown"))
     for (const id of lazyGateIds) {
@@ -102,6 +104,7 @@ describe("/policy code splitting and layout stability", () => {
       fly: stubLoader,
       hetzner: stubLoader,
       slack: stubLoader,
+      ssbroker: stubLoader,
       llm: stubLoader,
       mcp: stubLoader,
       pg: stubLoader,

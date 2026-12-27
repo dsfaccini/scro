@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
+  anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
   mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow,
   presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
   unknownMethod, upgradeRules, wipe,
@@ -1325,4 +1325,24 @@ test("checkGoogleRoot takes only a person's sign-in for google-workspace and eit
   assert.deepEqual(checkGoogleRoot(JSON.stringify(user), "google-workspace"), { type: "authorized_user", client_id: user.client_id });
   assert.match(checkGoogleRoot('{"type": "service_account"}', "google-workspace").error, /authorized_user/);
   assert.deepEqual(checkGoogleRoot(JSON.stringify(user), "google-search-console"), { type: "authorized_user", client_id: user.client_id });
+});
+
+test("ss-broker takes the one host the person names, and only its gate tells a credential is of it", () => {
+  const p = served.find((x) => x.name === "ss-broker");
+  const withGate = served.map((x) => ({ ...x, gate: { "ss-broker": "ssbroker", github: "github" }[x.name] || "" }));
+  const host = "broker-admin.example.com";
+  assert.equal(anyHost(p), true);
+  assert.deepEqual(served.filter(anyHost).map((x) => x.name), ["ss-broker"]);
+  assert.equal(offerParam(p), "h");
+  const filled = fillPreset(p, { h: [host] });
+  assert.deepEqual([...new Set(filled.allow.map((r) => r.host))], [host]);
+  assert.deepEqual(filled.inject, [{ host, scheme: "bearer" }]);
+  assert.equal(paramError(p, "h", host), null);
+  for (const bad of ["localhost", "Broker.example.com", "a.example.com:8443", "192.0.2.1", "*.example.com", "https://a.example.com"]) assert.ok(paramError(p, "h", bad), bad);
+  // Every host fits its template, so a host alone names no ss-broker preset.
+  assert.equal(namesHost(p, host), false);
+  const stored = { allow: filled.allow, inject: filled.inject };
+  assert.deepEqual(presetsNaming(withGate, { ...stored, gate: "ssbroker" }).map((x) => x.name), ["ss-broker"]);
+  assert.deepEqual(presetsNaming(withGate, stored), []);
+  assert.deepEqual(presetForEnv("SS_BROKER_ADMIN_TOKEN"), { kind: "single", preset: "ss-broker" });
 });

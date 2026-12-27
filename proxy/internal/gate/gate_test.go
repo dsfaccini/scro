@@ -199,6 +199,8 @@ func TestPreviewLimitPerGate(t *testing.T) {
 		{"aws", BodyPreviewLimit, BodyPreviewLimit, false},
 		{"azure", AzureBodyPreviewLimit, AzureBodyPreviewLimit, false},
 		{"azure", AzureBodyPreviewLimit + 1, AzureBodyPreviewLimit, true},
+		{"ssbroker", SSBrokerBodyPreviewLimit, SSBrokerBodyPreviewLimit, false},
+		{"ssbroker", SSBrokerBodyPreviewLimit + 1, SSBrokerBodyPreviewLimit, true},
 	} {
 		srv, calls := fakeGateProcess(t, allowWithHash)
 		r := sampleRequest(bytes.Repeat([]byte("x"), tc.size))

@@ -534,10 +534,10 @@ func (p Preset) ForRegions(regions []string) Preset {
 }
 
 // OfferParam is the host param a credential offer's regions fill: the preset
-// gcp's location {l}, the preset azure's vault name {v}, else the preset aws's
-// region {r}.
+// gcp's location {l}, the preset azure's vault name {v}, the preset
+// ss-broker's host {h}, else the preset aws's region {r}.
 func (p Preset) OfferParam() string {
-	for _, param := range []string{LocationParam, VaultParam} {
+	for _, param := range []string{LocationParam, VaultParam, HostParam} {
 		if _, ok := p.HostParams[param]; ok {
 			return param
 		}

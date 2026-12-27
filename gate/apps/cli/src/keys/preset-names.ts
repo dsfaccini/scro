@@ -50,6 +50,7 @@ export const presetNames = [
   "scrapecreators",
   "slack",
   "slack-user",
+  "ss-broker",
   "tailscale",
   "tavily",
   "tinify",

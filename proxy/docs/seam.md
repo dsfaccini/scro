@@ -32,7 +32,7 @@ Content-Type: application/json
   "method": "PUT",
   "url": "https://api.github.com/repos/o/r/pulls/12/merge",   // https://{host}{request-target}, exactly as sent upstream
   "headers": { "content-type": "…", "accept": "…" },        // the forwarded set plus the gate's declared headers, lower-case names
-  "body_b64": "…",                  // first 64 KiB of the body by default (1 MiB on github and azure), or up to body_preview_limit when configured, base64url without padding
+  "body_b64": "…",                  // first 64 KiB of the body by default (1 MiB on github, azure and ssbroker), or up to body_preview_limit when configured, base64url without padding
   "body_truncated": false,
   "body_sha256": "…",               // lower-case hex SHA-256 of the full body; "" when streamed
   "body_streamed": false,           // true only on a stream route: the body is not read yet
@@ -73,7 +73,7 @@ Content-Type: application/json
   answers for any URL; its classifier denies a host it does not serve.
 - `body_preview_limit` is optional: present when the proxy process configured
   the gate's request-body preview cap away from its built-in default (`1 MiB`
-  on `github` and `azure`, `64 KiB` on every other gate), via
+  on `github`, `azure` and `ssbroker`, `64 KiB` on every other gate), via
   `SCRO_PROXY_BODY_PREVIEW_LIMIT` or `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT`
   (C-configurable-body-preview-cap). It is an integer in bytes from `4096`
   (`4 KiB`) to `4194304` (`4 MiB`). When absent, the gate process uses the
@@ -218,7 +218,11 @@ Content-Type: application/json
   the query as sent: the allowlist ignores case, a trailing slash, a repeated
   slash and percent-encoding, so the gate matches `/api/{method}` exactly and
   denies any other spelling.
-- On `api.hetzner.cloud`, on Tier-1 direct LLM hosts (`llm`), on remote MCP
+- The gate `ssbroker` has no fixed host: each credential of the preset
+  `ss-broker` names its own broker's admin host. The gate declares no header.
+  It gets the ten admin routes of `proxy/internal/ssbroker` `Routes`, sees one
+  candidate, and refuses any other method or path, and a body that arrives cut.
+- On `api.hetzner.cloud`, on a broker's admin host (`ssbroker`), on Tier-1 direct LLM hosts (`llm`), on remote MCP
   hosts (`mcp`), and on any future HTTP gate, the proxy process likewise
   selects one candidate by placeholder when several credentials match
   (`docs/design/credential-selection.md`) (C-placeholder-selection-default),
@@ -423,6 +427,13 @@ Response, `200 OK` always, at most 1 MiB:
   starts `scro: `. Any other deny for such a call fails closed with 503. The
   vectors are `proxy/docs/testdata/slack_denies.json`, each with the URL that
   picks its status, which the gate's deny answers must match.
+- A deny for a call of the gate `ssbroker` takes the broker's error shape
+  (`proxy/internal/gate/ssbrokerdeny.go`, `proxy/docs/formats.md` "Deny
+  shapes"): `status` 400 to 499 except `429`, `content_type`
+  `application/json`, at most 64 KiB of valid UTF-8 with no key twice, and
+  `{"error":"scro_denied"|"scro_approval_pending","message":"scro: …"}` with a
+  message that follows the AWS rules above and starts `scro: `. Any other deny
+  for such a call fails closed with 503.
 - A deny for a call of the gate `mcp` (`proxy/internal/gate/mcpdeny.go`,
   `proxy/docs/testdata/mcp_denies.json`) takes `content_type`
   `application/json`, at most 64 KiB of valid UTF-8 with no key twice, and

@@ -158,6 +158,7 @@ only the operations above out of those defaults.
 | [Fly.io](../../gate/packages/core/src/fly/actions.ts) | `wireguard.connect`, `credential.mint`, `access.grant`, `store.destroy` | `build.remote`, `user.write`. Keep both defaults. |
 | [Hetzner Cloud](../../gate/packages/core/src/hetzner/actions.ts) | None | None. Credential rules and gate validation still apply. |
 | [Slack](../../gate/packages/core/src/slack/actions.ts) | `socket.open`, `credential.mint` | `connect.write`, `app.write`. Keep both defaults. |
+| [Session Syncer broker](../../gate/packages/core/src/ssbroker/actions.ts) | None | None. Every write defaults to Ask, and an Allow covers a `controller` enrollment only when the rule names that tier. |
 | [Route](../../gate/packages/core/src/route/index.ts) | None | None. `route.call` defaults to Ask and handles matched credential ask rules where no named gate applies. |
 
 ## Current credential preset inventory

@@ -26,6 +26,7 @@ import {
 } from "@scro/core/github"
 import { hetznerActionNames, hetznerActions } from "@scro/core/hetzner"
 import { slackActionNames, slackActions } from "@scro/core/slack"
+import { ssbrokerActionNames, ssbrokerActions } from "@scro/core/ssbroker"
 import { mcpActionNames, mcpActions } from "@scro/core/mcp"
 import { railwayActionNames, railwayActions } from "@scro/core/railway"
 import { Clock, Effect, Fiber, Result, Schema } from "effect"
@@ -133,6 +134,7 @@ describe("capReason completeness across all gates", () => {
       ["azure", azureActionNames.map((n) => [n, azureActions[n]])],
       ["hetzner", hetznerActionNames.map((n) => [n, hetznerActions[n]])],
       ["slack", slackActionNames.map((n) => [n, slackActions[n]])],
+      ["ssbroker", ssbrokerActionNames.map((n) => [n, ssbrokerActions[n]])],
       ["mcp", mcpActionNames.map((n) => [n, mcpActions[n]])],
       ["railway", railwayActionNames.map((n) => [n, railwayActions[n]])],
     ]

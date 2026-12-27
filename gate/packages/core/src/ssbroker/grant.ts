@@ -1,0 +1,121 @@
+/**
+ * The broker gate's grants. One width, `host`: one machine on one broker. An
+ * enroll grant exists only for an ephemeral machine and holds the projects and
+ * the latest expiry the person read; the machine's keys may change.
+ */
+import { Result, Schema } from "effect"
+import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse } from "../grant"
+import type { SsbrokerCallAction } from "./classify"
+import { type SsbrokerDecision, ssbrokerGrantCapFor, type SsbrokerPolicy } from "./policy"
+
+export const ssbrokerGrantWidths = ["host"] as const
+export const SsbrokerGrantWidth = Schema.Literals(ssbrokerGrantWidths)
+export type SsbrokerGrantWidth = typeof SsbrokerGrantWidth.Type
+
+const common = {
+  agentId: Schema.NonEmptyString,
+  groupId: Schema.optionalKey(Schema.NonEmptyString),
+  width: SsbrokerGrantWidth,
+  broker: Schema.NonEmptyString,
+  host: Schema.NonEmptyString,
+  limit: GrantLimit,
+}
+
+export const SsbrokerGrantScope = Schema.Union([
+  Schema.Struct({
+    ...common,
+    action: Schema.Literal("broker.machine.enroll"),
+    tier: Schema.Literal("ephemeral"),
+    /** The projects the machine may message about; absent: every project. */
+    projects: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+    /** The latest expiry an enrollment under the grant may set, in epoch milliseconds. */
+    expiresAtMs: Schema.Int,
+  }),
+  Schema.Struct({ ...common, action: Schema.Literal("broker.machine.revoke") }),
+])
+export type SsbrokerGrantScope = typeof SsbrokerGrantScope.Type
+
+export const SsbrokerGrant = grantSchema(SsbrokerGrantScope)
+export type SsbrokerGrant = typeof SsbrokerGrant.Type
+
+const sameProjects = (a: ReadonlyArray<string> | undefined, b: ReadonlyArray<string> | undefined): boolean =>
+  a === undefined || b === undefined ? a === b : a.length === b.length && a.every((p, i) => p === b[i])
+
+/** Why `action` gets no grant, or `undefined` when it can. The cap is checked apart. */
+export const ssbrokerGrantIssue = (action: SsbrokerCallAction): string | undefined => {
+  if (action.action !== "broker.machine.enroll" && action.action !== "broker.machine.revoke") {
+    return `${action.action} gets no grant: each request needs its own approval`
+  }
+  if (action.unshown.length > 0) return "the request sends fields this page does not show, so it gets no grant"
+  return action.action === "broker.machine.enroll" && action.enrollment?.tier !== "ephemeral"
+    ? "only an ephemeral machine's enrollment gets a grant"
+    : undefined
+}
+
+/** The grant's scope for `action`; none where it gets no grant. */
+export const ssbrokerGrantScopeOf = (options: {
+  readonly agentId: string
+  readonly groupId?: string | undefined
+  readonly action: SsbrokerCallAction
+  readonly limit: GrantLimit
+}): SsbrokerGrantScope | undefined => {
+  const { action, agentId, groupId, limit } = options
+  if (action.host === undefined || ssbrokerGrantIssue(action) !== undefined) return undefined
+  const scope = { agentId, ...(groupId === undefined ? {} : { groupId }), width: "host" as const, broker: action.broker, host: action.host, limit }
+  if (action.action === "broker.machine.revoke") return { ...scope, action: action.action }
+  const enrollment = action.enrollment
+  if (action.action !== "broker.machine.enroll" || enrollment?.tier !== "ephemeral" || enrollment.expiresAtMs === undefined) return undefined
+  return {
+    ...scope,
+    action: action.action,
+    tier: enrollment.tier,
+    ...(enrollment.projects === undefined ? {} : { projects: enrollment.projects }),
+    expiresAtMs: enrollment.expiresAtMs,
+  }
+}
+
+export const ssbrokerGrantContains = (a: SsbrokerGrantScope, b: SsbrokerGrantScope): boolean => {
+  if (a.agentId.toLowerCase() !== b.agentId.toLowerCase() || !grantGroupContains(a.groupId, b.groupId)) return false
+  if (a.broker !== b.broker || a.host !== b.host) return false
+  if (a.action === "broker.machine.revoke" || b.action === "broker.machine.revoke") return a.action === b.action
+  return sameProjects(a.projects, b.projects) && b.expiresAtMs <= a.expiresAtMs
+}
+
+/** The grant the policy in force offers for `action` at `limit`, or why it offers none. */
+export const ssbrokerGrantScopeFor = (
+  policy: Pick<SsbrokerPolicy, "grantCaps">,
+  options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: SsbrokerCallAction; readonly limit: GrantLimit },
+): Result.Result<SsbrokerGrantScope, GrantError> => {
+  const { action, limit } = options
+  const refuse = (message: string) => Result.fail(new GrantError({ reason: "not-grantable", message }))
+  const cap = ssbrokerGrantCapFor(policy, action.action)
+  if (cap === "none") return refuse(`${action.action} cannot be granted`)
+  const issue = ssbrokerGrantIssue(action)
+  if (issue !== undefined) return refuse(issue)
+  if (!fitsCap(limit, cap)) {
+    return Result.fail(new GrantError({ reason: "cap-exceeded", message: `${action.action} grants are capped at ${cap.minutes} min and ${cap.uses} uses` }))
+  }
+  const scope = ssbrokerGrantScopeOf(options)
+  return scope === undefined ? refuse(`${action.action} cannot be granted`) : Result.succeed(scope)
+}
+
+export const ssbrokerGrantCovers = (
+  policy: Pick<SsbrokerPolicy, "grantCaps">,
+  grant: SsbrokerGrant,
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: SsbrokerCallAction; readonly now: number },
+): boolean => {
+  const { scope } = grant
+  if (grantStatus(grant, request.now) !== "active") return false
+  if (!fitsCap(scope.limit, ssbrokerGrantCapFor(policy, scope.action))) return false
+  if (!grantGroupMatches(scope.groupId, request.instanceId)) return false
+  const asked = ssbrokerGrantScopeOf({ agentId: request.agentId, groupId: scope.groupId, action: request.action, limit: scope.limit })
+  return asked !== undefined && ssbrokerGrantContains(scope, asked)
+}
+
+export const coveringSsbrokerGrants = (
+  policy: Pick<SsbrokerPolicy, "grantCaps">,
+  decision: SsbrokerDecision,
+  grants: ReadonlyArray<SsbrokerGrant>,
+  request: { readonly agentId: string; readonly instanceId?: string | undefined; readonly now: number },
+): ReadonlyArray<GrantUse> | undefined =>
+  coveringGrantsWith((grant: SsbrokerGrant, action: SsbrokerCallAction) => ssbrokerGrantCovers(policy, grant, { ...request, action }), decision, grants)
