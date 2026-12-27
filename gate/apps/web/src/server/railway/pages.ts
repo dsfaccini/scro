@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, fact, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, sentence } from "@scro/core"
+import { approvalSchemas, fact, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, sentence, teardownWidth } from "@scro/core"
 import {
   railwayActions,
   railwayActionWhere,
@@ -48,10 +48,13 @@ import {
   railwayReachWords,
   railwayPolicyRules,
   railwayTargetNames,
+  railwayTeardownCreate,
+  railwayTeardownMode,
+  railwayWidthCapFor,
 } from "@scro/core/railway"
 import { Effect, Result, Schema } from "effect"
 import { ruleLoopholesWith } from "../../lib/policy-view"
-import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf, teardownWords } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
@@ -78,6 +81,10 @@ export const railwayStores = {
 /** What a Railway grant covers in one line: `service.deploy (up) on service 0b1c… in environment 0b1c…`. */
 export const railwayGrantText = (scope: RailwayGrantScope): string => {
   const { service, environment, project, resource, workspace } = scope.targets
+  if (scope.width === teardownWidth) {
+    const created = scope.deletes === "environment.delete" ? "environment" : "service"
+    return `${scope.deletes ?? scope.action} of only the ${created} its create makes in project ${project ?? "(unknown)"}`
+  }
   const shown = (v: string | undefined): v is string => v !== undefined && v !== "(none)" && v !== "(unknown)"
   const subject = [
     ...(shown(service) ? [service === "*" ? "every service" : `service ${service}`] : []),
@@ -107,9 +114,14 @@ const opensOn = (action: RailwayCallAction) => {
 }
 
 /** A width's chip and what its grant lets the agent do, after "may". */
-const widthWords = (agentId: string, action: RailwayCallAction, operation: OperationWords | undefined, width: string) => {
+const widthWords = (policy: RailwayPolicy, intent: RailwayIntent, action: RailwayCallAction, operation: OperationWords | undefined, width: string) => {
   if (!isWidth(width)) return undefined
-  const scope = railwayGrantScopeOf({ agentId, action, width, limit: { minutes: 1, uses: 1 } })
+  const scope = railwayGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
+  const create = width === teardownWidth ? railwayTeardownCreate(action) : undefined
+  const cap = railwayWidthCapFor(policy, action, width)
+  if (scope !== undefined && create !== undefined && cap !== "none") {
+    return teardownWords(create, operation, railwayPresenter.approval(intent), railwayIntentSummary(intent), `do ${railwayGrantText(scope)}`, cap)
+  }
   return scope === undefined ? undefined : {
     chip: width === "anyOperation" ? "Any request" : "This field",
     reach: `do ${railwayGrantText(scope)}`,
@@ -170,7 +182,7 @@ const railwayOptions = (policy: RailwayPolicy, intent: RailwayIntent) => {
     phrase: railwayReachWords[action.action],
     offer: railwayGrantOffer(policy, intent),
     capReason: railwayActions[action.action].capReason,
-    width: (width) => widthWords(intent.agentId, action, operationIn(intent), width),
+    width: (width) => widthWords(policy, intent, action, operationIn(intent), width),
     preselected: opensOn(action),
     scopeAxes: railwayRuntimeAxes(intent),
     drafts: railwayStopAskingDrafts(policy, intent).map((draft) => {
@@ -248,10 +260,12 @@ export const railwayApprovalPages: ApprovalPages<RailwayGateTypes, GateServices>
       scope: RailwayGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(
-          checkedRailwayGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
-          (error: GrantError) => error.message,
-        ),
+        scope.width === teardownWidth && (intent.actions.length !== 1 || railwayTeardownMode(policy, intent.agentId, action) !== "ask")
+          ? Result.fail("The policy in force does not allow this grant.")
+          : Result.mapError(
+              checkedRailwayGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+              (error: GrantError) => error.message,
+            ),
     })
   },
   approvalContext: railwayApprovalContext,

@@ -21,8 +21,8 @@ import {
   boundText,
   type ContextLine,
   contextLine,
-  type GrantChoice,
   type GrantOffer,
+  offerWithChoiceCaps,
   operationWords,
   renderBounds,
   requestBodyItem,
@@ -30,8 +30,9 @@ import {
   type ViewSection,
 } from "../render-model"
 import { anySentence, namedTarget, sentenceLabel } from "../sentence"
+import { teardownWidth } from "../teardown"
 import { flyActions } from "./actions"
-import { type FlyGrant, flyGrantIssue, type FlyGrantScope, flyGrantScopeOf, type FlyGrantWidth, flyGrantWidthsFor } from "./grant"
+import { type FlyGrant, flyGrantIssue, type FlyGrantScope, flyGrantScopeOf, type FlyGrantWidth, flyGrantWidthsFor, flyTeardownMode, flyWidthCapFor } from "./grant"
 import { type FlyIntent, type FlyIntentAction, flyIntentAction } from "./intent"
 import type { FlyCallAction, FlyResolver } from "./lookup"
 import { type FlyCredential, flyGrantCapFor, type FlyPolicy, type FlyRule, type FlyTargetKey } from "./policy"
@@ -169,6 +170,7 @@ const isShownTarget = (value: string | undefined): value is string =>
 const widthLabel = ({ action, width, targets }: FlyGrantScope): string => {
   if (width === "exact") return "This operation on these targets only"
   const shownApp = isShownTarget(targets.app) ? targets.app : undefined
+  if (width === teardownWidth) return sentenceLabel([{ kind: "word", text: `create one Machine in app ${shownApp ?? "(unknown)"}, then delete only that Machine` }])
   const shownOrg = isShownTarget(targets.org) ? targets.org : undefined
   if (width === "wholeApp") {
     const place = shownApp !== undefined ? `anything in app ${shownApp}` : shownOrg !== undefined ? `anything in org ${shownOrg}` : "any app"
@@ -199,7 +201,8 @@ const grant = (_intent: FlyIntent, width: string, scope: FlyGrantScope): GrantPr
       code("/agentId", "Machine name"),
       code("/width", "Width"),
       ...(scope.operationId === undefined ? [] : [code("/operationId", "Fly.io operation")]),
-      ...(targets.length === 0 ? [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem] : targets.map((k) => code(`/targets/${k}`, k))),
+      ...(scope.deletes === undefined ? [] : [code("/deletes", "Deletes what the create made, by")]),
+      ...(targets.length === 0 ? [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem] : targets.map((k) => code(`/targets/${k}`, scope.deletes !== undefined && k === "resource" ? "resource before the create" : k))),
       { ref: "/limit/minutes", label: "Minutes", style: "plain" },
       { ref: "/limit/uses", label: "Uses", style: "plain" },
     ],
@@ -256,19 +259,19 @@ export const flyPreselectedWidth = (action: FlyCallAction): FlyGrantWidth | unde
 export const flyGrantOffer = (policy: FlyPolicy, intent: FlyIntent): GrantOffer | null => {
   const action = flyAskedAction(intent)
   if (action === undefined) return null
-  const cap = flyGrantCapFor(policy, action.action)
-  if (cap === "none") return null
-  const choices = flyGrantWidthsFor(action).flatMap((width): ReadonlyArray<GrantChoice> => {
+  if (flyGrantCapFor(policy, action.action) === "none") return null
+  const choices = flyGrantWidthsFor(action).flatMap((width) => {
+    const cap = flyWidthCapFor(policy, action, width)
+    if (cap === "none" || (width === teardownWidth && (intent.actions.length !== 1 || flyTeardownMode(policy, intent.agentId, action) !== "ask"))) return []
     const scope = flyGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grant(intent, width, scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap }]
   })
-  const group = grantOfferGroup(intent.instanceId)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })
 }
 
 export const flyNoGrantReason = (policy: FlyPolicy, intent: FlyIntent): string | undefined => {

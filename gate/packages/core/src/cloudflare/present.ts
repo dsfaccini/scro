@@ -30,8 +30,9 @@ import {
   type ViewSection,
 } from "../render-model"
 import { anyOperation, anySentence, modelSentence, namedTarget, sentenceLabel, sentenceVerbs } from "../sentence"
+import { teardownWidth } from "../teardown"
 import { cloudflareActions } from "./actions"
-import { type CloudflareGrant, cloudflareGrantIssue, type CloudflareGrantScope, cloudflareGrantScopeOf, type CloudflareGrantWidth, cloudflareGrantWidthsFor } from "./grant"
+import { type CloudflareGrant, cloudflareGrantIssue, type CloudflareGrantScope, cloudflareGrantScopeOf, type CloudflareGrantWidth, cloudflareGrantWidthsFor, cloudflareTeardownMode, cloudflareWidthCapFor } from "./grant"
 import { cloudflareD1NameFactKey, type CloudflareIntent, type CloudflareIntentAction, cloudflareIntentAction } from "./intent"
 import type { CloudflareActionName } from "./actions"
 import type { CloudflareCallAction, CloudflareResolver } from "./lookup"
@@ -453,6 +454,7 @@ const widthLabel = (scope: CloudflareGrantScope): string => {
     const widePhrase = action === "d1.write" ? "change, import into or undelete" : phrase
     return sentenceLabel(anySentence(action, widePhrase, anyResourceLabel(action, targets.resource)))
   }
+  if (width === teardownWidth) return "Create one D1 database, then delete only that database"
   if (width === "anyOperation" && !resource.startsWith("model/")) {
     const shownZone = targets.zone !== undefined && targets.zone !== "(unknown)" && targets.zone !== "(none)" ? targets.zone : undefined
     const shownType = targets.recordType !== undefined && targets.recordType !== "(unknown)" && targets.recordType !== "(none)" ? targets.recordType : undefined
@@ -473,7 +475,8 @@ const grant = (_intent: CloudflareIntent, width: string, scope: CloudflareGrantS
       code("/agentId", "Machine name"),
       code("/width", "Width"),
       ...(scope.operationId === undefined ? [] : [code("/operationId", "Cloudflare operation")]),
-      ...(targets.length === 0 ? [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem] : targets.map((k) => code(`/targets/${k}`, k))),
+      ...(scope.deletes === undefined ? [] : [code("/deletes", "Deletes what the create made, by")]),
+      ...(targets.length === 0 ? [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem] : targets.map((k) => code(`/targets/${k}`, scope.deletes !== undefined && k === "resource" ? "resource before the create" : k))),
       { ref: "/limit/minutes", label: "Minutes", style: "plain" },
       { ref: "/limit/uses", label: "Uses", style: "plain" },
     ],
@@ -523,8 +526,8 @@ export const cloudflareGrantOffer = (policy: CloudflarePolicy, intent: Cloudflar
   if (action === undefined) return null
   if (cloudflareGrantCapFor(policy, action.action) === "none") return null
   const choices = cloudflareGrantWidthsFor(action).flatMap((width) => {
-    const widthCap = cloudflareGrantCapFor(policy, action.action, width)
-    if (widthCap === "none") return []
+    const widthCap = cloudflareWidthCapFor(policy, action, width)
+    if (widthCap === "none" || (width === teardownWidth && (intent.actions.length !== 1 || cloudflareTeardownMode(policy, intent.agentId, action) !== "ask"))) return []
     const scope = cloudflareGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope

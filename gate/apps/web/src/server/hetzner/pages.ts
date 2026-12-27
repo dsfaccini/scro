@@ -19,6 +19,8 @@ import {
   sentence,
   shownName,
   titleWords,
+  teardownSentence,
+  teardownWidth,
 } from "@scro/core"
 import {
   hetznerActions,
@@ -61,6 +63,7 @@ import {
   hetznerServerAxis,
   hetznerLocationAxis,
   hetznerStopAskingDrafts,
+  hetznerTeardownMode,
   hetznerWidthCapFor,
   isHetznerHighImpact,
   isValidHetznerPrefix,
@@ -116,6 +119,7 @@ export const hetznerGrantText = (scope: HetznerGrantScope): string => {
   if (scope.width === "namePrefix" && scope.prefix !== undefined) {
     return `creates of ${scope.prefix}* and deletes of only servers this grant created (${pinWords(scope)})`
   }
+  if (scope.width === teardownWidth) return `delete of only the server ${scope.server} its create makes`
   if (scope.action !== "server.create") return `deletes of ${scope.server}`
   return scope.bodyHmac === undefined ? `creates of ${scope.server}` : `this exact create of ${scope.server}`
 }
@@ -124,6 +128,7 @@ const grantReach = (scope: HetznerGrantScope): string => {
   if (scope.width === "namePrefix" && scope.prefix !== undefined) {
     return `create Hetzner servers matching ${scope.prefix}* (${pinWords(scope)}) and delete only servers this grant created`
   }
+  if (scope.width === teardownWidth) return `delete only the Hetzner server ${scope.server} its create makes`
   if (scope.action !== "server.create") return `delete Hetzner server ${scope.server}`
   return `send this exact create of Hetzner server ${scope.server} again`
 }
@@ -191,6 +196,16 @@ const widthWords = (
       pinnedDetails: pinWords(scope),
     }
   }
+  if (scope.width === teardownWidth) {
+    return {
+      chip: "Delete it later",
+      reach: grantReach(scope),
+      parts: teardownSentence(oneServer("create", scope.server), "server"),
+      cap: widthCap,
+      durations: durationsUnder(widthCap.minutes),
+      uses: widthCap.uses,
+    }
+  }
   const chip = scope.action === "server.create" ? `Exact (${scope.server})` : `Deletes of ${scope.server}`
   return {
     chip,
@@ -216,6 +231,7 @@ const widthCapReason = (
 ): string | undefined => {
   if (action.action !== "server.create") return undefined
   const limitText = formatLimit(cap)
+  if (width === teardownWidth) return undefined
   if (width === "namePrefix") {
     return `Name-prefix create grants cap at ${limitText} because creating servers incurs ongoing spend and each grant pins the rest of the create body.`
   }
@@ -284,7 +300,9 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
     const capReason = widthCapReason(action, w.key, extra.cap, effectivePrefixCap)
     const stillAsks =
       action.action === "server.create"
-        ? w.key === "namePrefix"
+        ? w.teardown === true
+          ? w.stillAsks
+          : w.key === "namePrefix"
           ? ["a create that changes any setting other than the server name (image, SSH keys, user_data, firewalls, networks, labels, type, or location)"]
           : ["a create with any other settings"]
         : w.stillAsks
@@ -358,21 +376,24 @@ export const hetznerApprovalPages: ApprovalPages<HetznerGateTypes, GateServices>
       scope: HetznerGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(
-          checkedHetznerGrant(
-            policy,
-            {
-              agentId: intent.agentId,
-              instanceId: "instanceId" in intent ? intent.instanceId : undefined,
-              action,
-              bodyHmac: intentRequestBodyHmac(intent),
-              bodyNoNameHmac: hetznerIntentBodyNoNameHmac(intent),
-            },
-            scope,
-            text,
-          ),
-          (error: GrantError) => error.message,
-        ),
+        scope.width === teardownWidth &&
+        (intent.actions.length !== 1 || action.server === undefined || hetznerTeardownMode(policy, intent.agentId, action.server) !== "ask")
+          ? Result.fail("The policy in force does not allow this grant.")
+          : Result.mapError(
+              checkedHetznerGrant(
+                policy,
+                {
+                  agentId: intent.agentId,
+                  instanceId: "instanceId" in intent ? intent.instanceId : undefined,
+                  action,
+                  bodyHmac: intentRequestBodyHmac(intent),
+                  bodyNoNameHmac: hetznerIntentBodyNoNameHmac(intent),
+                },
+                scope,
+                text,
+              ),
+              (error: GrantError) => error.message,
+            ),
     })
   },
   approvalContext: hetznerApprovalContext,

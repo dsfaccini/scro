@@ -19,9 +19,10 @@ import {
   ruleDraftsWith,
   type StopAskingMachineReach,
 } from "../stop-asking"
-import { coveringFlyGrants, type FlyGrant } from "./grant"
+import { teardownEnds } from "../teardown"
+import { coveringFlyGrants, type FlyGrant, flyTeardownMode } from "./grant"
 import { type FlyIntent, flyIntentActions } from "./intent"
-import { evaluateFly, type FlyFactKey, flyOtherAction, FlyPolicy, flyPolicyRules, type FlyRule, ruleFacts } from "./policy"
+import { evaluateFly, type FlyFactKey, flyGrantCapFor, flyOtherAction, FlyPolicy, flyPolicyRules, type FlyRule, ruleFacts } from "./policy"
 import { flyAskedAction } from "./present"
 
 /** Where a Fly "from now on" rule reaches: the request's resource, its app, or every app of its org. */
@@ -95,6 +96,11 @@ export const flyPolicyEnds = (
   now: number,
 ): "policy" | "forbidden" | null => {
   const decision = storedDecision(policy, intent)
+  if (grant !== null && grant.scope.deletes !== undefined) {
+    const [create] = flyIntentActions(intent)
+    const deleteMode = create === undefined ? "deny" : flyTeardownMode(policy, intent.agentId, create)
+    return teardownEnds(decision.mode, deleteMode, grant.scope.limit, flyGrantCapFor(policy, grant.scope.deletes))
+  }
   return policyEndsWith(
     decision.mode,
     grant === null ? null : () => coveringFlyGrants(policy, decision, [grant], { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined,

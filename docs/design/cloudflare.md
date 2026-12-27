@@ -786,8 +786,10 @@ A rule is `{action, account, zone, resource, when, mode}`:
   `secretBindings` (`false` matches a deploy whose code can read no secret,
   as far as the body and the lookup show).
 
-Grants scope by action, account, zone and resource, as G§4.4, at up to
-five widths: `exact`, this operation on these targets; `anyOperation`,
+Grants scope by action, account, zone and resource, as G§4.4. A D1 database
+create also offers `teardown`, only the delete of the database it makes
+(C-tracked-create-teardown). The other widths are up to
+five: `exact`, this operation on these targets; `anyOperation`,
 any operation of the same action on the same targets (including
 `recordType` on `dns.record_write` and `dns.record_delete`, where
 type-changing or renaming writes offer `exact` only), offered only where
@@ -1015,9 +1017,9 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
 - **Per-width cap negotiation:** `GET /api/health` advertises
   `choice_cap_v1: true`, and `approval.begin` accepts optional
   `supports_choice_cap?: boolean`. Clients without `supports_choice_cap:
-  true` receive no `anyResource` choice, no per-choice `cap` field, and no
+  true` receive no `anyResource` or `teardown` choice, no per-choice `cap` field, and no
   `chosen.uses` field; a
-  stored `anyResource` pick drops to `chosen: null` (or `grant: null` if no
+  stored pick of either drops to `chosen: null` (or `grant: null` if no
   other choice remains) with an unsigned info context line explaining the
   approve-once fallback, kept before context truncation. The vault page sends
   `supports_choice_cap: true` and retries once without it on `400

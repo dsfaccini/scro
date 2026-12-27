@@ -78,6 +78,10 @@
 - Pass `--lines N` or `--since` to `railway logs`. Without either, on a
   terminal, the CLI streams the logs over a WebSocket, which scro does not
   carry.
+- When you create a service or environment you will delete within the hour, send
+  one mutation with one field that selects a plain `id`, without an alias,
+  fragment or directive. The approval page then also offers the person the
+  delete of what it makes, once.
 - Reading variables asks the person: their values are secrets. `railway
   variables`, `railway run` and `railway connect` read them.
 - `railway ssh` does not go through scro. It runs `ssh` to `ssh.railway.com`

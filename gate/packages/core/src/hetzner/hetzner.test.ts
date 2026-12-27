@@ -359,7 +359,10 @@ describe("Hetzner Cloud gate core", () => {
       const offer = hetznerGrantOffer(hetznerDefaultPolicy, intent)
       assert.isNotNull(offer)
       assert.deepStrictEqual(offer?.cap, { minutes: 60, uses: 20 })
-      assert.deepStrictEqual(offer?.choices.map((c) => [c.width, c.label]), [["server", "This exact create of bltest-vm again"]])
+      assert.deepStrictEqual(offer?.choices.map((c) => [c.width, c.label]), [
+        ["server", "This exact create of bltest-vm again"],
+        ["teardown", "Create server bltest-vm, then delete only that server"],
+      ])
 
       const drafts = hetznerStopAskingDrafts(hetznerDefaultPolicy, intent)
       assert.strictEqual(drafts.length, 2)

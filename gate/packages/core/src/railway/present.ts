@@ -24,8 +24,8 @@ import {
   boundText,
   type ContextLine,
   contextLine,
-  type GrantChoice,
   type GrantOffer,
+  offerWithChoiceCaps,
   operationWords,
   renderBounds,
   requestBodyItem,
@@ -33,8 +33,9 @@ import {
   type ViewSection,
 } from "../render-model"
 import { anySentence, namedTarget, sentenceLabel } from "../sentence"
+import { teardownWidth } from "../teardown"
 import { railwayActions } from "./actions"
-import { type RailwayGrant, railwayGrantIssue, type RailwayGrantScope, railwayGrantScopeOf, type RailwayGrantWidth, railwayGrantWidthsFor } from "./grant"
+import { type RailwayGrant, railwayGrantIssue, type RailwayGrantScope, railwayGrantScopeOf, type RailwayGrantWidth, railwayGrantWidthsFor, railwayTeardownMode, railwayWidthCapFor } from "./grant"
 import { type RailwayIntent, type RailwayIntentAction, railwayIntentAction, railwayIntentSummary } from "./intent"
 import type { RailwayCallAction, RailwayResolver } from "./lookup"
 import { type RailwayCredential, railwayGrantCapFor, type RailwayPolicy, type RailwayRule, type RailwayTargetKey } from "./policy"
@@ -187,14 +188,16 @@ const grant = (intent: RailwayIntent, width: string, scope: RailwayGrantScope): 
   const targets = Object.keys(scope.targets).toSorted()
   const summary = railwayIntentSummary(intent)
   const where = summary.startsWith(`${scope.action} `) ? summary.slice(scope.action.length + 1).replace(/^on /, "").replace(/^in /, "anything in ") : "these targets"
+  const created = scope.deletes === "environment.delete" ? "environment" : "service"
   return {
-    label: width === "anyOperation" ? sentenceLabel(anySentence(scope.action, railwayReachWords[scope.action], namedTarget(railwayTargetNames, where))) : "This field on these targets only",
+    label: width === teardownWidth ? `Create one ${created}, then delete only that ${created}` : width === "anyOperation" ? sentenceLabel(anySentence(scope.action, railwayReachWords[scope.action], namedTarget(railwayTargetNames, where))) : "This field on these targets only",
     tone: width === "anyOperation" ? "warning" : "info",
     items: [
       code("/action", "Action"),
       code("/agentId", "Machine name"),
       code("/width", "Width"),
       ...(scope.field === undefined ? [] : [code("/field", "Railway field")]),
+      ...(scope.deletes === undefined ? [] : [code("/deletes", "Deletes what the create made, by")]),
       ...(targets.length === 0 ? [plain("/targets", "Targets")] : targets.map((k) => code(`/targets/${k}`, k))),
       plain("/limit/minutes", "Minutes"),
       plain("/limit/uses", "Uses"),
@@ -234,19 +237,19 @@ export const railwayPreselectedWidth = (action: RailwayCallAction): RailwayGrant
 export const railwayGrantOffer = (policy: RailwayPolicy, intent: RailwayIntent): GrantOffer | null => {
   const action = railwayAskedAction(intent)
   if (action === undefined) return null
-  const cap = railwayGrantCapFor(policy, action.action)
-  if (cap === "none") return null
-  const choices = railwayGrantWidthsFor(action).flatMap((width): ReadonlyArray<GrantChoice> => {
+  if (railwayGrantCapFor(policy, action.action) === "none") return null
+  const choices = railwayGrantWidthsFor(action).flatMap((width) => {
+    const cap = railwayWidthCapFor(policy, action, width)
+    if (cap === "none" || (width === teardownWidth && (intent.actions.length !== 1 || railwayTeardownMode(policy, intent.agentId, action) !== "ask"))) return []
     const scope = railwayGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grant(intent, width, scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap }]
   })
-  const group = grantOfferGroup(intent.instanceId)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })
 }
 
 export const railwayNoGrantReason = (policy: RailwayPolicy, intent: RailwayIntent): string | undefined => {

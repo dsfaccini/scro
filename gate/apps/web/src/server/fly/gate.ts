@@ -27,6 +27,9 @@ import {
   classifyFlyWithLookups,
   coveringFlyGrants,
   gatherFlyIntent,
+  flyGrantCapFor,
+  flyTeardownCreate,
+  flyTeardownTarget,
 } from "@scro/core/fly"
 import { Effect, Result } from "effect"
 import { expireApprovalIn, expireOverdueIn } from "../approvals/approvals"
@@ -98,6 +101,11 @@ export const flyGate: ServedGate<FlyGateTypes, GateServices> = {
     }),
   // The Fly gate freezes nothing: an `allow` goes out as it is.
   holdBack: () => Effect.succeed(Result.succeed(Effect.void)),
+  teardown: {
+    created: flyTeardownCreate,
+    target: flyTeardownTarget,
+    cap: (policy, { action }) => flyGrantCapFor(policy, action),
+  },
   pages: flyApprovalPages,
   policyPages: flyPolicyPages,
 }

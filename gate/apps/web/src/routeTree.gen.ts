@@ -39,6 +39,7 @@ import { Route as SigninBindRouteImport } from './routes/signin_.bind'
 import { Route as V1ActionOutcomeRouteImport } from './routes/v1/action-outcome'
 import { Route as V1AuthorizeRouteImport } from './routes/v1/authorize'
 import { Route as V1AuthorizeActionRouteImport } from './routes/v1/authorize-action'
+import { Route as V1CreateOutcomeRouteImport } from './routes/v1/create-outcome'
 import { Route as V1StatusRouteImport } from './routes/v1/status'
 import { Route as ApiApprovalsIndexRouteImport } from './routes/api/approvals/index'
 import { Route as ApiApprovalsAskAgainRouteImport } from './routes/api/approvals/ask-again'
@@ -253,6 +254,11 @@ const V1AuthorizeRoute = V1AuthorizeRouteImport.update({
 const V1AuthorizeActionRoute = V1AuthorizeActionRouteImport.update({
   id: '/v1/authorize-action',
   path: '/v1/authorize-action',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const V1CreateOutcomeRoute = V1CreateOutcomeRouteImport.update({
+  id: '/v1/create-outcome',
+  path: '/v1/create-outcome',
   getParentRoute: () => rootRouteImport,
 } as any)
 const V1StatusRoute = V1StatusRouteImport.update({
@@ -625,6 +631,7 @@ export interface FileRoutesByFullPath {
   '/v1/action-outcome': typeof V1ActionOutcomeRoute
   '/v1/authorize': typeof V1AuthorizeRoute
   '/v1/authorize-action': typeof V1AuthorizeActionRoute
+  '/v1/create-outcome': typeof V1CreateOutcomeRoute
   '/v1/status': typeof V1StatusRoute
   '/approvals/': typeof ApprovalsIndexRoute
   '/proposals/': typeof ProposalsIndexRoute
@@ -722,6 +729,7 @@ export interface FileRoutesByTo {
   '/v1/action-outcome': typeof V1ActionOutcomeRoute
   '/v1/authorize': typeof V1AuthorizeRoute
   '/v1/authorize-action': typeof V1AuthorizeActionRoute
+  '/v1/create-outcome': typeof V1CreateOutcomeRoute
   '/v1/status': typeof V1StatusRoute
   '/approvals': typeof ApprovalsIndexRoute
   '/proposals': typeof ProposalsIndexRoute
@@ -820,6 +828,7 @@ export interface FileRoutesById {
   '/v1/action-outcome': typeof V1ActionOutcomeRoute
   '/v1/authorize': typeof V1AuthorizeRoute
   '/v1/authorize-action': typeof V1AuthorizeActionRoute
+  '/v1/create-outcome': typeof V1CreateOutcomeRoute
   '/v1/status': typeof V1StatusRoute
   '/approvals/': typeof ApprovalsIndexRoute
   '/proposals/': typeof ProposalsIndexRoute
@@ -919,6 +928,7 @@ export interface FileRouteTypes {
     | '/v1/action-outcome'
     | '/v1/authorize'
     | '/v1/authorize-action'
+    | '/v1/create-outcome'
     | '/v1/status'
     | '/approvals/'
     | '/proposals/'
@@ -1016,6 +1026,7 @@ export interface FileRouteTypes {
     | '/v1/action-outcome'
     | '/v1/authorize'
     | '/v1/authorize-action'
+    | '/v1/create-outcome'
     | '/v1/status'
     | '/approvals'
     | '/proposals'
@@ -1113,6 +1124,7 @@ export interface FileRouteTypes {
     | '/v1/action-outcome'
     | '/v1/authorize'
     | '/v1/authorize-action'
+    | '/v1/create-outcome'
     | '/v1/status'
     | '/approvals/'
     | '/proposals/'
@@ -1211,6 +1223,7 @@ export interface RootRouteChildren {
   V1ActionOutcomeRoute: typeof V1ActionOutcomeRoute
   V1AuthorizeRoute: typeof V1AuthorizeRoute
   V1AuthorizeActionRoute: typeof V1AuthorizeActionRoute
+  V1CreateOutcomeRoute: typeof V1CreateOutcomeRoute
   V1StatusRoute: typeof V1StatusRoute
   ApprovalsIndexRoute: typeof ApprovalsIndexRoute
   ProposalsIndexRoute: typeof ProposalsIndexRoute
@@ -1490,6 +1503,13 @@ declare module '@tanstack/react-router' {
       path: '/v1/authorize-action'
       fullPath: '/v1/authorize-action'
       preLoaderRoute: typeof V1AuthorizeActionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/v1/create-outcome': {
+      id: '/v1/create-outcome'
+      path: '/v1/create-outcome'
+      fullPath: '/v1/create-outcome'
+      preLoaderRoute: typeof V1CreateOutcomeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/v1/status': {
@@ -1979,6 +1999,7 @@ const rootRouteChildren: RootRouteChildren = {
   V1ActionOutcomeRoute: V1ActionOutcomeRoute,
   V1AuthorizeRoute: V1AuthorizeRoute,
   V1AuthorizeActionRoute: V1AuthorizeActionRoute,
+  V1CreateOutcomeRoute: V1CreateOutcomeRoute,
   V1StatusRoute: V1StatusRoute,
   ApprovalsIndexRoute: ApprovalsIndexRoute,
   ProposalsIndexRoute: ProposalsIndexRoute,

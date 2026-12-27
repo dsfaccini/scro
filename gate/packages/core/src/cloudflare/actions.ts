@@ -96,6 +96,7 @@ export const aiInvokeWidthCaps = {
   anyResource: "none",
   modelFamily: hours8_50k,
   anyModel: hours4_10k,
+  teardown: "none",
 } as const satisfies Readonly<Record<string, GrantCap>>
 
 /**

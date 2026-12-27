@@ -142,6 +142,23 @@ describe("targets (§8.3)", () => {
     assert.deepInclude(a.lookups, { kind: "environment", environmentId: environment })
   })
 
+  it("marks a create whose answer's id can only be the new resource's, and no other", () => {
+    const input = { input: { projectId: project, name: "pr-1", sourceEnvironmentId: production } }
+    const marked = (selection: string, before = "", after = "") =>
+      classified(op(`mutation($input: EnvironmentCreateInput!) { ${before}environmentCreate(input: $input) { ${selection} }${after} }`, input)).actions.map((a) => a.answersCreatedId)
+    assert.deepStrictEqual(marked("id"), [true])
+    assert.deepStrictEqual(marked("id name sourceEnvironment { id }"), [true])
+    assert.deepStrictEqual(marked("name"), [undefined])
+    assert.deepStrictEqual(marked("id: projectId"), [undefined])
+    assert.deepStrictEqual(marked("made: id"), [undefined])
+    assert.deepStrictEqual(marked("id other: name"), [undefined])
+    assert.deepStrictEqual(marked("... on Environment { id: projectId }"), [undefined])
+    assert.deepStrictEqual(marked("id ... on Environment { name }"), [undefined])
+    assert.deepStrictEqual(marked("id @include(if: true)"), [undefined])
+    assert.deepStrictEqual(marked("id", "made: "), [undefined])
+    assert.isTrue(marked("id", "", " again: environmentCreate(input: $input) { id }").every((m) => m === undefined))
+  })
+
   it("a serviceDelete with no environment reaches every one, and looks up the service's volumes", () => {
     const a = the(op("mutation($id: String!) { serviceDelete(id: $id) }", { id: service }), "service.delete")
     assert.deepStrictEqual(targets(a), { workspace: undefined, project: undefined, environment: "*", service, resource: "", unknown: [], unresolved: ["project", "stores", "workspace"] })
