@@ -76,7 +76,11 @@ const offeredChoiceOf = (offer: GrantOffer, width: string): GrantChoice | undefi
  * only when the offer still holds that choice and its minutes (and optional
  * uses) fit the active choice's cap, else approve once.
  */
-export const withChosen = (offer: GrantOffer | null, chosen: ChosenGrant | null): GrantOffer | null => {
+export const withChosen = (
+  offer: GrantOffer | null,
+  chosen: ChosenGrant | null,
+  options?: { readonly includeUses?: boolean },
+): GrantOffer | null => {
   if (offer === null || chosen === null) return offer
   const audience: GrantAudience | undefined = chosen.audience ?? (offer.group !== undefined ? "group" : undefined)
   const audienceOk = audience !== "group" || offer.group !== undefined
@@ -85,13 +89,14 @@ export const withChosen = (offer: GrantOffer | null, chosen: ChosenGrant | null)
   const activeCap = choiceCapOf(offer, choice)
   const minutesOk = Number.isSafeInteger(chosen.minutes) && chosen.minutes >= 1 && chosen.minutes <= activeCap.minutes
   const usesOk = chosen.uses === undefined || (Number.isSafeInteger(chosen.uses) && chosen.uses >= 1 && chosen.uses <= activeCap.uses)
+  const includeUses = options?.includeUses !== false
   return minutesOk && usesOk
     ? {
         ...offer,
         chosen: {
           width: choice.width,
           minutes: chosen.minutes,
-          ...(chosen.uses === undefined ? {} : { uses: chosen.uses }),
+          ...(includeUses && chosen.uses !== undefined ? { uses: chosen.uses } : {}),
           ...(audience === undefined ? {} : { audience }),
         },
       }

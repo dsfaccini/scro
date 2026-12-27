@@ -424,6 +424,7 @@ export const health = (ctx?: { readonly request?: Request }): Response => {
     ok: true,
     version: scroVersion,
     r21_device_auth_v1: true,
+    choice_cap_v1: true,
     boot_id: gateBootId,
     vault_id: state.vaultId,
     mode: state.mode,

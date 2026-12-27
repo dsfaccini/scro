@@ -1370,8 +1370,8 @@ Outside the fetch listener, the proxy process serves unauthenticated,
 `Cache-Control: no-store` capability discovery on the **vault listener** at
 `GET /v1/health`, and the gate process serves it at `GET /api/health`. Both
 report `ok`, `r21_device_auth_v1`, `boot_id`, `vault_id`, `mode`,
-`enforcement_generation`, and optional `fence_witness_hash` (plus `version` on
-`/api/health`), and answer `X-Scro-Admission-Nonce` with
+`enforcement_generation`, and optional `fence_witness_hash` (plus `version`
+and `choice_cap_v1` on `/api/health`), and answer `X-Scro-Admission-Nonce` with
 `X-Scro-Admission-Ack` under the host-only admission key for
 `scro-ingress-fence`. Canonical test vectors live in
 `proxy/docs/testdata/r21-known-device-v1.json`.

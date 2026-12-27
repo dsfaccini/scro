@@ -823,8 +823,9 @@ const zoneSettings = (b: Builder): void => {
   }
   if (cutBody(b, false)) return add(b, "security.write", { resource: undefined, unknown: ["resource"] })
   const body = json(b)
-  if (body === undefined) refuse("missing-member", "a bulk settings edit without a body")
-  const list = items(body, "a bulk settings edit")
+  if (body === undefined) return refuse("missing-member", "a bulk settings edit without a body")
+  onlyMembers(body, ["items"], "a bulk settings edit")
+  const list = items(member(body, "items"), "items")
   if (list.length === 0) refuse("missing-member", "a bulk settings edit names no setting")
   for (const item of list) {
     onlyMembers(item, settingItemMembers, "a setting item")

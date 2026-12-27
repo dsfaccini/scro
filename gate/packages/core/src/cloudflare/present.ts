@@ -32,7 +32,8 @@ import {
 import { anyOperation, anySentence, modelSentence, namedTarget, sentenceLabel, sentenceVerbs } from "../sentence"
 import { cloudflareActions } from "./actions"
 import { type CloudflareGrant, cloudflareGrantIssue, type CloudflareGrantScope, cloudflareGrantScopeOf, type CloudflareGrantWidth, cloudflareGrantWidthsFor } from "./grant"
-import { type CloudflareIntent, type CloudflareIntentAction, cloudflareIntentAction } from "./intent"
+import { cloudflareD1NameFactKey, type CloudflareIntent, type CloudflareIntentAction, cloudflareIntentAction } from "./intent"
+import type { CloudflareActionName } from "./actions"
 import type { CloudflareCallAction, CloudflareResolver } from "./lookup"
 import { type CloudflareCredential, cloudflareGrantCapFor, type CloudflarePolicy, type CloudflareRule, type CloudflareTargetKey } from "./policy"
 import { cloudflarePolicyChange } from "./policy-diff"
@@ -69,7 +70,7 @@ const recordItems = (base: string, record: NonNullable<CloudflareIntentAction["r
   ...(record.proxied === undefined ? [] : [{ ref: `${base}/proxied`, label: label(`${prefix}proxied`), style: "plain" } satisfies ViewItem]),
 ]
 
-const actionItems = (i: number, a: CloudflareIntentAction, prefix: string): ReadonlyArray<ViewItem> => {
+const actionItems = (i: number, a: CloudflareIntentAction, prefix: string, d1NameFactIndex?: number): ReadonlyArray<ViewItem> => {
   const at = `/actions/${i}`
   return [
     code(`${at}/action`, `${prefix}Action`),
@@ -81,6 +82,7 @@ const actionItems = (i: number, a: CloudflareIntentAction, prefix: string): Read
     ...(a.zoneId === undefined ? [] : [code(`${at}/zoneId`, `${prefix}Zone id`)]),
     ...(a.account === undefined ? [] : [code(`${at}/account`, `${prefix}Account`)]),
     ...(a.resource === undefined || a.resource === "" ? [] : [code(`${at}/resource`, `${prefix}Resource`)]),
+    ...(d1NameFactIndex === undefined || d1NameFactIndex < 0 ? [] : [code(`/facts/${d1NameFactIndex}/value`, `${prefix}Name from Cloudflare`)]),
     ...(a.object === undefined ? [] : [supplied(`${at}/object`, `${prefix}Object key`)]),
     ...(a.key === undefined ? [] : [supplied(`${at}/key`, `${prefix}KV key`)]),
     ...(a.keys === undefined ? [] : [{ ref: `${at}/keys`, label: label(`${prefix}KV keys: how many, and the first ten`), style: "document" } satisfies ViewItem]),
@@ -396,6 +398,8 @@ const approval = (intent: CloudflareIntent): ReadonlyArray<ViewSection> => {
     intent.actions.findIndex((a) => a.mode === "ask"),
   )
   const heroAction = intent.actions[hero]
+  const d1NameFactIndex = intent.facts.findIndex((f) => f.key === cloudflareD1NameFactKey)
+  const heroD1NameIndex = heroAction?.resource?.startsWith("d1/") === true && d1NameFactIndex >= 0 ? d1NameFactIndex : undefined
   const others = intent.actions.flatMap((action, i) => (i === hero ? [] : actionItems(i, action, `${action.action}: `)))
   return withinBounds([
     {
@@ -403,7 +407,7 @@ const approval = (intent: CloudflareIntent): ReadonlyArray<ViewSection> => {
       items: [
         ...unshownItem(intent.facts),
         ...truncatedItem(intent.facts),
-        ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "")),
+        ...(heroAction === undefined ? [] : actionItems(hero, heroAction, "", heroD1NameIndex)),
         code("/request/operationId", "Cloudflare operation"),
         code("/credential/id", "Cloudflare credential"),
       ],
@@ -426,12 +430,29 @@ const approval = (intent: CloudflareIntent): ReadonlyArray<ViewSection> => {
   ])
 }
 
+/** Plain-language target label for an `anyResource` grant wildcard (`d1/*`, `kv/*`, `bucket/<jurisdiction>/*`). */
+export const anyResourceLabel = (action: CloudflareActionName, resource: string | undefined): string => {
+  if (action === "d1.query" || action === "d1.write") return "any D1 database in this account"
+  if (action === "kv.write") return "any KV namespace in this account"
+  if (action === "r2.object_write") {
+    const match = /^bucket\/([^/]+)\/\*$/.exec(resource ?? "")
+    const jurisdiction = match?.[1] ?? "default"
+    return jurisdiction === "default" ? "any R2 bucket in this account" : `any R2 bucket in ${jurisdiction} in this account`
+  }
+  return resource ?? "any resource in this account"
+}
+
 /** A choice's label, from its scope only: what any request it covers does, in words. */
 const widthLabel = (scope: CloudflareGrantScope): string => {
   const { action, width, targets } = scope
   const resource = targets.resource ?? ""
   const phrase = cloudflareReachPhrase(action, targets.resource)
   if (width === "exact") return "This operation on these targets only"
+  if (width === "anyResource") {
+    // Wide d1.write excludes d1-create-database and d1-time-travel-restore.
+    const widePhrase = action === "d1.write" ? "change, import into or undelete" : phrase
+    return sentenceLabel(anySentence(action, widePhrase, anyResourceLabel(action, targets.resource)))
+  }
   if (width === "anyOperation" && !resource.startsWith("model/")) {
     const shownZone = targets.zone !== undefined && targets.zone !== "(unknown)" && targets.zone !== "(none)" ? targets.zone : undefined
     const shownType = targets.recordType !== undefined && targets.recordType !== "(unknown)" && targets.recordType !== "(none)" ? targets.recordType : undefined

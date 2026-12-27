@@ -6,6 +6,7 @@
  */
 import { anyOperation, anySentence, approvalSchemas, type ApprovalStateOf, entityChipsFromAxes, fact, type GrantError, GrantLimit, lowerRuleAndGrantCapPolicy, modelSentence, namedTarget, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis, type Sentence, shownName } from "@scro/core"
 import {
+  anyResourceLabel,
   cloudflareActions,
   applyCloudflareEdits,
   checkedCloudflareGrant,
@@ -137,6 +138,11 @@ export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
     const inAccount = shownAccount === undefined ? "" : ` in account ${shownAccount}`
     return `${scope.action} (${how}) on ${target}${inAccount}`
   }
+  if (scope.width === "anyResource") {
+    const label = anyResourceLabel(scope.action, scope.targets.resource)
+    const where = label.replace(/ in this account$/, shownAccount === undefined ? "" : ` in account ${shownAccount}`)
+    return `${scope.action} (any operation) on ${where}`
+  }
   const qualifiers = [...(shownItem === undefined ? [] : [shownItem]), ...(shownZone === undefined ? [] : [shownZone])]
   const where = isShown(resource)
     ? qualifiers.length === 0
@@ -174,22 +180,35 @@ const widthWords = (policy: CloudflarePolicy, agentId: string, action: Cloudflar
   const cap = cloudflareGrantCapFor(policy, action.action, width)
   const hasObject = isShown(action.object)
   const hasKey = isShown(action.key)
+  const isAnyResource = width === "anyResource"
+  const r2Jurisdiction =
+    isAnyResource && action.action === "r2.object_write"
+      ? (/^bucket\/([^/]+)\/\*$/.exec(scope.targets.resource ?? "")?.[1] ?? "default")
+      : undefined
   const chip =
     width === "modelFamily"
       ? stripCloudflareModelPrefix(scope.targets.resource ?? "Model family")
       : width === "anyModel"
         ? "Any model"
-        : hasObject
-          ? width === "anyOperation"
-            ? "Any object"
-            : "This object"
-          : hasKey
+        : isAnyResource
+          ? action.action === "d1.query" || action.action === "d1.write"
+            ? "Any D1 database"
+            : action.action === "kv.write"
+              ? "Any KV namespace"
+              : r2Jurisdiction !== undefined && r2Jurisdiction !== "default"
+                ? `Any ${r2Jurisdiction} R2 bucket`
+                : "Any R2 bucket"
+          : hasObject
             ? width === "anyOperation"
-              ? "Any key"
-              : "This key"
-            : width === "anyOperation"
-              ? "Any operation"
-              : "This operation"
+              ? "Any object"
+              : "This object"
+            : hasKey
+              ? width === "anyOperation"
+                ? "Any key"
+                : "This key"
+              : width === "anyOperation"
+                ? "Any operation"
+                : "This operation"
   const dropItem = width === "anyOperation" && (hasObject || hasKey)
   const baseTarget =
     operation !== undefined && isShown(action.resource) && (action.unknown.includes("zone") || dropItem)
@@ -199,6 +218,7 @@ const widthWords = (policy: CloudflarePolicy, agentId: string, action: Cloudflar
     width === "anyOperation" && isShown(scope.targets.recordType)
       ? [{ kind: "word", text: " " }, fact(`of type ${scope.targets.recordType}`)]
       : []
+  const widePhrase = action.action === "d1.write" ? "change, import into or undelete" : cloudflareReachPhrase(action.action, action.resource)
   return {
     chip,
     reach: `do ${cloudflareGrantText(scope)}`,
@@ -210,16 +230,18 @@ const widthWords = (policy: CloudflarePolicy, agentId: string, action: Cloudflar
                 ...(width === "exact" ? { operation: operation.operation } : anyOperation(action.action, cloudflareReachWords[action.action])),
                 model: width === "anyModel" ? "any model" : stripCloudflareModelPrefix(scope.targets.resource ?? operation.target),
               })
-            : [
-                ...operationSentence(operation, {
-                  any: width === "anyOperation",
-                  ...(baseTarget === undefined ? {} : { target: baseTarget }),
-                }),
-                ...recordTypeClause,
-              ],
+            : isAnyResource
+              ? anySentence(action.action, widePhrase, anyResourceLabel(action.action, scope.targets.resource))
+              : [
+                  ...operationSentence(operation, {
+                    any: width === "anyOperation",
+                    ...(baseTarget === undefined ? {} : { target: baseTarget }),
+                  }),
+                  ...recordTypeClause,
+                ],
         }),
     ...(cap === "none" ? {} : { cap }),
-    ...(width === "modelFamily" || width === "anyModel" ? { tone: "warning" as const } : {}),
+    ...(width === "anyResource" || width === "modelFamily" || width === "anyModel" ? { tone: "warning" as const } : {}),
   }
 }
 
@@ -238,6 +260,12 @@ const stopAskingChip = (reach: string, resource: string | undefined, zone: strin
  */
 const cloudflareDraftParts = (action: CloudflareCallAction, rule: CloudflareRule): Sentence => {
   const account = rule.account ?? "*"
+  if (rule.resource === undefined && rule.zone === undefined) {
+    if (action.action === "d1.query") return anySentence(action.action, cloudflareReachPhrase(action.action, undefined), "any D1 database in this account")
+    if (action.action === "d1.write") return anySentence(action.action, "create, change, import into or restore", "any D1 database in this account")
+    if (action.action === "kv.write") return anySentence(action.action, "write any value to, create or rename", "any KV namespace in this account")
+    if (action.action === "r2.object_write") return anySentence(action.action, cloudflareReachPhrase(action.action, undefined), "any R2 bucket in this account")
+  }
   const target =
     rule.resource !== undefined
       ? `${namedTarget(cloudflareTargetNames, rule.resource)}${rule.zone === undefined ? "" : ` (${rule.zone})`} in account ${account}`

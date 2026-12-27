@@ -148,4 +148,27 @@ if APP_ORG_SLUG=you-personal-42 run "${good[@]}" --org other-org 2>/dev/null; th
 fi
 ! grep -vq '^curl ' "$t/state/calls" || fail "mismatched --org reached fly: $(cat "$t/state/calls")"
 
+# A checkout builds both images; a deploy bundle, which holds no proxy source, deploys the release's.
+grep -qx '  dockerfile = "apps/web/Dockerfile"' "$t/scro/gate/fly.gate.toml" || fail "a checkout does not build the gate"
+! grep -q '^\[build\]' "$t/scro/proxy/fly.proxy.toml" || fail "a checkout names a proxy image"
+rm -rf "$t/scro/proxy"
+gate_digest=sha256:$(printf 'a%.0s' {1..64}) proxy_digest=sha256:$(printf 'b%.0s' {1..64})
+cat >"$t/scro/gate/deploy/release.json" <<EOF
+{"images": {"proxy": "ghcr.io/dsfaccini/scro-proxy:9.9.9@$proxy_digest", "gate": "ghcr.io/dsfaccini/scro-gate:9.9.9@$gate_digest"}}
+EOF
+run "${good[@]}" >/dev/null
+[[ $(grep -A1 -x '\[build\]' "$t/scro/gate/fly.gate.toml") == "[build]"$'\n'"  image = \"ghcr.io/dsfaccini/scro-gate@$gate_digest\"" ]] ||
+  fail "the bundle's gate image: $(cat "$t/scro/gate/fly.gate.toml")"
+[[ $(grep -A1 -x '\[build\]' "$t/scro/proxy/fly.proxy.toml") == "[build]"$'\n'"  image = \"ghcr.io/dsfaccini/scro-proxy@$proxy_digest\"" ]] ||
+  fail "the bundle's proxy image: $(cat "$t/scro/proxy/fly.proxy.toml")"
+! grep -q dockerfile "$t/scro/gate/fly.gate.toml" || fail "the bundle builds the gate"
+: >"$t/state/calls"
+echo '{"images": {"proxy": "ghcr.io/dsfaccini/scro-proxy:latest", "gate": "ghcr.io/dsfaccini/scro-gate:latest"}}' >"$t/scro/gate/deploy/release.json"
+if run "${good[@]}" 2>/dev/null; then fail "accepted an image without a digest"; fi
+[[ ! -s $t/state/calls ]] || fail "an unpinned image reached fly or curl"
+printf '{"images": {"proxy": "ghcr.io/dsfaccini/scro-proxy:9.9.9@%s", "gate": "ghcr.io/dsfaccini/scro-gate\\"\\n[env]:9.9.9@%s"}}\n' \
+  "$proxy_digest" "$gate_digest" >"$t/scro/gate/deploy/release.json"
+if run "${good[@]}" 2>/dev/null; then fail "accepted an image name with TOML metacharacters"; fi
+[[ ! -s $t/state/calls ]] || fail "a malformed image name reached fly or curl"
+
 echo "deploy.sh: ok"

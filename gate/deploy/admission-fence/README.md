@@ -28,10 +28,14 @@ to reach TCP 8081 and 3000 on Docker bridges and drops other local traffic to
 those destinations. Docker and ingress require the policy loader at boot.
 Proxy reaches Gate privately at `http://gate:3000`. Agents use the published
 listener at TCP 8080. `scro-host status` and `scro-host check` verify the
-running boundary.
+running boundary. The kit copies `scro-ingress-fence` out of the release's proxy
+image. From a source tree it builds the binary on the VM. Without the kit,
+create a container of the proxy image with `docker create` and copy
+`/scro-ingress-fence` out of it with `docker cp`.
 
-Layer `compose.yml`, then `tailnet.yml` for tailnet, then
-`admission-fence/compose.r21.yml`, then any `compose.local.yml`. For manual
+Layer `compose.yml`, then `compose.build.yml` when building from a source tree,
+then `tailnet.yml` for tailnet, then `admission-fence/compose.r21.yml`, then
+any `compose.local.yml`. For manual
 Compose operations, provision and verify the host services, keys and nftables
 policy before bringing up the overlay. Render the complete model with
 `docker compose config` and leave the `legacy-caddy` profile disabled.

@@ -22,6 +22,14 @@ RUN bun install --frozen-lockfile
 COPY tsconfig.base.json ./
 COPY packages/core packages/core
 COPY apps/web apps/web
+# A release build passes its tag. Any other build keeps what src/lib/version.ts holds: the version
+# git archive wrote, or dev in a checkout.
+ARG VERSION=""
+RUN if [ -n "$VERSION" ]; then \
+      case "$VERSION" in *[!A-Za-z0-9._+-]*) echo "invalid VERSION: $VERSION" >&2; exit 1 ;; esac; \
+      sed -i "s/^const described: string = .*/const described: string = \"$VERSION\"/" apps/web/src/lib/version.ts \
+      && grep -qxF "const described: string = \"$VERSION\"" apps/web/src/lib/version.ts; \
+    fi
 RUN bun run --filter @scro/web build
 
 # The packages the server bundle imports at run time, and srvx. No
