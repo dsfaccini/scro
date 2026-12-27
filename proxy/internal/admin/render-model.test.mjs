@@ -718,3 +718,59 @@ test("Q4 renderLeadDocuments: 1-line disclosure with JSON / Signed document gist
   assert.equal(jsonDoc.children[1].children[0].children[0], '{"Version":"2012-10-17"}');
   assert.equal(textDoc.children[0].children[1].children[0], "Signed document");
 });
+
+test("analyzeRulesProposal computes canonical diff and warns on host widening, auth-bearing paths, wildcards, inject changes, and stale base", () => {
+  assert.equal(rm.isAuthBearingPath("/v1/tokens/**"), true);
+  assert.equal(rm.isAuthBearingPath("/oauth2/authorize"), true);
+  assert.equal(rm.isAuthBearingPath("/v1/api-keys/create"), true);
+  assert.equal(rm.isAuthBearingPath("/v1/projects/123/items"), false);
+
+  const stored = {
+    updated_at: "2026-12-26T10:00:00Z",
+    allow: [{ host: "api.example.com", methods: ["GET"], path: "/v1/**" }],
+    ask: [],
+    deny: [{ host: "api.example.com", methods: ["*"], path: "/v1/tokens/**" }],
+    inject: [{ host: "api.example.com", scheme: "bearer" }],
+  };
+  const proposed = {
+    allow: [
+      { host: "api.example.com", methods: ["GET"], path: "/v1/**" },
+      { host: "api2.example.com", methods: ["*"], path: "/**" },
+      { host: "api.example.com", methods: ["POST"], path: "/v1/oauth/token" },
+    ],
+    ask: [{ host: "api.example.com", methods: ["DELETE"], path: "/v1/items/*" }],
+    deny: [],
+    inject: [
+      { host: "api.example.com", scheme: "bearer" },
+      { host: "api2.example.com", scheme: "header", name: "x-api-key" },
+    ],
+  };
+
+  const out = rm.analyzeRulesProposal(stored, proposed, { replace: true, baseUpdatedAt: "2026-12-26T09:00:00Z" });
+  assert.equal(out.replace, true);
+  assert.equal(out.changed, true);
+  assert.equal(out.widens, true);
+  assert.deepEqual(out.hostsAdded, ["api2.example.com"]);
+  assert.equal(out.allowAdded.length, 2);
+  assert.equal(out.denyRemoved.length, 1);
+  assert.equal(out.askAdded.length, 1);
+  assert.equal(out.injectAdded.length, 1);
+  const kinds = out.warnings.map((w) => w.kind);
+  assert.deepEqual(kinds, ["stale_base", "host_widening", "auth_path", "broad_scope", "inject_change"]);
+  assert.equal(out.warnings.find((w) => w.kind === "host_widening").tone, "danger");
+  assert.equal(out.warnings.find((w) => w.kind === "auth_path").tone, "danger");
+
+  // Narrowing-only change (adding a deny rule, removing an allow rule) does not widen or warn.
+  const narrow = rm.analyzeRulesProposal(stored, {
+    allow: [{ host: "api.example.com", methods: ["GET"], path: "/v1/**" }],
+    ask: [],
+    deny: [
+      { host: "api.example.com", methods: ["*"], path: "/v1/tokens/**" },
+      { host: "api.example.com", methods: ["DELETE"], path: "/v1/items/**" },
+    ],
+    inject: [{ host: "api.example.com", scheme: "bearer" }],
+  }, { replace: false, baseUpdatedAt: "2026-12-26T10:00:00Z" });
+  assert.equal(narrow.changed, true);
+  assert.equal(narrow.widens, false);
+  assert.deepEqual(narrow.warnings, []);
+});

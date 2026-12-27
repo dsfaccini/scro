@@ -38,6 +38,9 @@ type Keys interface {
 	// CheckCustomOffer checks a Custom offer's hosts, rules, injections and
 	// placeholder names by the credential form's rules (C297).
 	CheckCustomOffer(o keybox.Offer) error
+	// CheckSetRules checks a proposed credential.set_rules change for stored
+	// credential c by the same rules credential.set_rules enforces.
+	CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject []store.Injection) error
 	// CheckOfferOverlap checks whether adding preset (with env) to forAgents
 	// would clash with a stored credential on any of those tokens.
 	CheckOfferOverlap(preset string, env, forAgents []string) (code, credentialID, message string)
@@ -86,7 +89,7 @@ var keyRoutes = map[string]keyRoute{
 	offersPath:         {http.MethodPost, 32 << 10},
 	offerCheckPath:     {http.MethodPost, 16 << 10},
 	offerResultPath:    {http.MethodPost, 1 << 10},
-	requestsPath:       {http.MethodPost, 4 << 10},
+	requestsPath:       {http.MethodPost, 16 << 10},
 	requestResultPath:  {http.MethodPost, 1 << 10},
 	releasesPath:       {http.MethodPost, 4 << 10},
 	enrollIntentPath:   {http.MethodPost, 4 << 10},

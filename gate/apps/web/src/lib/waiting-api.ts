@@ -41,15 +41,17 @@ export const WaitingItem = Schema.Union([
     keyTier: Schema.Literals(["secure_enclave", "tpm2", "forwarder"]),
     expiresAt: Schema.Number,
   }),
-  /** A credential request from `scro request-key`. */
+  /** A credential request from `scro key request`, `scro key names`, or `scro key rules propose`. */
   Schema.Struct({
     kind: Schema.Literal("request"),
     ...item,
     requestId: Schema.String,
     title: Schema.String,
-    /** A names request from `scro request-names`: new placeholder names for a stored key. */
+    /** A names request from `scro key names`: new placeholder names for a stored key. */
     names: Schema.Boolean,
-    /** A change-by-ids request from `scro request-key ID... [--release ...]` (docs/design/credential-prompts.md §5.2). */
+    /** A rules request from `scro key rules propose`: proposed allow/ask/deny rule changes for a stored key. */
+    rules: Schema.optionalKey(Schema.Boolean),
+    /** A change-by-ids request from `scro key request ID... [--release ...]` (docs/design/credential-prompts.md §5.2). */
     change: Schema.optionalKey(Schema.Struct({ add: Schema.Int, remove: Schema.Int })),
     expiresAt: Schema.Number,
   }),

@@ -74,6 +74,8 @@ type noticeView struct {
 	ExpiresAt  string             `json:"expires_at"`
 	// Names marks a names request, whose preset is its credential's.
 	Names bool `json:"names,omitempty"`
+	// Rules marks a rules request, whose preset is its credential's.
+	Rules bool `json:"rules,omitempty"`
 }
 
 // changeRequestNoticeView is a credential request by stored credential ids
@@ -156,10 +158,25 @@ func (h *Handler) serveNotices(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.cfg.Notices != nil {
 		for _, o := range h.cfg.Notices.Offers() {
-			add(json.Marshal(noticeView{"credential_offer", o.ID, o.Preset, presetTitle(o.Preset), o.Sender.AgentID, o.Sender.TokenLabel, o.Code, utcSeconds(o.ExpiresAt), false}))
+			add(json.Marshal(noticeView{"credential_offer", o.ID, o.Preset, presetTitle(o.Preset), o.Sender.AgentID, o.Sender.TokenLabel, o.Code, utcSeconds(o.ExpiresAt), false, false}))
 		}
 		tokens, creds := h.cfg.Tokens.Tokens(), h.cfg.Credentials.Credentials()
 		for _, q := range h.cfg.Notices.Requests() {
+			if q.IsRules() {
+				if q.State == keybox.Decided {
+					continue
+				}
+				if i := slices.IndexFunc(tokens, func(t store.Token) bool { return t.ID == q.Sender.TokenID }); i >= 0 && tokens[i].MayUse(q.RulesOf) {
+					if ci := slices.IndexFunc(creds, func(c store.Credential) bool { return c.ID == q.RulesOf }); ci >= 0 {
+						c := creds[ci]
+						if q.Rules.RulesMatch(c.Allow, c.Ask, c.Deny, c.Inject) {
+							continue
+						}
+					}
+				}
+				add(json.Marshal(noticeView{"credential_request", q.ID, q.Preset, presetTitle(q.Preset), q.Sender.AgentID, q.Sender.TokenLabel, "", utcSeconds(q.ExpiresAt), false, true}))
+				continue
+			}
 			if q.IsChange() {
 				if i := slices.IndexFunc(tokens, func(t store.Token) bool { return t.ID == q.Sender.TokenID }); i >= 0 {
 					if changeRequestAnswered(tokens[i], q) {
@@ -174,7 +191,7 @@ func (h *Handler) serveNotices(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 			}
-			add(json.Marshal(noticeView{"credential_request", q.ID, q.Preset, presetTitle(q.Preset), q.Sender.AgentID, q.Sender.TokenLabel, "", utcSeconds(q.ExpiresAt), q.NamesOf != ""}))
+			add(json.Marshal(noticeView{"credential_request", q.ID, q.Preset, presetTitle(q.Preset), q.Sender.AgentID, q.Sender.TokenLabel, "", utcSeconds(q.ExpiresAt), q.NamesOf != "", false}))
 		}
 	}
 	var body []byte

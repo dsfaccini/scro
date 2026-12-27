@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -99,7 +100,7 @@ func TestRequestRouteRefusals(t *testing.T) {
 	t.Parallel()
 	h, box, _ := newKeysHarness(t)
 	id := bytes.Repeat([]byte{2}, keybox.IDSize)
-	tooLarge := `{"preset":"cloudflare","secret_page":{"permissions":[` + strings.TrimSuffix(strings.Repeat(`{"key":"`+strings.Repeat("a", 64)+`","type":"read"},`, 60), ",") + `]}}`
+	tooLarge := `{"preset":"cloudflare","secret_page":{"permissions":[` + strings.TrimSuffix(strings.Repeat(`{"key":"`+strings.Repeat("a", 64)+`","type":"read"},`, 200), ",") + `]}}`
 	for name, c := range map[string]struct {
 		method, target, body string
 		status               int
@@ -278,5 +279,112 @@ func TestNamesRequest(t *testing.T) {
 	if r := h.intakePost("POST", "/v1/credential-requests/result", reqResult); r.status != http.StatusOK ||
 		!strings.Contains(r.body, `"state":"answered","credential_id":"cloudflare-ypaaqvqu","env":["CLOUDFLARE_WORKERS_AI_API_TOKEN"]`) {
 		t.Fatalf("answered names request = %d %s", r.status, r.body)
+	}
+}
+
+// TestRequestRules: scro key rules propose validates additive diffs, removals,
+// --replace, and custom --host/--inject widening before opening a request,
+// returns the vault #request= link, and marks answered once rules land.
+func TestRequestRules(t *testing.T) {
+	t.Parallel()
+	h, box, _ := newKeysHarness(t)
+	cf := presets.Cloudflare()
+	customCred := store.Credential{
+		ID:     "custom-abc12345",
+		Allow:  []allowlist.Rule{{Host: "api.example.com", Methods: []string{"GET"}, Path: "/v1/**"}},
+		Deny:   []allowlist.Rule{{Host: "api.example.com", Methods: []string{"*"}, Path: "/v1/tokens/**"}},
+		Inject: []store.Injection{{Host: "api.example.com", Scheme: store.SchemeHeader, Name: "x-api-key"}},
+		Env:    []string{"EXAMPLE_API_KEY"},
+	}
+	multiSchemeCustom := store.Credential{
+		ID: "custom-multi999",
+		Allow: []allowlist.Rule{
+			{Host: "a.example.com", Methods: []string{"GET"}, Path: "/**"},
+			{Host: "b.example.com", Methods: []string{"GET"}, Path: "/**"},
+		},
+		Deny: []allowlist.Rule{},
+		Inject: []store.Injection{
+			{Host: "a.example.com", Scheme: store.SchemeBearer},
+			{Host: "b.example.com", Scheme: store.SchemeHeader, Name: "x-key"},
+		},
+		Env: []string{"MULTI_API_KEY"},
+	}
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds,
+		customCred,
+		multiSchemeCustom,
+		store.Credential{ID: "cloudflare-ypaaqvqu", Allow: cf.Allow, Deny: cf.Deny, Inject: cf.Inject, Gate: cf.Gate, Env: cf.Env},
+		store.Credential{ID: "custom-other111", Allow: customCred.Allow, Deny: customCred.Deny, Inject: customCred.Inject, Env: []string{"OTHER_API_KEY"}},
+	)
+	tok := h.state.tokens[h.tokenID]
+	tok.Credentials = append(slices.Clone(tok.Credentials), "custom-abc12345", "custom-multi999", "cloudflare-ypaaqvqu")
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+
+	for name, c := range map[string]struct {
+		body   string
+		status int
+		code   string
+	}{
+		"another token's credential": {`{"credential":"custom-other111","rules":{"allow":[{"host":"api.example.com","methods":["POST"],"path":"/v1/items"}]}}`, http.StatusNotFound, "unknown_credential"},
+		"empty rules proposal":       {`{"credential":"custom-abc12345","rules":{}}`, http.StatusBadRequest, "bad_request"},
+		"replace with remove":        {`{"credential":"custom-abc12345","rules":{"replace":true,"allow":[{"host":"api.example.com","methods":["GET"],"path":"/v1/**"}],"remove_allow":[{"host":"api.example.com","methods":["GET"],"path":"/v1/**"}]}}`, http.StatusBadRequest, "bad_request"},
+		"replace with no allow/ask":  {`{"credential":"custom-abc12345","rules":{"replace":true,"deny":[{"host":"api.example.com","methods":["*"],"path":"/v1/admin/**"}]}}`, http.StatusBadRequest, "bad_request"},
+		"bad path":                   {`{"credential":"custom-abc12345","rules":{"allow":[{"host":"api.example.com","methods":["GET"],"path":"no-slash"}]}}`, http.StatusBadRequest, "bad_request"},
+		"remove missing rule":        {`{"credential":"custom-abc12345","rules":{"remove_allow":[{"host":"api.example.com","methods":["DELETE"],"path":"/v1/nope"}]}}`, http.StatusBadRequest, "bad_request"},
+		"new host without --host":    {`{"credential":"custom-abc12345","rules":{"allow":[{"host":"api2.example.com","methods":["GET"],"path":"/v1/**"}]}}`, http.StatusBadRequest, "bad_request"},
+		"widen preset credential":    {`{"credential":"cloudflare-ypaaqvqu","rules":{"hosts":["api2.example.com"],"allow":[{"host":"api2.example.com","methods":["GET"],"path":"/v1/**"}]}}`, http.StatusBadRequest, "bad_request"},
+		"widen to gated host":        {`{"credential":"custom-abc12345","rules":{"hosts":["api.github.com"],"allow":[{"host":"api.github.com","methods":["GET"],"path":"/repos/**"}]}}`, http.StatusBadRequest, "bad_request"},
+		"host without rule":          {`{"credential":"custom-abc12345","rules":{"hosts":["api2.example.com"],"allow":[{"host":"api.example.com","methods":["POST"],"path":"/v1/items"}]}}`, http.StatusBadRequest, "bad_request"},
+		"ambiguous multi-scheme":     {`{"credential":"custom-multi999","rules":{"hosts":["c.example.com"],"allow":[{"host":"c.example.com","methods":["GET"],"path":"/v1/**"}]}}`, http.StatusBadRequest, "bad_request"},
+		"already has rules":          {`{"credential":"custom-abc12345","rules":{"allow":[{"host":"api.example.com","methods":["GET"],"path":"/v1/**"}]}}`, http.StatusConflict, "has_rules"},
+		"preset beside rules":        {`{"preset":"custom","credential":"custom-abc12345","rules":{"allow":[{"host":"api.example.com","methods":["POST"],"path":"/v1/items"}]}}`, http.StatusBadRequest, "bad_request"},
+	} {
+		intakeRefused(t, name, h.intakePost("POST", "/v1/credential-requests", c.body), c.status, c.code)
+	}
+
+	// Custom credential widening to a new host infers its shared header x-api-key injection.
+	r := h.intakePost("POST", "/v1/credential-requests",
+		`{"credential":"custom-abc12345","rules":{"hosts":["api2.example.com"],"allow":[{"host":"api2.example.com","methods":["GET"],"path":"/v2/**"}],"ask":[{"host":"api.example.com","methods":["POST"],"path":"/v1/jobs"}]}}`)
+	var asked struct {
+		RequestID string `json:"request_id"`
+		URL       string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(r.body), &asked); r.status != http.StatusCreated || err != nil || asked.URL != "https://vault.example.com/#request="+asked.RequestID {
+		t.Fatalf("rules request = %d %s", r.status, r.body)
+	}
+	open := box.Requests()
+	if len(open) != 1 || !open[0].IsRules() || !slices.Equal(open[0].Rules.AddedHosts, []string{"api2.example.com"}) || len(open[0].Rules.Inject) != 2 || open[0].Rules.Inject[1].Scheme != store.SchemeHeader || open[0].Rules.Inject[1].Name != "x-api-key" {
+		t.Fatalf("stored rules request = %+v", open)
+	}
+	// Asking again updates the existing open request (200) with same request_id.
+	again := h.intakePost("POST", "/v1/credential-requests",
+		`{"credential":"custom-abc12345","rules":{"hosts":["api2.example.com"],"allow":[{"host":"api2.example.com","methods":["GET"],"path":"/v2/**"}],"inject":[{"host":"api2.example.com","scheme":"bearer"}]}}`)
+	if again.status != http.StatusOK || !strings.Contains(again.body, asked.RequestID) {
+		t.Fatalf("rules request again = %d %s", again.status, again.body)
+	}
+	reqResult := `{"request_id":"` + asked.RequestID + `"}`
+	if r := h.intakePost("POST", "/v1/credential-requests/result", reqResult); r.status != http.StatusOK || !strings.Contains(r.body, `"state":"asked"`) {
+		t.Fatalf("pending rules request result = %d %s", r.status, r.body)
+	}
+	// Multi-scheme custom credential succeeds when --inject is given explicitly.
+	rMulti := h.intakePost("POST", "/v1/credential-requests",
+		`{"credential":"custom-multi999","rules":{"hosts":["c.example.com"],"allow":[{"host":"c.example.com","methods":["GET"],"path":"/v1/**"}],"inject":[{"host":"c.example.com","scheme":"bearer"}]}}`)
+	if rMulti.status != http.StatusCreated {
+		t.Fatalf("multi-scheme with explicit inject = %d %s", rMulti.status, rMulti.body)
+	}
+	// Committing matching rules via DecideRulesRequests answers the request.
+	committedAllow := []allowlist.Rule{
+		{Host: "api.example.com", Methods: []string{"GET"}, Path: "/v1/**"},
+		{Host: "api2.example.com", Methods: []string{"GET"}, Path: "/v2/**"},
+	}
+	committedInject := []store.Injection{
+		{Host: "api.example.com", Scheme: store.SchemeHeader, Name: "x-api-key"},
+		{Host: "api2.example.com", Scheme: store.SchemeBearer},
+	}
+	box.DecideRulesRequests("custom-abc12345", committedAllow, nil, customCred.Deny, committedInject)
+	if r := h.intakePost("POST", "/v1/credential-requests/result", reqResult); r.status != http.StatusOK ||
+		!strings.Contains(r.body, `"state":"answered"`) || !strings.Contains(r.body, `"credential_id":"custom-abc12345"`) || !strings.Contains(r.body, `"matched":true`) {
+		t.Fatalf("answered rules request = %d %s", r.status, r.body)
 	}
 }

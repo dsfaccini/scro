@@ -989,3 +989,149 @@ export function forwarderRefreshCommand(caSha, agentId = null) {
   if (typeof agentId !== "string" || !FORWARDER_AGENT_ID_RE.test(agentId)) return null;
   return `sudo scro setup forwarder --user NAME --refresh-ca ${caSha} --agent ${agentId}`;
 }
+
+// ---- rules proposal diff and warnings (scro key rules propose) ----
+
+const AUTH_PATH_SEGMENTS = new Set([
+  "auth", "oauth", "oauth2", "token", "tokens", "secret", "secrets",
+  "key", "keys", "apikey", "apikeys", "credential", "credentials",
+  "password", "passwd", "session", "sessions", "login", "signin",
+  "sso", "saml", "oidc", "jwt", "cookie", "cookies", "grant", "grants",
+  "permission", "permissions", "role", "roles", "iam", "jwks",
+  "cert", "certs", "certificate", "certificates", "ssh", "gpg", "pgp",
+  "signing", "impersonate", "sudo", "admin",
+]);
+
+export function isAuthBearingPath(path) {
+  if (typeof path !== "string") return false;
+  const parts = path.toLowerCase().split(/[/._:-]+/).filter(Boolean);
+  return parts.some((p) => AUTH_PATH_SEGMENTS.has(p));
+}
+
+function canonicalRuleHost(host) {
+  const h = String(host || "").trim().toLowerCase();
+  return h.includes(":") ? h : `${h}:443`;
+}
+
+function displayRuleHost(host) {
+  const h = String(host || "").trim().toLowerCase();
+  return h.endsWith(":443") ? h.slice(0, -4) : h;
+}
+
+function ruleSetKey(r) {
+  const methods = [...(r.methods || [])].map((m) => String(m).toUpperCase()).sort();
+  return canonicalize({ host: canonicalRuleHost(r.host), methods, path: r.path });
+}
+
+function injectSetKey(i) {
+  return canonicalize({ host: canonicalRuleHost(i.host), scheme: String(i.scheme || "").toLowerCase(), name: i.name || "" });
+}
+
+function formatRuleBrief(r) {
+  return `${(r.methods || []).join(" ")} ${displayRuleHost(r.host)}${r.path}`;
+}
+
+function formatInjectBrief(i) {
+  return [displayRuleHost(i.host), i.scheme, i.name].filter(Boolean).join(" ");
+}
+
+// analyzeRulesProposal computes the canonical set diff between a stored
+// credential and a proposed credential.set_rules payload, plus warnings when
+// hosts widen, auth-bearing paths change, broad wildcards are added,
+// injections change, or the credential changed since the proposal opened.
+export function analyzeRulesProposal(stored, proposed, { replace = false, baseUpdatedAt = null } = {}) {
+  const minus = (a, b, keyFn) => {
+    const keep = new Set((b || []).map(keyFn));
+    return (a || []).filter((x) => !keep.has(keyFn(x)));
+  };
+  const storedAllow = stored?.allow || [];
+  const storedAsk = stored?.ask || [];
+  const storedDeny = stored?.deny || [];
+  const storedInject = stored?.inject || [];
+  const nextAllow = proposed?.allow || [];
+  const nextAsk = proposed?.ask || [];
+  const nextDeny = proposed?.deny || [];
+  const nextInject = proposed?.inject || [];
+
+  const hadHosts = new Set([...storedAllow, ...storedAsk].map((r) => canonicalRuleHost(r.host)));
+  const hostsAdded = [];
+  const seenAdded = new Set();
+  for (const r of [...nextAllow, ...nextAsk]) {
+    const canon = canonicalRuleHost(r.host);
+    if (!hadHosts.has(canon) && !seenAdded.has(canon)) {
+      seenAdded.add(canon);
+      hostsAdded.push(displayRuleHost(r.host));
+    }
+  }
+
+  const allowAdded = minus(nextAllow, storedAllow, ruleSetKey);
+  const allowRemoved = minus(storedAllow, nextAllow, ruleSetKey);
+  const askAdded = minus(nextAsk, storedAsk, ruleSetKey);
+  const askRemoved = minus(storedAsk, nextAsk, ruleSetKey);
+  const denyAdded = minus(nextDeny, storedDeny, ruleSetKey);
+  const denyRemoved = minus(storedDeny, nextDeny, ruleSetKey);
+  const injectAdded = minus(nextInject, storedInject, injectSetKey);
+  const injectRemoved = minus(storedInject, nextInject, injectSetKey);
+
+  const warnings = [];
+  if (baseUpdatedAt && stored?.updated_at && baseUpdatedAt !== stored.updated_at) {
+    warnings.push({
+      kind: "stale_base",
+      tone: "warn",
+      text: "This credential's rules changed after the request was opened. Review every field before saving.",
+    });
+  }
+  if (hostsAdded.length > 0) {
+    warnings.push({
+      kind: "host_widening",
+      tone: "danger",
+      text: `Widens this credential to new host${hostsAdded.length === 1 ? "" : "s"}: ${hostsAdded.join(", ")}. Requests to ${hostsAdded.length === 1 ? "this host" : "these hosts"} will carry its secret.`,
+    });
+  }
+  const authWidening = [...allowAdded, ...denyRemoved, ...askRemoved].filter((r) => isAuthBearingPath(r.path));
+  if (authWidening.length > 0) {
+    warnings.push({
+      kind: "auth_path",
+      tone: "danger",
+      text: `Touches auth-bearing path${authWidening.length === 1 ? "" : "s"}: ${authWidening.map(formatRuleBrief).join(", ")}. Allowing these routes can mint tokens, read secrets, or change access.`,
+    });
+  }
+  const broadAllow = allowAdded.filter((r) => r.path === "/**" || (r.methods || []).includes("*"));
+  if (broadAllow.length > 0) {
+    warnings.push({
+      kind: "broad_scope",
+      tone: "warn",
+      text: `Broadens scope with wildcard method or root path: ${broadAllow.map(formatRuleBrief).join(", ")}.`,
+    });
+  }
+  if (injectAdded.length > 0 || injectRemoved.length > 0) {
+    const desc = injectAdded.length > 0
+      ? injectAdded.map(formatInjectBrief).join(", ")
+      : `removes ${injectRemoved.map(formatInjectBrief).join(", ")}`;
+    warnings.push({
+      kind: "inject_change",
+      tone: "warn",
+      text: `Changes how the secret is sent: ${desc}.`,
+    });
+  }
+
+  const changed = [allowAdded, allowRemoved, askAdded, askRemoved, denyAdded, denyRemoved, injectAdded, injectRemoved]
+    .some((x) => x.length > 0);
+  const widens = hostsAdded.length > 0 || allowAdded.length > 0 || askRemoved.length > 0 || denyRemoved.length > 0;
+
+  return {
+    replace: Boolean(replace),
+    hostsAdded,
+    allowAdded,
+    allowRemoved,
+    askAdded,
+    askRemoved,
+    denyAdded,
+    denyRemoved,
+    injectAdded,
+    injectRemoved,
+    warnings,
+    changed,
+    widens,
+  };
+}

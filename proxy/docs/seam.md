@@ -1198,7 +1198,10 @@ Authorization: Bearer {seam secret}
   never surface unconfirmed caller-chosen text (C-offer-code-first). A names request, an
   agent's ask for new placeholder names of a credential its token uses,
   is a `credential_request` with `"names": true`, absent otherwise, whose
-  `preset` and `title` are its credential's preset's. A credential change
+  `preset` and `title` are its credential's preset's. A rules request, an
+  agent's ask to change a credential's route rules (`scro key rules propose`),
+  is a `credential_request` with `"rules": true`, absent otherwise, whose
+  `preset` and `title` are its credential's preset's (or `custom`). A credential change
   request (`docs/design/credential-prompts.md` §3) is a `credential_request`
   with integer `add` and `remove` counts instead of `preset` and `title` (no
   credential ids). No other member: no
