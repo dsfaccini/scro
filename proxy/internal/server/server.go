@@ -363,7 +363,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			return fmt.Errorf("SCRO_PROXY_ATTESTATION_ROOT: %w", err)
 		}
 	}
-	attestService := attestation.NewService(nil, attestInterDER, attestRootDER, func() string {
+	proxyCADigest := func() string {
 		if brokerCA == nil {
 			return ""
 		}
@@ -372,7 +372,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			return ""
 		}
 		return sha256Hex
-	})
+	}
 	var vaultCertSPKI, uiCertSPKI func() (string, error)
 	if cfg.AttestationVaultCert != "" {
 		vaultPath := cfg.AttestationVaultCert
@@ -386,12 +386,45 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			return attestation.LeafSPKISHA256FromFile(uiPath)
 		}
 	}
-	attestService.SetHostedBindings(attestation.HostedBindings{
+	hostedBindings := attestation.HostedBindings{
 		Required:       cfg.HostedClaim != nil,
 		SettingsSHA256: cfg.AttestationSettingsSHA256,
 		VaultTLSSPKI:   vaultCertSPKI,
 		UITLSSPKI:      uiCertSPKI,
-	})
+	}
+	var attestService admin.AttestationService
+	hasAzureAttest := cfg.AttestationAzureSKRURL != "" ||
+		cfg.AttestationAzureMAAEndpoint != "" ||
+		cfg.AttestationAzureCCEPolicyFile != ""
+	if hasAzureAttest {
+		if cfg.AttestationAzureSKRURL == "" || cfg.AttestationAzureMAAEndpoint == "" || cfg.AttestationAzureCCEPolicyFile == "" {
+			return errors.New("SCRO_PROXY_ATTESTATION_AZURE_SKR_URL, SCRO_PROXY_ATTESTATION_AZURE_MAA_ENDPOINT, and SCRO_PROXY_ATTESTATION_AZURE_CCE_POLICY_FILE must be set together")
+		}
+		if cfg.AttestationSettingsSHA256 == "" || cfg.AttestationVaultCert == "" || cfg.AttestationUICert == "" {
+			return errors.New("azure SKR attestation requires SCRO_PROXY_ATTESTATION_SETTINGS_SHA256, SCRO_PROXY_ATTESTATION_VAULT_CERT, and SCRO_PROXY_ATTESTATION_UI_CERT")
+		}
+		ccePolicy, err := attestation.LoadCCEPolicyBase64File(cfg.AttestationAzureCCEPolicyFile)
+		if err != nil {
+			return fmt.Errorf("SCRO_PROXY_ATTESTATION_AZURE_CCE_POLICY_FILE: %w", err)
+		}
+		azureSvc, err := attestation.NewAzureSKRService(attestation.AzureSKRConfig{
+			Endpoint:        cfg.AttestationAzureSKRURL,
+			MAAEndpoint:     cfg.AttestationAzureMAAEndpoint,
+			CCEPolicy:       ccePolicy,
+			ProxyCADigest:   proxyCADigest,
+			Bindings:        hostedBindings,
+			IntermediateDER: attestInterDER,
+			RootDER:         attestRootDER,
+		})
+		if err != nil {
+			return fmt.Errorf("azure attestation: %w", err)
+		}
+		attestService = azureSvc
+	} else {
+		awsSvc := attestation.NewService(nil, attestInterDER, attestRootDER, proxyCADigest)
+		awsSvc.SetHostedBindings(hostedBindings)
+		attestService = awsSvc
+	}
 	var px *proxy.Proxy
 	primaryProxyHost := ""
 	if len(cfg.ProxyHosts) > 0 {

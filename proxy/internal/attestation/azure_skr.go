@@ -2,6 +2,7 @@ package attestation
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -11,22 +12,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 const (
-	// MaxCCEPolicySize bounds the decoded Azure CCE policy bytes.
-	MaxCCEPolicySize = 1 << 20
+	// MaxBundleSize matches maxBundleResponseBytes in gate/apps/cli/src/attestation/live.ts.
+	MaxBundleSize = 256 * 1024
+	// MaxCCEPolicySize bounds the decoded Azure CCE policy bytes so its base64
+	// encoding (~171 KiB) leaves ~85 KiB headroom inside MaxBundleSize (256 KiB).
+	MaxCCEPolicySize = 128 * 1024
 	// MaxSKRResponseSize bounds each HTTP response read from the SKR sidecar.
 	MaxSKRResponseSize = 256 * 1024
 
-	defaultSKRTimeout = 15 * time.Second
+	defaultSKRTimeout     = 15 * time.Second
+	defaultSKRDialTimeout = 5 * time.Second
+	defaultSKRKeepAlive   = 30 * time.Second
 
 	snpReportDataOffset  = 0x50
 	snpReportDataEnd     = 0x90
@@ -85,11 +93,11 @@ type AzureSKRService struct {
 
 // NewAzureSKRService validates cfg and constructs an AzureSKRService.
 func NewAzureSKRService(cfg AzureSKRConfig) (*AzureSKRService, error) {
-	endpoint, err := validateSKREndpoint(cfg.Endpoint)
+	endpoint, err := ValidateSKREndpoint(cfg.Endpoint)
 	if err != nil {
 		return nil, err
 	}
-	maaEndpoint, err := validateMAAEndpoint(cfg.MAAEndpoint)
+	maaEndpoint, err := ValidateMAAEndpoint(cfg.MAAEndpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -126,11 +134,22 @@ func (s *AzureSKRService) SetHostedBindings(b HostedBindings) {
 }
 
 func defaultSKRHTTPClient() *http.Client {
-	transport := &http.Transport{}
+	dialer := &net.Dialer{
+		Timeout:   defaultSKRDialTimeout,
+		KeepAlive: defaultSKRKeepAlive,
+	}
+	dialContext := newLoopbackDialContext(func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}, dialer)
+	transport := &http.Transport{
+		Proxy:       nil,
+		DialContext: dialContext,
+	}
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
 		transport = dt.Clone()
+		transport.Proxy = nil
+		transport.DialContext = dialContext
 	}
-	transport.Proxy = nil
 	return &http.Client{
 		Transport: transport,
 		Timeout:   defaultSKRTimeout,
@@ -140,7 +159,55 @@ func defaultSKRHTTPClient() *http.Client {
 	}
 }
 
-func validateSKREndpoint(raw string) (string, error) {
+func newLoopbackDialContext(
+	lookup func(ctx context.Context, host string) ([]netip.Addr, error),
+	dialer *net.Dialer,
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, errors.New("azure SKR sidecar dial address invalid")
+		}
+		if rawIP, err := netip.ParseAddr(host); err == nil {
+			if rawIP.Zone() != "" {
+				return nil, errors.New("azure SKR sidecar address must not include a zone")
+			}
+			ip := rawIP.Unmap()
+			if !ip.IsLoopback() {
+				return nil, errors.New("azure SKR sidecar address is not loopback")
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		}
+		ips, err := lookup(ctx, host)
+		if err != nil || len(ips) == 0 {
+			return nil, errors.New("azure SKR sidecar host resolution failed")
+		}
+		loopbackIPs := make([]netip.Addr, 0, len(ips))
+		for _, rawIP := range ips {
+			if rawIP.Zone() != "" {
+				return nil, errors.New("azure SKR sidecar resolved address must not include a zone")
+			}
+			ip := rawIP.Unmap()
+			if !ip.IsLoopback() {
+				return nil, errors.New("azure SKR sidecar resolved to a non-loopback address")
+			}
+			loopbackIPs = append(loopbackIPs, ip)
+		}
+		var lastErr error
+		for _, ip := range loopbackIPs {
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
+}
+
+// ValidateSKREndpoint validates that raw is a loopback http:// origin URL
+// without credentials, path, query, or fragment.
+func ValidateSKREndpoint(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "http" || u.Host == "" {
 		return "", errors.New("azure SKR sidecar endpoint must be a loopback http:// origin URL")
@@ -166,34 +233,111 @@ func isLoopbackHost(host string) bool {
 	return err == nil && addr.IsLoopback()
 }
 
-func validateMAAEndpoint(raw string) (string, error) {
+func isStrictDNSHostname(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlphaNum && c != '-' {
+				return false
+			}
+		}
+	}
+	// Reject all-numeric or hex-encoded (0x...) TLDs so non-canonical IPv4
+	// literals like 127.1, 0177.0.0.1, 0x7f.0.0.1, and 127.0.0.0x1 never pass.
+	last := labels[len(labels)-1]
+	if strings.HasPrefix(last, "0x") || strings.HasPrefix(last, "0X") {
+		return false
+	}
+	for i := 0; i < len(last); i++ {
+		c := last[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateMAAEndpoint validates a Microsoft Azure Attestation endpoint as
+// either a bare DNS hostname or an https:// origin whose host is a strict DNS
+// hostname without port, userinfo, path, query, fragment, or IP literal.
+func ValidateMAAEndpoint(raw string) (string, error) {
 	if raw == "" || strings.TrimSpace(raw) != raw {
-		return "", errors.New("azure MAA endpoint must be a non-empty hostname or https:// origin")
+		return "", errors.New("azure MAA endpoint must be a non-empty DNS hostname or https:// origin")
 	}
 	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
+		if !strings.HasPrefix(raw, "https://") {
 			return "", errors.New("azure MAA endpoint URL must use https://")
 		}
-		if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-			return "", errors.New("azure MAA endpoint must not include credentials, path, query, or fragment")
+		if strings.ContainsAny(raw, "\\@%?#") {
+			return "", errors.New("azure MAA endpoint must not include credentials, query, fragment, or escapes")
 		}
-		return "https://" + u.Host, nil
+		for i := 0; i < len(raw); i++ {
+			if raw[i] <= 0x20 || raw[i] >= 0x7f {
+				return "", errors.New("azure MAA endpoint must not include whitespace or control characters")
+			}
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+			return "", errors.New("azure MAA endpoint URL must be a valid https:// origin")
+		}
+		if u.Path != "" && u.Path != "/" {
+			return "", errors.New("azure MAA endpoint must not include a path")
+		}
+		if u.Port() != "" || strings.Contains(u.Host, ":") {
+			return "", errors.New("azure MAA endpoint must not include a port")
+		}
+		host := u.Hostname()
+		if !isStrictDNSHostname(host) {
+			return "", errors.New("azure MAA endpoint host must be a valid DNS hostname (no IP literals)")
+		}
+		return "https://" + host, nil
 	}
-	if strings.ContainsAny(raw, "/:?#@ \t\r\n") {
-		return "", errors.New("azure MAA endpoint must be a hostname or https:// origin")
+	if !isStrictDNSHostname(raw) {
+		return "", errors.New("azure MAA endpoint must be a valid DNS hostname or https:// origin")
 	}
 	return raw, nil
 }
 
-// LoadCCEPolicyBase64File reads a bounded file containing a base64-encoded
+// LoadCCEPolicyBase64File reads a bounded regular file containing a base64-encoded
 // Azure CCE policy (such as security-policy-base64 from the ACI security context).
+// It rejects FIFOs, devices, directories, and symlinks to non-regular files without blocking.
 func LoadCCEPolicyBase64File(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	statInfo, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !statInfo.Mode().IsRegular() {
+		return nil, errors.New("CCE policy file must be a regular file")
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("CCE policy file must be a regular file")
+	}
 	encodedMax := base64.StdEncoding.EncodedLen(MaxCCEPolicySize) + 4
 	data, err := io.ReadAll(io.LimitReader(f, int64(encodedMax)+1))
 	if err != nil {
@@ -290,14 +434,19 @@ func decodeJSONStringField(fields map[string]json.RawMessage, name string) (stri
 	if !exists {
 		return "", false, nil
 	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", true, fmt.Errorf("field %q must be a string", name)
+	}
 	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
+	if err := json.Unmarshal(trimmed, &s); err != nil {
 		return "", true, fmt.Errorf("field %q must be a string", name)
 	}
 	return s, true, nil
 }
 
 func decodeAllPEMCerts(data []byte) ([][]byte, error) {
+	const pemCertHeader = "-----BEGIN CERTIFICATE-----"
 	var ders [][]byte
 	rest := data
 	for {
@@ -305,9 +454,19 @@ func decodeAllPEMCerts(data []byte) ([][]byte, error) {
 		if len(trimmed) == 0 {
 			break
 		}
+		if !bytes.HasPrefix(trimmed, []byte(pemCertHeader)) {
+			return nil, errors.New("certificate chain must contain only PEM CERTIFICATE blocks")
+		}
+		after := trimmed[len(pemCertHeader):]
+		if !bytes.HasPrefix(after, []byte("\n")) && !bytes.HasPrefix(after, []byte("\r\n")) {
+			return nil, errors.New("certificate chain must contain only PEM CERTIFICATE blocks")
+		}
 		block, next := pem.Decode(trimmed)
 		if block == nil || block.Type != "CERTIFICATE" {
 			return nil, errors.New("certificate chain must contain only PEM CERTIFICATE blocks")
+		}
+		if len(block.Headers) != 0 {
+			return nil, errors.New("certificate PEM block must not contain headers")
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil || !bytes.Equal(cert.Raw, block.Bytes) {

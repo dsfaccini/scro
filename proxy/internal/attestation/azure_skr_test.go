@@ -2,6 +2,7 @@ package attestation
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,11 +15,14 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -182,13 +186,53 @@ func TestNewAzureSKRServiceValidation(t *testing.T) {
 
 	for _, bad := range []string{
 		"",
+		" ",
 		" http://sharedeus.eus.attest.azure.net",
+		"sharedeus.eus.attest.azure.net ",
 		"http://sharedeus.eus.attest.azure.net",
+		"HTTPS://sharedeus.eus.attest.azure.net",
+		"https://",
+		"https://:443",
 		"https://user:pass@sharedeus.eus.attest.azure.net",
+		"https://@sharedeus.eus.attest.azure.net",
 		"https://sharedeus.eus.attest.azure.net/path",
+		"https://sharedeus.eus.attest.azure.net//",
 		"https://sharedeus.eus.attest.azure.net?a=1",
+		"https://sharedeus.eus.attest.azure.net?",
+		"https://sharedeus.eus.attest.azure.net#frag",
+		"https://sharedeus.eus.attest.azure.net#",
+		"https://sharedeus.eus.attest.azure.net:443",
+		"https://sharedeus.eus.attest.azure.net:8443",
+		"https://sharedeus.eus.attest.azure.net:",
+		"https://127.0.0.1",
+		"https://169.254.169.254",
+		"https://[::1]",
+		"https://sharedeus%2eazure.net",
+		"https://sharedeus.eus.attest.azure.net\\@evil.com",
+		"https://sharedeus.eus.attest.azure.net\n",
+		"https://sharedeus.eus.attest.azure.net\x00",
+		"127.0.0.1",
+		"169.254.169.254",
+		"::1",
+		"[::1]",
+		"127.1",
+		"0177.0.0.1",
+		"0x7f.0.0.1",
+		"0x7f000001",
+		"2130706433",
+		"127.0.0.0x1",
+		"localhost",
 		"sharedeus.eus.attest.azure.net/path",
 		"sharedeus.eus.attest.azure.net:443",
+		"sharedeus.eus.attest.azure.net.",
+		".sharedeus.eus.attest.azure.net",
+		"sharedeus..azure.net",
+		"-sharedeus.azure.net",
+		"sharedeus-.azure.net",
+		"sharedeus%2eazure.net",
+		"sharedeus\\@evil.com",
+		"sharedeus.eus.attest.azure.net\x00",
+		"sharedeus.eus.attest.azure.net\x7f",
 	} {
 		if _, err := NewAzureSKRService(AzureSKRConfig{
 			Endpoint:    "http://127.0.0.1:8080",
@@ -544,6 +588,20 @@ func TestAzureSKRServiceFailClosedSidecarResponses(t *testing.T) {
 			},
 		},
 		{
+			name: "null endorsements fails closed without falling back to CertChain",
+			certChain: func() ([]byte, []byte, []byte, error) {
+				t.Error("CertChain must not be called when endorsements is JSON null")
+				return chain.leafDER, chain.interDER, chain.rootDER, nil
+			},
+			handler: func(w http.ResponseWriter, _ *http.Request, rdBytes []byte, _ *[]byte) {
+				rep := makeSyntheticAzureReport(rdBytes, policy)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"evidence":     base64.StdEncoding.EncodeToString(rep),
+					"endorsements": nil,
+				})
+			},
+		},
+		{
 			name: "broken certificate chain signature",
 			handler: func(w http.ResponseWriter, _ *http.Request, rdBytes []byte, _ *[]byte) {
 				rep := makeSyntheticAzureReport(rdBytes, policy)
@@ -803,4 +861,146 @@ func TestLoadCCEPolicyBase64File(t *testing.T) {
 	if _, err := LoadCCEPolicyBase64File(emptyPath); err == nil {
 		t.Fatal("expected error for empty policy file")
 	}
+
+	// Symlink to a regular file is allowed.
+	linkToRegular := filepath.Join(dir, "link-regular")
+	if err := os.Symlink(okPath, linkToRegular); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadCCEPolicyBase64File(linkToRegular)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("symlink to regular policy file failed: got %q err=%v", got, err)
+	}
+
+	// Directory, FIFO, and symlink to FIFO must fail closed without blocking.
+	if _, err := LoadCCEPolicyBase64File(dir); err == nil {
+		t.Fatal("expected error for directory policy path")
+	}
+	fifoPath := filepath.Join(dir, "policy.fifo")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadCCEPolicyBase64File(fifoPath); err == nil {
+		t.Fatal("expected error for FIFO policy path")
+	}
+	linkToFIFO := filepath.Join(dir, "link-fifo")
+	if err := os.Symlink(fifoPath, linkToFIFO); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadCCEPolicyBase64File(linkToFIFO); err == nil {
+		t.Fatal("expected error for symlink-to-FIFO policy path")
+	}
+
+	// MaxCCEPolicySize leaves headroom inside MaxBundleSize for report, certs, MAA token, and JSON.
+	if encoded := base64.StdEncoding.EncodedLen(MaxCCEPolicySize); encoded+32*1024 > MaxBundleSize {
+		t.Fatalf("MaxCCEPolicySize (%d -> %d base64) leaves insufficient headroom in MaxBundleSize (%d)", MaxCCEPolicySize, encoded, MaxBundleSize)
+	}
+}
+
+func TestDecodeAllPEMCertsStrict(t *testing.T) {
+	chain := makeAzureTestChain(t)
+	validConcat := append(append(bytes.Clone(chain.leafPEM), chain.interPEM...), chain.rootPEM...)
+	if ders, err := decodeAllPEMCerts(validConcat); err != nil || len(ders) != 3 {
+		t.Fatalf("valid concat PEM failed: len=%d err=%v", len(ders), err)
+	}
+	crlf := bytes.ReplaceAll(validConcat, []byte("\n"), []byte("\r\n"))
+	if ders, err := decodeAllPEMCerts(crlf); err != nil || len(ders) != 3 {
+		t.Fatalf("valid CRLF PEM failed: len=%d err=%v", len(ders), err)
+	}
+
+	withHeader := pem.EncodeToMemory(&pem.Block{
+		Type:    "CERTIFICATE",
+		Headers: map[string]string{"X-Extra": "nope"},
+		Bytes:   chain.leafDER,
+	})
+	for name, bad := range map[string][]byte{
+		"leading preamble":      append([]byte("preamble\n"), validConcat...),
+		"interstitial garbage":  append(append(bytes.Clone(chain.leafPEM), []byte("noise\n")...), append(bytes.Clone(chain.interPEM), chain.rootPEM...)...),
+		"trailing garbage":      append(bytes.Clone(validConcat), []byte("tail\n")...),
+		"garbage on BEGIN line": append([]byte("-----BEGIN CERTIFICATE-----junk\n"), validConcat...),
+		"non-empty PEM headers": append(append(bytes.Clone(withHeader), chain.interPEM...), chain.rootPEM...),
+	} {
+		if _, err := decodeAllPEMCerts(bad); err == nil {
+			t.Errorf("expected error for %s", name)
+		}
+	}
+}
+
+func TestDecodeJSONStringFieldRejectsNonStrings(t *testing.T) {
+	for name, raw := range map[string]json.RawMessage{
+		"null":   json.RawMessage(`null`),
+		"number": json.RawMessage(`123`),
+		"bool":   json.RawMessage(`true`),
+		"array":  json.RawMessage(`["a"]`),
+		"object": json.RawMessage(`{"a":"b"}`),
+	} {
+		if _, _, err := decodeJSONStringField(map[string]json.RawMessage{"endorsements": raw}, "endorsements"); err == nil {
+			t.Errorf("expected error for %s", name)
+		}
+	}
+	val, ok, err := decodeJSONStringField(map[string]json.RawMessage{"endorsements": json.RawMessage(`"ok"`)}, "endorsements")
+	if err != nil || !ok || val != "ok" {
+		t.Fatalf("valid string failed: val=%q ok=%v err=%v", val, ok, err)
+	}
+}
+
+func TestLoopbackDialContextGuard(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr == nil {
+			_ = conn.Close()
+		}
+	}()
+
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	client := defaultSKRHTTPClient()
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil || tr.DialContext == nil {
+		t.Fatal("defaultSKRHTTPClient must configure *http.Transport with nil Proxy and non-nil DialContext")
+	}
+
+	for name, ips := range map[string][]netip.Addr{
+		"external IPv4":      {netip.MustParseAddr("169.254.169.254")},
+		"private IPv4":       {netip.MustParseAddr("10.0.0.5")},
+		"mixed loopback+ext": {netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("10.0.0.5")},
+		"external IPv6":      {netip.MustParseAddr("2001:db8::1")},
+		"zoned loopback":     {netip.MustParseAddr("::1%lo")},
+	} {
+		dialFn := newLoopbackDialContext(func(context.Context, string) ([]netip.Addr, error) {
+			return ips, nil
+		}, dialer)
+		if conn, err := dialFn(context.Background(), "tcp", "localhost:"+port); err == nil {
+			_ = conn.Close()
+			t.Errorf("expected loopback guard rejection for %s", name)
+		}
+	}
+
+	// Literal non-loopback address fails closed without invoking lookup.
+	dialFn := newLoopbackDialContext(func(context.Context, string) ([]netip.Addr, error) {
+		t.Error("lookup must not be called for literal IP")
+		return nil, nil
+	}, dialer)
+	if conn, err := dialFn(context.Background(), "tcp", "169.254.169.254:8080"); err == nil {
+		_ = conn.Close()
+		t.Fatal("expected rejection for literal non-loopback IP")
+	}
+
+	// Dual-stack loopback resolution dials the listening 127.0.0.1 endpoint.
+	okDial := newLoopbackDialContext(func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.1")}, nil
+	}, dialer)
+	conn, err := okDial(context.Background(), "tcp", "localhost:"+port)
+	if err != nil {
+		t.Fatalf("expected loopback dial to succeed, got %v", err)
+	}
+	_ = conn.Close()
 }

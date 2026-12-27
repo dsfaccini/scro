@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/attestation"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/claim"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
@@ -180,6 +181,14 @@ type Config struct {
 	// bound into SEV-SNP REPORT_DATA.
 	AttestationVaultCert string
 	AttestationUICert    string
+	// AttestationAzureSKRURL, AttestationAzureMAAEndpoint, and
+	// AttestationAzureCCEPolicyFile configure the Azure ACI SKR sidecar
+	// attestation provider. All three must be set together along with
+	// AttestationSettingsSHA256, AttestationVaultCert, and AttestationUICert.
+	// AttestationIntermediate and AttestationRoot remain optional fallback CAs.
+	AttestationAzureSKRURL        string
+	AttestationAzureMAAEndpoint   string
+	AttestationAzureCCEPolicyFile string
 	// Gates holds one entry per gate some preset names (presets.Gates()),
 	// keyed by gate id, whether or not a gate process is configured.
 	Gates map[string]Gate
@@ -542,6 +551,35 @@ func Parse(environ []string) (Config, error) {
 	}
 	if (c.AttestationVaultCert == "") != (c.AttestationUICert == "") {
 		fail("SCRO_PROXY_ATTESTATION_VAULT_CERT", errors.New("SCRO_PROXY_ATTESTATION_VAULT_CERT and SCRO_PROXY_ATTESTATION_UI_CERT must be set together"))
+	}
+	azureSKRURL, hasAzureSKR := lookup("SCRO_PROXY_ATTESTATION_AZURE_SKR_URL")
+	azureMAA, hasAzureMAA := lookup("SCRO_PROXY_ATTESTATION_AZURE_MAA_ENDPOINT")
+	azurePolicy, hasAzurePolicy := lookup("SCRO_PROXY_ATTESTATION_AZURE_CCE_POLICY_FILE")
+	if hasAzureSKR {
+		if c.AttestationAzureSKRURL, err = attestation.ValidateSKREndpoint(azureSKRURL); err != nil {
+			fail("SCRO_PROXY_ATTESTATION_AZURE_SKR_URL", err)
+		}
+	}
+	if hasAzureMAA {
+		if c.AttestationAzureMAAEndpoint, err = attestation.ValidateMAAEndpoint(azureMAA); err != nil {
+			fail("SCRO_PROXY_ATTESTATION_AZURE_MAA_ENDPOINT", err)
+		}
+	}
+	if hasAzurePolicy {
+		if c.AttestationAzureCCEPolicyFile, err = parseDataDir(azurePolicy); err != nil {
+			fail("SCRO_PROXY_ATTESTATION_AZURE_CCE_POLICY_FILE", err)
+		}
+	}
+	if (hasAzureSKR || hasAzureMAA || hasAzurePolicy) && !(hasAzureSKR && hasAzureMAA && hasAzurePolicy) {
+		fail("SCRO_PROXY_ATTESTATION_AZURE_SKR_URL", errors.New("SCRO_PROXY_ATTESTATION_AZURE_SKR_URL, SCRO_PROXY_ATTESTATION_AZURE_MAA_ENDPOINT, and SCRO_PROXY_ATTESTATION_AZURE_CCE_POLICY_FILE must be set together"))
+	}
+	if hasAzureSKR && hasAzureMAA && hasAzurePolicy {
+		if c.AttestationSettingsSHA256 == "" {
+			fail("SCRO_PROXY_ATTESTATION_SETTINGS_SHA256", errors.New("must be set when Azure SKR attestation is configured"))
+		}
+		if c.AttestationVaultCert == "" || c.AttestationUICert == "" {
+			fail("SCRO_PROXY_ATTESTATION_VAULT_CERT", errors.New("SCRO_PROXY_ATTESTATION_VAULT_CERT and SCRO_PROXY_ATTESTATION_UI_CERT must be set when Azure SKR attestation is configured"))
+		}
 	}
 	if c.GateTimeout, err = parsePositiveDuration(get("SCRO_PROXY_GATE_TIMEOUT", "120s")); err != nil {
 		fail("SCRO_PROXY_GATE_TIMEOUT", err)
