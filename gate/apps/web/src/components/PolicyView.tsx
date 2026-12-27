@@ -6,6 +6,7 @@ import {
   builtInMergeLabels,
   type ChatopsMatch,
   chatopsMatchOf,
+  chatopsWordReposOf,
   conditionTokens,
   CredentialId,
   type GrantCap,
@@ -24,6 +25,7 @@ import {
   editDraft,
   mapCredential,
   parseRule,
+  removeChatopsWordRepo,
   removeRule,
   replaceRule,
   setReadCredential,
@@ -768,8 +770,9 @@ function Chatops({ policy, edit, filter }: { readonly policy: Policy; readonly e
             </tr>
           </thead>
           <tbody>
-            {policy.chatops.map((chatops) =>
-              filterMatches(filter, chatops.command, chatops.action) ? (
+            {policy.chatops.map((chatops) => {
+              const wordRepos = chatopsWordReposOf(chatops)
+              return filterMatches(filter, chatops.command, chatops.action, ...wordRepos) ? (
                 <tr key={chatops.command}>
                   <td className="chatops-cmd-cell">
                     <code>{revealInvisible(chatops.command)}</code>
@@ -779,15 +782,38 @@ function Chatops({ policy, edit, filter }: { readonly policy: Policy; readonly e
                     <code className="action-name">{breakable(chatops.action)}</code>
                   </td>
                   <td className="chatops-match-cell">
-                    {edit === undefined ? (
-                      <span className="badge">{chatopsMatchOf(chatops) === "word" ? "word" : "anywhere"}</span>
-                    ) : (
-                      <ChatopsMatchSelect
-                        label={`How ${chatops.command} matches`}
-                        value={chatopsMatchOf(chatops)}
-                        onChange={(match) => edit(editDraft(policy, { _tag: "SetChatopsMatch", command: chatops.command, match }))}
-                      />
-                    )}
+                    <div className="stack stack-sm">
+                      {edit === undefined ? (
+                        <span className="badge">{chatopsMatchOf(chatops) === "word" ? "word" : "anywhere"}</span>
+                      ) : (
+                        <ChatopsMatchSelect
+                          label={`How ${chatops.command} matches`}
+                          value={chatopsMatchOf(chatops)}
+                          onChange={(match) => edit(editDraft(policy, { _tag: "SetChatopsMatch", command: chatops.command, match }))}
+                        />
+                      )}
+                      {wordRepos.length > 0 && (
+                        <div className="stack stack-sm">
+                          <span className="muted small">Whole word in:</span>
+                          <ul className="chips" aria-label={`Whole-word repos for ${chatops.command}`}>
+                            {wordRepos.map((repo) => (
+                              <li key={repo} className="chip">
+                                <code>{repo}</code>
+                                {edit !== undefined && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove whole-word scope ${repo} from ${chatops.command}`}
+                                    onClick={() => edit(removeChatopsWordRepo(policy, chatops.command, repo))}
+                                  >
+                                    <Icon name="x" />
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
                   </td>
                   {edit !== undefined && (
                     <td className="chatops-remove-cell">
@@ -803,8 +829,8 @@ function Chatops({ policy, edit, filter }: { readonly policy: Policy; readonly e
                     </td>
                   )}
                 </tr>
-              ) : null,
-            )}
+              ) : null
+            })}
           </tbody>
         </table>
       </div>
@@ -1373,7 +1399,7 @@ export const policyMatches = (policy: Policy, filter: string): Record<PolicyTab,
     owners:
       policy.owners.filter((o) => shown(o)).length + (policy.credentials ?? []).filter((c) => shown(c.credential, c.owner)).length,
     labels: new Set(allLabels(policy).filter((l) => shown(l))).size,
-    chatops: policy.chatops.filter((c) => shown(c.command, c.action)).length,
+    chatops: policy.chatops.filter((c) => shown(c.command, c.action, ...chatopsWordReposOf(c))).length,
     caps: actionNames.filter((a) => actions[a].grantCap !== "none" && shown(a)).length,
   }
 }

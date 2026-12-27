@@ -52,11 +52,14 @@ export class StaleBaseProposal extends Schema.TaggedError<StaleBaseProposal>()("
  * change is allowed only as a single-edit proposal so a red edit never hides
  * inside a larger proposal.
  */
+const ownerOnlyHighImpact = (issue: AgentProposalIssueOf): boolean =>
+  issue._tag === "HighImpact" && (issue.kind === "grant-cap" || issue.kind === "chatops-scope")
+
 const refusalForIssue = (issue: AgentProposalIssueOf, editCount: number): string | undefined => {
   if (issue._tag === "TooLarge") {
     return "scro could not compare this proposal within its work budget. Propose fewer edits at a time."
   }
-  if (issue.kind === "grant-cap") {
+  if (ownerOnlyHighImpact(issue)) {
     return `scro refused the proposal: ${issue.change}.`
   }
   if (editCount > 1) {
@@ -453,6 +456,12 @@ const acceptedPolicy = <T extends GateTypes, R>(
         message: "scro could not check these edits within its work budget. Pick fewer edits, or reject the proposal.",
       })
     }
+    if (issue !== undefined && ownerOnlyHighImpact(issue)) {
+      return yield* new ApiError({
+        status: 400,
+        message: `scro refused the proposal: ${issue.change}.`,
+      })
+    }
     if (issue !== undefined && chosen.length > 1) {
       return yield* new ApiError({
         status: 400,
@@ -592,6 +601,12 @@ export const rebaseProposal = (request: Request) =>
             return yield* new ApiError({
               status: 409,
               message: "On the policy in force, scro could not check the proposal within its work budget. Reject the proposal.",
+            })
+          }
+          if (issue !== undefined && ownerOnlyHighImpact(issue)) {
+            return yield* new ApiError({
+              status: 409,
+              message: `On the policy in force, ${issue.change}. Reject the proposal.`,
             })
           }
           if (issue !== undefined && applicable.applied.length > 1) {

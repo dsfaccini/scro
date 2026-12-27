@@ -601,3 +601,34 @@ export const discoverChatops = (
   ...files.flatMap((file) => fileFindings(repo, file)),
   ...unread.map((path) => unreadable(repo, path, "scro could not fetch the file")),
 ]
+
+/** Actions that post comment, review or issue text a workflow could test for `/deploy`. */
+const textPostingActions = new Set<ActionName>([
+  "comment.create",
+  "comment.edit",
+  "review.comment",
+  "review.request_changes",
+  "review.approve",
+  "issue.create",
+  "issue.edit",
+])
+
+/**
+ * Whether discovery findings on a repo's default branch show no workflow
+ * testing `command` (by default `/deploy`) and no unreadable or any-text
+ * workflow that could test it (fail closed, C-chatops-word-repos).
+ */
+export const canScopeChatopsWord = (
+  findings: ReadonlyArray<ChatopsFinding>,
+  command = "/deploy",
+): boolean => {
+  const key = chatopsKey(command)
+  for (const finding of findings) {
+    if (finding._tag === "Commands") {
+      if (finding.commands.some((c) => key.includes(chatopsKey(c)))) return false
+    } else if (finding._tag === "AnyText") {
+      if (finding.event === "*" || finding.actions.some((a) => textPostingActions.has(a))) return false
+    }
+  }
+  return true
+}

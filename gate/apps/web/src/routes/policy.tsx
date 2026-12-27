@@ -1,5 +1,4 @@
 import {
-  applicableEdits,
   type ChatopsFinding,
   missingPolicyCredentials,
   type Policy,
@@ -20,7 +19,7 @@ import { ReviewAndSign, SignerName } from "../components/ReviewAndSign"
 import { Banner, Button, Card, ErrorBanner, Hint, Loading, OutcomeBanner } from "../components/ui"
 import { CredentialCheck, type KnownCredentials, PolicyReview } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { botCommandFromSearch, botCommandRule, type DraftResult, editDraft } from "../lib/draft"
+import { addChatopsWordRepo, applyDiscoveryFinding, botCommandFromSearch, botCommandRule, type DraftResult, editDraft } from "../lib/draft"
 import { gateName } from "../lib/gate-name"
 import { getLazyGatePanel, isLazyGateId, preloadGatePanel, resetGatePanel } from "../lib/policy-panels"
 import { ruleLine, ruleNotes } from "../lib/policy-view"
@@ -168,11 +167,16 @@ function PolicyPage() {
   }
 
   /** Adds a chatops discovery finding's edits to the draft, starting one from `policy` when none is open. */
-  const addFinding = (policy: Policy, finding: ChatopsFinding) => {
-    const { applied, policy: draft } = applicableEdits(policy, finding.edits)
-    if (applied.length === 0) return
+  const addFinding = (policy: Policy, finding: ChatopsFinding, repo: string) => {
+    const draft = applyDiscoveryFinding(policy, finding, repo)
+    if (draft === undefined) return
     setError(null)
     send({ _tag: "Edit", draft })
+  }
+
+  /** Scopes `/deploy` to whole-word matching (skipping inline code) for `repo` in the draft. */
+  const scopeDeployWord = (policy: Policy, repo: string) => {
+    edit(addChatopsWordRepo(policy, "/deploy", repo))
   }
 
   // The Policy tab names the page, so its title is for a screen reader only (C508).
@@ -420,7 +424,13 @@ function PolicyPage() {
           <>
             {tabs}
             <PolicyView policy={inForce.policy} filter={filter} tab={tab} credentials={known} vaultUrl={vaultUrl} />
-            {showsDiscovery && <ChatopsDiscovery policy={inForce.policy} onAdd={(finding) => addFinding(inForce.policy, finding)} />}
+            {showsDiscovery && (
+              <ChatopsDiscovery
+                policy={inForce.policy}
+                onAdd={(finding, repo) => addFinding(inForce.policy, finding, repo)}
+                onScopeDeployWord={(repo) => scopeDeployWord(inForce.policy, repo)}
+              />
+            )}
             <button
               type="button"
               className="policy-fab"
@@ -451,7 +461,13 @@ function PolicyPage() {
               vaultUrl={vaultUrl}
               flushPendingRef={flushPendingRef}
             />
-            {showsDiscovery && <ChatopsDiscovery policy={step.draft} onAdd={(finding) => addFinding(step.draft, finding)} />}
+            {showsDiscovery && (
+              <ChatopsDiscovery
+                policy={step.draft}
+                onAdd={(finding, repo) => addFinding(step.draft, finding, repo)}
+                onScopeDeployWord={(repo) => scopeDeployWord(step.draft, repo)}
+              />
+            )}
             <div className="draft-bar stack stack-sm">
               {error && <ErrorBanner>{error}</ErrorBanner>}
               <div className="row row-between">

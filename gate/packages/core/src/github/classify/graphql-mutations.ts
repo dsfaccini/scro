@@ -1006,7 +1006,7 @@ const withChatops = (rule: MutationRule, where: string, nonPr = false): Mutation
       const commands = yield* ChatopsCommands
       const found = new Map<string, { readonly chatops: ChatopsCommand; readonly texts: Array<BotText> }>()
       for (const text of texts) {
-        for (const chatops of chatopsCommandsIn(commands, text.text)) {
+        for (const chatops of chatopsCommandsIn(commands, text.text, first.targets.repo)) {
           const entry = found.get(chatopsKey(chatops.command))
           if (entry === undefined) found.set(chatopsKey(chatops.command), { chatops, texts: [text] })
           else if (!entry.texts.includes(text)) entry.texts.push(text)
@@ -1014,7 +1014,7 @@ const withChatops = (rule: MutationRule, where: string, nonPr = false): Mutation
       }
       const extra = yield* Effect.forEach(found.values(), ({ chatops, texts: carrying }) => {
         // A longer word only when every text carries the command only inside one.
-        const words = carrying.map((t) => chatopsLongerWord(chatops, t.text))
+        const words = carrying.map((t) => chatopsLongerWord(chatops, t.text, first.targets.repo))
         const word = words.every((w) => w !== undefined) ? words[0] : undefined
         return Effect.map(
           triggered(
@@ -1088,7 +1088,7 @@ const withBots = (how: "assign" | "review request", rule: MutationRule, bodyWher
       ]
       for (const { login, bot } of named) {
         const command = `${how} ${login}`
-        const found = chatopsCommandsIn(commands, `@${login}`)
+        const found = chatopsCommandsIn(commands, `@${login}`, first.targets.repo)
         for (const c of found) {
           if (c.action === "bot.invoke") invoke(c.command)
           else extra.push(...(yield* triggered(first, field, command, c.action)).map((a) => reading(a, reads)))
