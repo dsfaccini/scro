@@ -51,6 +51,7 @@ export const expectedPolicyGates: ReadonlyArray<string> = [
   "fly",
   "hetzner",
   "slack",
+  "polar",
   "llm",
   "mcp",
   "pg",
@@ -456,6 +457,14 @@ export const policyMatrixScenario: RehearsalScenario = {
         v1Diff: ["message.post", "C0REHEARSE1", "ask → allow"],
         v2Rule: { action: "channel.write", conversation: "C0REHEARSE1", mode: "allow" },
         v2Diff: ["channel.write", "C0REHEARSE1", "ask → allow"],
+      },
+      {
+        gate: "polar",
+        displayName: "Polar",
+        v1Rule: { action: "subscription.cancel", product: "00000000-0000-4000-8000-000000000006", mode: "allow" },
+        v1Diff: ["subscription.cancel", "00000000-0000-4000-8000-000000000006", "ask → allow"],
+        v2Rule: { action: "catalog.change", product: "00000000-0000-4000-8000-000000000006", mode: "allow" },
+        v2Diff: ["catalog.change", "00000000-0000-4000-8000-000000000006", "ask → allow"],
       },
     ]
 

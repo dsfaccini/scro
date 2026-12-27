@@ -50,6 +50,8 @@ on:
       - proxy/docs/testdata/fly_denies.json
       - proxy/docs/testdata/fly_headers.json
       - proxy/docs/testdata/slack_denies.json
+      - proxy/docs/testdata/polar_denies.json
+      - proxy/docs/testdata/polar_headers.json
       - proxy/docs/testdata/approval_group.json
       - proxy/docs/testdata/r21-known-device-v1.json
       - proxy/docs/testdata/canary_events.json

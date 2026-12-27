@@ -15,6 +15,7 @@
     "./fly": "./src/fly/index.ts",
     "./hetzner": "./src/hetzner/index.ts",
     "./slack": "./src/slack/index.ts",
+    "./polar": "./src/polar/index.ts",
     "./llm": "./src/llm/index.ts",
     "./mcp": "./src/mcp/index.ts",
     "./pg": "./src/pg/index.ts",

@@ -5,7 +5,7 @@
  *
  * It classifies nothing into a policy and offers only "This request only"
  * (no grant, no Stop asking). For known destructive routes, and the Polar
- * items the `polar` preset asks about (`polar.ts`), it looks up the
+ * items of a credential stored before the gate `polar` (`polar.ts`), it looks up the
  * target resource through the read-through fetch with the same credential,
  * flagging a `danger` line when an address matches the scro VM's own; a failed
  * lookup makes the ask unreviewable, so the gate denies it.

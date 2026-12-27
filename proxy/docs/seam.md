@@ -218,7 +218,12 @@ Content-Type: application/json
   the query as sent: the allowlist ignores case, a trailing slash, a repeated
   slash and percent-encoding, so the gate matches `/api/{method}` exactly and
   denies any other spelling.
-- On `api.hetzner.cloud`, on Tier-1 direct LLM hosts (`llm`), on remote MCP
+- On `api.polar.sh` the gate `polar` declares the names of
+  `proxy/docs/testdata/polar_headers.json` (`proxy/internal/polar`
+  `DeclaredNames`): `polar-version`, which picks the API version. The gate
+  allows a webhook endpoint read only from the version whose answer leaves
+  the signing secret out.
+- On `api.hetzner.cloud`, on `api.polar.sh`, on Tier-1 direct LLM hosts (`llm`), on remote MCP
   hosts (`mcp`), and on any future HTTP gate, the proxy process likewise
   selects one candidate by placeholder when several credentials match
   (`docs/design/credential-selection.md`) (C-placeholder-selection-default),
@@ -423,6 +428,16 @@ Response, `200 OK` always, at most 1 MiB:
   starts `scro: `. Any other deny for such a call fails closed with 503. The
   vectors are `proxy/docs/testdata/slack_denies.json`, each with the URL that
   picks its status, which the gate's deny answers must match.
+- A deny for a call of the gate `polar` takes Polar's error shape
+  (`proxy/internal/gate/polardeny.go`, `proxy/docs/formats.md` "Deny
+  shapes"): `status` 400 to 499 except `429`, `content_type`
+  `application/json`, at most 64 KiB of valid UTF-8 with no key twice, and
+  `{"error":"ScroDenied","detail":"scro: …"}`, whose `error` is
+  `ScroApprovalPending` for an ask refusal and only for it. `detail` follows
+  the AWS rules above and starts `scro: `. Any other deny for such a call
+  fails closed with 503. The vectors are
+  `proxy/docs/testdata/polar_denies.json`, which the gate's deny answers must
+  match.
 - A deny for a call of the gate `mcp` (`proxy/internal/gate/mcpdeny.go`,
   `proxy/docs/testdata/mcp_denies.json`) takes `content_type`
   `application/json`, at most 64 KiB of valid UTF-8 with no key twice, and
@@ -607,7 +622,9 @@ Authorization: Bearer {seam secret}
   at least one `ask` rule (which uses the generic gate `route`, whose default
   fetch paths are `/api/v2/device/*` and `/v1/servers/*` and the Polar item paths in `route.DefaultFetchPaths`,
   `GET` only). The
-  `hetzner` gate's default fetch path is `/v1/servers/*` (`GET` only). The
+  `hetzner` gate's default fetch path is `/v1/servers/*` (`GET` only), and
+  the `polar` gate's are the single items in `polar.DefaultFetchPaths`. A
+  Polar fetch carries no `polar-version`. The
   fetch uses that gate's fetch shape and fetch budget:
   `SCRO_PROXY_GATE_{ID}_FETCH_QUERIES`, `_FETCH_PATHS` and
   `_FETCH_GET_PER_MINUTE`, and for the AWS gate `_FETCH_OPERATIONS` and

@@ -587,7 +587,8 @@ or `googleworkspace`, only Google's error object (`docs/seam.md` §1); for a cal
 `railway`, only the Railway shape of its route below; for a call of the
 gate `fly`, only the Fly shape of its route below; for a call of the gate
 `hetzner`, only the Hetzner Cloud envelope below; for a call of the gate
-`slack`, only the Slack shape below. Any other deny is a
+`slack`, only the Slack shape below; for a call of the gate `polar`, only the
+Polar shape below. Any other deny is a
 failure → `503`.
 
 GraphQL error:
@@ -829,6 +830,30 @@ byte for byte. `internal/proxy` `TestSlackVectors` writes it
 (`go test ./internal/proxy -run TestSlackVectors -update`) and checks the
 refusals; `internal/gate` `TestSlackDenyVectors` runs the denies. The gate
 `slack`'s deny answers must produce the accepted bodies.
+
+Polar, for a call of the gate `polar` (`internal/gate` `checkPolarDeny`), and
+for every refusal the proxy process itself writes on `api.polar.sh`
+(`internal/polar` `ErrorBody`, `RefusalBody`):
+
+- A deny's `status` is 400 to 499 except `429`, which Polar's SDKs retry; a
+  refusal keeps its own status, but a write whose answer was lost gets `403`
+  (`polar.LostStatus`). `content_type` is `application/json`.
+- `body` is at most 64 KiB of valid UTF-8 that the canonical-action parser
+  accepts, an object with exactly the strings `error` and `detail`.
+- `error` is `"ScroDenied"`, or `"ScroApprovalPending"` for an ask refusal,
+  and only it; a refusal of the proxy process always uses `"ScroDenied"`.
+- `detail` starts `scro: ` and is, decoded, 1 to 4096 Unicode code points
+  with no control character except LF.
+
+```json
+{"error":"ScroApprovalPending","detail":"scro: refund 12.50 USD on order … is waiting for approval (approval apr_…)"}
+```
+
+`docs/testdata/polar_denies.json` holds the accepted denies, one refused deny
+per rule and the proxy process's own refusals, byte for byte.
+`internal/proxy` `TestPolarVectors` writes it
+(`go test ./internal/proxy -run TestPolarVectors -update`). The gate
+`polar`'s deny answers must produce the accepted bodies.
 
 ## Agent signature
 

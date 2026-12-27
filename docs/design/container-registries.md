@@ -123,7 +123,7 @@ machine token. Stage 2 starts with Cloudflare if both client workflows in
 - **The hold is one number per gate module** (`holdMillis` in
   `gate/packages/core/src/gate-module.ts`): `aws` 0, `cloudflare` and
   `railway` 50 s, `slack` 25 s, `github`, `gcp`, `googleworkspace`, `azure`,
-  `fly`, `hetzner` and the generic gate 90 s (each module's `gate.ts`;
+  `fly`, `hetzner`, `polar` and the generic gate 90 s (each module's `gate.ts`;
   `route/index.ts`). dockerd on the
   containerd image store waits at most 30 s for response headers
   (`docs/ghcr-preset.md` §3.4).

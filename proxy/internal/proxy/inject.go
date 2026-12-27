@@ -19,6 +19,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/llm"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
@@ -40,7 +41,7 @@ var forwardedHeaders = []string{
 	"range",
 }
 
-// providerHeaders are request header names an LLM API needs that are not
+// providerHeaders are request header names a provider's API needs that are not
 // forwarded headers. The proxy forwards them only when the attached
 // credential carries no gate: the gate sees exactly the forwarded headers
 // (D23), and with no gate there is none to differ from. None
@@ -62,6 +63,9 @@ var providerHeaders = []string{
 	// https://developers.openai.com/api/reference/overview
 	"openai-organization",
 	"openai-project",
+	// Picks the API version of a Polar credential with no gate, such as the
+	// sandbox's, as polar.DeclaredNames does for one with the gate.
+	"polar-version",
 	// Assistants and other beta routes ("assistants=v2" in
 	// openai/resources/beta/assistants.py).
 	"openai-beta",
@@ -139,6 +143,8 @@ func extraHeaders(gate string, onCloudflare bool) headerSet {
 		return headerSet{names: azure.DeclaredNames}
 	case gate == fly.Gate:
 		return headerSet{names: fly.DeclaredNames}
+	case gate == polar.Gate:
+		return headerSet{names: polar.DeclaredNames}
 	case gate == mcp.Gate:
 		return headerSet{names: mcp.DeclaredNames}
 	case gate == llm.Gate:
