@@ -18,7 +18,13 @@
   not hold the batch.
 - The batch's screen edits nothing: label, folder and machines are the file's.
   The person stores all of it or rejects all of it. Reject needs no passkey,
-  since it only drops what waits.
+  since it only drops what waits, but asks once more, since the person would
+  have to type the keys again.
+- Each card shows its rules, also where they equal the preset's (folded to one
+  line each), and the buttons come after the last card: the one tap signs all
+  of it.
+- A machine name the vault does not know does not hold the batch. The screen
+  names it before the buttons, and the credential is stored without it.
 - Left to `scro key add`: a key that is a file or a sign-in (`gcp`,
   `google-search-console`, `google-workspace`, `azure`), an MCP OAuth
   sign-in, adding a new machine, and Cloudflare's choice to let agents do

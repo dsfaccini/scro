@@ -3003,18 +3003,24 @@ function agentChecks(picked, proposed = new Set()) {
 
 const agentsPicked = (box) => [...box.querySelectorAll("input[name=token]:checked")].map((i) => i.value);
 
-// updateSecondGithubWarning warns when a new GitHub credential is about to be
-// added to a token that already holds one: with more than one candidate the
+// updateSecondGithubWarning warns when a token is about to hold more than one
+// GitHub credential: picked names the tokens that gain one, a token once for
+// each it gains. With more than one candidate the
 // GitHub gate stops falling back to the single token, so every owner must be
 // mapped in the GitHub policy.
 function updateSecondGithubWarning(el, gate, picked) {
   if (!el) return;
-  const ids = new Set(picked);
-  const gh = gate === "github" ? new Set(credentials.filter((c) => c.gate === "github").map((c) => c.id)) : null;
-  const who = gh ? [...new Set(tokens.filter((t) => ids.has(t.id) && t.credentials.some((id) => gh.has(id))).map((t) => t.agent_id))] : [];
+  const ids = [...picked];
+  const gh = new Set(credentials.filter((c) => c.gate === "github").map((c) => c.id));
+  const added = (t) => (gate === "github" ? ids.filter((id) => id === t.id).length : 0);
+  const has = (t) => t.credentials.some((id) => gh.has(id));
+  const gaining = tokens.filter((t) => added(t) > 1 || (added(t) === 1 && has(t)));
+  const who = [...new Set(gaining.map((t) => t.agent_id))];
   el.hidden = !who.length;
   fill(el, ...(who.length ? [
-    h("strong", null, `${andList(who)} already ${who.length === 1 ? "has" : "have"} a GitHub credential.`),
+    h("strong", null, gaining.every(has)
+      ? `${andList(who)} already ${who.length === 1 ? "has" : "have"} a GitHub credential.`
+      : `${andList(who)} ${who.length === 1 ? "gets" : "get"} more than one GitHub credential.`),
     " With more than one on a machine, GitHub requests go through only for owners mapped in the GitHub policy. To rotate a key instead, use Edit secret under its pencil in Credentials.",
   ] : []));
 }
@@ -9619,8 +9625,19 @@ function safeOAuthReturnHref(raw) {
 // which the proxy process asks before it signs a batch's challenge.
 const batchChecked = (k) => k.batch.every((e) => e.check && e.check.status !== "failed");
 
-// batchWidens reports whether entry e shows rows in red.
-const batchWidens = (e) => widenings(e.offer).length > 0 || (e.offer.env || []).length > 0;
+// batchWidens reports whether entry e widens its preset, which the person
+// confirms before the tap. Names of its own show in red without that, as on
+// the single key's screen.
+const batchWidens = (e) => widenings(e.offer).length > 0;
+
+// batchMachines names the machines an entry goes to and marks an expired one.
+function batchMachines(e) {
+  const picked = tokens.filter((t) => e.picked.has(t.id));
+  return picked.length
+    ? h("ul", { class: "plain" }, picked.map((t) => h("li", null, tokenTitle(t),
+        expiry(t.expires_at).expired ? [" ", h("span", { class: "badge danger" }, "Expired")] : null)))
+    : "None";
+}
 
 // batchKeyLine names the key an entry stores by its place among the keys the
 // person pasted, and the entries that store the same one.
@@ -9636,14 +9653,13 @@ function batchEntry(k, e, i) {
   const wide = widenings(o);
   const custom = o.preset === CUSTOM_PRESET;
   const rule = (key, one, many) => (rules[key] && rules[key].length ? [[one, fold && key !== "ask" ? foldedRules(key, fold) : list(rules[key].map(ruleText))]] : many);
-  const machines = agentNames([...e.picked]);
   const sockets = o.gate === LLM_GATE ? llmWsWarning(llmProviderOfAllow(rules.allow, rules.ask || [])) : null;
   return h("section", { class: "bulk-item", "aria-labelledby": `batch-${i}-title` },
     h("h2", { class: "bulk-item-title", id: `batch-${i}-title` }, e.label, h("span", { class: "badge outline" }, custom ? "Custom" : o.title)),
     factList([
       ["Key", batchKeyLine(k, e)],
       ["Key check", h("span", { id: `batch-${i}-check` }, "Checking…")],
-      ["Machines", machines.length ? machines.join(", ") : "None"],
+      ["Machines", batchMachines(e)],
       ...(custom ? wide : [
         ["Hosts", list([...new Set([...rules.allow, ...(rules.ask || [])].map((r) => r.host))].map(mono))],
         ["Placeholder names", (o.env || []).length ? h("ul", { class: "plain danger" }, o.env.map((n) => h("li", null, mono(n)))) : envNodes(keyEnv(e))],
@@ -9656,7 +9672,6 @@ function batchEntry(k, e, i) {
       ...(e.folder ? [["Folder", e.folder]] : []),
       ["Credential id", mono(e.id)],
     ]),
-    e.missing.length && setCredentialsOn() ? h("p", { class: "banner warn" }, `No machine is named ${andList(e.missing)}, so it does not get this key.`) : null,
     sockets ? h("p", { class: "banner warn" }, h("strong", null, "WebSockets disabled while gated: "), `${sockets} are refused on gated credentials.`) : null);
 }
 
@@ -9665,33 +9680,46 @@ function renderBatchReady(k) {
   const n = k.batch.length;
   $("key-dialog-title").textContent = `Store ${count(n, "credential")}`;
   const red = k.batch.filter(batchWidens).map((e) => e.label);
+  const missing = setCredentialsOn() ? [...new Set(k.batch.flatMap((e) => e.missing))] : [];
+  const ask = h("div", { id: "key-reject-ask", hidden: true },
+    h("p", null, h("strong", null, `Reject all ${n}?`), " To store them later, send them again from your computer."),
+    h("div", { class: "row" },
+      h("button", { type: "button", class: "danger-button", id: "key-reject-confirm", onclick: run(() => rejectBatch(k)) }, `Reject all ${n}`),
+      h("button", { type: "button", class: "secondary", id: "key-reject-cancel", onclick: () => askReject(false) }, "Cancel")));
+  const askReject = (on) => {
+    ask.hidden = !on;
+    $("key-actions").hidden = on;
+    $(on ? "key-reject-cancel" : "key-reject").focus();
+  };
   const github = h("p", { id: "key-github-warning", class: "banner warn", role: "status", hidden: true });
   updateSecondGithubWarning(github, "github", k.batch.filter((e) => e.preset.gate === "github").flatMap((e) => [...e.picked]));
   fill($("key-main"),
     h("p", null, `From ${senderName(o)} at ${clock(o.sent_at)}.`),
     h("p", null, "Code ", h("span", { class: "offer-code mono", translate: "no", id: "key-code" }, o.code), ". Store them only if your terminal shows the same."),
+    h("div", { id: "key-check", role: "status" }),
     h("div", { class: "bulk-items", id: "batch-entries" }, k.batch.map((e, i) => batchEntry(k, e, i))),
     setCredentialsOn() ? null : h("p", { class: "hint" }, "Changing a machine's credentials is off on this proxy process, so this stores the keys alone; add a machine for them after."),
+    missing.length ? h("p", { class: "banner warn", id: "batch-missing" },
+      h("strong", null, `No machine is named ${andList(missing)}.`),
+      ` ${andList(k.batch.filter((e) => e.missing.length).map((e) => e.label))} ${k.batch.filter((e) => e.missing.length).length === 1 ? "is" : "are"} stored without it.`) : null,
     github,
     warningBlock(actionMintWarnings(presetCache, keyAction(k)), "key-warn"),
-    red.length ? h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
-      h("h2", { id: "key-danger-title" }, "Changes in red"),
-      h("p", null, `Shown above for ${andList(red)}.`),
+    red.length ? h("section", { class: "tap-danger", "aria-label": "Changes in red" },
       h("label", { class: "check confirm" },
         h("input", { type: "checkbox", id: "key-widen", onchange: (ev) => {
           k.widened = ev.target.checked;
           updateKeyButton(k);
         } }),
-        h("span", null, "I reviewed the changes in red and want them"))) : null,
+        h("span", null, `I reviewed what is red in ${andList(red)} and want it`))) : null,
     foldDialog("key-signed", "Everything the passkey signs", h("div", { id: "key-fold-rows" })),
     h("div", { class: "key-foot-meta" },
-      h("div", { id: "key-check", role: "status" }),
       h("p", { class: "hint", id: "key-tap-note" }, unlocksPrompt()),
-      h("div", { id: "key-failed", hidden: true })),
-    h("footer", { class: "tap-foot key-foot" },
-      h("div", { class: "row" },
+      h("div", { id: "key-failed", tabindex: "-1", hidden: true })),
+    h("footer", { class: "tap-foot key-foot in-flow" },
+      h("div", { class: "row", id: "key-actions" },
         h("button", { type: "button", id: "key-store", disabled: true, onclick: run(() => storeKey(k)) }, `Store all ${n} with passkey`),
-        h("button", { type: "button", class: "secondary", id: "key-reject", onclick: run(() => rejectBatch(k)) }, `Reject all ${n}`))));
+        h("button", { type: "button", class: "secondary", id: "key-reject", onclick: () => askReject(true) }, `Reject all ${n}`)),
+      ask));
   updateKeyButton(k);
   renderKeyFold(k).catch(showError);
   runBatchCheck(k).catch(showError);
@@ -9702,7 +9730,13 @@ function renderBatchReady(k) {
 // of it or nothing.
 async function runBatchCheck(k) {
   const box = $("key-check");
-  fill(box, h("p", { class: "hint" }, `Checking ${count(new Set(k.batch.map((e) => e.offer.value)).size, "key")}…`));
+  const keys = count(new Set(k.batch.map((e) => e.offer.value)).size, "key");
+  const again = $("batch-recheck");
+  if (again) {
+    again.disabled = true;
+    again.textContent = "Checking…";
+    k.batch.forEach((_, i) => fill($(`batch-${i}-check`), "Checking…"));
+  } else fill(box, h("p", { class: "hint" }, `Checking ${keys}…`));
   let entries;
   try {
     ({ entries } = await api("POST", "/v1/check-key", { offer: k.offer.offer_id }));
@@ -9719,10 +9753,10 @@ async function runBatchCheck(k) {
   });
   const failed = k.batch.filter((e) => e.check.status === "failed").map((e) => e.label);
   if (!failed.length) {
-    fill(box);
+    fill(box, h("p", { class: "hint" }, `Checked ${keys}.`));
     return prepareKey(k);
   }
-  fill(box, h("div", { class: "banner warn" },
+  fill(box, h("div", { class: "banner danger" },
     h("p", null, h("strong", null, "Key check failed "), `for ${andList(failed)}, so none can be stored. Check again, or reject all and send them again.`),
     h("div", { class: "row" }, h("button", { type: "button", class: "small secondary", id: "batch-recheck", onclick: run(() => runBatchCheck(k)) }, "Check again"))));
 }
@@ -10007,8 +10041,8 @@ const ADD_KEY_VIEWS = {
   storing: (k) => showKeyBusy(k, true, "Storing…"),
   done: (k) => {
     if (k.batch) {
+      $("key-dialog-title").textContent = `Stored ${count(k.batch.length, "credential")}`;
       fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
-        h("p", null, h("strong", null, `Stored ${count(k.batch.length, "credential")}.`)),
         h("ul", { class: "plain" }, k.res.credentials.map((c, i) => h("li", null, mono(c.id), ` (${k.batch[i].label}). `,
           c.tokens.length ? pickUp(c.tokens, keyEnv(k.batch[i])) : "No machine uses it yet."))),
         h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
@@ -10087,11 +10121,12 @@ const ADD_KEY_VIEWS = {
       } }, "Start again")),
       h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, err instanceof PageError ? err.code : "error"))));
     box.hidden = false;
+    if (k.batch) box.focus();
   },
   rejected: (k) => {
+    $("key-dialog-title").textContent = `Rejected ${count(k.batch.length, "credential")}`;
     fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
-      h("p", null, h("strong", null, `Rejected all ${k.batch.length}.`)),
-      h("p", null, "Nothing was stored. The terminal that sent them says so too."),
+      h("p", null, "Nothing was stored."),
       h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
     $("key-done").focus();
     loadKeys().catch(showError);
@@ -10103,7 +10138,7 @@ const ADD_KEY_VIEWS = {
     fill($("key-main"),
       h("p", null, r
         ? `This request is closed: ${requesterName(r)} has ${v.withArticle(r.title)} key, it was not answered by ${clock(r.expires_at)}, or the vault locked.`
-        : "This key no longer waits: it was stored or rejected, it was not stored within 10 minutes of sending, or the vault locked."),
+        : "This offer no longer waits: it was stored or rejected, it was not stored within 10 minutes of sending, or the vault locked."),
       h("p", null, h("button", { type: "button", "data-close": "" }, "Back to credentials")));
   },
   dismissed: (k) => {

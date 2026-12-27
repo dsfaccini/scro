@@ -658,9 +658,12 @@ exists.
 lines, then one card per credential with its key ("Key 1, 40 characters,
 shared with write"), key check, machines, hosts, placeholder names, rules, gate,
 folder and id. What widens a preset shows in red, and one checkbox confirms all
-of it. The page checks every key first; a key its service refuses, or a service that does not answer, keeps **Store
+of it; names of the credential's own show in red without it, as for one key.
+The buttons come after the last card and do not stick to the screen, so the
+person passes every card. The page checks every key first and says so under the
+code; a key its service refuses, or a service that does not answer, keeps **Store
 all 3 with passkey** off and offers **Check again**. **Reject all 3** drops the
-batch without a tap. Nothing on the screen is editable.
+batch without a passkey, after a second press confirms it. Nothing on the screen is editable.
 
 **Done:**
 
@@ -673,7 +676,7 @@ buildbox gets DEEPSEEK_API_KEY at its next scro run.
 With no agent: "Stored as deepseek-k3n9x2ab. No machine uses it yet." with
 **Let a machine use it** before **Done** (ui-states §4.9).
 
-**Gone:** "This key no longer waits: it was stored or rejected, it was not stored by
+**Gone:** "This offer no longer waits: it was stored or rejected, it was not stored by
 12:14, or the vault locked." For a request: "This request is closed:
 buildbox has a DeepSeek key, it was not answered by 13:03, or the vault
 locked." Then **Back to credentials**.
