@@ -1398,17 +1398,21 @@ Authorization: Bearer {seam secret}
 - Requires only `SCRO_GATE_SEAM_SECRET` (`503` `seam_unconfigured` when unset,
   `401` `unauthorized` on bearer mismatch; `500` `internal` if the policy store
   read fails).
-- `account` must be a 32-character lowercase hex Cloudflare account id; any
-  other value gets `400` `bad_request`.
+- `account` must appear exactly once and be a 32-character lowercase hex
+  Cloudflare account id; missing, duplicate, or malformed values get `400`
+  `bad_request`.
 - `allows` is whether the active Cloudflare policy already allows every
-  store-choice action on `account` (`cloudflareStoreChoiceAllowed`).
+  store-choice action on `account` across all machines, zones, resources, and
+  conditions (`cloudflareStoreChoiceAllowed`, failing closed to `false` on
+  unsampleable globs or diff work-budget exhaustion).
   `policy_version` is the active signed version (`>= 1`), or `null` while the
   default policy is in force. No secret, credential id, or rule text is
   returned.
 - **Proxy client guards and graceful omission:** the proxy process validates
-  the 32-hex `account` before calling, bounds the call to 2 s, requires `200`,
-  `application/json`, at most 4096 bytes, a boolean `allows`, and either a
-  `null` or `>= 1` `policy_version`. When valid, `POST /v1/check-key` attaches
+  the 32-hex `account` before calling, bounds the call to 2 s, reads at most
+  4096 bytes, and requires `200`, `application/json`, an echoed `account`
+  matching the requested id, a boolean `allows`, and an omitted, `null`, or
+  `>= 1` `policy_version`. When valid, `POST /v1/check-key` attaches
   `cloudflare_policy: {"account_id", "account_name"?, "allows", "policy_version"}`.
   On any other answer or timeout, `cloudflare_policy` is omitted and the vault
   page falls back to offering the store choice.

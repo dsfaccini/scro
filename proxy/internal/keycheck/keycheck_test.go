@@ -111,6 +111,10 @@ func TestCloudflareWorkersAI(t *testing.T) {
 				_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","name":"Acme"}],"result_info":{"total_count":2}}`))
 				return
 			}
+			if auth == "Bearer cf_multi_malformed" {
+				_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","name":"Acme"},{"id":"not-32-hex","name":"Other"}]}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","name":"Acme"}]}`))
 		case "/client/v4/accounts/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4/tokens/verify":
 			_, _ = w.Write([]byte(`{"success":true,"result":{"status":"active"}}`))
@@ -160,6 +164,10 @@ func TestCloudflareWorkersAI(t *testing.T) {
 	trunc := c.Check(context.Background(), keycheck.Input{Preset: "cloudflare", Secret: []byte("cf_truncated")})
 	if trunc.Status != keycheck.StatusOK || len(trunc.Accounts) != 0 {
 		t.Fatalf("truncated cloudflare = %+v", trunc)
+	}
+	multiMalformed := c.Check(context.Background(), keycheck.Input{Preset: "cloudflare", Secret: []byte("cf_multi_malformed")})
+	if multiMalformed.Status != keycheck.StatusOK || len(multiMalformed.Accounts) != 0 {
+		t.Fatalf("multi malformed cloudflare = %+v", multiMalformed)
 	}
 
 	// User-owned token verified via /user/tokens/verify.

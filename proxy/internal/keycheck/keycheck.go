@@ -411,9 +411,10 @@ func (c *Checker) checkCloudflare(ctx context.Context, in Input) Result {
 				}
 				accounts = append(accounts, CloudflareAccount{ID: id, Name: name})
 			}
-			// If Cloudflare reports more accounts than this page returned, do not
-			// misrepresent a multi-account token as reaching only one account.
-			if len(accounts) == 1 && accs.ResultInfo.TotalCount > 1 {
+			// If Cloudflare returned multiple entries (even if some were malformed)
+			// or reports more accounts than this page returned, do not misrepresent
+			// a multi-account token as reaching only one account.
+			if len(accounts) == 1 && (len(accs.Result) > 1 || accs.ResultInfo.TotalCount > 1) {
 				accounts = nil
 			}
 		}

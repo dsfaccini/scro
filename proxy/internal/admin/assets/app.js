@@ -9658,7 +9658,10 @@ const ADD_KEY_VIEWS = {
   handedToEdit: handToEdit,
   ready: (k, from) => {
     if (from === "reading" || from === "waitingForKey") renderKeyReady(k);
-    else if (from === "prompting") showKeyBusy(k, false, unlocksPrompt());
+    else if (from === "prompting") {
+      showKeyBusy(k, false, unlocksPrompt());
+      if (k.preset.gate === "cloudflare") renderKeyChoice(k);
+    }
   },
   prompting: (k) => showKeyBusy(k, true, "Follow your device's passkey prompt."),
   storing: (k) => showKeyBusy(k, true, "Storing…"),

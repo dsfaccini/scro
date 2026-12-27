@@ -322,10 +322,11 @@ func (r *Relay) CloudflareStoreChoice(ctx context.Context, accountID string) (al
 		return false, nil, false
 	}
 	var out struct {
-		Allows        *bool `json:"allows"`
-		PolicyVersion *int  `json:"policy_version"`
+		Account       string `json:"account"`
+		Allows        *bool  `json:"allows"`
+		PolicyVersion *int   `json:"policy_version"`
 	}
-	if err := json.Unmarshal(raw, &out); err != nil || out.Allows == nil {
+	if err := json.Unmarshal(raw, &out); err != nil || out.Account != accountID || out.Allows == nil {
 		return false, nil, false
 	}
 	if out.PolicyVersion != nil && *out.PolicyVersion < 1 {

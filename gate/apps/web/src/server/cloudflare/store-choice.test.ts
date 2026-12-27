@@ -41,6 +41,8 @@ describe("GET /v1/internal/cloudflare/store-choice", () => {
       assert.strictEqual(missingAccount.status, 400)
       const badAccount = yield* callEndpoint("?account=not-hex")
       assert.strictEqual(badAccount.status, 400)
+      const dupAccount = yield* callEndpoint(`?account=${accountA}&account=${accountB}`)
+      assert.strictEqual(dupAccount.status, 400)
     }).pipe(Effect.provide(layer())),
   )
 
@@ -87,6 +89,32 @@ describe("GET /v1/internal/cloudflare/store-choice", () => {
       assert.strictEqual(afterB.status, 200)
       const afterBBody = Schema.decodeUnknownSync(StoreChoiceAnswer)(yield* Effect.promise(() => afterB.json()))
       assert.deepStrictEqual(afterBBody, { account: accountB, allows: false, policy_version: 2 })
+
+      // Narrower zone ask override alongside store-choice rules must report allows: false.
+      const withZoneAsk: CloudflarePolicy = {
+        ...allowedPolicy,
+        rules: [...allowedPolicy.rules, { action: "dns.record_write", account: accountA, zone: "prod.example.com", mode: "ask" }],
+      }
+      const d3 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "cloudflare", base: 2, policy: withZoneAsk })
+      assert.strictEqual((yield* signDraft(phone, d3, true)).status, 200)
+
+      const restrictedA = yield* callEndpoint(`?account=${accountA}`)
+      assert.strictEqual(restrictedA.status, 200)
+      const restrictedABody = Schema.decodeUnknownSync(StoreChoiceAnswer)(yield* Effect.promise(() => restrictedA.json()))
+      assert.deepStrictEqual(restrictedABody, { account: accountA, allows: false, policy_version: 3 })
+
+      // Same-scope deny override on accountA must also report allows: false.
+      const withSameScopeDeny: CloudflarePolicy = {
+        ...allowedPolicy,
+        rules: [...allowedPolicy.rules, { action: "worker.deploy", account: accountA, mode: "deny" }],
+      }
+      const d4 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "cloudflare", base: 3, policy: withSameScopeDeny })
+      assert.strictEqual((yield* signDraft(phone, d4, true)).status, 200)
+
+      const deniedA = yield* callEndpoint(`?account=${accountA}`)
+      assert.strictEqual(deniedA.status, 200)
+      const deniedABody = Schema.decodeUnknownSync(StoreChoiceAnswer)(yield* Effect.promise(() => deniedA.json()))
+      assert.deepStrictEqual(deniedABody, { account: accountA, allows: false, policy_version: 4 })
     }).pipe(Effect.provide(layer())),
   )
 })

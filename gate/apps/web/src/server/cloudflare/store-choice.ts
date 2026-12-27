@@ -12,7 +12,11 @@ import { bearerMatches } from "../authorize/authorize"
 import { WebConfig } from "../config"
 import { cloudflareStores } from "./pages"
 
-const internalJson = (status: number, body: unknown): Response =>
+type StoreChoiceResponse =
+  | { readonly error: string }
+  | { readonly account: string; readonly allows: boolean; readonly policy_version: number | null }
+
+const internalJson = (status: number, body: StoreChoiceResponse): Response =>
   new Response(JSON.stringify(body), {
     status,
     headers: {
@@ -36,8 +40,9 @@ export const cloudflareStoreChoiceState = (request: Request) =>
     if (!bearerMatches(request.headers.get("authorization"), config.seamSecret)) {
       return internalJson(401, { error: "unauthorized" })
     }
-    const account = new URL(request.url).searchParams.get("account")
-    if (account === null || !cloudflareAccountId.test(account)) {
+    const accounts = new URL(request.url).searchParams.getAll("account")
+    const account = accounts.length === 1 ? accounts[0] : undefined
+    if (account === undefined || !cloudflareAccountId.test(account)) {
       return internalJson(400, { error: "bad_request" })
     }
     const policies = yield* cloudflareStores.policies
