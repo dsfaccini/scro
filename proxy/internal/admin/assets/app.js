@@ -7982,7 +7982,7 @@ async function setCredentialRules() {
     }
     throw err;
   }
-  const gate = c.gate ? "" : (rules.allow.map((r) => gatedPreset(r.host)).find(Boolean) || { gate: "" }).gate;
+  const gate = c.gate ? "" : (serviceRules(rules.allow.concat(rules.ask || [])).map((r) => gatedPreset(r.host)).find(Boolean) || { gate: "" }).gate;
   const gateProblem = gateRefusal(rules.allow.concat(rules.ask || []), c.gate || gate);
   if (gateProblem) {
     markField(form.allow, "rules-allow-error", gateProblem, true);

@@ -1310,9 +1310,10 @@ test("credentialMatches filters stored credentials by service, host, placeholder
 
 test("the presets gcp, google-workspace and google-search-console share Google's token host, which names none beside another host", () => {
   const [gcp, ws, gsc] = [servedPreset("gcp"), servedPreset("google-workspace"), servedPreset("google-search-console")];
-  const names = (allow, inject) => presetsNaming(served, { allow, inject }).map((p) => p.name);
+  const names = (allow, inject, ask = []) => presetsNaming(served, { allow, ask, inject }).map((p) => p.name);
   assert.deepEqual(names(ws.allow, ws.inject), ["google-workspace"]);
   assert.deepEqual(names(gsc.allow, gsc.inject), ["google-search-console"]);
+  assert.deepEqual(names([{ host: "oauth2.googleapis.com" }], gsc.inject, [{ host: "searchconsole.googleapis.com" }]), ["google-search-console"]);
   assert.deepEqual(names([...gcp.allow.filter((r) => r.host === "storage.googleapis.com"), { host: "oauth2.googleapis.com" }], []), ["gcp"]);
   assert.deepEqual(serviceRules([{ host: "oauth2.googleapis.com:443" }]), [{ host: "oauth2.googleapis.com:443" }]);
   assert.equal(skippedGate(served, { gate: "", allow: ws.allow }), null);
