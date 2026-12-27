@@ -7816,7 +7816,7 @@ async function openRulesRequest(r) {
 // added and deny rules removed widen which requests get the secret (danger);
 // allow rules removed, deny rules added and changed injections do not (rows).
 // gate is the gate the change adds, "" for none.
-function rulesDiff(stored, rules, gate = "") {
+function rulesDiff(stored, rules, gate = "", { warnAuthPaths = false } = {}) {
   const key = (r) => v.canonicalize(r);
   const minus = (a, b) => {
     const keep = new Set(b.map(key));
@@ -7837,7 +7837,9 @@ function rulesDiff(stored, rules, gate = "") {
     injectRemoved: minus(stored.inject, rules.inject),
     injectAdded: minus(rules.inject, stored.inject),
   };
-  const authWidening = [...change.allowAdded, ...change.askRemoved, ...change.denyRemoved].filter((r) => rm.isAuthBearingPath(r.path));
+  const authWidening = warnAuthPaths && !gate
+    ? [...change.allowAdded, ...change.askRemoved, ...change.denyRemoved].filter((r) => rm.isAuthBearingPath(r.path))
+    : [];
   const danger = [
     hosts.length ? ["Hosts added", items(hosts, mono, "plain danger")] : null,
     authWidening.length ? ["Auth-bearing paths", items(authWidening, ruleText, "plain danger")] : null,
@@ -7888,7 +7890,7 @@ async function setCredentialRules() {
     markField(form.allow, "rules-allow-error", gateProblem, true);
     throw new PageError("gate_required", gateProblem);
   }
-  const diff = rulesDiff(c, rules, gate);
+  const diff = rulesDiff(c, rules, gate, { warnAuthPaths: Boolean(rulesAsked) });
   if (!diff.changed && !gate) throw new PageError("no_change", "the credential already has exactly these rules");
   const action = { kind: "credential.set_rules", id: c.id, ...rules };
   const group = credentialGroup(gate, c);
