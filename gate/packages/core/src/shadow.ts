@@ -15,6 +15,7 @@
  */
 import { Result, Schema } from "effect"
 import { canonicalJson } from "./intent"
+import { revealInvisible } from "./intent-schema"
 import { sameCanonical } from "./lower-policy"
 import { strictestMode } from "./mode"
 import {
@@ -236,6 +237,11 @@ export const findIncomparableShadows = <R extends RuleShape>(
       const sBeatsSome = rankS.some((y, idx) => y > (rankR[idx] ?? -1))
       if (!rBeatsSome || !sBeatsSome) continue
       const addFields: Array<ShadowField> = []
+      const rankAfter = [...rankR]
+      if ((rankS[0] ?? -1) > (rankR[0] ?? -1)) {
+        addFields.push({ field: "action", value: other.action })
+        rankAfter[0] = rankS[0] ?? -1
+      }
       for (const dim of dimensions) {
         if (
           dim.read(rule) === undefined &&
@@ -243,20 +249,30 @@ export const findIncomparableShadows = <R extends RuleShape>(
           (rankS[dim.rankIndex] ?? -1) > (rankR[dim.rankIndex] ?? -1)
         ) {
           addFields.push({ field: dim.field, value: "*" })
+          rankAfter[dim.rankIndex] = Math.max(rankAfter[dim.rankIndex] ?? -1, 0)
         }
       }
-      if (addFields.length === 0) continue
+      if (addFields.length === 0 || !moreSpecific(rankAfter, rankS)) continue
       const shadowedByText = ruleText(other)
-      const dedupeKey = `${shadowedByText}\u0000${addFields.map((f) => f.field).join(",")}`
+      const dedupeKey = `${shadowedByText}\u0000${addFields.map((f) => `${f.field}=${f.value}`).join(",")}`
       if (seenBlockers.has(dedupeKey)) continue
       seenBlockers.add(dedupeKey)
+      const actionFix = addFields.find((f) => f.field === "action")
+      const omittedFixes = addFields.filter((f) => f.field !== "action")
+      const shownActionFix = actionFix === undefined ? "" : JSON.stringify(revealInvisible(actionFix.value))
+      const guidance =
+        actionFix === undefined
+          ? `An omitted field ranks below "*"; add ${formatFieldList(omittedFixes)} to this ${rule.mode} rule.`
+          : omittedFixes.length === 0
+            ? `A broader action wildcard loses a tie against a specific action; set "action": ${shownActionFix} on this ${rule.mode} rule.`
+            : `A broader action wildcard or omitted field loses a tie; set "action": ${shownActionFix} and add ${formatFieldList(omittedFixes)} to this ${rule.mode} rule.`
       warnings.push({
         rule: i,
         ruleText: ruleText(rule),
         shadowedBy: j,
         shadowedByText,
         addFields,
-        message: `Never takes effect: shadowed by ${shadowedByText} (rule ${j + 1}). An omitted field ranks below "*"; add ${formatFieldList(addFields)} to this ${rule.mode} rule.`,
+        message: `Never takes effect: shadowed by ${shadowedByText} (rule ${j + 1}). ${guidance}`,
       })
     }
   }

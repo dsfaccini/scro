@@ -267,6 +267,7 @@ function PolicyPage() {
       </>
     )
   const reviewing = step._tag === "Reviewing" || step._tag === "HandedOff" ? step : null
+  const reviewRuleNotes = reviewing === null ? [] : ruleNotes(inForce.policy, reviewing.review.draft)
   const searching = filter.trim() !== ""
   const viewing = step._tag === "Viewing" || step._tag === "Signed"
   const missingInForce = known.held == null ? [] : missingPolicyCredentials(inForce.policy, known.held)
@@ -509,10 +510,10 @@ function PolicyPage() {
                 </p>
               </Banner>
             )}
-            {ruleNotes(inForce.policy, reviewing.review.draft).length > 0 && (
+            {reviewRuleNotes.length > 0 && (
               <div className="stack stack-sm review-notes">
                 <h3>Notes on the rules you added</h3>
-                {ruleNotes(inForce.policy, reviewing.review.draft).map((note) => {
+                {reviewRuleNotes.map((note) => {
                   const rule = reviewing.review.draft.rules[note.index]
                   return rule === undefined ? null : (
                     <div key={note.index} className="stack stack-sm">
@@ -529,7 +530,7 @@ function PolicyPage() {
             <ReviewAndSign
               review={reviewing.review.review}
               shadowWarnings={(reviewing.review.review.shadowWarnings ?? []).filter(
-                (w) => !ruleNotes(inForce.policy, reviewing.review.draft).some((n) => n.index === w.rule && n.blockers.length > 0),
+                (w) => !reviewRuleNotes.some((n) => n.index === w.rule && n.blockers.length > 0),
               )}
               busy={busy}
               opening={opening}

@@ -11,7 +11,7 @@ import {
 } from "./cloudflare"
 import { flyDefaultPolicy, type FlyPolicy, flyShadowedAddedRules, flyShadowWarnings } from "./fly"
 import { gcpDefaultPolicy, gcpShadowWarnings } from "./gcp"
-import { defaultPolicy, githubShadowWarnings } from "./github"
+import { type ClassifiedAction, defaultPolicy, evaluateAction, githubShadowWarnings, type Policy } from "./github"
 import { workspaceDefaultPolicy, workspaceShadowWarnings } from "./googleworkspace"
 import { hetznerDefaultPolicy, hetznerShadowWarnings } from "./hetzner"
 import { llmDefaultPolicy, llmShadowWarnings } from "./llm"
@@ -170,6 +170,74 @@ describe("incomparable stricter-rule shadow detection (#158)", () => {
       ],
     })
     assert.isTrue(ghWarnings.some((w) => w.addFields.some((f) => f.field === "when.ref" && f.value === "*")))
+  })
+
+  it("includes narrowing action when a single-unlocked-action wildcard ties with a specific stricter action", () => {
+    // GitHub `branch.*` (actionRank=1, only unlocked action is `branch.delete`) vs `branch.delete` (actionRank=2).
+    const base = defaultPolicy(["acme"])
+    const policy: Policy = {
+      ...base,
+      rules: [
+        { action: "branch.*", repo: "acme/web", mode: "allow" },
+        { action: "branch.delete", repo: "*", when: { branch: "*" }, mode: "deny" },
+      ],
+    }
+    const req: ClassifiedAction = { action: "branch.delete", targets: { repo: "acme/web", branch: "feat" }, unresolved: [] }
+    assert.strictEqual(evaluateAction(policy, "laptop", req).mode, "deny")
+
+    const warnings = githubShadowWarnings(policy)
+    assert.lengthOf(warnings, 1)
+    assert.deepStrictEqual(warnings[0]?.addFields, [
+      { field: "action", value: "branch.delete" },
+      { field: "when.branch", value: "*" },
+    ])
+    assert.include(warnings[0]?.message, '"action": "branch.delete"')
+    assert.include(warnings[0]?.message, '"branch": "*" in "when"')
+
+    // Adding only `"branch": "*"` still loses (actionRank 1 < 2), so the warning MUST remain with action fix.
+    const partialFix: Policy = {
+      ...base,
+      rules: [
+        { action: "branch.*", repo: "acme/web", when: { branch: "*" }, mode: "allow" },
+        { action: "branch.delete", repo: "*", when: { branch: "*" }, mode: "deny" },
+      ],
+    }
+    assert.strictEqual(evaluateAction(partialFix, "laptop", req).mode, "deny")
+    const partialWarnings = githubShadowWarnings(partialFix)
+    assert.lengthOf(partialWarnings, 1)
+    assert.deepStrictEqual(partialWarnings[0]?.addFields, [{ field: "action", value: "branch.delete" }])
+
+    // Applying BOTH fixes makes the allow dominate the deny and clears the warning.
+    const fullFix: Policy = {
+      ...base,
+      rules: [
+        { action: "branch.delete", repo: "acme/web", when: { branch: "*" }, mode: "allow" },
+        { action: "branch.delete", repo: "*", when: { branch: "*" }, mode: "deny" },
+      ],
+    }
+    assert.strictEqual(evaluateAction(fullFix, "laptop", req).mode, "allow")
+    assert.deepStrictEqual(githubShadowWarnings(fullFix), [])
+  })
+
+  it("reveals invisible and bidi characters in llm.other:... rules inside llmShadowWarnings", () => {
+    const bidiAction = "llm.other:foo\u202ebar\u200b"
+    const warnings = llmShadowWarnings({
+      rules: [
+        { action: bidiAction, provider: "openai", mode: "allow" },
+        { action: bidiAction, provider: "*", model: "*", mode: "deny" },
+      ],
+      grantCaps: [],
+    })
+    assert.lengthOf(warnings, 1)
+    const [w] = warnings
+    assert.isDefined(w)
+    if (w === undefined) return
+    assert.notInclude(w.ruleText, "\u202e")
+    assert.notInclude(w.ruleText, "\u200b")
+    assert.notInclude(w.message, "\u202e")
+    assert.notInclude(w.message, "\u200b")
+    assert.include(w.ruleText, "U+202E")
+    assert.include(w.ruleText, "U+200B")
   })
 
   it("emits zero shadow warnings on every gate's default policy", () => {

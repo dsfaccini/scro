@@ -75,6 +75,13 @@ interface SignProps {
   readonly error?: string | null
 }
 
+const trimShadowPrefix = (message: string): string => {
+  const prefix = "Never takes effect: "
+  if (!message.startsWith(prefix)) return message
+  const rest = message.slice(prefix.length)
+  return rest === "" ? message : rest.charAt(0).toUpperCase() + rest.slice(1)
+}
+
 /**
  * Incomparable stricter-rule shadow warnings (`#158`) and any other newly
  * added rules shadowed by stricter rules (`#159`), surfaced up front before signing.
@@ -95,7 +102,7 @@ function ShadowWarnings({
             <Icon name="alert" /> <strong>Rule {w.rule + 1} never takes effect:</strong>{" "}
             <code translate="no">{w.ruleText}</code>
           </p>
-          <p>{w.message}</p>
+          <p>{trimShadowPrefix(w.message)}</p>
         </div>
       ))}
       {shadowedRules.map((s, i) => (
