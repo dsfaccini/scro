@@ -123,6 +123,10 @@ describe("GCP vertex.invoke composable scopes (#69 Part 2b)", () => {
         offer?.choices.map((c) => c.width),
         ["exact", "exactAnyOp", "exactAnyLocation", "anyModel", "anyModelAnyLocation"],
       )
+      assert.deepStrictEqual(offer?.cap, { minutes: 480, uses: 50_000 })
+      assert.isUndefined(offer?.choices.find((c) => c.width === "exact")?.cap)
+      assert.deepStrictEqual(offer?.choices.find((c) => c.width === "anyModel")?.cap, { minutes: 240, uses: 10_000 })
+      assert.deepStrictEqual(offer?.choices.find((c) => c.width === "anyModelAnyLocation")?.cap, { minutes: 60, uses: 2000 })
       const action = gcpAskedAction(intent) ?? assert.fail("no action")
       const sentence = (w: "exact" | "exactAnyOp" | "exactAnyLocation" | "anyModel" | "anyModelAnyLocation") => {
         const s = gcpGrantScopeOf({ agentId: "laptop", action, width: w, limit: { minutes: 60, uses: 10 } })

@@ -21,8 +21,8 @@ import {
   boundText,
   type ContextLine,
   contextLine,
-  type GrantChoice,
   type GrantOffer,
+  offerWithChoiceCaps,
   operationWords,
   renderBounds,
   requestBodyItem,
@@ -228,20 +228,19 @@ export const cloudflarePreselectedWidth = (action: CloudflareCallAction): Cloudf
 export const cloudflareGrantOffer = (policy: CloudflarePolicy, intent: CloudflareIntent): GrantOffer | null => {
   const action = cloudflareAskedAction(intent)
   if (action === undefined) return null
-  const cap = cloudflareGrantCapFor(policy, action.action)
-  if (cap === "none") return null
-  const choices = cloudflareGrantWidthsFor(action).flatMap((width): ReadonlyArray<GrantChoice> => {
-    if (cloudflareGrantCapFor(policy, action.action, width) === "none") return []
+  if (cloudflareGrantCapFor(policy, action.action) === "none") return null
+  const choices = cloudflareGrantWidthsFor(action).flatMap((width) => {
+    const widthCap = cloudflareGrantCapFor(policy, action.action, width)
+    if (widthCap === "none") return []
     const scope = cloudflareGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grant(intent, width, scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: widthCap }]
   })
-  const group = grantOfferGroup(intent.instanceId)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })
 }
 
 export const cloudflareNoGrantReason = (policy: CloudflarePolicy, intent: CloudflareIntent): string | undefined => {

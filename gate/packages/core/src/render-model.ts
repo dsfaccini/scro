@@ -216,6 +216,7 @@ export const ContextLine = Schema.Struct({ label: text(renderBounds.label), text
 export type ContextLine = typeof ContextLine.Type
 
 const ChoiceKey = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9]{0,31}$/))
+const GrantCapShape = Schema.Struct({ minutes: SafeInt(1), uses: SafeInt(1) })
 
 export const GrantChoice = Schema.Struct({
   width: ChoiceKey,
@@ -223,12 +224,13 @@ export const GrantChoice = Schema.Struct({
   tone: Tone,
   scope: Schema.String,
   view: Schema.Array(ViewItem).check(Schema.isMinLength(1), Schema.isMaxLength(renderBounds.choiceItems)),
+  cap: Schema.optionalKey(GrantCapShape),
 })
 export type GrantChoice = typeof GrantChoice.Type
 
 export const GrantOffer = Schema.Struct({
   action: text(renderBounds.label),
-  cap: Schema.Struct({ minutes: SafeInt(1), uses: SafeInt(1) }),
+  cap: GrantCapShape,
   choices: Schema.Array(GrantChoice).check(Schema.isMinLength(1), Schema.isMaxLength(renderBounds.choices)),
   /**
    * Optional session/group/run scope available when the intent carries a
@@ -237,20 +239,53 @@ export const GrantOffer = Schema.Struct({
    */
   group: Schema.optionalKey(Schema.Struct({ id: text(renderBounds.label), label: text(renderBounds.label) })),
   /**
-   * The choice the person picked on the approval page and its minutes, which
-   * the vault page preselects when the offer holds it and the minutes fit
-   * the cap (approval-options §6.9); `null` for approve once. Gate text, as
-   * the offer is.
+   * The choice the person picked on the approval page and its minutes (and
+   * optional uses), which the vault page preselects when the offer holds it
+   * and the limits fit the choice's cap (approval-options §6.9); `null` for
+   * approve once. Gate text, as the offer is.
    */
   chosen: Schema.NullOr(
     Schema.Struct({
       width: ChoiceKey,
       minutes: SafeInt(1),
+      uses: Schema.optionalKey(SafeInt(1)),
       audience: Schema.optionalKey(GrantAudience),
     }),
   ),
 })
 export type GrantOffer = typeof GrantOffer.Type
+
+/** Effective cap for one grant choice: its per-width cap when present, else the offer's cap. */
+export const choiceCapOf = (
+  offer: Pick<GrantOffer, "cap">,
+  choice: Pick<GrantChoice, "cap">,
+): { readonly minutes: number; readonly uses: number } => choice.cap ?? offer.cap
+
+/**
+ * Builds a `GrantOffer` from `(choice, cap)` pairs: aggregates `offer.cap` as
+ * the elementwise maximum across choices and attaches `choice.cap` on any
+ * choice whose cap differs from `offer.cap`. Returns `null` when empty.
+ */
+export const offerWithChoiceCaps = (input: {
+  readonly action: string
+  readonly choices: ReadonlyArray<{ readonly choice: Omit<GrantChoice, "cap">; readonly cap: { readonly minutes: number; readonly uses: number } }>
+  readonly group?: { readonly id: string; readonly label: string } | undefined
+}): GrantOffer | null => {
+  if (input.choices.length === 0) return null
+  const cap = input.choices
+    .map((c) => c.cap)
+    .reduce((acc, c) => ({ minutes: Math.max(acc.minutes, c.minutes), uses: Math.max(acc.uses, c.uses) }))
+  const choices: ReadonlyArray<GrantChoice> = input.choices.map(({ choice, cap: widthCap }) =>
+    widthCap.minutes === cap.minutes && widthCap.uses === cap.uses ? choice : { ...choice, cap: widthCap },
+  )
+  return {
+    action: input.action,
+    cap,
+    choices,
+    chosen: null,
+    ...(input.group === undefined ? {} : { group: input.group }),
+  }
+}
 
 export const PolicySummary = Schema.Struct({
   loosens: Schema.Boolean,
@@ -395,10 +430,13 @@ const approvalProblem = (model: ApprovalModel, change: JsonObject): string | und
   if (asked.length !== 1 || only === undefined || !isObject(only) || only.action !== offer.action) {
     return "grant.action is not the intent's one ask action"
   }
-  const widths = new Set<string>()
+  const widthCaps = new Map<string, { readonly minutes: number; readonly uses: number }>()
   for (const choice of offer.choices) {
-    if (widths.has(choice.width)) return `grant width ${choice.width} repeats`
-    widths.add(choice.width)
+    if (widthCaps.has(choice.width)) return `grant width ${choice.width} repeats`
+    if (choice.cap !== undefined && (choice.cap.minutes > offer.cap.minutes || choice.cap.uses > offer.cap.uses)) {
+      return "a grant choice cap exceeds the offer cap"
+    }
+    widthCaps.set(choice.width, choiceCapOf(offer, choice))
     if (reservedTitles.includes(choice.label.trim().toLowerCase())) return "a grant choice uses a title the page owns"
     const scope = parseSignedText(choice.scope, renderBounds.grantScope)
     if (Result.isFailure(scope)) return `a grant scope ${scope.failure}`
@@ -419,8 +457,12 @@ const approvalProblem = (model: ApprovalModel, change: JsonObject): string | und
   }
   const { chosen } = offer
   if (chosen !== null) {
-    if (!widths.has(chosen.width) || chosen.minutes > offer.cap.minutes) {
+    const activeCap = widthCaps.get(chosen.width)
+    if (activeCap === undefined || chosen.minutes > activeCap.minutes) {
       return "grant.chosen is not one of the offer's choices within its cap"
+    }
+    if (chosen.uses !== undefined && chosen.uses > activeCap.uses) {
+      return "grant.chosen.uses is over the cap"
     }
     if (chosen.audience === "group" && offer.group === undefined) {
       return "grant.chosen.audience is group without grant.group"

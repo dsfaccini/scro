@@ -437,14 +437,25 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
       if (asked.length !== 1 || only === undefined || !isObject(only) || only.action !== action) {
         fail("grant", "/grant/action is not the intent's one ask action")
       }
-      const widths = new Set<string>()
+      const widthCaps = new Map<string, { readonly minutes: number; readonly uses: number }>()
       arr(g.choices, "/grant/choices", 1, bounds.choices).forEach((c, i) => {
         const where = `/grant/choices/${i}`
-        const o = obj(c, where, ["width", "label", "tone", "scope", "view"])
+        const choiceKeys = ["width", "label", "tone", "scope", "view", ...(isObject(c) && Object.hasOwn(c, "cap") ? ["cap"] : [])]
+        const o = obj(c, where, choiceKeys)
         const width = str(o.width, `${where}/width`)
         if (!/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(width)) fail("shape", `${where}/width is not a width key`)
-        if (widths.has(width)) fail("grant", `${where}/width repeats ${width}`)
-        widths.add(width)
+        if (widthCaps.has(width)) fail("grant", `${where}/width repeats ${width}`)
+        let perChoiceCap: { readonly minutes: number; readonly uses: number } | undefined
+        if (Object.hasOwn(o, "cap")) {
+          const cc = obj(o.cap, `${where}/cap`, ["minutes", "uses"])
+          const cMin = int(cc.minutes, `${where}/cap/minutes`, 1)
+          const cUses = int(cc.uses, `${where}/cap/uses`, 1)
+          if (cMin > int(cap.minutes, "/grant/cap/minutes", 1) || cUses > int(cap.uses, "/grant/cap/uses", 1)) {
+            fail("grant", `${where}/cap exceeds /grant/cap`)
+          }
+          perChoiceCap = { minutes: cMin, uses: cUses }
+        }
+        widthCaps.set(width, perChoiceCap ?? { minutes: int(cap.minutes, "/grant/cap/minutes", 1), uses: int(cap.uses, "/grant/cap/uses", 1) })
         notReserved(text(o.label, `${where}/label`, bounds.label), `${where}/label`)
         oneOf(o.tone, `${where}/tone`, tones)
         const scope = signedDoc(str(o.scope, `${where}/scope`), `${where}/scope`, bounds.grantScope)
@@ -461,10 +472,17 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
       })
       if (g.chosen !== null) {
         if (g.chosen === undefined || !isObject(g.chosen)) return fail("shape", "/grant/chosen is not an object")
-        const chosenKeys = ["width", "minutes", ...(Object.hasOwn(g.chosen, "audience") ? ["audience"] : [])]
+        const chosenKeys = [
+          "width",
+          "minutes",
+          ...(Object.hasOwn(g.chosen, "uses") ? ["uses"] : []),
+          ...(Object.hasOwn(g.chosen, "audience") ? ["audience"] : []),
+        ]
         const o = obj(g.chosen, "/grant/chosen", chosenKeys)
-        if (!widths.has(str(o.width, "/grant/chosen/width"))) fail("grant", "/grant/chosen/width is not one of the choices")
-        if (int(o.minutes, "/grant/chosen/minutes", 1) > int(cap.minutes, "/grant/cap/minutes", 1)) fail("grant", "/grant/chosen/minutes is over the cap")
+        const activeCap = widthCaps.get(str(o.width, "/grant/chosen/width"))
+        if (activeCap === undefined) return fail("grant", "/grant/chosen/width is not one of the choices")
+        if (int(o.minutes, "/grant/chosen/minutes", 1) > activeCap.minutes) fail("grant", "/grant/chosen/minutes is over the cap")
+        if (Object.hasOwn(o, "uses") && int(o.uses, "/grant/chosen/uses", 1) > activeCap.uses) fail("grant", "/grant/chosen/uses is over the cap")
         if (Object.hasOwn(o, "audience")) {
           const aud = oneOf(o.audience, "/grant/chosen/audience", ["group", "machine"])
           if (aud === "group" && grantGroup === undefined) fail("grant", "/grant/chosen/audience is group without /grant/group")
@@ -683,7 +701,7 @@ const policy0 = defaultPolicy(["octo"])
 
 /** A version 3 intent: version 2 plus `request.sentUrl`, the URL exactly as the proxy process sent it. */
 const intentV3 = (input: {
-  readonly action: "pr.merge" | "review.approve" | "git.push"
+  readonly action: "pr.merge" | "review.approve" | "git.push" | "workflow.rerun"
   readonly targets: Targets
   readonly method: string
   readonly url: string
@@ -1420,6 +1438,29 @@ const sessionMergeModel = {
   grant: { ...sessionMergeOffer, chosen: { width: "anyPr", minutes: 240, audience: "group" as const } },
 }
 
+// Workflow rerun on an open PR: `anyWorkflow` caps at 24 h / 20 uses while `exact`, `anyRef`, `wholeRepo` cap at 1 h / 20 uses.
+const rerunPrIntent = intentV3({
+  action: "workflow.rerun",
+  targets: { repo: "octo/hello", runId: 42, workflow: "ci.yml", event: "pull_request_target", ref: "feat/x", pr: 12, tagRun: false },
+  method: "POST",
+  url: "https://api.github.com/repos/octo/hello/actions/runs/42/rerun",
+  sentUrl: "https://api.github.com/repos/octo/hello/actions/runs/42/rerun",
+  facts: [],
+  agentText: [],
+})
+const rerunPrOffer = grantOffer(policy0, rerunPrIntent)
+if (rerunPrOffer === null) throw new Error("rerunPrOffer")
+const rerunPrModel = {
+  v: 1,
+  gate: "github",
+  ceremony: "approval",
+  request_id: "req_r8Zr2mT5vX0bN7cK1dF4gA",
+  signed: { change: canonical(rerunPrIntent), nonce: nonceOf(32, 31) },
+  view: githubPresenter.approval(rerunPrIntent),
+  context: [],
+  grant: { ...rerunPrOffer, chosen: { width: "exact", minutes: 60, uses: 5 } },
+}
+
 const cases = [
   await valid("approval-once", "Approve once: a merge whose offer holds grants for any PR into its base; the person picks none, so the page signs null as the grant.", mergeModel),
   await valid("approval-text-sources", "A review separates request-authored text from GitHub lookup text.", mixedTextModel),
@@ -1445,6 +1486,10 @@ const cases = [
   await valid("approval-grant-push-any-branch", "A push to a contributor fork's branch with the Any branch width for 4 h at the cap's uses: a whole-repo scope whose targets hold only forced as false, so a force push still asks.", pushModel, {
     width: "wholeRepo",
     limit: { minutes: 240, uses: pushCap.uses },
+  }),
+  await valid("approval-grant-width-cap", "A PR workflow rerun whose offer holds per-width caps (1 h on exact, 24 h on anyWorkflow) and a chosen custom use limit (5 uses).", rerunPrModel, {
+    width: "exact",
+    limit: { minutes: 60, uses: 5 },
   }),
   await valid("approval-grant-declined", "A model that offers a grant; the person approves once, so the page signs null.", reviewModel),
   await valid("approval-sparse-view", "The view names only the hero; every other leaf of the intent shows under Also signed.", sparseModel),
@@ -1517,6 +1562,22 @@ const cases = [
   }),
   invalid("grant-chosen-not-offered", "grant", "The chosen grant is not one of the offer's choices.", { ...mergeModel, grant: { ...mergeOffer, chosen: { width: "wholeRepo", minutes: 60 } } }),
   invalid("grant-chosen-over-cap", "grant", "The chosen minutes are over the offer's cap.", { ...mergeModel, grant: { ...mergeOffer, chosen: { width: "anyPr", minutes: 1441 } } }),
+  invalid("grant-choice-cap-over-offer", "grant", "A grant choice carries a per-width cap wider than the offer's cap.", {
+    ...rerunPrModel,
+    grant: {
+      ...rerunPrOffer,
+      choices: rerunPrOffer.choices.map((c) => (c.width === "exact" ? { ...c, cap: { minutes: 1441, uses: 20 } } : c)),
+      chosen: null,
+    },
+  }),
+  invalid("grant-chosen-over-choice-cap", "grant", "The chosen minutes fit the offer's cap (24 h) but exceed the chosen width's per-width cap (1 h).", {
+    ...rerunPrModel,
+    grant: { ...rerunPrOffer, chosen: { width: "exact", minutes: 240 } },
+  }),
+  invalid("grant-chosen-uses-over-cap", "grant", "The chosen uses exceed the chosen width's cap.", {
+    ...rerunPrModel,
+    grant: { ...rerunPrOffer, chosen: { width: "exact", minutes: 60, uses: 21 } },
+  }),
   invalid("grant-group-mismatch", "grant", "grant.group.id does not match the intent's instanceId group.", {
     ...sessionMergeModel,
     grant: { ...sessionMergeOffer, group: { id: "fw:AAECAwQFBgc:g_other99", label: "This group" }, chosen: null },

@@ -11,6 +11,7 @@ import {
   type ContextLine,
   contextLine,
   type GrantOffer,
+  offerWithChoiceCaps,
   renderBounds,
   type ViewItem,
   type ViewSection,
@@ -157,9 +158,6 @@ export const hetznerGrantOffer = (
 ): GrantOffer | null => {
   const action = hetznerAskedAction(intent)
   if (action === undefined) return null
-  const offerWidth = chosen?.width === "namePrefix" ? "namePrefix" : "server"
-  const cap = hetznerWidthCapFor(policy, action.action, offerWidth)
-  if (cap === "none") return null
   const bodyNoNameHmac = hetznerIntentBodyNoNameHmac(intent)
   const choices = hetznerGrantWidthsFor(action).flatMap((width) => {
     const widthCap = hetznerWidthCapFor(policy, action.action, width)
@@ -178,10 +176,13 @@ export const hetznerGrantOffer = (
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
     const shown = grantView(scope)
-    return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
+    return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: widthCap }]
   })
-  const group = grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined)
-  return choices.length === 0 ? null : { action: action.action, cap, choices, chosen: null, ...(group === undefined ? {} : { group }) }
+  return offerWithChoiceCaps({
+    action: action.action,
+    choices,
+    group: grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined),
+  })
 }
 
 export const hetznerNoGrantReason = (policy: HetznerPolicy, intent: HetznerIntent): string | undefined => {
