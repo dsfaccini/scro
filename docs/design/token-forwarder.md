@@ -353,6 +353,16 @@ lands in the env file by mistake.
 - **Renewal:** nothing on the machine.
 - **A new mint, or `token.replace`:** the setup again, with the new setup
   line. The forwarder secret stays.
+- **An env file that held a direct machine token:** setup refuses the same
+  token, which agents could already read. For another one it asks the proxy
+  listener, with one `CONNECT` that carries the old token, whether that token
+  is still active: neither revoked nor expired. It says to revoke the old token
+  only then. That `CONNECT` counts as a use: it binds a token that waits for
+  its first use, and one from outside the token's source CIDRs records the same
+  anomaly an agent's would. It asks only when the old token's proxy is the new one, whose proxy CA it has pinned. When
+  it gets no answer, it says how to tell: **Revoke it with the same tap** on
+  the vault page already revoked the token, and **Keep it** left it to revoke
+  once forwarding works.
 - **Edit source CIDRs:** nothing on the machine; the next use binds.
 - **An upgrade of the CLI** does not reach the copy. `scro doctor` says when
   the forwarder's version differs from the CLI's, and the setup with no
@@ -398,10 +408,30 @@ root or its own OS user.
 - **The agents' user is root, has sudo without a password, or belongs to a
   root-equivalent group (`docker`, `lxd`, `incus`, `libvirt`, `disk`):** the
   setup refuses (Q4). The mode would promise what it cannot keep.
-- **sudo with a password:** the setup warns. A command an agent runs with
-  `sudo` makes the person type the password, and whatever then runs as root
-  reads the token store.
-- The check runs `sudo -l -U NAME` as root (with `LC_ALL=C`), looking for
+- **`NAME` can become root with the person's approval, or is the person's own
+  login:** the setup warns, in one sentence, that the forwarder protects little
+  there, and goes on (C-forwarder-weak-isolation). It then prints the commands
+  that make an OS user for the agents and set up the forwarder for that user.
+  An install shows the warning before the hidden prompt or the machine offer.
+  The other modes, such as `--upgrade` and `--new-secret`, keep one line, and
+  only for sudo with a password.
+  Any of these triggers it:
+  - `NAME` has sudo with a password. A command an agent runs with `sudo` makes
+    the person type the password, and whatever then runs as root reads the
+    token store. On macOS the warning adds Touch ID when `/etc/pam.d/sudo` or
+    `/etc/pam.d/sudo_local` enables `pam_tid.so`: a touch then replaces the
+    password.
+  - `NAME` is in an administrator group: `admin` on macOS, `sudo` or `wheel` on
+    Linux. A system dialog makes its members root for their password, without a
+    sudo rule.
+  - `NAME` is the person's own login: the user who ran `sudo` (`SUDO_USER`), the
+    console user of macOS (the owner of `/dev/console`), or the owner of a
+    graphical session on Linux (`loginctl`). An agent there shares the person's
+    login session.
+- **`NAME` is an OS user of the agents' own, with no sudo and in none of these
+  groups:** the forwarder keeps the token from the agents, and the setup warns
+  of nothing.
+- The sudo check runs `sudo -l -U NAME` as root (with `LC_ALL=C`), looking for
   `NOPASSWD:` or `!authenticate`, and inspects `NAME`'s group memberships
   (`id -Gn NAME`). It does not check `doas` or polkit rules.
 
@@ -456,10 +486,10 @@ root or its own OS user.
 | Where | Change |
 |---|---|
 | `gate/apps/cli` | `scro forwarder` (the service); `scro setup forwarder`; `proxyAgentId` and `holdsOtherAgent` in `keys/env-file.ts` take the forwarder line; `scro setup env --connect` refuses a machine name the forwarder holds; `scro doctor` names a forwarder whose version differs, one whose service does not run, whose latest start failed or could not be checked, and a machine token left in an env file of a forwarded machine name |
-| `gate/apps/cli/src/proxy-refusal.ts` | nothing: it already sends its `CONNECT` over plain TCP to an `http:` proxy, and reads the listener's reason when the forwarder passes the `407` on as it came |
+| `gate/apps/cli/src/proxy-refusal.ts` | already sends its `CONNECT` over plain TCP to an `http:` proxy and reads the listener's reason when the forwarder passes the `407` on as it came; adds `machineTokenStatus` and `tokenStatusIn` for §4.5's active-token check over the pinned proxy CA |
 | `proxy/internal/admin/assets` | the vault page's setup line and its commands after a mint (§4.6) |
 | the proxy listener, the gate process | nothing |
-| `gate/skills/scro/SKILL.md` | "machine token missing, unknown or expired": the row's check prints no `scro_` for a forwarder line, whose password starts with `scrofw_`; then the forwarder holds the token, and the person runs its setup again; a connection to `localhost` on the forwarder's port that is refused or hangs: the forwarder may be down, tell the person; "Never print the env file" stays, for the forwarder secret |
+| `gate/skills/scro/references/proxy-messages.md` | "machine token missing, unknown or expired": the row's check prints no `scro_` for a forwarder line, whose password starts with `scrofw_`; then the forwarder holds the token, and the person runs its setup again; a connection to `localhost` on the forwarder's port that is refused or hangs: the forwarder may be down, tell the person; "Never print the env file" stays, for the forwarder secret |
 | `gate/docs/agent-machine.md` | §4.6's question; step 6's forwarder variant; "Never print the env file" |
 | `proxy/PRODUCT.md` | "Machine" and "Out of scope", as Q1 decides; "Machine token" names the forwarder as the first half of the hardware binding |
 | `docs/design/telemetry.md` §2.7 | settled: no marker is added, so forwarded `CONNECT`s are not counted |

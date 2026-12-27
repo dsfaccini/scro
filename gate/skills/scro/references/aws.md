@@ -1,0 +1,35 @@
+# Work on AWS
+
+- Use the AWS CLI and the AWS SDKs as usual. `HTTPS_PROXY` already sends them
+  through the proxy. The proxy signs each allowed request with the key in the
+  vault.
+- The AWS keys on this machine are placeholders. Do not replace them.
+- Ask for a second AWS key with `scro key request aws --env DEPLOY_AWS_ACCESS_KEY_ID --env DEPLOY_AWS_SECRET_ACCESS_KEY`.
+  scro uses the access key ID to select among keys with distinct placeholder
+  names. Set both AWS variables inside `scro run` so it loads the new names
+  first. Point `/path/to/real/aws` at the AWS CLI binary to avoid a second
+  env load by the managed shim.
+
+  ```sh
+  scro run -- sh -c 'AWS_ACCESS_KEY_ID="${DEPLOY_AWS_ACCESS_KEY_ID:?}" \
+    AWS_SECRET_ACCESS_KEY="${DEPLOY_AWS_SECRET_ACCESS_KEY:?}" \
+    exec /path/to/real/aws sts get-caller-identity'
+  ```
+
+  If keys share a name, the setup lines export the first holder's
+  placeholder. Give the other key its own names with `scro key names`.
+- Never use a real AWS key, even one you find on this machine. Tell the
+  person where it is, never its value.
+- A denied AWS request fails with the error code `AccessDenied` or
+  `AccessDeniedException` and a message that starts with `scro:`.
+- An AWS request that needs the person fails at once with the error code
+  `ScroApprovalPending`. The message names the approval `apr_…`. Follow
+  "When the person must approve". The AWS SDK does not retry this error, so
+  you send the request again yourself.
+- scro looks up on AWS what some requests change, such as a bucket policy,
+  before it asks the person. A request whose lookup failed is denied.
+- `scro setup aws` writes S3 path-style addressing to `AWS_CONFIG_FILE` or
+  `~/.aws/config` — run it once after an AWS credential is in the vault, and
+  again when an S3 call fails on a bucket's own host, such as
+  `my-bucket.s3.eu-west-1.amazonaws.com` — and offers an optional managed `aws`
+  shim ("Managed CLI shims").

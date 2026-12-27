@@ -1,22 +1,19 @@
 /**
- * The agent skill this CLI was built with, `gate/skills/scro/SKILL.md`, and
- * the skill files harnesses read it from (C244). `scro setup skill` writes
- * it and `scro doctor` compares each file with it; no other command touches
- * a skill.
+ * The agent skill this CLI was built with, `gate/skills/scro/`, and the
+ * skill directories harnesses read it from (C244, C-skill-references).
+ * `scro setup skill` writes it and `scro doctor` compares each copy with it;
+ * no other command touches a skill.
  */
-import { lstat, mkdir, readFile, stat } from "node:fs/promises"
+import { lstat, mkdir, readdir, readFile, stat, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { Effect } from "effect"
 import packageJson from "../../package.json" with { type: "json" }
-import skill from "../../../../skills/scro/SKILL.md" with { type: "text" }
 import { writeAtomically } from "../intake/rewrite"
 import { AgentMachine, displayPath } from "../intake/source"
+import { referenceFiles, skillText } from "./skill-files"
 
-/** The skill's text, which bun build embeds in the binary. */
-export const skillText: string = skill
-
-/** The skill without its front matter, which `scro skill` prints (C252). */
-export const skillBody: string = skill.replace(/^---\n[\s\S]*?\n---\n+/, "")
+/** `SKILL.md` without its front matter, which `scro skill` prints (C252). */
+export const skillBody: string = skillText.replace(/^---\n[\s\S]*?\n---\n+/, "")
 
 const builtWith = `scro v${packageJson.version}`
 
@@ -49,20 +46,58 @@ const skillPlaces = Effect.gen(function* () {
 
 type Held = "matches" | "differs" | "missing" | "unreadable"
 
-/** What a skill file holds against this CLI's skill, and whether its path is a symlink. */
-const inspect = (path: string) =>
+/** What one file of a skill holds against `text`, and whether its path is a symlink. */
+const inspectFile = async (path: string, text: string) => {
+  const link = await lstat(path).then((s) => s.isSymbolicLink(), () => false)
+  const held = await readFile(path, "utf8").then(
+    (found): Held => (found === text ? "matches" : "differs"),
+    (error: unknown): Held => (errorCode(error) === "ENOENT" ? "missing" : "unreadable"),
+  )
+  return { path, text, held, link }
+}
+
+/**
+ * A skill directory against this CLI's skill: `SKILL.md`, each reference,
+ * and the stale `.md` files that an earlier version left in `references/`.
+ * `dirLinked` and `linked` say that the skill directory or `references/` is a
+ * symlink, so a write or a delete in it would change files outside the skill
+ * directory.
+ */
+const inspect = (skillFile: string) =>
   Effect.promise(async () => {
-    const link = await lstat(path).then((s) => s.isSymbolicLink(), () => false)
-    const text = await readFile(path, "utf8").catch((error: unknown): Held => (errorCode(error) === "ENOENT" ? "missing" : "unreadable"))
-    const held: Held = text === "missing" || text === "unreadable" ? text : text === skill ? "matches" : "differs"
-    return { held, link }
+    const dir = dirname(skillFile)
+    const dirLinked = await lstat(dir).then((s) => s.isSymbolicLink(), () => false)
+    const references = join(dir, "references")
+    const linked = await lstat(references).then((s) => s.isSymbolicLink(), () => false)
+    const main = await inspectFile(skillFile, skillText)
+    const files = await Promise.all(Object.entries(referenceFiles).map(([path, text]) => inspectFile(join(dir, path), text)))
+    const entries = await readdir(references).then(
+      (names): ReadonlyArray<string> | "missing" | "unreadable" => names,
+      (error: unknown): "missing" | "unreadable" => (errorCode(error) === "ENOENT" ? "missing" : "unreadable"),
+    )
+    const referencesUnreadable = entries === "unreadable"
+    const stale =
+      entries === "missing" || entries === "unreadable"
+        ? []
+        : entries
+            .filter((name) => name.endsWith(".md") && referenceFiles[`references/${name}`] === undefined)
+            .map((name) => join(references, name))
+    const held: Held =
+      main.held !== "matches"
+        ? main.held
+        : referencesUnreadable || files.some((file) => file.held === "unreadable")
+          ? "unreadable"
+          : stale.length > 0 || files.some((file) => file.held !== "matches")
+            ? "differs"
+            : "matches"
+    return { held, main, files, stale, dir, dirLinked, references, linked, referencesUnreadable }
   })
 
 export interface SkillWrite {
   /** With `~` for the home directory. */
   readonly path: string
   readonly readBy: string
-  readonly outcome: "wrote" | "replaced" | "unchanged" | "symlink" | "failed"
+  readonly outcome: "wrote" | "replaced" | "unchanged" | "symlink" | "linked directory" | "failed" | "not removed"
 }
 
 const writeLine = (w: SkillWrite) => {
@@ -75,29 +110,51 @@ const writeLine = (w: SkillWrite) => {
       return `${w.path}, for ${w.readBy}, holds the skill of ${builtWith} already. Nothing changed.`
     case "symlink":
       return `${w.path} is a symlink to another skill, and the rename would replace the link: nothing written there. Remove it, then run scro setup skill again.`
+    case "linked directory":
+      return `${w.path} is a symlink, and a write or a delete in it would change files outside the skill directory: nothing written there. Remove it, then run scro setup skill again.`
     case "failed":
       return `${w.path} could not be written.`
+    case "not removed":
+      return `${w.path}, from an earlier version of the skill, could not be removed. Delete it, then run scro setup skill again.`
   }
 }
 
-/** `scro setup skill`: writes this CLI's skill to each skill file of the harnesses on this machine. */
+/** Writes one file of the skill, and says whether it did. */
+const writeFile = (path: string, text: string) =>
+  mkdir(dirname(path), { recursive: true })
+    .then(() => writeAtomically(path, new TextEncoder().encode(text), 0o644, "skill"))
+    .then(() => true, () => false)
+
+/** `scro setup skill`: writes this CLI's skill to each skill directory of the harnesses on this machine. */
 export const setupSkill = Effect.gen(function* () {
   const { machine, places, noClaude } = yield* skillPlaces
   const writes = yield* Effect.forEach(places, (place) =>
     Effect.gen(function* () {
-      const { held, link } = yield* inspect(place.path)
-      const shown = { path: displayPath(place.path, machine.home), readBy: place.readBy }
-      if (held === "matches") return { ...shown, outcome: "unchanged" } satisfies SkillWrite
-      if (link) return { ...shown, outcome: "symlink" } satisfies SkillWrite
-      const written = yield* Effect.promise(() =>
-        mkdir(dirname(place.path), { recursive: true })
-          .then(() => writeAtomically(place.path, new TextEncoder().encode(skill), 0o644, "skill"))
-          .then(() => true, () => false),
-      )
-      return { ...shown, outcome: !written ? "failed" : held === "missing" ? "wrote" : "replaced" } satisfies SkillWrite
+      const { held, main, files, stale, dir, dirLinked, references, linked, referencesUnreadable } = yield* inspect(place.path)
+      const result = (path: string, outcome: SkillWrite["outcome"]): SkillWrite => ({
+        path: displayPath(path, machine.home),
+        readBy: place.readBy,
+        outcome,
+      })
+      if (held === "matches") return result(place.path, "unchanged")
+      if (dirLinked) return result(dir, "linked directory")
+      // The references first, so no SKILL.md names a file that is not there yet.
+      const outdated = [...files, main].filter((file) => file.held !== "matches")
+      const referencesChange = referencesUnreadable || stale.length > 0 || outdated.some((file) => file !== main)
+      if (linked && referencesChange) return result(references, "linked directory")
+      if (referencesUnreadable) return result(references, "failed")
+      const symlink = outdated.find((file) => file.link)
+      if (symlink !== undefined) return result(symlink.path, "symlink")
+      for (const file of outdated) {
+        if (!(yield* Effect.promise(() => writeFile(file.path, file.text)))) return result(file.path, "failed")
+      }
+      for (const path of stale) {
+        if (!(yield* Effect.promise(() => unlink(path).then(() => true, () => false)))) return result(path, "not removed")
+      }
+      return result(place.path, main.held === "missing" ? "wrote" : "replaced")
     }),
   )
-  const failed = writes.filter((w) => w.outcome === "symlink" || w.outcome === "failed")
+  const failed = writes.filter((w) => w.outcome !== "wrote" && w.outcome !== "replaced" && w.outcome !== "unchanged")
   const lines = [
     ...writes.filter((w) => !failed.includes(w)).map(writeLine),
     ...(noClaude === undefined

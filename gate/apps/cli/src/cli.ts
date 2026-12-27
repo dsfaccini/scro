@@ -96,6 +96,7 @@ import { cloudflarePageSteps, cloudflareTokenPage, cloudflareTokenUrl, parsePerm
 import { githubTokenUrl } from "./setup/github-token"
 import { mintRequest, mintRequestLines } from "./setup/mint-request"
 import { checkSkills, setupSkill, skillBody, skillLines } from "./setup/skill"
+import { skillReferences } from "./setup/skill-files"
 import {
   canAction,
   canRequest,
@@ -1255,7 +1256,7 @@ const setupSkillCommand = Command.make("skill", {}, () =>
 ).pipe(
   Command.withDescription(
     [
-      "Write the agent skill of this CLI's version to the skill directories of the harnesses on this machine, and print each file it wrote:",
+      "Write the agent skill of this CLI's version, SKILL.md and its references, to the skill directories of the harnesses on this machine, and print each SKILL.md it wrote:",
       "Claude Code's (~/.claude/skills/scro, or under CLAUDE_CONFIG_DIR) where its directory exists, and ~/.agents/skills/scro, which Codex, opencode, Gemini CLI and pi read.",
       "Run it after each install or upgrade of the CLI; no other command writes a skill. A second run changes nothing.",
     ].join(" "),
@@ -1537,6 +1538,7 @@ const setupForwarderCommand = Command.make(
           rotateCanaries,
           disableCanaries,
           ...(attest !== undefined ? { attest } : {}),
+          ...((yield* Json) ? {} : { warnNow: warn }),
         })
         if (!(yield* Json)) yield* warn(result.warnings)
         yield* output(result, (r) => r.lines.map(escapeTerminal))
@@ -3290,10 +3292,31 @@ const auditCommand = Command.make("audit").pipe(
   Command.withSubcommands([auditExportCommand]),
 )
 
-const skillCommand = Command.make("skill", {}, () => Console.log(skillBody.trimEnd())).pipe(
+const skillCommand = Command.make(
+  "skill",
+  {
+    reference: Argument.String("reference").pipe(
+      Argument.withDescription(`A reference of the skill to print instead: ${Object.keys(skillReferences).join(", ")}`),
+      Argument.optional,
+    ),
+  },
+  ({ reference }) =>
+    reported(
+      Effect.gen(function* () {
+        if (Option.isNone(reference)) return yield* Console.log(skillBody.trimEnd())
+        const text = Object.entries(skillReferences).find(([name]) => name === reference.value)?.[1]
+        if (text === undefined)
+          return yield* new UsageError({
+            message: `The skill has no reference ${reference.value}. Its references: ${Object.keys(skillReferences).join(", ")}.`,
+          })
+        yield* Console.log(text.trimEnd())
+      }),
+    ),
+).pipe(
   Command.withDescription(
     [
-      "Print the agent skill of this CLI's version, without its front matter: what each scro message means and what to do about it, on each service scro gates.",
+      "Print the agent skill of this CLI's version, without its front matter: what to do about scro's messages, and which reference to read for each service.",
+      "scro skill REFERENCE prints one reference, such as scro skill aws.",
       "Read it before you work on a service scro gates here when your harness has no scro skill; scro setup skill installs it.",
     ].join(" "),
   ),
@@ -3416,7 +3439,7 @@ const pgCommand = Command.make("pg", {}).pipe(
 )
 
 const mcpCommand = Command.make("mcp", {}, () => mcpServer).pipe(
-  Command.withDescription("Serve the same operations as MCP tools over stdio, and the agent skill as the resource skill://scro/SKILL.md"),
+  Command.withDescription("Serve the same operations as MCP tools over stdio, and the agent skill as the resource skill://scro/SKILL.md with its references"),
   Command.withSubcommands([mcpWrapCommand, mcpAdoptCommand]),
 )
 
@@ -3424,7 +3447,7 @@ export const scro = Command.make("scro").pipe(
   Command.withDescription(
     [
       "Ask scro, the gate between this agent and the services whose credentials it holds, what it allows. Calls go through the proxy process: HTTPS_PROXY, or when it is unset, the one in ~/.config/scro/env.",
-      "scro skill prints what each scro message means and what to do about it: read it before you work on a service scro gates here, unless your harness loaded the scro skill.",
+      "scro skill prints what to do about scro's messages and which reference to read for each service, and scro skill REFERENCE prints one: read it before you work on a service scro gates here, unless your harness loaded the scro skill.",
     ].join(" "),
   ),
   Command.withSubcommands([

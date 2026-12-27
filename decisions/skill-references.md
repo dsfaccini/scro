@@ -1,0 +1,8 @@
+- C-skill-references [cli] The agent skill is `SKILL.md`, under 18 KB, plus `references/<name>.md`, one file per service, message table or task; `SKILL.md` names when to read each. Every surface that carries the skill carries them all — an agent loads only what its task needs, and no file outgrows one read.
+
+- `SKILL.md` keeps what any session needs before or after a request: the three answers, GitHub, the approval flow, proposals, the most frequent rows of both message tables, and the routing table.
+- A message row lives in one file. `SKILL.md` holds the frequent ones, `references/gate-messages.md` and `references/proxy-messages.md` the rest. `gate/apps/cli/src/skill.test.ts` and `TestSkillProxyMessages` (`proxy/internal/proxy/proxy_test.go`) check both places against the source. When one message matches rows in both, `SKILL.md` names its phrase and sends the agent to the reference.
+- `gate/apps/cli/src/setup/skill-files.ts` embeds each file by its own import, because `bun build` embeds only a file an import names. `skill.test.ts` fails when a file has no import or no row in the routing table, and when `SKILL.md` passes the size limit.
+- `scro setup skill` writes the references before `SKILL.md`, then removes `.md` files in `references/` that this version lacks. It removes no other file, and refuses a change when the skill directory or `references/` is a symlink. `scro doctor` says a copy differs when any of its files is missing, changed or stale.
+- `scro skill` prints `SKILL.md`, `scro skill REFERENCE` one reference, and `scro mcp` serves each file as `skill://scro/<path>`.
+- This replaces the part of C244 that embeds and writes `SKILL.md` alone, and the part of C252 that prints and serves it alone.

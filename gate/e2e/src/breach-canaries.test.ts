@@ -305,6 +305,9 @@ const makeTestForwarderSystemLayer = (input: {
       isServiceRunning: () => Effect.succeed(true),
       waitForStart: () => Effect.succeed({ started: true }),
       fetchSetupLines: () => Effect.succeed(undefined),
+      sudoUser: () => undefined,
+      readSystemFile: () => Effect.succeed(undefined),
+      tokenStatus: () => Effect.succeed("unknown"),
     }),
   )
   const keyInputLayer = Layer.succeed(
