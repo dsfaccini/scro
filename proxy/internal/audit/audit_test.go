@@ -798,6 +798,67 @@ const (
 	cfInject = `{"host":"api.cloudflare.com","scheme":"bearer"}`
 )
 
+// TestVerifyAskOnlyCredentials checks that credential.add, credential.set_rules
+// and credential.put_many accept ask-only rules (allow: [], non-empty ask) and
+// allow verification to proceed to subsequent records, while missing allow,
+// null allow, and empty allow with empty or absent ask still fail closed for
+// credential.add and credential.set_rules (and missing allow fails closed for
+// credential.put_many).
+func TestVerifyAskOnlyCredentials(t *testing.T) {
+	auth := softpasskey.New("vault.test", "https://vault.test")
+	first, reg1, _ := auth.Register([]byte{0})
+	write := func(es ...Entry) string {
+		path := filepath.Join(t.TempDir(), "audit.jsonl")
+		l, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		for _, e := range es {
+			if err := l.Append(e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return path
+	}
+	sum := strings.Repeat("ab", 32)
+	askRule := `{"host":"api.example.com","methods":["POST"],"path":"/v1/jobs"}`
+	injRule := `{"host":"api.example.com","scheme":"bearer"}`
+	setup := signedEntry(t, first, t0, passkeyActionJSON("vault.setup", first, reg1))
+	at := t0
+	next := func(action, ctSHA string) Entry {
+		at = at.Add(time.Minute)
+		e := signedEntry(t, first, at, action)
+		e.CiphertextSHA256 = ctSHA
+		return e
+	}
+
+	okAdd := next(`{"allow":[],"ask":[`+askRule+`],"deny":[],"env":["EXAMPLE_API_KEY"],"gate":"","group":"","id":"custom-ask1","inject":[`+injRule+`],"kind":"credential.add","sealed_sha256":"`+sum+`"}`, sum)
+	okSet := next(`{"allow":[],"ask":[`+askRule+`],"deny":[],"id":"custom-ask1","inject":[`+injRule+`],"kind":"credential.set_rules"}`, "")
+	okPutMany := next(`{"credentials":[{"allow":[],"ask":[`+askRule+`],"ciphertext_sha256":"`+sum+`","deny":[],"env":["EXAMPLE_API_KEY"],"gate":"","group":"","id":"custom-ask2","inject":[`+injRule+`],"replaces":false}],"kind":"credential.put_many"}`, "")
+	after := Entry{Time: at.Add(time.Minute), Kind: "vault.lock"}
+	if n, _, err := Verify(write(setup, okAdd, okSet, okPutMany, after)); err != nil || n != 5 {
+		t.Fatalf("Verify ask-only chain = %d, %v, want 5, nil", n, err)
+	}
+
+	cases := map[string]Entry{
+		"add missing allow":               next(`{"ask":[`+askRule+`],"deny":[],"env":["EXAMPLE_API_KEY"],"gate":"","group":"","id":"custom-ask1","inject":[`+injRule+`],"kind":"credential.add","sealed_sha256":"`+sum+`"}`, sum),
+		"add null allow":                  next(`{"allow":null,"ask":[`+askRule+`],"deny":[],"env":["EXAMPLE_API_KEY"],"gate":"","group":"","id":"custom-ask1","inject":[`+injRule+`],"kind":"credential.add","sealed_sha256":"`+sum+`"}`, sum),
+		"add empty allow no ask":          next(`{"allow":[],"deny":[],"env":["EXAMPLE_API_KEY"],"gate":"","group":"","id":"custom-ask1","inject":[`+injRule+`],"kind":"credential.add","sealed_sha256":"`+sum+`"}`, sum),
+		"add empty allow empty ask":       next(`{"allow":[],"ask":[],"deny":[],"env":["EXAMPLE_API_KEY"],"gate":"","group":"","id":"custom-ask1","inject":[`+injRule+`],"kind":"credential.add","sealed_sha256":"`+sum+`"}`, sum),
+		"set_rules missing allow":         next(`{"ask":[`+askRule+`],"deny":[],"id":"custom-ask1","inject":[`+injRule+`],"kind":"credential.set_rules"}`, ""),
+		"set_rules null allow":            next(`{"allow":null,"ask":[`+askRule+`],"deny":[],"id":"custom-ask1","inject":[`+injRule+`],"kind":"credential.set_rules"}`, ""),
+		"set_rules empty allow no ask":    next(`{"allow":[],"deny":[],"id":"custom-ask1","inject":[`+injRule+`],"kind":"credential.set_rules"}`, ""),
+		"set_rules empty allow empty ask": next(`{"allow":[],"ask":[],"deny":[],"id":"custom-ask1","inject":[`+injRule+`],"kind":"credential.set_rules"}`, ""),
+		"put_many missing allow":          next(`{"credentials":[{"ask":[`+askRule+`],"ciphertext_sha256":"`+sum+`","deny":[],"env":["EXAMPLE_API_KEY"],"gate":"","group":"","id":"custom-ask2","inject":[`+injRule+`],"replaces":false}],"kind":"credential.put_many"}`, ""),
+	}
+	for name, e := range cases {
+		if _, _, err := Verify(write(setup, e)); !errors.Is(err, ErrBadSignature) {
+			t.Errorf("%s: Verify = %v, want ErrBadSignature", name, err)
+		}
+	}
+}
+
 // C159: the proxy process records a token's first use as token.bind, with no
 // passkey; audit verify accepts exactly that and refuses each other form.
 func TestVerifyTokenBind(t *testing.T) {

@@ -1318,10 +1318,11 @@ func checkRotateRemote(r record) error {
 }
 
 // checkSetRules accepts a credential.set_rules record with no duration whose
-// action is exactly kind, an id, at least one allow rule, a list of deny
-// rules and at least one injection (C205), and, when it adds a gate, a
-// non-empty gate and a group only beside it (C366). The rules stay raw, as in
-// checkPutMany: audit verify checks the record's shape, not the allowlist.
+// action is exactly kind, an id, an allow list and an optional ask list with
+// at least one allow or ask rule between them, a list of deny rules and at
+// least one injection (C205), and, when it adds a gate, a non-empty gate and a
+// group only beside it (C366). The rules stay raw, as in checkPutMany: audit
+// verify checks the record's shape, not the allowlist.
 func checkSetRules(r record) error {
 	a, err := decodeEdit[struct {
 		Kind   string            `json:"kind"`
@@ -1336,8 +1337,8 @@ func checkSetRules(r record) error {
 	if err != nil {
 		return err
 	}
-	if a.ID == "" || len(a.Allow) == 0 || a.Deny == nil || len(a.Inject) == 0 {
-		return errors.New("credential.set_rules action lacks an id, an allow rule, a deny list or an injection")
+	if a.ID == "" || a.Allow == nil || (len(a.Allow) == 0 && len(a.Ask) == 0) || a.Deny == nil || len(a.Inject) == 0 {
+		return errors.New("credential.set_rules action lacks an id, an allow list, an allow or ask rule, a deny list or an injection")
 	}
 	if a.Gate != nil && *a.Gate == "" || a.Group != nil && (*a.Group == "" || a.Gate == nil) {
 		return errors.New("credential.set_rules action carries an empty gate or group, or a group without a gate")
@@ -1442,7 +1443,7 @@ func checkAdd(r record) error {
 	if err := dec.Decode(&a); err != nil {
 		return fmt.Errorf("credential.add action: %w", err)
 	}
-	if a.ID == "" || !sha256Hex.MatchString(a.SealedSHA256) || len(a.Allow) == 0 || a.Deny == nil || len(a.Inject) == 0 || a.Gate == nil || a.Group == nil || a.Env == nil {
+	if a.ID == "" || !sha256Hex.MatchString(a.SealedSHA256) || a.Allow == nil || (len(a.Allow) == 0 && len(a.Ask) == 0) || a.Deny == nil || len(a.Inject) == 0 || a.Gate == nil || a.Group == nil || a.Env == nil {
 		return errors.New("credential.add action lacks a member")
 	}
 	if err := store.ValidateEnv(a.Env); err != nil {

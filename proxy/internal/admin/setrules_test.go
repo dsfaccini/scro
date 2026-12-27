@@ -107,6 +107,61 @@ func TestCredentialSetRules(t *testing.T) {
 	wantError(t, "set_rules while locked", status, resp, 409, "vault_locked")
 }
 
+// TestAskOnlyCredentialsVerifyAudit round-trips credential.add,
+// credential.set_rules and credential.put_many with ask-only rules (allow: [],
+// non-empty ask) followed by a later record, and checks that server.VerifyAudit
+// accepts the full chain.
+func TestAskOnlyCredentialsVerifyAudit(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	first, vaultKey := e.setUp()
+	e.unlock(first, 3600)
+	pk := e.sealKey()
+
+	ask1 := []allowlist.Rule{{Host: "api.example.com", Methods: []string{"POST"}, Path: "/v1/jobs"}}
+	ask2 := []allowlist.Rule{{Host: "api.example.com", Methods: []string{"DELETE"}, Path: "/v1/jobs/*"}}
+	inject := []store.Injection{{Host: "api.example.com", Scheme: store.SchemeBearer}}
+
+	const addID = "custom-askadd1"
+	enc, ct, err := vault.SealToKey(pk, vault.AddInfo(addID), []byte("example-secret-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := vault.SealedSHA256(enc, ct)
+	e.mustAct(map[string]any{
+		"kind": admin.KindCredentialAdd, "id": addID, "sealed_sha256": hex.EncodeToString(sum[:]),
+		"allow": []allowlist.Rule{}, "ask": ask1, "deny": []allowlist.Rule{}, "inject": inject,
+		"gate": "", "group": "", "env": []string{"EXAMPLE_API_KEY"},
+	}, first.cred, nil, map[string]any{"sealed": map[string]any{"enc": webauthn.Base64URL(enc), "ciphertext": webauthn.Base64URL(ct)}})
+
+	e.mustAct(map[string]any{
+		"kind": admin.KindCredentialSetRules, "id": addID,
+		"allow": []allowlist.Rule{}, "ask": ask2, "deny": []allowlist.Rule{}, "inject": inject,
+	}, first.cred, nil, nil)
+
+	const bulkID = "custom-askbulk1"
+	bulkCT, err := vault.SealCredential(vaultKey, bulkID, []byte("example-secret-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bulkSum := sha256.Sum256(bulkCT)
+	e.mustAct(map[string]any{
+		"kind": admin.KindCredentialPutMany,
+		"credentials": []map[string]any{{
+			"id": bulkID, "ciphertext_sha256": hex.EncodeToString(bulkSum[:]),
+			"allow": []allowlist.Rule{}, "ask": ask1, "deny": []allowlist.Rule{}, "inject": inject,
+			"gate": "", "group": "", "env": []string{"EXAMPLE_BULK_KEY"}, "replaces": false,
+		}},
+	}, first.cred, nil, map[string]any{"ciphertexts": []webauthn.Base64URL{bulkCT}})
+
+	// Append one more record after the ask-only credentials to ensure verification continues past them.
+	e.mustAct(map[string]any{"kind": admin.KindVaultLock}, first.cred, nil, nil)
+
+	if _, err := server.VerifyAudit(e.dir); err != nil {
+		t.Fatalf("VerifyAudit failed with ask-only credentials: %v", err)
+	}
+}
+
 // TestReplaceBeforeGate (C315, C366): a Cloudflare credential stored before
 // the preset named the gate cloudflare carries no gate, and its deny rules
 // are the old floor, which denied every method on /memberships/** and the
