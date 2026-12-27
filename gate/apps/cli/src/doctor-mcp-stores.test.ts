@@ -203,7 +203,7 @@ describe("scro doctor MCP configs and token stores", () => {
       add("placeholder", login("https://mcp.cloudflare.com/mcp", "scro-mcp-abc123"))
       add("provider", { type: "key", key: secret })
 
-      const found = await m.doctor({ XDG_DATA_HOME: join(m.home, "data") })
+      const found = await m.doctor({ XDG_DATA_HOME: join(m.home, "data"), OPENCODE_DB: "" })
       expect(found).toEqual([
         {
           source: "~/data/opencode/opencode.db",
@@ -222,6 +222,49 @@ describe("scro doctor MCP configs and token stores", () => {
     }
   })
 
+  it("keeps empty, percent-encoded, malformed or variable server URLs fail-closed as bypasses", async () => {
+    const m = machine()
+    m.write(
+      ".claude/.credentials.json",
+      JSON.stringify({
+        mcpOAuth: {
+          "empty|1": { serverName: "empty", serverUrl: "   ", accessToken: secret },
+          "encoded|2": { serverName: "encoded", serverUrl: "https://%6dcp.cloudflare.com/mcp", accessToken: secret },
+          "bad|3": { serverName: "bad", serverUrl: "not-a-url", accessToken: secret },
+          "var|4": { serverName: "var", serverUrl: "https://${MCP_HOST}/mcp", refreshToken: secret },
+        },
+      }),
+    )
+    const found = await m.doctor()
+    expect(found).toEqual([
+      {
+        source: "~/.claude/.credentials.json",
+        name: "(unnamed)",
+        what: "a non-placeholder MCP OAuth token",
+        fix: "Run claude mcp logout for the server, then re-connect through scro mcp adopt.",
+      },
+      {
+        source: "~/.claude/.credentials.json",
+        name: "encoded",
+        what: "a stored MCP login whose server host could not be identified",
+        fix: "Run claude mcp logout encoded. If the config no longer has the server, first add it back with the same name and URL.",
+      },
+      {
+        source: "~/.claude/.credentials.json",
+        name: "bad",
+        what: "a stored MCP login whose server host could not be identified",
+        fix: "Run claude mcp logout bad. If the config no longer has the server, first add it back with the same name and URL.",
+      },
+      {
+        source: "~/.claude/.credentials.json",
+        name: "var",
+        what: "a stored MCP login whose server host could not be identified",
+        fix: "Run claude mcp logout var. If the config no longer has the server, first add it back with the same name and URL.",
+      },
+    ])
+    expect(found.every((f) => f.note !== true)).toBe(true)
+  })
+
   it("says that it cannot inspect the MCP logins in a macOS keychain, and asks for no secret", async () => {
     const m = machine()
     m.write(
@@ -229,8 +272,11 @@ describe("scro doctor MCP configs and token stores", () => {
       [
         "#!/bin/sh",
         `for a in "$@"; do case "$a" in -g|-w) echo '${secret}' ;; esac; done`,
-        `[ "$1 $2 $3" = "find-generic-password -s Claude Code-credentials" ] || exit 44`,
-        `printf '%s\\n' 'keychain: "${m.home}/Library/Keychains/login.keychain-db"'`,
+        `case "$1 $2 $3" in`,
+        `  "find-generic-password -s Claude Code-credentials"|"find-generic-password -s Codex MCP Credentials")`,
+        `    printf '%s\\n' 'keychain: "${m.home}/Library/Keychains/login.keychain-db"' ;;`,
+        `  *) exit 44 ;;`,
+        `esac`,
         "",
       ].join("\n"),
       0o755,
@@ -241,6 +287,13 @@ describe("scro doctor MCP configs and token stores", () => {
         name: "Claude Code-credentials",
         what: "a keychain item that may hold MCP logins, which scro doctor cannot inspect",
         fix: "Run /mcp in Claude Code to check its MCP logins, and disconnect each one that reaches a service scro gates. If the config no longer has the server, first add it back with the same name and URL.",
+        note: true,
+      },
+      {
+        source: "~/Library/Keychains/login.keychain-db",
+        name: "Codex MCP Credentials",
+        what: "a keychain item that may hold MCP logins, which scro doctor cannot inspect",
+        fix: "Run codex mcp list to check them, and codex mcp logout for each one that reaches a service scro gates. If the config no longer has the server, first add it back with the same name and URL.",
         note: true,
       },
     ])

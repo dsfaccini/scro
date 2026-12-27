@@ -216,11 +216,18 @@ export const capabilityTokenPairsOf = (text: string): ReadonlyArray<{ readonly a
 }
 
 /** The first URL on a direct capability-token `export HTTPS_PROXY=` line in `text` that holds `token`. */
-export const capabilityTokenUrlOf = (text: string, token: string): URL | undefined =>
-  proxyUrlsOf(text)
-    .filter(isCapabilityTokenUrl)
-    .map((raw) => new URL(raw))
-    .find((url) => decodeURIComponent(url.password) === token)
+export const capabilityTokenUrlOf = (text: string, token: string): URL | undefined => {
+  for (const raw of proxyUrlsOf(text)) {
+    if (!isCapabilityTokenUrl(raw)) continue
+    try {
+      const url = new URL(raw)
+      if (decodeURIComponent(url.password) === token) return url
+    } catch {
+      // ignore malformed URL or percent-encoding
+    }
+  }
+  return undefined
+}
 
 /** Whether the env file `text` has a proxy line of an agent other than `agent` (ignoring case). */
 export const holdsOtherAgent = (text: string, agent: string): boolean => {

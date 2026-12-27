@@ -65,7 +65,12 @@ const sendConnect = <A>(proxy: URL, target: string, ca: ReadonlyArray<string>, p
     if (!tls && proxy.protocol !== "http:") return resume(Effect.succeed(undefined))
     const host = proxy.hostname.replace(/^\[(.*)\]$/, "$1")
     const port = proxy.port === "" ? (tls ? 443 : 80) : Number(proxy.port)
-    const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`
+    let credentials: string
+    try {
+      credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`
+    } catch {
+      return resume(Effect.succeed(undefined))
+    }
     const request = [
       `CONNECT ${target} HTTP/1.1`,
       `Host: ${target}`,

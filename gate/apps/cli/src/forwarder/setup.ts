@@ -707,7 +707,7 @@ const isOwnLogin = (user: string) =>
     }
     const display = yield* sys.run(["loginctl", "show-user", user, "--property=Display", "--value"])
     const session = display.stdout.trim()
-    if (display.code !== 0 || !/^[A-Za-z0-9_]+$/.test(session)) return false
+    if (display.code !== 0 || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(session)) return false
     const type = yield* sys.run(["loginctl", "show-session", session, "--property=Type", "--value"])
     return type.code === 0 && ["x11", "wayland", "mir"].includes(type.stdout.trim())
   })
@@ -2847,11 +2847,14 @@ export const setupForwarder = (input: {
           message: `refused: ${displayPath(envPath, targetUser.home)} already holds this machine token, so agents running as ${input.user} could already read it. Make a new token on the vault page, revoke the old one, and paste the new setup line`,
         })
       }
+      const normHost = (h: string) => h.replace(/^\[(.*)\]$/, "$1").toLowerCase()
+      const maxOldTokenProbes = 5
+      let probed = 0
       for (const old of new Map(existingTokens.map((pair) => [pair.token, pair])).values()) {
         // The pinned proxy CA vouches for this endpoint only: the old token goes to no other.
         const url = capabilityTokenUrlOf(existingEnvText, old.token)
-        const sameEndpoint = url !== undefined && url.hostname.toLowerCase() === host.toLowerCase() && Number(url.port || "443") === proxyPort
-        const state = sameEndpoint ? yield* sys.tokenStatus(url, caPem) : "unknown"
+        const sameEndpoint = url !== undefined && normHost(url.hostname) === normHost(host) && Number(url.port || "443") === proxyPort
+        const state = sameEndpoint && probed < maxOldTokenProbes ? (probed++, yield* sys.tokenStatus(url, caPem)) : "unknown"
         const warning = oldTokenWarning(displayPath(envPath, targetUser.home), old.agent, state)
         if (warning !== undefined) warnings.push(warning)
       }

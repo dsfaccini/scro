@@ -26,6 +26,7 @@ import {
   agentIdOf,
   capabilityTokenAgentsOf,
   capabilityTokenPairsOf,
+  capabilityTokenUrlOf,
   envFileText,
   gitCredentialLines,
   hasCapabilityTokenLine,
@@ -57,6 +58,7 @@ import {
   renderForwarderLaunchDaemon,
   renderForwarderSystemdSocket,
   renderForwarderSystemdUnit,
+  separateUserSteps,
   validateExistingForwarderUser,
 } from "./setup"
 import {
@@ -1231,6 +1233,23 @@ describe("scro setup forwarder and scro doctor forwarder checks", () => {
     assert.isTrue(hasTouchIdSudo("auth       sufficient     pam_tid.so"))
     assert.isTrue(hasTouchIdSudo("auth include sudo_local\nauth sufficient /usr/lib/pam/pam_tid.so.2 # Touch ID"))
     assert.isFalse(hasTouchIdSudo("#auth       sufficient     pam_tid.so\nauth required pam_opendirectory.so"))
+  })
+
+  it("prints enroll or paste setup steps for an isolated agents user on macOS and Linux", () => {
+    assert.include(separateUserSteps("darwin", true), "sudo sysadminctl -addUser agents -password -")
+    assert.include(separateUserSteps("darwin", true), "sudo scro setup forwarder --enroll --user agents --vault URL")
+    assert.include(separateUserSteps("linux", true), "sudo useradd --create-home --shell /bin/bash agents")
+    assert.include(separateUserSteps("linux", false), "sudo scro setup forwarder --user agents")
+  })
+
+  it("capabilityTokenUrlOf skips malformed percent-encoding without throwing", () => {
+    const text = [
+      "export HTTPS_PROXY=https://box1-claude:scro_%ZZ@proxy.example.com:8080",
+      `export HTTPS_PROXY=https://box1-claude:${tokenA}@proxy.example.com:8080`,
+    ].join("\n")
+    const found = capabilityTokenUrlOf(text, tokenA)
+    assert.strictEqual(found?.hostname, "proxy.example.com")
+    assert.strictEqual(capabilityTokenUrlOf(text, "scro_missing"), undefined)
   })
 
   it.effect("asks to revoke the old direct token only while it still works, and says how to tell when it cannot check", () =>

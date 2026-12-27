@@ -3031,7 +3031,7 @@ const mcpLogins = (value: unknown, path: ReadonlyArray<string> = []): ReadonlyAr
   if (Array.isArray(value)) return value.flatMap((item, i) => mcpLogins(item, [...path, String(i)]))
   const rec = record(value)
   if (rec === undefined) return hasNonPlaceholderMcpToken(value, path).map((name) => ({ name, url: undefined }))
-  const url = mcpLoginUrlKeys.map((k) => rec[k]).find((v) => typeof v === "string")
+  const url = mcpLoginUrlKeys.map((k) => rec[k]).find((v): v is string => typeof v === "string" && v.trim() !== "")
   if (url === undefined) return Object.entries(rec).flatMap(([k, v]) => mcpLogins(v, [...path, k]))
   if (!hasNonPlaceholderMcpToken(rec).some((hit) => /(?:access|refresh)_?token$/i.test(hit))) return []
   const named = [rec["serverName"], rec["server_name"]].find((v) => typeof v === "string")
@@ -3056,7 +3056,7 @@ const restoreMcpServer = "If the config no longer has the server, first add it b
 /** A server's name that a shell takes as one word; Claude Code names a plugin's server `plugin:<plugin>:<server>`. */
 const isMcpServerName = (name: string) => /^[A-Za-z0-9_][A-Za-z0-9_.:@/-]{0,127}$/.test(name) && realToken("NAME", name) === undefined
 
-/** A stored MCP login by its server's host: a bypass for a service scro gates, a note for any other, nothing for a server on this machine. */
+/** A stored MCP login by its server's host: a bypass for a service scro gates or an unidentifiable server, a note for any other, nothing for a server on this machine. */
 const mcpLoginFinding = (source: string, name: string, url: string, logout: McpLogout): Finding | undefined => {
   const target = classifyMcpUrl(url)
   if (target?._tag === "Loopback") return undefined
@@ -3066,7 +3066,14 @@ const mcpLoginFinding = (source: string, name: string, url: string, logout: McpL
   const step = logout.command === undefined ? "Sign out of the MCP server" : `Run ${logout.command} ${known ? name : "with the server's name"}`
   const restore = logout.command === undefined ? "" : ` ${restoreMcpServer}`
   const at = { source, ...(name === "" ? {} : { name: known ? name : "(unnamed)" }) }
-  if (host !== undefined && service !== undefined) {
+  if (host === undefined) {
+    return {
+      ...at,
+      what: "a stored MCP login whose server host could not be identified",
+      fix: `${step}.${restore}`,
+    }
+  }
+  if (service !== undefined) {
     return {
       ...at,
       what: `a stored MCP login for ${host}, which reaches ${service} without scro`,
@@ -3075,7 +3082,7 @@ const mcpLoginFinding = (source: string, name: string, url: string, logout: McpL
   }
   return {
     ...at,
-    what: host === undefined ? "a stored login for a remote MCP server" : `a stored MCP login for ${host}`,
+    what: `a stored MCP login for ${host}`,
     fix: `scro gates none of its requests. ${step}${logout.adopts ? ", then re-connect through scro mcp adopt," : ""} if it reaches an account you want scro to gate.${restore}`,
     note: true,
   }
@@ -3191,7 +3198,8 @@ const fromMcpTokenStores = Effect.gen(function* () {
     }
   }
 
-  const opencodeDb = resolve(opencodeData(machine), machine.env["OPENCODE_DB"] ?? "opencode.db")
+  const opencodeDbEnv = machine.env["OPENCODE_DB"]
+  const opencodeDb = resolve(opencodeData(machine), opencodeDbEnv === undefined || opencodeDbEnv === "" ? "opencode.db" : opencodeDbEnv)
   for (const url of yield* Effect.sync(() => opencodeDbLoginUrls(opencodeDb))) {
     const finding = mcpLoginFinding(displayPath(opencodeDb, machine.home), "", url, opencodeLogout)
     if (finding !== undefined) out.push(finding)

@@ -296,10 +296,12 @@ from its config. `scro doctor` reads the stored logins of Claude Code and Codex
 (`.credentials.json`), opencode (`mcp-auth.json` and `opencode.db`), and Gemini
 CLI and Antigravity (`mcp-oauth-tokens-v2.json`), and names each by its server's
 host. It reads no other harness's stored logins. A login for a service scro
-gates is a bypass, and doctor says how to log out. The logout commands of
+gates, or one whose server host doctor cannot identify, is a bypass, and doctor
+says how to log out. The logout commands of
 Claude Code, Codex and opencode take only a server in the config: if you deleted
 it, first add it back with the same name and URL, then log out and delete it
-again. A login for any other server is a doctor note. Doctor
+again. A login for any other remote server is a doctor note; a loopback server
+is no finding. Doctor
 cannot read Pax's encrypted logins (`credentials-mcp-*.enc`) or the ones Claude
 Code and Codex keep in the macOS Keychain. It notes that they may exist: check
 them with `/mcp` in Claude Code, `codex mcp list` in a shell, and

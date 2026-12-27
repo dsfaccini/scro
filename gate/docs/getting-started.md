@@ -358,8 +358,9 @@ Three routes, and what each exposes:
    for a fingerprint match to the current proxy CA.
    A stored MCP login for a service scro gates, such as
    `mcp.cloudflare.com`, is a bypass even after you delete the server from
-   the harness's config. To log out, first add the server back with the same
-   name and URL, then run the logout command doctor names. On macOS, Claude
+   the harness's config. If you deleted the server from Claude Code, Codex or
+   opencode, first add it back with the same name and URL, run the logout
+   command doctor names, then delete it again. On macOS, Claude
    Code and Codex can keep MCP logins in the Keychain, which doctor cannot
    inspect: check them with `/mcp` in Claude Code and `codex mcp list`.
    A credential helper's own store, a local gateway with its own
