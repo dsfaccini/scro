@@ -27,8 +27,11 @@ import { NowReply } from "../../lib/now-api"
 import { auditText, getActivity } from "../activity"
 import { agentApprovalView } from "../agent/approvals"
 import { Audit } from "../audit"
+import { commitChainGenesis } from "../device-proof"
+import { FenceError, type RetainedStagedFenceHelpers } from "../fence"
 import { witnessRead } from "../notify/lock-alerts"
 import { getNow } from "../now"
+import type { CommitReconcileResponse } from "../proxy-devices"
 import {
   allocateVaultStateReadSeq,
   ProxyVaultState,
@@ -36,7 +39,13 @@ import {
   type VaultState,
 } from "../proxy-vault-state"
 import { findApprovalOn } from "./approvals"
-import { type ConfirmedAuthorizeAuthority, isStartOver, syncStartOverForAuthorize, syncVaultStartOver } from "./start-over"
+import {
+  type ConfirmedAuthorizeAuthority,
+  isStartOver,
+  reconcileRetainedStagedInFence,
+  syncStartOverForAuthorize,
+  syncVaultStartOver,
+} from "./start-over"
 import { syncVaultBlocks } from "./vault-blocks"
 
 const shaA = "a".repeat(40)
@@ -787,6 +796,374 @@ describe("start-over detection", () => {
       if (fenceRes.decision === "deny") {
         assert.strictEqual(fenceRes.status, 503)
       }
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("reconcileRetainedStagedInFence observing locked or advancing staged epoch/fence_seq invalidates accepted witness and prevents reuse", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const rev1 = stagedUnlocked(vaultA, "1", 5, 10)
+      const lockedRev1: VaultState = {
+        vault: "locked",
+        since: "2026-11-26T10:00:00Z",
+        window_ends_at: null,
+        locked_by: "passkey",
+        state_seq: 5,
+        audit_records: 10,
+        vault_id: vaultA,
+        enforcement_mode: "staged",
+        enforcement_generation: "0",
+        global_signout_epoch: "1",
+        fence_seq: "1",
+        blocks_rev: "1",
+        blocks: [],
+      }
+      const epoch2Rev1: VaultState = {
+        ...rev1,
+        global_signout_epoch: "2",
+        fence_seq: "2",
+      }
+      const uninitState: VaultState = {
+        vault: "uninitialized",
+        since: "2026-11-26T10:01:00Z",
+        window_ends_at: null,
+        locked_by: null,
+        state_seq: 0,
+        audit_records: 0,
+        vault_id: null,
+        enforcement_mode: "uninitialized",
+        enforcement_generation: "0",
+        global_signout_epoch: "1",
+        blocks: [],
+      }
+      yield* sql`
+        UPDATE gate_meta
+        SET vault_id = ${vaultA},
+            enforcement_mode = 'staged',
+            enforcement_generation = 0,
+            global_signout_epoch = 1,
+            last_fence_seq = 1,
+            pending_reconcile_vault_id = NULL,
+            pending_reconcile_generation = 0
+        WHERE id = 1
+      `
+      const makeProvider = (state: VaultState) =>
+        ProxyVaultState.of({
+          read: Effect.suspend(() =>
+            Effect.succeed(tagVaultStateRead({ ...state }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())),
+          ),
+        })
+      const makeStagedHelpers = (epoch: string, fenceSeq: string): RetainedStagedFenceHelpers => {
+        const resp: CommitReconcileResponse = {
+          ok: true,
+          vault_id: vaultA,
+          enforcement_mode: "staged",
+          enforcement_generation: "0",
+          global_signout_epoch: epoch,
+          fence_seq: fenceSeq,
+          fence_witness_hash: "c".repeat(64),
+          gc_floor_commit_seq: "0",
+          gc_floor_digest_chain: commitChainGenesis(vaultA),
+          contiguous_acked_commit_seq: "0",
+          next_commit_seq: "1",
+          unacked_class1_redos: [],
+          unacked_terminal_gaps: [],
+          retired_class2_entries: [],
+          generation_boundaries: [],
+          pending_acks: [],
+          all_acks_recorded: true,
+        }
+        return {
+          commitReconcile: () => Effect.succeed(resp),
+          verifyZeroAllocationEnforcedGenesis: () => ({
+            ok: false,
+            stickyFence: false,
+            code: "unexpected",
+            message: "not expected in staged test",
+          }),
+          setVerifiedStagedWitness: () => Effect.void,
+          publishPauseFloor: () => Effect.void,
+          publishFencedHealth: () => Effect.void,
+          syncHealth: Effect.void,
+          failFence: (code, message) => new FenceError({ status: 503, code, message }),
+        }
+      }
+
+      // Seed baseline at bound staged vaultA (epoch=1, fence_seq=1, blocks_rev=1).
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-reconcile").pipe(Effect.provideService(ProxyVaultState, makeProvider(rev1))))
+
+      // Case 1: reconcileRetainedStagedInFence (staged branch) observes vault="locked" with unchanged blocks_rev/counters.
+      // It advances legacyStartSeq AND MUST clear lastAcceptedStartOver so an overlapping authorize call must re-read.
+      const entered1 = yield* Deferred.make<void>()
+      const release1 = yield* Deferred.make<void>()
+      let calls1 = 0
+      const provider1 = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          calls1 += 1
+          const call = calls1
+          const startSeq = allocateVaultStateReadSeq()
+          if (call === 1) {
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(entered1, undefined)
+              yield* Deferred.await(release1)
+              return tagVaultStateRead({ ...rev1 }, startSeq, allocateVaultStateReadSeq())
+            })
+          }
+          return Effect.succeed(tagVaultStateRead({ ...uninitState }, startSeq, allocateVaultStateReadSeq()))
+        }),
+      })
+      const f1 = yield* Effect.forkChild(
+        brokerCall(rateLimit()).pipe(Effect.provideService(ProxyVaultState, provider1)),
+      )
+      yield* Deferred.await(entered1)
+      // Competing request sets lastAcceptedStartOver = unlocked rev1.
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-reconcile").pipe(Effect.provideService(ProxyVaultState, makeProvider(rev1))))
+      // reconcileRetainedStagedInFence observes locked with unchanged blocks_rev/counters.
+      const recLocked = yield* reconcileRetainedStagedInFence({
+        readVaultState: Effect.suspend(() =>
+          Effect.succeed(tagVaultStateRead({ ...lockedRev1 }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())),
+        ),
+        helpers: makeStagedHelpers("1", "1"),
+      })
+      assert.strictEqual(recLocked.outcome, "staged_refreshed")
+      yield* Deferred.succeed(release1, undefined)
+      const res1 = yield* Fiber.join(f1)
+      assert.strictEqual(res1.decision, "deny")
+      if (res1.decision === "deny") {
+        assert.strictEqual(res1.status, 503)
+      }
+      // Confirmed witness was cleared and fresh re-read ran (observing uninitialized -> 503).
+      assert.strictEqual(calls1, 2)
+
+      // Case 2: direct epoch/fence_seq advance in gate_meta/poll_watermark AFTER lastAcceptedStartOver (epoch=1, fence_seq=1)
+      // without clearing tracker: tryConcurrentWitness MUST reject the stale witness via conflictsWithPinnedEnforcedVault
+      // and staged epoch/fence_seq floor checks.
+      const entered2 = yield* Deferred.make<void>()
+      const release2 = yield* Deferred.make<void>()
+      let calls2 = 0
+      const provider2 = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          calls2 += 1
+          const call = calls2
+          const startSeq = allocateVaultStateReadSeq()
+          if (call === 1) {
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(entered2, undefined)
+              yield* Deferred.await(release2)
+              return tagVaultStateRead({ ...rev1 }, startSeq, allocateVaultStateReadSeq())
+            })
+          }
+          return Effect.succeed(tagVaultStateRead({ ...epoch2Rev1 }, startSeq, allocateVaultStateReadSeq()))
+        }),
+      })
+      const f2 = yield* Effect.forkChild(
+        syncStartOverForAuthorize("agent-reconcile").pipe(Effect.provideService(ProxyVaultState, provider2)),
+      )
+      yield* Deferred.await(entered2)
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-reconcile").pipe(Effect.provideService(ProxyVaultState, makeProvider(rev1))))
+      // Advance staged epoch/fence_seq via reconcileRetainedStagedInFence with unchanged blocks_rev/counters.
+      const recEpoch2 = yield* reconcileRetainedStagedInFence({
+        readVaultState: Effect.suspend(() =>
+          Effect.succeed(tagVaultStateRead({ ...epoch2Rev1 }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())),
+        ),
+        helpers: makeStagedHelpers("2", "2"),
+      })
+      assert.strictEqual(recEpoch2.outcome, "staged_refreshed")
+      yield* Deferred.succeed(release2, undefined)
+      // Fiber 2's initial epoch=1 read conflicts with pinned staged epoch=2 (hard stale -> immediate fail-closed, 0 retries).
+      assert.isUndefined(yield* Fiber.join(f2))
+      assert.strictEqual(calls2, 1)
+
+      // Case 3: poll_watermark epoch/fence_seq advances while gate_meta stays at epoch=2, fence_seq=2 (isolating tryConcurrentWitness floor check).
+      const entered3 = yield* Deferred.make<void>()
+      const release3 = yield* Deferred.make<void>()
+      let calls3 = 0
+      const provider3 = ProxyVaultState.of({
+        read: Effect.suspend(() => {
+          calls3 += 1
+          const call = calls3
+          const startSeq = allocateVaultStateReadSeq()
+          if (call === 1) {
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(entered3, undefined)
+              yield* Deferred.await(release3)
+              return tagVaultStateRead({ ...epoch2Rev1 }, startSeq, allocateVaultStateReadSeq())
+            })
+          }
+          return Effect.succeed(tagVaultStateRead({ ...uninitState }, startSeq, allocateVaultStateReadSeq()))
+        }),
+      })
+      const f3 = yield* Effect.forkChild(
+        syncStartOverForAuthorize("agent-reconcile").pipe(Effect.provideService(ProxyVaultState, provider3)),
+      )
+      yield* Deferred.await(entered3)
+      // Competing request sets lastAcceptedStartOver = epoch2Rev1 (epoch=2, fence_seq=2).
+      assert.isDefined(yield* syncStartOverForAuthorize("agent-reconcile").pipe(Effect.provideService(ProxyVaultState, makeProvider(epoch2Rev1))))
+      // Raise poll_watermark.global_signout_epoch to 3 without clearing tracker -> tryConcurrentWitness MUST reject epoch=2 witness and re-read!
+      yield* sql`UPDATE poll_watermark SET global_signout_epoch = 3 WHERE id = 1`
+      yield* Deferred.succeed(release3, undefined)
+      assert.isUndefined(yield* Fiber.join(f3))
+      assert.strictEqual(calls3, 2)
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("witnessRead(locked) clearing lastAcceptedStartOver during staged syncVaultStartOver post-commit exit cannot be resurrected", () =>
+    Effect.gen(function* () {
+      const baseSql = yield* SqlClient.SqlClient
+      const rev1 = stagedUnlocked(vaultA, "1", 5, 10)
+      const lockedRev1: VaultState = {
+        vault: "locked",
+        since: "2026-11-26T10:00:00Z",
+        window_ends_at: null,
+        locked_by: "passkey",
+        state_seq: 5,
+        audit_records: 10,
+        vault_id: vaultA,
+        enforcement_mode: "staged",
+        enforcement_generation: "0",
+        global_signout_epoch: "1",
+        fence_seq: "1",
+        blocks_rev: "1",
+        blocks: [],
+      }
+      const uninitState: VaultState = {
+        vault: "uninitialized",
+        since: "2026-11-26T10:01:00Z",
+        window_ends_at: null,
+        locked_by: null,
+        state_seq: 0,
+        audit_records: 0,
+        vault_id: null,
+        enforcement_mode: "uninitialized",
+        enforcement_generation: "0",
+        global_signout_epoch: "1",
+        blocks: [],
+      }
+
+      // Intercept withTransaction on a shared proxied SqlClient to deterministically reproduce the exact
+      // interleaving where Fiber B (witnessRead(locked)) enters withDurableAuthorityWrite first (gen=1),
+      // Fiber A (syncVaultStartOver(unlocked)) enters (gen=2) and commits before ensuring, Fiber B runs
+      // and clears lastAcceptedStartOver (gen still 2), then Fiber A's ensuring runs (gen=3 === txEpochGen + 1).
+      const bEnteredWithDurableWrite = yield* Deferred.make<void>()
+      const bStartTx = yield* Deferred.make<void>()
+      const bCommittedBeforeEnsuring = yield* Deferred.make<void>()
+      const bAllowEnsuring = yield* Deferred.make<void>()
+      const aCommittedBeforeEnsuring = yield* Deferred.make<void>()
+      const aAllowEnsuring = yield* Deferred.make<void>()
+      let interceptMode: "off" | "armed" = "off"
+      let armedTxCount = 0
+      const wrappedWithTransaction: SqlClient.SqlClient["withTransaction"] = (effect) => {
+        if (interceptMode !== "armed") {
+          return baseSql.withTransaction(effect)
+        }
+        const txIdx = ++armedTxCount
+        if (txIdx === 1) {
+          // Fiber B: witnessRead(locked)
+          return Effect.gen(function* () {
+            yield* Deferred.succeed(bEnteredWithDurableWrite, undefined)
+            yield* Deferred.await(bStartTx)
+            const res = yield* baseSql.withTransaction(effect)
+            yield* Deferred.succeed(bCommittedBeforeEnsuring, undefined)
+            yield* Deferred.await(bAllowEnsuring)
+            return res
+          })
+        }
+        if (txIdx === 2) {
+          // Fiber A: syncVaultStartOver(unlocked)
+          return Effect.gen(function* () {
+            const res = yield* baseSql.withTransaction(effect)
+            yield* Deferred.succeed(aCommittedBeforeEnsuring, undefined)
+            yield* Deferred.await(aAllowEnsuring)
+            return res
+          })
+        }
+        return baseSql.withTransaction(effect)
+      }
+      const proxiedSql = new Proxy(baseSql, {
+        get(target, prop, receiver) {
+          if (prop === "withTransaction") return wrappedWithTransaction
+          return Reflect.get(target, prop, receiver)
+        },
+      })
+
+      yield* Effect.gen(function* () {
+        yield* proxiedSql`
+          UPDATE gate_meta
+          SET vault_id = ${vaultA},
+              enforcement_mode = 'staged',
+              enforcement_generation = 0,
+              global_signout_epoch = 1,
+              last_fence_seq = 1,
+              pending_reconcile_vault_id = NULL,
+              pending_reconcile_generation = 0
+          WHERE id = 1
+        `
+        // Seed baseline on proxiedSql.
+        const seedProvider = ProxyVaultState.of({
+          read: Effect.suspend(() =>
+            Effect.succeed(tagVaultStateRead({ ...rev1 }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())),
+          ),
+        })
+        assert.isDefined(
+          yield* syncStartOverForAuthorize("agent-hold2").pipe(Effect.provideService(ProxyVaultState, seedProvider)),
+        )
+
+        // Fork Fiber C (authorize caller holding rev1; proxy will return uninitialized on confirm re-read).
+        const cEntered = yield* Deferred.make<void>()
+        const cRelease = yield* Deferred.make<void>()
+        let cCalls = 0
+        const cProvider = ProxyVaultState.of({
+          read: Effect.suspend(() => {
+            cCalls += 1
+            const call = cCalls
+            const startSeq = allocateVaultStateReadSeq()
+            if (call === 1) {
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(cEntered, undefined)
+                yield* Deferred.await(cRelease)
+                return tagVaultStateRead({ ...rev1 }, startSeq, allocateVaultStateReadSeq())
+              })
+            }
+            return Effect.succeed(tagVaultStateRead({ ...uninitState }, startSeq, allocateVaultStateReadSeq()))
+          }),
+        })
+        const fiberC = yield* Effect.forkChild(
+          syncStartOverForAuthorize("agent-hold2").pipe(Effect.provideService(ProxyVaultState, cProvider)),
+        )
+        yield* Deferred.await(cEntered)
+
+        // Allocate reads for Fiber A (unlocked) and Fiber B (locked) with startSeq_A < startSeq_B, both > Fiber C's callStartSeq.
+        const unlockedA = tagVaultStateRead({ ...rev1 }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())
+        const lockedB = tagVaultStateRead({ ...lockedRev1 }, allocateVaultStateReadSeq(), allocateVaultStateReadSeq())
+
+        interceptMode = "armed"
+        // 1. Fiber B enters withDurableAuthorityWrite (gen=1) and pauses before its SQLite tx.
+        const fiberB = yield* Effect.forkChild(witnessRead(lockedB, Date.now()))
+        yield* Deferred.await(bEnteredWithDurableWrite)
+
+        // 2. Fiber A enters withDurableAuthorityWrite (gen=2), commits unlockedA (txEpochGen=2, txWitnessClearGen=0), pauses before ensuring.
+        const fiberA = yield* Effect.forkChild(syncVaultStartOver(unlockedA))
+        yield* Deferred.await(aCommittedBeforeEnsuring)
+
+        // 3. Fiber B runs SQLite tx, calls clearAcceptedStartOver (witnessClearGen=1) and raises legacyStartSeq, pauses before ensuring (gen still 2).
+        yield* Deferred.succeed(bStartTx, undefined)
+        yield* Deferred.await(bCommittedBeforeEnsuring)
+
+        // 4. Fiber A's ensuring runs (gen becomes 3 === txEpochGen + 1). witnessClearGen mismatch MUST prevent resurrecting lastAcceptedStartOver!
+        yield* Deferred.succeed(aAllowEnsuring, undefined)
+        assert.isFalse(yield* Fiber.join(fiberA))
+
+        // 5. Let Fiber B finish cleanly and disarm interception.
+        yield* Deferred.succeed(bAllowEnsuring, undefined)
+        assert.deepStrictEqual(yield* Fiber.join(fiberB), [])
+        interceptMode = "off"
+
+        // 6. Release Fiber C: if Fiber A had resurrected lastAcceptedStartOver, Fiber C would falsely succeed in 1 call;
+        //    with witnessClearGen preventing resurrection, Fiber C must re-read fresh (2 calls), observe uninitialized, and fail closed!
+        yield* Deferred.succeed(cRelease, undefined)
+        assert.isUndefined(yield* Fiber.join(fiberC))
+        assert.strictEqual(cCalls, 2)
+      }).pipe(Effect.provideService(SqlClient.SqlClient, proxiedSql))
     }).pipe(Effect.provide(layer())),
   )
 })

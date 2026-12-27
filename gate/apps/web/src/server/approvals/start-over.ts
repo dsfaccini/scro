@@ -282,7 +282,7 @@ const pollTrackerBySql = new WeakMap<
     /**
      * Last live `startOver` read that committed `status: "ok"` with no start-over or
      * authority adoption. Written ONLY after `sql.withTransaction` commits, and cleared on
-     * any authority transition, adoption, or sticky fence.
+     * any authority transition, adoption, lock, block advance, rollback, or sticky fence.
      */
     lastAcceptedStartOver:
       | {
@@ -291,6 +291,8 @@ const pollTrackerBySql = new WeakMap<
           readonly state: VaultState
         }
       | undefined
+    /** Monotonic clear generation incremented on every `clearAcceptedStartOver(tracker)` call. */
+    witnessClearGen: number
   }
 >()
 
@@ -304,10 +306,16 @@ const getReadWindowTracker = (sql: SqlClient.SqlClient) => {
       legacyAuthorityEndSeq: 0,
       legacyStartSeq: { blocks: 0, witnessOrStartOver: 0 },
       lastAcceptedStartOver: undefined,
+      witnessClearGen: 0,
     }
     pollTrackerBySql.set(sql, tracker)
   }
   return tracker
+}
+
+const clearAcceptedStartOver = (tracker: ReturnType<typeof getReadWindowTracker>): void => {
+  tracker.lastAcceptedStartOver = undefined
+  tracker.witnessClearGen += 1
 }
 
 export interface RollbackNotifiedRecord {
@@ -529,6 +537,7 @@ export const authorizeStagedStartOver = (input: {
         `.pipe(Effect.orDie)
       }
       bumpDurableAuthorityGen(sql)
+      clearAcceptedStartOver(getReadWindowTracker(sql))
       yield* audit.record({
         kind: "vault.start_over_authorize",
         data: { fromVaultId, toVaultId },
@@ -899,7 +908,7 @@ const adoptAuthorizedStagedSuccessorInTx = (
         rollback_notified_audit_records = NULL
     `.pipe(Effect.orDie)
     tracker.legacyAuthority = { vaultId: incomingVaultId }
-    tracker.lastAcceptedStartOver = undefined
+    clearAcceptedStartOver(tracker)
     if (readWin !== undefined) {
       if (readWin.startSeq > tracker.legacyStartSeq.blocks) {
         tracker.legacyStartSeq.blocks = readWin.startSeq
@@ -1034,7 +1043,7 @@ const adoptAuthorizedEnforcedSuccessorInTx = (
         rollback_notified_audit_records = NULL
     `.pipe(Effect.orDie)
     tracker.legacyAuthority = undefined
-    tracker.lastAcceptedStartOver = undefined
+    clearAcceptedStartOver(tracker)
     if (readWin !== undefined && readWin.endSeq > tracker.highWaterEndSeq) {
       tracker.highWaterEndSeq = readWin.endSeq
     }
@@ -1080,19 +1089,19 @@ export const checkAndAdvancePollWatermarkInTx = (
       state.enforcement_mode === "reset_pending" ||
       state.enforcement_mode === "uninitialized"
     if (clearAcceptedWitnessOnAdverseState) {
-      tracker.lastAcceptedStartOver = undefined
+      clearAcceptedStartOver(tracker)
     }
     const fenceOpt = yield* Effect.serviceOption(GateFence)
     const posture = Option.isSome(fenceOpt) || state.enforcement_mode !== undefined
       ? yield* classifyLegacyPollWriterPostureInTx(sql, state)
       : undefined
     if (posture === "forbidden_frozen") {
-      tracker.lastAcceptedStartOver = undefined
+      clearAcceptedStartOver(tracker)
       return { status: "stale" as const, enforced: false }
     }
     const enforced = localMeta.enforcementMode === "enforced" || localMeta.enforcementGeneration >= 1
     if (conflictsWithPinnedEnforcedVault(localMeta, state)) {
-      tracker.lastAcceptedStartOver = undefined
+      clearAcceptedStartOver(tracker)
       return { status: "stale" as const, enforced }
     }
     const buildPreWriteSnapshot = (
@@ -1119,7 +1128,7 @@ export const checkAndAdvancePollWatermarkInTx = (
     const readWin = vaultStateReadWindow(state)
     const replyBlocksRev = state.blocks_rev !== undefined ? parseUint64Decimal(state.blocks_rev) : undefined
     if (state.blocks_rev !== undefined && !isValidEstablishedVersionedState(state)) {
-      tracker.lastAcceptedStartOver = undefined
+      clearAcceptedStartOver(tracker)
       return { status: "stale" as const, enforced }
     }
     if (!enforced) {
@@ -1337,7 +1346,7 @@ export const checkAndAdvancePollWatermarkInTx = (
         }
         bumpDurableAuthorityGen(sql)
         if (!sameLegacyAuthority || (replyBlocksRev !== undefined && (floorRev === undefined || replyBlocksRev > floorRev))) {
-          tracker.lastAcceptedStartOver = undefined
+          clearAcceptedStartOver(tracker)
         }
         tracker.legacyAuthority = { vaultId: incomingVaultId }
         if (readWin !== undefined) {
@@ -1383,7 +1392,7 @@ export const checkAndAdvancePollWatermarkInTx = (
         incomingAuthorityId !== undefined && hasObservedLegacy && incomingAuthorityId !== currentLegacyVaultId
       if (hasObservedLegacy && floorRev !== undefined) {
         if (!isValidEstablishedVersionedState(state) || replyBlocksRev === undefined) {
-          tracker.lastAcceptedStartOver = undefined
+          clearAcceptedStartOver(tracker)
           return { status: "stale" as const, enforced: false }
         }
         if (sameLegacyAuthority && replyBlocksRev < floorRev) {
@@ -1394,7 +1403,7 @@ export const checkAndAdvancePollWatermarkInTx = (
             readWin !== undefined &&
             readWin.startSeq <= tracker.highWaterEndSeq
           if (!concurrentOverlap) {
-            tracker.lastAcceptedStartOver = undefined
+            clearAcceptedStartOver(tracker)
           }
           return concurrentOverlap
             ? { status: "stale" as const, enforced: false, staleReason: "concurrent_overlap" as const }
@@ -1402,7 +1411,7 @@ export const checkAndAdvancePollWatermarkInTx = (
         }
       }
       if (isAuthorityTransition) {
-        tracker.lastAcceptedStartOver = undefined
+        clearAcceptedStartOver(tracker)
       }
       if (readWin !== undefined) {
         if (isAuthorityTransition && readWin.startSeq <= tracker.legacyAuthorityEndSeq) {
@@ -1535,7 +1544,7 @@ export const checkAndAdvancePollWatermarkInTx = (
           }
           bumpDurableAuthorityGen(sql)
           tracker.legacyAuthority = { vaultId: incomingAuthorityId }
-          tracker.lastAcceptedStartOver = undefined
+          clearAcceptedStartOver(tracker)
         } else if (
           sameLegacyAuthority &&
           replyBlocksRev !== undefined &&
@@ -1550,6 +1559,7 @@ export const checkAndAdvancePollWatermarkInTx = (
             WHERE id = 1
           `.pipe(Effect.orDie)
           bumpDurableAuthorityGen(sql)
+          clearAcceptedStartOver(tracker)
         }
       }
       if (readWin !== undefined) {
@@ -1638,7 +1648,7 @@ export const checkAndAdvancePollWatermarkInTx = (
     if (sameAuthority) {
       // Producer ordering takes strict precedence over HTTP initiation order.
       if (replyFenceSeq < wm.fence_seq || replyEpoch < wm.global_signout_epoch) {
-        tracker.lastAcceptedStartOver = undefined
+        clearAcceptedStartOver(tracker)
         return { status: "stale" as const, enforced: true }
       }
       const blocksHasNewerRev =
@@ -1658,7 +1668,7 @@ export const checkAndAdvancePollWatermarkInTx = (
             if (readWin.endSeq > tracker.rollbackObservedEndSeq) {
               tracker.rollbackObservedEndSeq = readWin.endSeq
             }
-            tracker.lastAcceptedStartOver = undefined
+            clearAcceptedStartOver(tracker)
             return {
               status: "fresh_regressed" as const,
               enforced: true,
@@ -1676,7 +1686,7 @@ export const checkAndAdvancePollWatermarkInTx = (
             readWin !== undefined &&
             readWin.startSeq <= tracker.highWaterEndSeq
           if (!concurrentOverlap) {
-            tracker.lastAcceptedStartOver = undefined
+            clearAcceptedStartOver(tracker)
           }
           return concurrentOverlap
             ? { status: "stale" as const, enforced: true, staleReason: "concurrent_overlap" as const }
@@ -1770,7 +1780,7 @@ export const checkAndAdvancePollWatermarkInTx = (
       nextEpoch > wm.global_signout_epoch ||
       (replyBlocksRev !== undefined && (wmFloorRev === undefined || replyBlocksRev > wmFloorRev))
     ) {
-      tracker.lastAcceptedStartOver = undefined
+      clearAcceptedStartOver(tracker)
     }
     const persistedHighWaterAdvanced =
       !sameAuthority ||
@@ -1817,7 +1827,7 @@ export const endForStartOverInTx = (
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    getReadWindowTracker(sql).lastAcceptedStartOver = undefined
+    clearAcceptedStartOver(getReadWindowTracker(sql))
     const audit = yield* Audit
     if (localMeta.enforcementMode === "reset_pending" || localMeta.enforcementMode === "fenced") {
       return emptyStartOverEnded()
@@ -1920,6 +1930,7 @@ const syncVaultStartOverWithStatus = (
           enforced: wm.enforced,
           staleReason: wm.status === "stale" ? wm.staleReason : undefined,
           txEpochGen: 0,
+          txWitnessClearGen: 0,
           ended: emptyStartOverEnded(),
           denied: emptyDenied,
           adoptedPauseMeta: undefined,
@@ -1962,6 +1973,7 @@ const syncVaultStartOverWithStatus = (
         enforced: wm.enforced,
         staleReason: undefined,
         txEpochGen: readDurableAuthorityEpoch(sql).gen,
+        txWitnessClearGen: getReadWindowTracker(sql).witnessClearGen,
         ended,
         denied,
         adoptedPauseMeta: wm.adoptedPauseMeta,
@@ -1972,13 +1984,17 @@ const syncVaultStartOverWithStatus = (
     const tracker = getReadWindowTracker(sql)
     if (outcome.status === "ok") {
       if (outcome.startedOver || outcome.adoptedPauseMeta !== undefined || outcome.adoptedStagedMeta !== undefined) {
-        tracker.lastAcceptedStartOver = undefined
+        clearAcceptedStartOver(tracker)
       } else {
         const readWin = vaultStateReadWindow(state)
-        const noCompetingWriter = readDurableAuthorityEpoch(sql).gen === outcome.txEpochGen + 1
+        const noCompetingWriter =
+          readDurableAuthorityEpoch(sql).gen === outcome.txEpochGen + 1 &&
+          tracker.witnessClearGen === outcome.txWitnessClearGen
+        const startSeqStillCurrent =
+          readWin !== undefined && (outcome.enforced || readWin.startSeq >= tracker.legacyStartSeq.witnessOrStartOver)
         if (
           noCompetingWriter &&
-          readWin !== undefined &&
+          startSeqStillCurrent &&
           isConfirmableSameVaultState(state) &&
           (tracker.lastAcceptedStartOver === undefined || readWin.startSeq >= tracker.lastAcceptedStartOver.startSeq)
         ) {
@@ -3079,6 +3095,9 @@ export const syncStartOverForAuthorize = (
         const wm = live.wmRow
         if (wm === undefined) return undefined
         const acceptedState = accepted.state
+        if (conflictsWithPinnedEnforcedVault(live.localMeta, acceptedState)) {
+          return undefined
+        }
         const acceptedRev =
           acceptedState.blocks_rev !== undefined ? parseUint64Decimal(acceptedState.blocks_rev) : undefined
         const wmAppliedRev = wm.blocks_applied_rev !== null ? parseUint64Decimal(wm.blocks_applied_rev) : undefined
@@ -3124,10 +3143,23 @@ export const syncStartOverForAuthorize = (
         ) {
           return undefined
         }
-        if (acceptedState.state_seq !== undefined && acceptedState.state_seq < wm.state_seq) {
+        const requiredEpoch = Math.max(live.localMeta.globalSignoutEpoch, wm.global_signout_epoch)
+        if (requiredEpoch > 0) {
+          const acceptedEpoch = parseSafeCounter(acceptedState.global_signout_epoch, false)
+          if (acceptedEpoch === undefined || acceptedEpoch < requiredEpoch) return undefined
+        }
+        const requiredFenceSeq = Math.max(live.localMeta.lastFenceSeq, wm.fence_seq)
+        if (requiredFenceSeq > 0) {
+          const acceptedFenceSeq = parseSafeCounter(acceptedState.fence_seq, true)
+          if (acceptedFenceSeq === undefined || acceptedFenceSeq < requiredFenceSeq) return undefined
+        }
+        if (wm.state_seq > 0 && (acceptedState.state_seq === undefined || acceptedState.state_seq < wm.state_seq)) {
           return undefined
         }
-        if (acceptedState.audit_records !== undefined && acceptedState.audit_records < wm.audit_records) {
+        if (
+          wm.audit_records > 0 &&
+          (acceptedState.audit_records === undefined || acceptedState.audit_records < wm.audit_records)
+        ) {
           return undefined
         }
         return acceptedState
@@ -3769,7 +3801,7 @@ const fenceIfBasisStillCurrent = (
         return yield* Effect.die(new Error("gate_meta conditional fence UPDATE matched unexpected row count"))
       }
       bumpDurableAuthorityGen(sql)
-      getReadWindowTracker(sql).lastAcceptedStartOver = undefined
+      clearAcceptedStartOver(getReadWindowTracker(sql))
       return true
     }).pipe(sql.withTransaction, (tx) => withDurableAuthorityWrite(sql, tx), Effect.catchTag("SqlError", Effect.die))
 
@@ -4213,7 +4245,7 @@ export const bindRetainedStagedVaultInFence = (options: {
       }
       const tracker = getReadWindowTracker(sql)
       tracker.legacyAuthority = { vaultId: preBasis.vaultId }
-      tracker.lastAcceptedStartOver = undefined
+      clearAcceptedStartOver(tracker)
       if (triplet.startSeq1 > tracker.legacyStartSeq.blocks) tracker.legacyStartSeq.blocks = triplet.startSeq1
       if (triplet.startSeq1 > tracker.legacyStartSeq.witnessOrStartOver) {
         tracker.legacyStartSeq.witnessOrStartOver = triplet.startSeq1
@@ -4343,6 +4375,7 @@ export const reconcileRetainedStagedInFence = (options: {
         }
         const tracker = getReadWindowTracker(sql)
         tracker.legacyAuthority = { vaultId: preBasis.vaultId }
+        clearAcceptedStartOver(tracker)
         if (triplet.startSeq1 > tracker.legacyStartSeq.blocks) tracker.legacyStartSeq.blocks = triplet.startSeq1
         if (triplet.startSeq1 > tracker.legacyStartSeq.witnessOrStartOver) {
           tracker.legacyStartSeq.witnessOrStartOver = triplet.startSeq1
@@ -4465,7 +4498,7 @@ export const reconcileRetainedStagedInFence = (options: {
       `.pipe(Effect.orDie)
       const tracker = getReadWindowTracker(sql)
       tracker.legacyAuthority = undefined
-      tracker.lastAcceptedStartOver = undefined
+      clearAcceptedStartOver(tracker)
       if (triplet.endSeq2 > tracker.legacyAuthorityEndSeq) tracker.legacyAuthorityEndSeq = triplet.endSeq2
       if (triplet.endSeq2 > tracker.highWaterEndSeq) tracker.highWaterEndSeq = triplet.endSeq2
       yield* markDurableAdoptionClearInTx(sql)
