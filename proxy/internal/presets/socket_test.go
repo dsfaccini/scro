@@ -308,6 +308,8 @@ func TestDenyNotes(t *testing.T) {
 			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/groups/**",
 			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/users/**",
 			"POST,PUT,PATCH,DELETE api.scaleway.com/iam/*/ssh-keys/**",
+			"* api.scaleway.com/secret-manager/**",
+			"* api.scaleway.com/k8s/*/regions/*/clusters/*/kubeconfig",
 		},
 	}
 	for _, p := range All() {

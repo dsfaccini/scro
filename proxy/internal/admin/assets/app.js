@@ -3657,7 +3657,7 @@ const SECRET_PAGE_COPY = {
   },
   meta: {
     label: "Open Meta Model API docs",
-    how: "Paste your Meta Model API key, or the key minted by Muse Code sign-in, into the vault so clients send the placeholder. Once scro holds a key for api.meta.ai, requests carrying a minted key or OAuth access token directly are refused.",
+    how: "Paste your Meta Model API key, or the key minted by Muse Code sign-in, into the vault so clients send the placeholder and do not keep a real key on the machine.",
   },
   azure: {
     label: "Create a client secret in the Entra admin center",

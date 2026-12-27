@@ -1023,13 +1023,22 @@ func TestGoogleSearchConsoleProxy(t *testing.T) {
 	})
 
 	var gateCalls []map[string]any
+	allowGate := true
 	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
 		mu.Lock()
 		gateCalls = append(gateCalls, body)
+		ok := allowGate
 		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if !ok {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"decision": "deny", "status": 403, "content_type": "application/json",
+				"body": `{"message":"scro: denied by person"}`, "pending_approval": false,
+			})
+			return
+		}
 		ids := body["credential_ids"].([]any)
 		credID := ids[0].(string)
-		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"decision": "allow", "credential_id": credID,
 			"request_hash": expectedHash(credID, body),
@@ -1062,9 +1071,12 @@ func TestGoogleSearchConsoleProxy(t *testing.T) {
 		t.Fatalf("gsc token refresh = %d %q", tr.status, tr.body)
 	}
 
-	// 2. Sending a gcp placeholder to searchconsole.googleapis.com is refused (401 Google error shape).
+	// 2. Sending a gcp placeholder to searchconsole.googleapis.com is refused (401 Google error shape),
+	// and sending a Search Console placeholder to storage.googleapis.com is refused (401 refGoogleBearer).
 	wrongBearer := h.awsDo(gcp.SearchConsoleHost, "GET /webmasters/v3/sites HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gcpPlaceholder+"\r\n\r\n")
 	checkGoogleRefusal(t, wrongBearer, refSearchConsoleBearer)
+	wrongStorage := h.awsDo(gcpStorage, "GET /storage/v1/b/b1/o HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gscPlaceholder+"\r\n\r\n")
+	checkGoogleRefusal(t, wrongStorage, refGoogleBearer)
 
 	// 3. Read queries (including percent-encoded URL-prefix property) run without gate and use webmasters.readonly.
 	site := "https%3A%2F%2Fexample.com%2F"
@@ -1088,26 +1100,46 @@ func TestGoogleSearchConsoleProxy(t *testing.T) {
 		t.Fatalf("read queries should not call gate, got %d calls", readGateCount)
 	}
 
-	// 4. PUT sitemap write hits the generic route gate (ask) and uses webmasters scope once allowed.
+	// 4. A gate-denied DELETE must not trigger any webmasters token exchange.
+	mu.Lock()
+	allowGate = false
+	mu.Unlock()
+	deniedDel := h.awsDo(gcp.SearchConsoleHost, "DELETE /webmasters/v3/sites/"+site+" HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gscPlaceholder+"\r\n\r\n")
+	if deniedDel.status != http.StatusForbidden {
+		t.Fatalf("denied DELETE = %d %q", deniedDel.status, deniedDel.body)
+	}
+	mu.Lock()
+	scopesAfterDenied := append([]string(nil), seenScopes...)
+	allowGate = true
+	mu.Unlock()
+	if len(scopesAfterDenied) != 1 || scopesAfterDenied[0] != gcp.ScopeWebmastersReadOnly {
+		t.Fatalf("denied DELETE triggered unexpected scope exchange: %q", scopesAfterDenied)
+	}
+
+	// 5. PUT sitemap write hits the generic route gate (ask) and uses webmasters scope once allowed.
 	putResp := h.awsDo(gcp.SearchConsoleHost, "PUT /webmasters/v3/sites/"+site+"/sitemaps/"+sitemap+" HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gscPlaceholder+"\r\nContent-Length: 0\r\n\r\n")
 	if putResp.status != http.StatusOK {
 		t.Fatalf("PUT sitemap = %d %q", putResp.status, putResp.body)
 	}
-	mu.Lock()
-	gotGateCalls := append([]map[string]any(nil), gateCalls...)
-	mu.Unlock()
-	if len(gotGateCalls) != 1 || gotGateCalls[0]["gate"] != "route" {
-		t.Fatalf("expected 1 route gate call for PUT sitemap, got %+v", gotGateCalls)
+
+	// 6. A GET after an approved PUT still attaches the webmasters.readonly token.
+	afterGet := h.awsDo(gcp.SearchConsoleHost, "GET /webmasters/v3/sites HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer "+gscPlaceholder+"\r\n\r\n")
+	if afterGet.status != http.StatusOK {
+		t.Fatalf("GET after PUT = %d %q", afterGet.status, afterGet.body)
 	}
 
 	mu.Lock()
+	gotGateCalls := append([]map[string]any(nil), gateCalls...)
 	scopesCopy := append([]string(nil), seenScopes...)
 	hitsCopy := append([]googleHit(nil), apiHits...)
 	mu.Unlock()
+	if len(gotGateCalls) != 2 || gotGateCalls[0]["gate"] != "route" || gotGateCalls[1]["gate"] != "route" {
+		t.Fatalf("expected 2 route gate calls (denied DELETE + approved PUT), got %+v", gotGateCalls)
+	}
 	if len(scopesCopy) != 2 || scopesCopy[0] != gcp.ScopeWebmastersReadOnly || scopesCopy[1] != gcp.ScopeWebmasters {
 		t.Fatalf("service account scopes = %q, want [%s, %s]", scopesCopy, gcp.ScopeWebmastersReadOnly, gcp.ScopeWebmasters)
 	}
-	if len(hitsCopy) != 5 || hitsCopy[0].header.Get("Authorization") != "Bearer ya29.gsc-ro" || hitsCopy[4].header.Get("Authorization") != "Bearer ya29.gsc-rw" {
+	if len(hitsCopy) != 6 || hitsCopy[0].header.Get("Authorization") != "Bearer ya29.gsc-ro" || hitsCopy[4].header.Get("Authorization") != "Bearer ya29.gsc-rw" || hitsCopy[5].header.Get("Authorization") != "Bearer ya29.gsc-ro" {
 		t.Fatalf("unexpected upstream hits: %+v", hitsCopy)
 	}
 }

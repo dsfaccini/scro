@@ -292,6 +292,7 @@ func (c *Checker) checkGoogleSearchConsole(ctx context.Context, secret []byte) R
 		scopes = []string{gcp.ScopeWebmastersReadOnly}
 	}
 	ex := gcp.NewExchanger(c.client, c.now)
+	defer ex.Clear()
 	token, err := ex.Token(ctx, "keycheck", root, scopes)
 	if err != nil {
 		if errors.Is(err, gcp.ErrRootRefused) {

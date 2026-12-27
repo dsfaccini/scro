@@ -3589,6 +3589,20 @@
             "DELETE"
           ],
           "path": "/iam/*/ssh-keys/**"
+        },
+        {
+          "host": "api.scaleway.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/secret-manager/**"
+        },
+        {
+          "host": "api.scaleway.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/k8s/*/regions/*/clusters/*/kubeconfig"
         }
       ],
       "inject": [

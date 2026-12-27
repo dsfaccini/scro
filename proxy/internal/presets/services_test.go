@@ -1008,6 +1008,10 @@ func TestScalewayPreset(t *testing.T) {
 		{"PATCH", "/iam/v1alpha1/groups/g1", deny},
 		{"DELETE", "/iam/v1alpha1/users/u1", deny},
 		{"POST", "/iam/v1alpha1/ssh-keys", deny},
+		{"GET", "/secret-manager/v1beta1/regions/fr-par/secrets/sec_1/versions/latest/access", deny},
+		{"POST", "/secret-manager/v1beta1/regions/fr-par/secrets", deny},
+		{"GET", "/k8s/v1/regions/fr-par/clusters/cls_1/kubeconfig", deny},
+		{"GET", "/k8s/v1/regions/fr-par/clusters/cls_1/kubeconfig.json", deny},
 		{"OPTIONS", "/instance/v1/zones/fr-par-1/servers", refused},
 	} {
 		d := allowlist.MatchWithAsk(allowlist.Request{Method: tc.method, Host: scalewayAPI, Path: tc.path}, p.Allow, p.Ask, p.Deny)

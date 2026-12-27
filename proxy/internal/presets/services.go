@@ -1401,11 +1401,11 @@ func FishAudio() Preset {
 // Scaleway returns the Scaleway preset on api.scaleway.com with X-Auth-Token
 // header injection (SCW_SECRET_KEY). Allows read-only GET requests by default,
 // asks through the generic gate on write/destructive methods (POST, PUT,
-// PATCH, DELETE), and denies IAM API-key/JWT minting and standing IAM
-// policy/rule/group/user/SSH-key mutations with deny notes. Scaleway IAM
-// generates an Access Key (SCW...) plus Secret Key pair; paste only the Secret
-// Key scoped to a least-privilege IAM Application. Each call returns fresh
-// slices.
+// PATCH, DELETE), and denies IAM API-key/JWT minting, standing IAM
+// policy/rule/group/user/SSH-key mutations, Secret Manager access, and
+// Kubernetes kubeconfig downloads with deny notes. Scaleway IAM generates an
+// Access Key (SCW...) plus Secret Key pair; paste only the Secret Key scoped
+// to a least-privilege IAM Application. Each call returns fresh slices.
 // https://www.scaleway.com/en/developers/api/
 func Scaleway() Preset {
 	at := func(methods []string, path string) allowlist.Rule { return rule(scalewayAPI, methods, path) }
@@ -1418,6 +1418,8 @@ func Scaleway() Preset {
 		{at(writes, "/iam/*/groups/**"), "it changes Scaleway IAM groups or membership", "manage IAM groups in the Scaleway console"},
 		{at(writes, "/iam/*/users/**"), "it changes Scaleway IAM users or membership", "manage IAM users in the Scaleway console"},
 		{at(writes, "/iam/*/ssh-keys/**"), "it registers or changes Scaleway SSH keys usable outside scro", "manage SSH keys in the Scaleway console"},
+		{at(anyMethod, "/secret-manager/**"), "it reads or writes Scaleway Secret Manager secrets", "manage secrets in the Scaleway console"},
+		{at(anyMethod, "/k8s/*/regions/*/clusters/*/kubeconfig"), "it answers a cluster kubeconfig", "use the Scaleway console"},
 	}
 	denyRules := make([]allowlist.Rule, len(denyNotes))
 	for i, n := range denyNotes {
