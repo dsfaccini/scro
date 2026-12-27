@@ -620,7 +620,7 @@ As A§3 "Parser spec", R§5:
   JSON body.
 - **Zone settings:** the single-setting `PATCH` reads `{setting_id}` from
   the path, and the bulk `PATCH /zones/{zone_id}/settings` reads each
-  `[{id, value}]` item. Each id picks its row: `ssl`, `security_level`,
+  `{items: [{id, value}]}` item. Each id picks its row: `ssl`, `security_level`,
   `min_tls_version`, `always_use_https`, `waf` and the other protections
   `security.write`, the rest `zone.settings_write`. A bulk `PATCH` gives one
   action per item. An id on neither list (`cloudflareSecuritySettings`,
