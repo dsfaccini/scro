@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import type { FrozenBranchSummary } from "../lib/approval-api"
 import type { WaitingItem } from "../lib/waiting-api"
 import { AllowedSection, BlockedSection, WaitingSection } from "./Now"
+import { QueueItem } from "./QueueItem"
 
 const t0 = Date.parse("2026-11-27T17:00:00Z")
 const minute = 60_000
@@ -168,5 +169,98 @@ describe("Now's Waiting for you", () => {
     )
     assert.include(page, "Every agent: the vault is locked")
     assert.include(page, "Unlock")
+  })
+
+  it("renders a rose machine pill, provider icon tooltip, and omits bottom provider text on QueueItem", async () => {
+    const rootRoute = createRootRoute({
+      component: () => (
+        <>
+          <QueueItem
+            agentId="laptop-claude"
+            approval={{
+              id: "apr_cf",
+              gate: "cloudflare",
+              summary: "security.write setting/always_use_https example.com",
+              title: null,
+              createdAt: t0 - 2 * minute,
+              waiting: true,
+              targetChips: [
+                { label: "Setting", text: "setting/always_use_https", tone: "a" },
+                { label: "Zone", text: "example.com", tone: "b" },
+              ],
+            }}
+          />
+          <QueueItem
+            approval={{
+              id: "apr_gh",
+              gate: "github",
+              summary: "pull_request.merge acme/web#12",
+              title: null,
+              createdAt: t0 - minute,
+              waiting: false,
+            }}
+          />
+          <QueueItem
+            agentId="buildbox"
+            approval={{
+              id: "apr_fly_1",
+              gate: "fly",
+              summary: "app.deploy edge",
+              title: null,
+              createdAt: t0 - minute,
+              waiting: true,
+            }}
+          />
+          <QueueItem
+            agentId="buildbox"
+            approval={{
+              id: "apr_fly_2",
+              gate: "fly",
+              summary: "app.deploy edge-2",
+              title: null,
+              createdAt: t0 - minute,
+              waiting: true,
+            }}
+          />
+          <QueueItem
+            agentId="buildbox"
+            approval={{
+              id: "apr_custom",
+              gate: "custom-provider",
+              summary: "route.call example",
+              title: null,
+              createdAt: t0 - minute,
+              waiting: true,
+            }}
+          />
+        </>
+      ),
+    })
+    const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ["/"] }) })
+    await router.load()
+    const html = renderToStaticMarkup(<RouterProvider router={router} />)
+    assert.include(html, 'class="machine-chip" translate="no">laptop-claude</code>')
+    assert.include(html, 'class="gate-badge" data-tip="Cloudflare" title="Cloudflare"')
+    assert.include(html, '<span class="visually-hidden">Cloudflare</span>')
+    assert.include(html, 'class="gate-badge" data-tip="GitHub" title="GitHub"')
+    assert.include(html, 'class="gate-badge" data-tip="Fly.io" title="Fly.io"')
+    assert.include(html, 'class="gate-badge" data-tip="custom-provider" title="custom-provider"')
+    // Provider name no longer sits in the bottom list-meta row.
+    const metaBlocks = [...html.matchAll(/class="list-meta">([\s\S]*?)<\/span>/g)].map((m) => m[1] ?? "")
+    assert.isAbove(metaBlocks.length, 0)
+    for (const meta of metaBlocks) {
+      assert.notInclude(meta, "Cloudflare")
+      assert.notInclude(meta, "Fly.io")
+      assert.notInclude(meta, "custom-provider")
+    }
+    // Grouped/agentless QueueItem omits the machine chip and separator (no orphan dot).
+    const ghRow = html.slice(html.indexOf("pull_request.merge") - 400, html.indexOf("pull_request.merge"))
+    assert.notInclude(ghRow, "queue-sep")
+    // Inline brand SVGs emit no duplicate id attributes across repeated providers.
+    assert.notMatch(html, /<svg[^>]*id=|<radialGradient[^>]*id=/)
+    // Grouped WaitingSection headings also style the machine name with .machine-chip.
+    const groupedHtml = render(unlinked)
+    assert.include(groupedHtml, 'class="now-agent-name row"')
+    assert.include(groupedHtml, 'class="machine-chip" translate="no">buildbox</code>')
   })
 })

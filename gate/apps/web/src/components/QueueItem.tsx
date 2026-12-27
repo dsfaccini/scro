@@ -1,9 +1,9 @@
 import { quoteSuppliedText, revealInvisible } from "@scro/core"
 import { Link } from "@tanstack/react-router"
 import type { ApprovalSummary } from "../lib/approval-api"
-import { gateName } from "../lib/gate-name"
 import { DisplayHint } from "./AgentBlock"
 import { Icon } from "./icons"
+import { ProviderBadge } from "./ProviderIcon"
 import { Ago } from "./ui"
 
 /**
@@ -23,10 +23,9 @@ export function ListTitle({ title }: { readonly title: string | null }) {
 const sep = "\u00a0· "
 
 /**
- * One request that waits for the person: its action in bold, then the
- * target, the PR's title when it has one, and whether the agent waits on it
- * now. `agentId` names the agent where no heading above names it. A no-break
- * space ties each separator to the part before it, so none starts a line.
+ * One request that waits for the person: its machine chip (when no heading
+ * above names it), provider icon with tooltip, action in bold, target chips,
+ * PR title when it has one, and whether the agent waits on it now.
  */
 export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSummary; readonly agentId?: string | undefined }) {
   const [action, ...target] = approval.summary.split(" ")
@@ -36,14 +35,19 @@ export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSu
   return (
     <Link to="/approvals/$id" params={{ id: approval.id }} className="list-row">
       <span className="list-main">
-        <span className="list-title">
+        <span className="list-title queue-title">
           {agentId !== undefined && (
             <>
-              <code>{revealInvisible(agentId)}</code>
-              {sep}
+              <code className="machine-chip" translate="no">
+                {revealInvisible(agentId)}
+              </code>
+              <span className="queue-sep" aria-hidden="true">
+                ·
+              </span>
             </>
           )}
-          <code>
+          <ProviderBadge gate={approval.gate} />
+          <code className="queue-action">
             <strong>{action}</strong>
             {!namesTarget && target.length > 0 ? ` ${target.join(" ")}` : ""}
           </code>
@@ -61,12 +65,6 @@ export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSu
           </span>
         )}
         <span className="list-meta">
-          {approval.gate !== "github" && (
-            <>
-              {gateName(approval.gate)}
-              {sep}
-            </>
-          )}
           {approval.instanceId != null && (
             <>
               <code translate="no">{revealInvisible(approval.instanceId)}</code>
