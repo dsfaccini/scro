@@ -1015,7 +1015,8 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
 - **Per-width cap negotiation:** `GET /api/health` advertises
   `choice_cap_v1: true`, and `approval.begin` accepts optional
   `supports_choice_cap?: boolean`. Clients without `supports_choice_cap:
-  true` receive no `anyResource` choice and no per-choice `cap` field; a
+  true` receive no `anyResource` choice, no per-choice `cap` field, and no
+  `chosen.uses` field; a
   stored `anyResource` pick drops to `chosen: null` (or `grant: null` if no
   other choice remains) with an unsigned info context line explaining the
   approve-once fallback, kept before context truncation. The vault page sends

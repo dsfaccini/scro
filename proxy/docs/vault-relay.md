@@ -164,8 +164,8 @@ model carries the canonical intent as `signed.change`, the nonce, the
 approval's latest `request_id`, and the grant offer: the choices the policy
 in force allows for the one `ask` action (`offeredGrantWidths`,
 `grantCapFor`), or `null` when it allows none. When `supports_choice_cap` is
-not `true`, the gate omits `anyResource` choices and every per-choice `cap`
-member (so strict legacy parsers keep working; `approval.finish` still
+not `true`, the gate omits `anyResource` choices, every per-choice `cap`
+member, and `chosen.uses` (so strict legacy parsers keep working; `approval.finish` still
 enforces tighter server-side width caps such as `ai.invoke` `anyModel`),
 drops a stored `anyResource` pick to `chosen: null` (or `grant: null` if no
 other choice remains), and prepends an unsigned `info` context line

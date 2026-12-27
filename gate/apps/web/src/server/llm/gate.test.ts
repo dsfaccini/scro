@@ -319,6 +319,10 @@ describe("llm gate server wiring & approval options", () => {
       assert.strictEqual(customUsesReply.status, 200)
       const modelCustom = yield* beginApproval(idA)
       assert.deepStrictEqual(modelCustom.grant?.chosen, { width: "anyModel", minutes: 120, uses: 5 })
+      // Legacy clients without supports_choice_cap receive neither choice.cap nor chosen.uses.
+      const legacyCustom = yield* beginApproval(idA, false)
+      assert.isTrue(legacyCustom.grant?.choices.every((c) => c.cap === undefined) ?? false)
+      assert.deepStrictEqual(legacyCustom.grant?.chosen, { width: "anyModel", minutes: 120 })
       assert.isTrue(
         modelCustom.context.some((line) => line.label === "The grant you chose also lets through, waiting now"),
       )

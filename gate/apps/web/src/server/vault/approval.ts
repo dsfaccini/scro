@@ -229,7 +229,7 @@ export const approvalModel = <T extends GateTypes>(
     const supportsChoiceCap = options?.supportsChoiceCap === true
     const rawOffer = grant ? gate.pages.grantOffer(policy, record.intent, record.chosen) : null
     const { offer: shapedOffer, droppedAnyResource } = shapeOfferForLegacyClient(rawOffer, supportsChoiceCap)
-    const offer = grant ? withChosen(shapedOffer, record.chosen) : null
+    const offer = grant ? withChosen(shapedOffer, record.chosen, { includeUses: supportsChoiceCap }) : null
     const fallbackLine =
       grant && droppedAnyResource && record.chosen?.width === "anyResource" && rawOffer !== null
         ? [contextLine("Grant", legacyFallbackText(rawOffer.action), "info")]
