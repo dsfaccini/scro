@@ -187,16 +187,20 @@ const isLegacyNoneCapEntry = (entry: unknown): boolean =>
   isRecord(entry) &&
   typeof entry["action"] === "string" &&
   isActionName(entry["action"]) &&
+  !actions[entry["action"]].locked &&
   actions[entry["action"]].grantCap === "none" &&
-  isGrantCap(entry["cap"])
+  isGrantCap(entry["cap"]) &&
+  entry["cap"] !== "none"
 
 /**
- * Drops legacy `grantCaps` overrides on read for GitHub actions whose built-in
- * `grantCap` tightened to `"none"` (C-github-grant-scoping), leaving stored
- * `change` and `signature` untouched while `Policy` stays strict for new
- * signing and proposals and `grantCapFor` fails closed to `"none"`.
+ * Drops legacy timed `grantCaps` overrides on read for non-locked GitHub
+ * actions whose built-in `grantCap` tightened to `"none"`
+ * (C-github-grant-scoping), leaving stored `change` and `signature` untouched
+ * while `Policy` stays strict for new signing and proposals and `grantCapFor`
+ * fails closed to `"none"`. Rows with duplicate action names return unchanged
+ * so `Policy` fails closed on corrupt data.
  */
-const stripLegacyNoneGrantCaps = (raw: string): string => {
+export const stripLegacyNoneGrantCaps = (raw: string): string => {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -204,6 +208,12 @@ const stripLegacyNoneGrantCaps = (raw: string): string => {
     return raw
   }
   if (!isRecord(parsed) || !Array.isArray(parsed["grantCaps"])) return raw
+  const seen = new Set<string>()
+  for (const entry of parsed["grantCaps"]) {
+    if (!isRecord(entry) || typeof entry["action"] !== "string") continue
+    if (seen.has(entry["action"])) return raw
+    seen.add(entry["action"])
+  }
   const filtered = parsed["grantCaps"].filter((entry: unknown) => !isLegacyNoneCapEntry(entry))
   if (filtered.length === parsed["grantCaps"].length) return raw
   return JSON.stringify({ ...parsed, grantCaps: filtered })

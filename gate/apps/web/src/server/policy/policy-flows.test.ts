@@ -20,8 +20,9 @@ import { PolicyInForce, PolicyReview } from "../../lib/api"
 import { changeLines } from "../../lib/policy-view"
 import { sha256Base64Url } from "../crypto"
 import { createPolicyDraft, getPolicy, reviewPolicy } from "./handlers"
+import { ProposalStore } from "./proposal-store"
 import { PolicySource } from "./source"
-import { PolicyStore } from "./store"
+import { PolicyStore, stripLegacyNoneGrantCaps } from "./store"
 
 const acme = defaultPolicy(["acme"])
 const plus = (policy: Policy, ...rules: Policy["rules"]): Policy => ({ ...policy, rules: [...policy.rules, ...rules] })
@@ -415,6 +416,51 @@ describe("policy versions", () => {
 
       // Strict Policy schema still rejects timed overrides on cap-none actions for new signing and proposals.
       assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(Schema.fromJsonString(Policy))(legacyPolicyJson)))
+
+      // Duplicate action names or locked-action timed overrides remain untouched so strict Policy fails closed.
+      const duplicateJson = JSON.stringify({
+        ...acme,
+        grantCaps: [
+          { action: "tag.push", cap: { minutes: 30, uses: 5 } },
+          { action: "tag.push", cap: { minutes: 15, uses: 2 } },
+        ],
+      })
+      assert.strictEqual(stripLegacyNoneGrantCaps(duplicateJson), duplicateJson)
+      const lockedJson = JSON.stringify({
+        ...acme,
+        grantCaps: [{ action: "repo.delete", cap: { minutes: 10, uses: 1 } }],
+      })
+      assert.strictEqual(stripLegacyNoneGrantCaps(lockedJson), lockedJson)
+
+      // Stored legacy proposals.policy rows also decode cleanly through ProposalStore.list / find / listByAgent.
+      yield* sql`INSERT INTO proposals ${sql.insert({
+        id: "prp_legacy0000000001",
+        gate: "github",
+        agent_id: "laptop",
+        instance_id: null,
+        reason: "legacy proposal",
+        edits: JSON.stringify([{ _tag: "AddOwner", owner: "beta" }]),
+        policy: legacyPolicyJson,
+        base: 1,
+        status: "open",
+        version: null,
+        created_at: 1_700_000_000_000,
+        closed_at: null,
+        reject_reason: null,
+        applied_edits: null,
+      })}`
+      const proposals = yield* ProposalStore
+      const listed = yield* proposals.list
+      assert.strictEqual(listed.length, 1)
+      assert.deepStrictEqual(listed[0]?.policy.grantCaps, [{ action: "pr.merge", cap: { minutes: 30, uses: 10 } }])
+      const found = yield* proposals.find("prp_legacy0000000001")
+      assert.isTrue(Option.isSome(found))
+      if (Option.isSome(found)) {
+        assert.deepStrictEqual(found.value.policy.grantCaps, [{ action: "pr.merge", cap: { minutes: 30, uses: 10 } }])
+      }
+      const byAgent = yield* proposals.listByAgent("laptop")
+      assert.strictEqual(byAgent.length, 1)
+      assert.deepStrictEqual(byAgent[0]?.policy.grantCaps, [{ action: "pr.merge", cap: { minutes: 30, uses: 10 } }])
     }).pipe(Effect.provide(testLayer)),
   )
 })
