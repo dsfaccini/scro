@@ -7,6 +7,8 @@ import {
   ActionsReply,
   AgentApproval,
   AgentApprovals,
+  AgentBlocksReply,
+  AgentGrants,
   AgentProposal,
   AgentProposals,
   CanAnswer,
@@ -34,7 +36,9 @@ import {
   isGitHubGate,
   listActions,
   listApprovals,
+  listBlocks,
   listGateActions,
+  listGrants,
   listProposals,
   propose,
   proposePolicy,
@@ -61,6 +65,8 @@ const toolWords: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bscro (?:approval )?withdraw (\S+?)([,.;]?(?:\s|$))/g, "withdraw_approval with id $1$2"],
   [/\bscro policy withdraw (\S+?)([,.;]?(?:\s|$))/g, "withdraw_proposal with id $1$2"],
   [/\bscro (?:approval list|approvals) --pending\b/g, "the approvals tool with pending: true"],
+  [/\bscro grant list\b/g, "the grants tool"],
+  [/\bscro block list\b/g, "the blocks tool"],
   [/\bscro (?:policy actions|actions)(?: --json)?/g, "the actions tool"],
   [/\bscro (?:policy show|policy)(?: --json)?/g, "the policy tool"],
   [/\bscro (?:policy propose|propose) --help/g, "the propose_policy_change tool's description"],
@@ -96,14 +102,14 @@ export class ToolFailure extends Schema.TaggedError<ToolFailure>()("ToolFailure"
 
 const optionalText = (description: string) => Schema.optionalKey(Schema.String.annotate({ description }))
 
-const gateParameter = optionalText("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack or mcp")
+const gateParameter = optionalText("The gate: github, the default, aws, gcp, googleworkspace, azure, cloudflare, railway, fly, hetzner, slack, llm or mcp")
 
 /** The gate a tool call names, or `undefined` for GitHub's. */
 const otherGate = (gate: string | undefined): string | undefined => (isGitHubGate(gate) ? undefined : gate)
 
 const whoamiTool = Tool.make("whoami", {
   description:
-    "Who scro thinks you are (the machine name the proxy process signs), your token's credentials, GitHub lookup credentials, and which policy version is in force. Call it first when a GitHub request fails with a scro message, to check your credentials and that your calls go through the proxy process.",
+    "Who scro thinks you are (the machine name the proxy process signs), your token's credentials, GitHub lookup credentials, active blocks on this caller, and which policy versions are in force across all policy-bearing gates. Call it first when a request fails with a scro message, to check your credentials and that your calls go through the proxy process.",
   success: WhoamiOutput,
   failure: ToolFailure,
 }).annotate(Tool.Readonly, true)
@@ -192,7 +198,8 @@ const proposeTool = Tool.make("propose_policy_change", {
 
 const proposalsTool = Tool.make("proposals", {
   description:
-    "Your proposals and their state: open, stale (the policy changed since), applied, rejected or withdrawn. A rejected one may carry the person's reason: read it before you propose again.",
+    "Your proposals across all gates (or one gate when gate is set) and their state: open, stale (the policy changed since), applied, rejected or withdrawn. A rejected one may carry the person's reason: read it before you propose again.",
+  parameters: Schema.Struct({ gate: gateParameter }),
   success: AgentProposals,
   failure: ToolFailure,
 }).annotate(Tool.Readonly, true)
@@ -250,6 +257,23 @@ const withdrawTool = Tool.make("withdraw_approval", {
   success: AgentApproval,
   failure: ToolFailure,
 })
+
+const grantsTool = Tool.make("grants", {
+  description:
+    "Active timed grants covering this agent/session (machine-wide grants plus grants scoped to your session group or run), soonest-expiring first. Use it to see what requests are already temporarily covered without opening a new approval.",
+  parameters: Schema.Struct({
+    gate: optionalText("Only active grants for this gate (e.g. github, aws, cloudflare)"),
+  }),
+  success: AgentGrants,
+  failure: ToolFailure,
+}).annotate(Tool.Readonly, true)
+
+const blocksTool = Tool.make("blocks", {
+  description:
+    "Active blocks, 1-hour standing denies opened by this agent and session, and frozen GitHub branches triggered by this machine. Use it to inspect why requests are currently blocked without retrying.",
+  success: AgentBlocksReply,
+  failure: ToolFailure,
+}).annotate(Tool.Readonly, true)
 
 const requestAuditExportTool = Tool.make("request_audit_export", {
   description:
@@ -312,6 +336,8 @@ export const ScroToolkit = Toolkit.make(
   approvalsTool,
   waitTool,
   withdrawTool,
+  grantsTool,
+  blocksTool,
   requestAuditExportTool,
   collectAuditExportTool,
   withdrawAuditExportTool,
@@ -372,7 +398,7 @@ export const toolHandlers = ScroToolkit.toLayer(
         const other = otherGate(gate)
         return run(other === undefined ? propose(edits, reason) : proposeToGate(other, edits, reason))
       },
-      proposals: () => run(listProposals),
+      proposals: ({ gate }) => run(listProposals(gate)),
       withdraw_proposal: ({ id }) => run(withdrawProposal(id)),
       approvals: ({ pending, gate, since, until, before, limit }) =>
         run(listApprovals({ pending: pending ?? false, gate, since, until, before, limit })).pipe(
@@ -384,6 +410,8 @@ export const toolHandlers = ScroToolkit.toLayer(
       wait_for_approval: ({ id, timeout_seconds }) =>
         run(waitForApproval(id, (timeout_seconds ?? 50) * 1000)).pipe(Effect.map(approvalInToolWords)),
       withdraw_approval: ({ id }) => run(withdrawApproval(id)).pipe(Effect.map(approvalInToolWords)),
+      grants: ({ gate }) => run(listGrants({ gate })),
+      blocks: () => run(listBlocks),
       request_audit_export: ({ reason, since, until, after_approval_id, gates, kinds, all_machines, display_hint, timeout_seconds }) =>
         run(
           Effect.gen(function* () {

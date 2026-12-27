@@ -25,6 +25,10 @@ export const agentPaths = {
   proposals: "/v1/agent/proposals",
   /** `GET` lists; `GET {approvals}/{id}` reads one; `POST {approvals}/{id}/withdraw` withdraws one. */
   approvals: "/v1/agent/approvals",
+  /** `GET` lists active timed grants covering the calling agent/session. */
+  grants: "/v1/agent/grants",
+  /** `GET` lists active blocks, standing denies, and frozen branches covering the calling agent/session. */
+  blocks: "/v1/agent/blocks",
   unfreezeRequests: "/v1/agent/unfreeze-requests",
   /** `POST` requests an export; `GET /{id}` polls; `POST /{id}/withdraw` cancels; `GET /{id}/data` collects. */
   auditExports: "/v1/agent/audit-exports",
@@ -76,6 +80,8 @@ export type WhoamiGithub = typeof WhoamiGithub.Type
 export const Whoami = Schema.Struct({
   agentId: Schema.String,
   policyVersion: PolicyVersion,
+  /** Current policy version per policy-bearing gate (`null` when still on the built-in default policy). */
+  policyVersions: Schema.optionalKey(Schema.Record(Schema.String, PolicyVersion)),
   /** Where the person approves, on the approver device. */
   origin: Schema.String,
   /** The person's "deny all" on this agent, while it is in force: its end and what it means. */
@@ -261,8 +267,13 @@ export const AgentProposal = Schema.Struct({
 })
 export type AgentProposal = typeof AgentProposal.Type
 
-/** `GET /v1/agent/proposals`: the calling agent's proposals, newest first. */
-export const AgentProposals = Schema.Struct({ policyVersion: PolicyVersion, proposals: Schema.Array(AgentProposal) })
+/** `GET /v1/agent/proposals[?gate=…]`: the calling agent's proposals, newest first. */
+export const AgentProposals = Schema.Struct({
+  policyVersion: PolicyVersion,
+  /** Present when filtered to a single gate with `?gate=…`. */
+  gate: Schema.optionalKey(Schema.String),
+  proposals: Schema.Array(AgentProposal),
+})
 export type AgentProposals = typeof AgentProposals.Type
 
 export const AgentApprovalStatus = Schema.Literals(["pending", "approved", "denied", "expired", "withdrawn", "consumed"])
@@ -314,6 +325,70 @@ export const AgentApprovals = Schema.Struct({
   next: Schema.optionalKey(Schema.NullOr(Schema.String)),
 })
 export type AgentApprovals = typeof AgentApprovals.Type
+
+/** One active timed grant covering the calling agent/session. */
+export const AgentGrant = Schema.Struct({
+  id: Schema.String,
+  gate: Schema.String,
+  action: Schema.String,
+  /** Human-readable description of what the grant covers (after "may"). */
+  reach: Schema.String,
+  /** Optional session group or run id when scoped narrower than the whole machine. */
+  groupId: Schema.optionalKey(Schema.String),
+  createdAt: Schema.Int,
+  expiresAt: Schema.Int,
+  used: Schema.Int,
+  uses: Schema.Int,
+  /** The gate module's grant scope. */
+  scope: Schema.Record(Schema.String, Schema.Unknown),
+})
+export type AgentGrant = typeof AgentGrant.Type
+
+/** `GET /v1/agent/grants[?gate=…]`: active timed grants covering the calling agent/session, soonest-expiring first. */
+export const AgentGrants = Schema.Struct({
+  grants: Schema.Array(AgentGrant),
+})
+export type AgentGrants = typeof AgentGrants.Type
+
+/** An active machine or instance block affecting the calling agent. */
+export const AgentBlockInfo = Schema.Struct({
+  until: Schema.Number,
+  message: Schema.String,
+})
+export type AgentBlockInfo = typeof AgentBlockInfo.Type
+
+/** One active standing deny (1-hour denial) scoped to the calling agent and session. */
+export const AgentStandingDeny = Schema.Struct({
+  approvalId: Schema.String,
+  gate: Schema.String,
+  summary: Schema.String,
+  until: Schema.Number,
+  denyReason: Schema.optionalKey(Schema.String),
+})
+export type AgentStandingDeny = typeof AgentStandingDeny.Type
+
+/** One frozen GitHub head branch triggered by the calling machine. */
+export const AgentFrozenBranch = Schema.Struct({
+  repo: Schema.String,
+  branch: Schema.String,
+  prRepo: Schema.String,
+  pr: Schema.Int,
+  headSha: Schema.String,
+  command: Schema.optionalKey(Schema.String),
+  label: Schema.optionalKey(Schema.String),
+  frozenAt: Schema.Number,
+  unfreezeAsked: Schema.Boolean,
+})
+export type AgentFrozenBranch = typeof AgentFrozenBranch.Type
+
+/** `GET /v1/agent/blocks`: active blocks, standing denies, and frozen branches covering the calling agent/session. */
+export const AgentBlocksReply = Schema.Struct({
+  block: Schema.NullOr(AgentBlockInfo),
+  instanceBlock: Schema.NullOr(AgentBlockInfo),
+  standingDenies: Schema.Array(AgentStandingDeny),
+  frozenBranches: Schema.Array(AgentFrozenBranch),
+})
+export type AgentBlocksReply = typeof AgentBlocksReply.Type
 
 /** `POST /v1/agent/unfreeze-requests`: ask the person to unfreeze the head branch of the PR `repo#pr`. */
 export const UnfreezeRequest = Schema.Struct({ repo: RepoName, pr: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)) })

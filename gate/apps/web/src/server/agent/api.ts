@@ -23,7 +23,7 @@ import {
   withdrawBundleActivation,
   withdrawBundleProposal,
 } from "./bundles"
-import { can, getPolicy, listActions, listProposals, propose, whoami, withdrawProposal } from "./handlers"
+import { can, getPolicy, listActions, listBlocks, listGrants, listProposals, propose, whoami, withdrawProposal } from "./handlers"
 import { authorizeStdioMcp } from "./mcp-authorize"
 import { AgentRateLimits } from "./rate-limit"
 import { type AgentCall, AgentSignatures } from "./signature"
@@ -38,6 +38,8 @@ const routes: ReadonlyMap<string, { readonly GET?: AgentHandler; readonly POST?:
   [agentPaths.can, { POST: can }],
   [agentPaths.proposals, { GET: listProposals, POST: propose }],
   [agentPaths.approvals, { GET: listApprovals }],
+  [agentPaths.grants, { GET: listGrants }],
+  [agentPaths.blocks, { GET: listBlocks }],
   [agentPaths.unfreezeRequests, { POST: requestUnfreeze }],
   [agentPaths.auditExports, { POST: createAuditExport }],
   [agentPaths.mcpAuthorize, { POST: authorizeStdioMcp }],

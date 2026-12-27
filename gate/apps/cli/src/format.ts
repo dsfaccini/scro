@@ -7,6 +7,9 @@ import {
   type ActionsReply,
   type AgentApproval,
   type AgentApprovals,
+  type AgentBlocksReply,
+  type AgentFrozenBranch,
+  type AgentGrants,
   type AgentProposal,
   type AgentProposals,
   type CanAnswer,
@@ -113,12 +116,21 @@ const formatGithubLookupsBlock = (github: WhoamiGithub): ReadonlyArray<string> =
   return lines
 }
 
+const formatPolicyVersionsBlock = (versions: Readonly<Record<string, number | null>>): ReadonlyArray<string> => {
+  const entries = Object.entries(versions)
+  const hasOtherSigned = entries.some(([gate, v]) => gate !== "github" && v !== null)
+  if (!hasOtherSigned) return []
+  const signed = entries.filter(([, v]) => v !== null)
+  return ["Policy versions:", ...signed.map(([gate, v]) => `  ${e(gate)}: v${v}`)]
+}
+
 export const formatWhoami = (me: WhoamiOutput): ReadonlyArray<string> => [
   `machine ${e(me.agentId)}`,
   version(me.policyVersion),
   `approvals and proposals: ${e(me.origin)}`,
   ...(me.block === undefined ? [] : [`blocked: ${e(me.block.message)}`]),
   ...(me.instanceBlock === undefined ? [] : [`blocked: ${e(me.instanceBlock.message)}`]),
+  ...(me.policyVersions === undefined ? [] : formatPolicyVersionsBlock(me.policyVersions)),
   ...(me.token === undefined ? [] : formatTokenBlock(me.token)),
   ...(me.credentials === undefined ? [] : formatCredentialsBlock(me.credentials)),
   ...(me.github === undefined ? [] : formatGithubLookupsBlock(me.github)),
@@ -422,4 +434,78 @@ export const formatApprovals = (reply: AgentApprovals): ReadonlyArray<string> =>
           ...escapeLines(a.message).map((line) => `  ${line}`),
         ])
   return reply.next ? [...rows, `more available: scro approval list --before ${e(reply.next)}`] : rows
+}
+
+export const formatGrants = (reply: AgentGrants): ReadonlyArray<string> =>
+  reply.grants.length === 0
+    ? ["no active grants"]
+    : reply.grants.flatMap((g) => [
+        [
+          e(g.id),
+          e(g.gate),
+          e(g.action),
+          `${g.used}/${g.uses} uses`,
+          `expires ${new Date(g.expiresAt).toISOString()}`,
+          ...(g.groupId === undefined ? [] : [`scope=${e(g.groupId)}`]),
+        ].join("  "),
+        `  ${e(g.reach)}`,
+      ])
+
+export const formatGrantsTable = (reply: AgentGrants): ReadonlyArray<string> =>
+  reply.grants.length === 0
+    ? ["no active grants"]
+    : formatTable(
+        ["ID", "GATE", "ACTION", "USES", "EXPIRES", "REACH"],
+        reply.grants.map((g) => [
+          g.id,
+          g.gate,
+          g.action,
+          `${g.used}/${g.uses}`,
+          new Date(g.expiresAt).toISOString(),
+          g.reach,
+        ]),
+      )
+
+const freezeTriggerText = (f: AgentFrozenBranch): string =>
+  f.command !== undefined ? `command ${f.command}` : f.label !== undefined ? `label ${f.label}` : "auto-merge"
+
+export const formatFrozenBranches = (frozenBranches: ReadonlyArray<AgentFrozenBranch>): ReadonlyArray<string> =>
+  frozenBranches.length === 0
+    ? ["no frozen branches"]
+    : frozenBranches.map((f) => {
+        const where = f.repo === f.prRepo ? f.branch : `${f.branch} in ${f.repo}`
+        const asked = f.unfreezeAsked ? "  unfreeze asked" : ""
+        return `${e(`${f.prRepo}#${f.pr}`)}  ${e(where)}  ${e(f.headSha.slice(0, 12))}  ${e(freezeTriggerText(f))}${asked}`
+      })
+
+export const formatFrozenBranchesTable = (frozenBranches: ReadonlyArray<AgentFrozenBranch>): ReadonlyArray<string> =>
+  frozenBranches.length === 0
+    ? ["no frozen branches"]
+    : formatTable(
+        ["PR", "BRANCH", "HEAD", "TRIGGER", "UNFREEZE ASKED"],
+        frozenBranches.map((f) => [
+          `${f.prRepo}#${f.pr}`,
+          f.repo === f.prRepo ? f.branch : `${f.branch} in ${f.repo}`,
+          f.headSha.slice(0, 12),
+          freezeTriggerText(f),
+          f.unfreezeAsked ? "yes" : "no",
+        ]),
+      )
+
+export const formatBlocks = (reply: AgentBlocksReply): ReadonlyArray<string> => {
+  const lines: Array<string> = []
+  if (reply.block !== null) lines.push(`blocked: ${e(reply.block.message)}`)
+  if (reply.instanceBlock !== null) lines.push(`blocked: ${e(reply.instanceBlock.message)}`)
+  if (reply.standingDenies.length > 0) {
+    lines.push("Standing denies:")
+    for (const d of reply.standingDenies) {
+      const reason = d.denyReason === undefined ? "" : ` — ${e(d.denyReason)}`
+      lines.push(`  ${e(d.approvalId)}  ${e(d.gate)}  until ${new Date(d.until).toISOString()}  ${e(d.summary)}${reason}`)
+    }
+  }
+  if (reply.frozenBranches.length > 0) {
+    lines.push("Frozen branches:")
+    for (const line of formatFrozenBranches(reply.frozenBranches)) lines.push(`  ${line}`)
+  }
+  return lines.length === 0 ? ["no active blocks, standing denies or frozen branches"] : lines
 }
