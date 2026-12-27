@@ -98,12 +98,18 @@ const badBody = (message: string): Result.Result<never, SsbrokerUnclassified> =>
 export const ssbrokerHostPattern = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.){1,8}[a-z]([a-z0-9-]{0,61}[a-z0-9])$/
 export const ssbrokerMaxHostLength = 253
 export const isSsbrokerHost = (host: string): boolean => host.length <= ssbrokerMaxHostLength && ssbrokerHostPattern.test(host)
+/** Maximum number of machines a directory publish may list, keeping approvals within `renderBounds`. */
+export const ssbrokerMaxDirectoryHosts = 200
+
 const hostId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const deviceId = /^dev-[0-9a-f]{8}$/
 const base64Url = /^[A-Za-z0-9_-]{16,8192}$/
 const publicKeyNames = ["mldsa65_pub_b64u", "p384_sign_pub_b64u", "mlkem1024_pub_b64u", "p384_kem_pub_b64u"] as const
 
-declare const TextDecoder: new (label: "utf-8", options: { readonly fatal: true }) => { decode(input: Uint8Array): string }
+declare const TextDecoder: new (
+  label: "utf-8",
+  options: { readonly fatal: true; readonly ignoreBOM?: true },
+) => { decode(input: Uint8Array): string }
 
 const isObject = (value: Json | undefined): value is JsonObject => typeof value === "object" && value !== null && !Array.isArray(value)
 
@@ -111,11 +117,11 @@ const isTier = Schema.is(SsbrokerTier)
 
 const readBody = (call: AuthorizeRequest, route: string): Read<JsonObject> => {
   if (call.body_truncated || call.body_streamed === true) {
-    return badBody(`the ${route} body is too large to show for approval`)
+    return badBody(`the ${route} body is too large to show for approval. Send a smaller ${route} body`)
   }
   let text: string
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(authorizeRequestBody(call))
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(authorizeRequestBody(call))
   } catch {
     return badBody(`the ${route} body is not UTF-8`)
   }
@@ -257,18 +263,30 @@ const readDirectory = (body: JsonObject): Read<{ readonly directory: ReadDirecto
       return yield* badBody("root_key_id must be 16 lowercase hex characters")
     }
     const signature = body["signature"]
-    if (!isObject(signature) || typeof signature["mldsa65_b64u"] !== "string" || typeof signature["p384_b64u"] !== "string") {
+    if (
+      !isObject(signature) ||
+      typeof signature["mldsa65_b64u"] !== "string" ||
+      !base64Url.test(signature["mldsa65_b64u"]) ||
+      typeof signature["p384_b64u"] !== "string" ||
+      !base64Url.test(signature["p384_b64u"])
+    ) {
       return yield* badBody("signature must hold mldsa65_b64u and p384_b64u")
     }
     const rawHosts = directory["hosts"]
     if (!isObject(rawHosts)) return yield* badBody("directory.hosts must be an object")
+    const hostKeys = Object.keys(rawHosts).sort()
+    if (hostKeys.length > ssbrokerMaxDirectoryHosts) {
+      return yield* badBody(
+        `the directory holds too many machines to show for approval (at most ${ssbrokerMaxDirectoryHosts}). Split or trim the directory and try again`,
+      )
+    }
     const hosts: Array<ReadHost> = []
     const unshown = [
       ...unshownMembers(body, ["directory", "root_key_id", "signature"]),
       ...unshownMembers(signature, ["mldsa65_b64u", "p384_b64u"]).map((name) => `signature.${name}`),
       ...unshownMembers(directory, directoryMembers).map((name) => `directory.${name}`),
     ]
-    for (const key of Object.keys(rawHosts).sort()) {
+    for (const key of hostKeys) {
       const read = yield* readDirectoryHost(key, rawHosts[key] ?? null)
       hosts.push(read.entry)
       unshown.push(...read.unshown)
@@ -285,8 +303,9 @@ interface SsbrokerRoute {
 }
 
 const readRoute = (call: AuthorizeRequest): Read<SsbrokerRoute> => {
-  const m = /^https:\/\/([^/?#]+)(\/[^?#]*)?(?:[?#].*)?$/.exec(call.url)
+  const m = /^https:\/\/([^/?#]+)(\/[^?#]*)?(\?[^#]*)?(#.*)?$/.exec(call.url)
   if (m === null || m[1] === undefined) return Result.fail({ code: "bad_url", message: "the request URL is not a valid https URL" })
+  if (m[4] !== undefined) return Result.fail({ code: "bad_url", message: "the request URL must not carry a #fragment" })
   const broker = m[1].toLowerCase().replace(/:443$/, "")
   if (!isSsbrokerHost(broker)) return Result.fail({ code: "wrong_host", message: "the ssbroker gate takes a broker's admin host by its DNS name, with no port" })
   const read = readPath(m[2] ?? "/", false)
@@ -295,7 +314,11 @@ const readRoute = (call: AuthorizeRequest): Read<SsbrokerRoute> => {
   if (version !== "v1" || admin !== "admin" || resource === undefined || rest.length > 0) {
     return Result.fail({ code: "bad_path", message: "the ssbroker gate serves only the broker's /v1/admin/ routes" })
   }
-  return Result.succeed({ url: `https://${broker}${plainPath(read.success)}`, broker, method: call.method.toUpperCase(), resource, id })
+  const method = call.method.toUpperCase()
+  if (method !== "GET" && m[3] !== undefined) {
+    return Result.fail({ code: "bad_url", message: "write calls to the ssbroker gate take no query string" })
+  }
+  return Result.succeed({ url: `https://${broker}${plainPath(read.success)}`, broker, method, resource, id })
 }
 
 const readable = (route: SsbrokerRoute): boolean =>

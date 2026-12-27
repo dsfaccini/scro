@@ -192,24 +192,43 @@ export interface SsbrokerPolicyDiff {
 export const maxSsbrokerDiffWork = 250_000
 
 const strictness: Record<Mode, number> = { allow: 0, ask: 1, deny: 2 }
-const sampleChars = [..."abcdefghijklmnopqrstuvwxyz0123456789"]
+const sampleChars = [..."~!#%&+,-.:;=@^_0123456789abcdefghijklmnopqrstuvwxyz/"]
+/** Value no valid `Glob` rule (other than `*` or absent) can match, since `Glob` rejects `\p{C}`. */
+const unmatchedSentinel = "\u0000other"
 
 interface Sample {
   readonly label: string | undefined
   readonly value: string
 }
 
-/** One value for each pattern the rules name, and one no rule names. */
-const samplesOf = (patterns: ReadonlyArray<string | undefined>): ReadonlyArray<Sample> => {
-  const named = [...new Set(patterns.flatMap((p) => (p === undefined || p === "*" ? [] : [p])))]
-  return [
-    ...named.map((p): Sample => {
-      if (!p.endsWith("*")) return { label: p, value: p }
-      const prefix = p.slice(0, -1)
-      return { label: p, value: `${prefix}${sampleChars.find((c) => !named.includes(prefix + c)) ?? "x"}` }
+/** A value that starts with `prefix` and matches no pattern in `patterns` that does not match every such value. */
+const distinguishing = (prefix: string, patterns: ReadonlyArray<string>): string | undefined => {
+  const exact = new Set(patterns.filter((p) => !p.endsWith("*")))
+  const next = new Set(
+    patterns.flatMap((p) => {
+      const text = p.endsWith("*") ? p.slice(0, -1) : p
+      return text.length > prefix.length && text.startsWith(prefix) ? [text.charAt(prefix.length)] : []
     }),
-    { label: undefined, value: "__other_unmatched__" },
-  ]
+  )
+  const c = sampleChars.find((ch) => !next.has(ch) && !exact.has(prefix + ch))
+  return c === undefined ? undefined : prefix + c
+}
+
+/** One sound sample for each pattern the rules name, plus one no `Glob` rule can match; `undefined` when exhausted. */
+const samplesOf = (patterns: ReadonlyArray<string | undefined>, caseInsensitive = false): ReadonlyArray<Sample> | undefined => {
+  const named = [...new Set(patterns.flatMap((p) => (p === undefined || p === "*" ? [] : [caseInsensitive ? p.toLowerCase() : p])))]
+  const samples: Array<Sample> = []
+  for (const p of named) {
+    if (!p.endsWith("*")) {
+      samples.push({ label: p, value: p })
+      continue
+    }
+    const value = distinguishing(p.slice(0, -1), named)
+    if (value === undefined) return undefined
+    samples.push({ label: p, value })
+  }
+  samples.push({ label: undefined, value: unmatchedSentinel })
+  return samples
 }
 
 const anySample: ReadonlyArray<Sample | undefined> = [undefined]
@@ -231,7 +250,11 @@ const diffModes = (before: SsbrokerPolicy, after: SsbrokerPolicy, work: number):
   const rules = [...before.rules, ...after.rules]
   const brokers = samplesOf(rules.map((r) => r.broker))
   const hosts = samplesOf(rules.map((r) => r.host))
-  const agents = samplesOf(rules.map((r) => r.when?.agent))
+  const agents = samplesOf(
+    rules.map((r) => r.when?.agent),
+    true,
+  )
+  if (brokers === undefined || hosts === undefined || agents === undefined) return undefined
   const tiers = ssbrokerTiers.map((tier): Sample => ({ label: tier, value: tier }))
   const hostSets = hosts.length * (tiers.length + 1) + 3
   if (brokers.length * agents.length * hostSets * Math.max(1, rules.length) > work) return undefined

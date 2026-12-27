@@ -9,13 +9,16 @@ import { letsThroughWith, policyEndsWith, type RuleDraft, ruleDraftsWith } from 
 import { unshownContext } from "../unshown"
 import { coveringSsbrokerGrants, type SsbrokerGrant, ssbrokerGrantIssue, type SsbrokerGrantScope, ssbrokerGrantScopeOf, ssbrokerGrantTooLargeMessage } from "./grant"
 import type { SsbrokerGateTypes } from "./index"
-import { isSsbrokerFinding, ssbrokerAskedAction, ssbrokerFactValue, type SsbrokerIntent, ssbrokerIntentActions, ssbrokerRequestFactKeys } from "./intent"
+import { isSsbrokerFinding, ssbrokerAskedAction, ssbrokerFactValue, type SsbrokerIntent, ssbrokerIntentActions, ssbrokerRequestFactKeys, ssbrokerTimeText } from "./intent"
 import { evaluateSsbroker, ssbrokerGrantCapFor, SsbrokerPolicy, ssbrokerPolicyChangePresentation, ssbrokerPolicyRules, type SsbrokerRule } from "./policy"
 
 const grantView = (scope: SsbrokerGrantScope): { readonly label: string; readonly tone: "warning"; readonly items: ReadonlyArray<ViewItem> } => {
   const enroll = scope.action === "broker.machine.enroll"
   return {
-    label: boundText(enroll ? `Enroll ${scope.host} as ephemeral again, with any keys` : `Revoke ${scope.host} again`, renderBounds.label),
+    label: boundText(
+      enroll ? `Enroll ${scope.host} as ephemeral again, with any keys, until ${ssbrokerTimeText(scope.expiresAtMs)}` : `Revoke ${scope.host} again`,
+      renderBounds.label,
+    ),
     tone: "warning",
     items: [
       { label: "Action", ref: "/action", style: "code" },
@@ -23,8 +26,10 @@ const grantView = (scope: SsbrokerGrantScope): { readonly label: string; readonl
       ...(enroll
         ? [
             { label: "Tier", ref: "/tier", style: "code" } satisfies ViewItem,
-            ...(scope.projects ?? []).map((_, i): ViewItem => ({ label: "Project", ref: `/projects/${i}`, style: "code" })),
-            { label: "Latest expiry (ms)", ref: "/expiresAtMs", style: "plain" } satisfies ViewItem,
+            ...(typeof scope.projects === "string"
+              ? [{ label: "Projects", ref: "/projects", style: "plain" } satisfies ViewItem]
+              : scope.projects.map((_, i): ViewItem => ({ label: "Project", ref: `/projects/${i}`, style: "code" }))),
+            { label: "Latest expiry", ref: "/expiresAtMs", style: "time" } satisfies ViewItem,
           ]
         : []),
       { label: "Broker", ref: "/broker", style: "code" },

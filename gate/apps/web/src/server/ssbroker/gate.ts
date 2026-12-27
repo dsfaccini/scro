@@ -20,7 +20,7 @@ import {
   ssbrokerStandingDenyKey,
   ssbrokerTargetKinds,
 } from "@scro/core/ssbroker"
-import { Effect, Result } from "effect"
+import { Clock, Effect, Result } from "effect"
 import { expireApprovalIn, expireOverdueIn } from "../approvals/approvals"
 import type { ServedGate } from "../authorize/served-gate"
 import type { GateServices } from "../gate-registry"
@@ -44,7 +44,7 @@ export const ssbrokerModule: GateModule<SsbrokerGateTypes> = {
   denyAnswer: ssbrokerDenyAnswer,
   chooseCredential: (call) => ssbrokerCredentialChoice(call.credential_ids),
   coveringGrants: coveringSsbrokerGrants,
-  gatherIntent: (_call, decision) => Effect.sync(() => gatherSsbrokerIntent(decision)),
+  gatherIntent: (_call, decision) => Effect.map(Clock.currentTimeMillis, (now) => gatherSsbrokerIntent(decision, now)),
   buildIntent: buildSsbrokerIntent,
   intentSubject: ssbrokerIntentSubject,
   intentSummary: ssbrokerIntentSummary,

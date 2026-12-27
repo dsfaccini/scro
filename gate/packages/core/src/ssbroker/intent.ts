@@ -104,7 +104,7 @@ const projectsText = (projects: ReadonlyArray<string> | undefined): string =>
 const directoryHostText = (h: SsbrokerDirectoryHost): string =>
   `${h.revokedAtMs === undefined ? "" : `revoked from ${ssbrokerTimeText(h.revokedAtMs)}; `}${h.tier}; key ${h.keyId}; expires ${expiryText(h.expiresAtMs)}; projects ${projectsText(h.projects)}`
 
-const actionFacts = (action: SsbrokerCallAction): ReadonlyArray<IntentFact> => {
+const actionFacts = (action: SsbrokerCallAction, now: number): ReadonlyArray<IntentFact> => {
   const { device, directory, enrollment, host } = action
   if (enrollment !== undefined && host !== undefined) {
     return [
@@ -117,14 +117,23 @@ const actionFacts = (action: SsbrokerCallAction): ReadonlyArray<IntentFact> => {
     ]
   }
   if (directory !== undefined) {
-    const active = directory.hosts.filter((h) => h.revokedAtMs === undefined)
-    const revoked = directory.hosts.filter((h) => h.revokedAtMs !== undefined)
+    const cutoff = Math.min(now, directory.issuedAtMs)
+    const isAlreadyRevoked = (h: SsbrokerDirectoryHost): boolean => h.revokedAtMs !== undefined && h.revokedAtMs <= cutoff
+    const active = directory.hosts.filter((h) => !isAlreadyRevoked(h))
+    const alreadyRevoked = directory.hosts.filter(isAlreadyRevoked)
+    const futureRevoked = active.filter((h) => h.revokedAtMs !== undefined)
     const controllers = active.filter((h) => h.tier === "controller")
     const others = active.filter((h) => h.tier !== "controller")
+    const controllerText = (h: SsbrokerDirectoryHost): string =>
+      h.revokedAtMs === undefined ? h.host : `${h.host} (revoked from ${ssbrokerTimeText(h.revokedAtMs)})`
+    const revokedEntries = [
+      ...alreadyRevoked.map((h) => h.host),
+      ...futureRevoked.flatMap((h) => (h.revokedAtMs === undefined ? [] : [`${h.host} (from ${ssbrokerTimeText(h.revokedAtMs)})`])),
+    ]
     return [
-      fact("controllers", "Controllers", controllers.length === 0 ? "none" : controllers.map((h) => h.host).join(", ")),
-      fact("revoked", "Revoked machines", revoked.length === 0 ? "none" : revoked.map((h) => h.host).join(", ")),
-      ...[...controllers, ...others, ...revoked].map((h) => fact(`machine:${h.host}`, `Machine ${h.host}`, directoryHostText(h))),
+      fact("controllers", "Controllers", controllers.length === 0 ? "none" : controllers.map(controllerText).join(", ")),
+      fact("revoked", "Revoked machines", revokedEntries.length === 0 ? "none" : revokedEntries.join(", ")),
+      ...[...controllers, ...others, ...alreadyRevoked].map((h) => fact(`machine:${h.host}`, `Machine ${h.host}`, directoryHostText(h))),
       fact("version", "Version", String(directory.version)),
       fact("issuer", "Issued by", directory.issuer, true),
       fact("issued", "Issued", ssbrokerTimeText(directory.issuedAtMs)),
@@ -143,14 +152,14 @@ const actionFacts = (action: SsbrokerCallAction): ReadonlyArray<IntentFact> => {
 }
 
 /** The approval's facts, all read from the request. */
-export const gatherSsbrokerIntent = (decision: SsbrokerDecision): GatheredIntent => {
+export const gatherSsbrokerIntent = (decision: SsbrokerDecision, now: number = Date.now()): GatheredIntent => {
   const action = decision.actions.find((d) => d.mode === "ask")?.action
   if (action === undefined) return { facts: [], agentText: [], unreviewable: [] }
   return {
     facts: [
       fact("title", "Action", titleOf(action)),
       fact("summary", "Summary", ssbrokerActionSummary(action)),
-      ...actionFacts(action),
+      ...actionFacts(action, now),
       fact("broker", "Broker", action.broker, true),
       ...unshownFact(action.unshown),
       ...findingFacts(action),

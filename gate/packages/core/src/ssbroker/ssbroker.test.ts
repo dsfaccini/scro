@@ -17,9 +17,11 @@ import {
   type SsbrokerCallAction,
   ssbrokerChangeLines,
   ssbrokerDefaultPolicy,
+  ssbrokerDiffLoosens,
   type SsbrokerGrant,
   ssbrokerGrantOffer,
   ssbrokerGrantScopeFor,
+  ssbrokerMaxDirectoryHosts,
   ssbrokerNoGrantReason,
   type SsbrokerPolicy,
   ssbrokerPolicyChangePresentation,
@@ -143,12 +145,36 @@ describe("the broker classifier", () => {
         ["a directory version as text", adminCall("POST", "directory", directoryBody({ version: "7" })), /directory\.version/],
         ["a host under another name", adminCall("POST", "directory", directoryBody({ hosts: { a: directory.directory.hosts.laptop } })), /hosts\.a\.host_id must be a/],
         ["a directory with no signature", adminCall("POST", "directory", { ...directory, signature: null }), /signature must hold/],
+        ["a directory with non-base64url signature", adminCall("POST", "directory", { ...directory, signature: { mldsa65_b64u: "", p384_b64u: "bad!" } }), /signature must hold/],
+        [
+          "a directory over the machine cap",
+          adminCall(
+            "POST",
+            "directory",
+            directoryBody({
+              hosts: Object.fromEntries(
+                Array.from({ length: ssbrokerMaxDirectoryHosts + 1 }, (_, i) => [
+                  `box-${i}`,
+                  { ...directory.directory.hosts.buildbox, host_id: `box-${i}`, public_keys: { host_id: `box-${i}`, mldsa65_pub_b64u: "A".repeat(16), p384_sign_pub_b64u: "B".repeat(16), mlkem1024_pub_b64u: "C".repeat(16), p384_kem_pub_b64u: "D".repeat(16) } },
+                ]),
+              ),
+            }),
+          ),
+          /too many machines/,
+        ],
       ]
       for (const [name, call, message] of bad) {
         const failure = yield* refused(call)
         assert.strictEqual(failure.code, "bad_body", name)
         assert.match(failure.message, message, name)
       }
+      const sixtyHosts = Object.fromEntries(
+        Array.from({ length: 60 }, (_, i) => [
+          `box-${i}`,
+          { ...directory.directory.hosts.buildbox, host_id: `box-${i}`, public_keys: { host_id: `box-${i}`, mldsa65_pub_b64u: "A".repeat(16), p384_sign_pub_b64u: "B".repeat(16), mlkem1024_pub_b64u: "C".repeat(16), p384_kem_pub_b64u: "D".repeat(16) } },
+        ]),
+      )
+      assert.strictEqual((yield* classified(adminCall("POST", "directory", directoryBody({ hosts: sixtyHosts })))).directory?.hosts.length, 60)
     }),
   )
 
@@ -158,6 +184,11 @@ describe("the broker classifier", () => {
       const tooLongHost = `${"a".repeat(60)}.`.repeat(4) + "example.com"
       const bad: ReadonlyArray<readonly [AuthorizeRequest, string]> = [
         [at(`http://${broker}/v1/admin/machines`), "bad_url"],
+        [at(`https://${broker}/v1/admin/machines#frag`), "bad_url"],
+        [{ ...adminCall("POST", "enroll", enrollBody()), url: `https://${broker}/v1/admin/enroll#frag` }, "bad_url"],
+        [{ ...adminCall("POST", "enroll", enrollBody()), url: `https://${broker}/v1/admin/enroll?x=1` }, "bad_url"],
+        [{ ...adminCall("POST", "revoke", { host_id: "buildbox" }), url: `https://${broker}/v1/admin/revoke?x=1` }, "bad_url"],
+        [{ ...adminCall("DELETE", "pending-devices/dev-0a1b2c3d"), url: `https://${broker}/v1/admin/pending-devices/dev-0a1b2c3d?x=1` }, "bad_url"],
         [at("https://192.0.2.1/v1/admin/machines"), "wrong_host"],
         [at(`https://${broker}:8443/v1/admin/machines`), "wrong_host"],
         [at(`https://user@${broker}/v1/admin/machines`), "wrong_host"],
@@ -245,6 +276,50 @@ describe("the broker policy", () => {
       ["HighImpact", "HighImpact", "HighImpact", undefined],
     )
   })
+
+  it("catches decoy prefix and case-folded rules in policy diff and high-impact checks", () => {
+    const decoyController = withRules(
+      { action: "broker.machine.enroll", tier: "controller", when: { agent: "_*" }, mode: "ask" },
+      { action: "broker.machine.enroll", tier: "controller", mode: "allow" },
+    )
+    const decoyDiff = ssbrokerPolicyDiff(ssbrokerDefaultPolicy, decoyController)
+    assert.isTrue(ssbrokerDiffLoosens(decoyDiff))
+    assert.strictEqual(ssbrokerAgentProposalIssue(ssbrokerDefaultPolicy, decoyController)?._tag, "HighImpact")
+
+    const decoyDirectory = Result.getOrThrow(
+      applySsbrokerEdits(ssbrokerDefaultPolicy, [
+        { _tag: "RemoveRule", rule: { action: "broker.directory.publish", mode: "ask" } },
+        { _tag: "AddRule", rule: { action: "broker.directory.publish", when: { agent: "_*" }, mode: "ask" } },
+        { _tag: "AddRule", rule: { action: "broker.directory.publish", mode: "allow" } },
+      ]),
+    )
+    assert.isTrue(ssbrokerDiffLoosens(ssbrokerPolicyDiff(ssbrokerDefaultPolicy, decoyDirectory)))
+    assert.strictEqual(ssbrokerAgentProposalIssue(ssbrokerDefaultPolicy, decoyDirectory)?._tag, "HighImpact")
+
+    const nestedHost = withRules(
+      { action: "broker.machine.enroll", host: "ci-a*", mode: "ask" },
+      { action: "broker.machine.enroll", host: "ci-*", mode: "allow" },
+    )
+    assert.isTrue(ssbrokerDiffLoosens(ssbrokerPolicyDiff(ssbrokerDefaultPolicy, nestedHost)))
+    assert.strictEqual(ssbrokerAgentProposalIssue(ssbrokerDefaultPolicy, nestedHost)?._tag, "HighImpact")
+
+    const foldedAgent = withRules(
+      { action: "broker.machine.enroll", when: { agent: "CI-A*" }, mode: "ask" },
+      { action: "broker.machine.enroll", when: { agent: "ci-*" }, mode: "allow" },
+    )
+    assert.isTrue(ssbrokerDiffLoosens(ssbrokerPolicyDiff(ssbrokerDefaultPolicy, foldedAgent)))
+    assert.strictEqual(ssbrokerAgentProposalIssue(ssbrokerDefaultPolicy, foldedAgent)?._tag, "HighImpact")
+
+    // Exhausting distinguishing characters under one prefix fails closed as TooLarge / loosens.
+    const alphabet = [..."~!#%&+,-.:;=@^_0123456789abcdefghijklmnopqrstuvwxyz/"]
+    const exhausted = withRules(
+      { action: "broker.machine.revoke", host: "p-*", mode: "allow" },
+      ...alphabet.map((ch): SsbrokerRule => ({ action: "broker.machine.revoke", host: `p-${ch}*`, mode: "ask" })),
+    )
+    assert.isTrue(ssbrokerPolicyDiff(ssbrokerDefaultPolicy, exhausted).tooLargeToCompare)
+    assert.isTrue(ssbrokerDiffLoosens(ssbrokerPolicyDiff(ssbrokerDefaultPolicy, exhausted)))
+    assert.deepStrictEqual(ssbrokerAgentProposalIssue(ssbrokerDefaultPolicy, exhausted), { _tag: "TooLarge" })
+  })
 })
 
 describe("the broker approval", () => {
@@ -329,6 +404,39 @@ describe("the broker approval", () => {
     }),
   )
 
+  it.effect("keeps a future-revoked controller in Controllers and timestamps its future revoke", () =>
+    Effect.gen(function* () {
+      const { hosts } = directoryBody().directory
+      const future = Date.UTC(2099, 0, 1)
+      const call = adminCall(
+        "POST",
+        "directory",
+        directoryBody({
+          hosts: {
+            ...hosts,
+            "evil-box": { ...hosts.laptop, host_id: "evil-box", public_keys: { ...hosts.laptop.public_keys, host_id: "evil-box" }, revoked_at_ms: future },
+          },
+        }),
+      )
+      const { actions, url } = yield* classifySsbroker(call)
+      const decision = evaluateSsbroker(ssbrokerDefaultPolicy, { agentId: call.agent_id, actions })
+      const intent = buildSsbrokerIntent({
+        call,
+        url,
+        decision,
+        gathered: gatherSsbrokerIntent(decision, Date.UTC(2026, 11, 27, 12)),
+        credential: { id: ssbrokerCredentialId },
+        bodyHmac: "b".repeat(64),
+      })
+      const facts = factsOf(intent)
+      assert.strictEqual(facts["Controllers"], "evil-box (revoked from 2099-01-01 00:00 UTC), laptop")
+      assert.strictEqual(facts["Revoked machines"], "old-box, evil-box (from 2099-01-01 00:00 UTC)")
+      const labels = intent.facts.map((f) => f.label)
+      assert.isBelow(labels.indexOf("Machine evil-box"), labels.indexOf("Machine buildbox"))
+      assert.isBelow(labels.indexOf("Machine buildbox"), labels.indexOf("Machine old-box"))
+    }),
+  )
+
   it.effect("names a changed request at the re-check", () =>
     Effect.gen(function* () {
       const intent = yield* intentOf(adminCall("POST", "enroll", enrollBody()))
@@ -391,6 +499,26 @@ describe("the broker grants", () => {
       const intent = yield* intentOf(adminCall("POST", "revoke", { host_id: "ci-runner-01", reason: "x" }))
       assert.isTrue(intent.facts.some((f) => f.key === unshownKey))
       assert.isNull(ssbrokerGrantOffer(ssbrokerDefaultPolicy, intent))
+    }),
+  )
+
+  it.effect("distinguishes absent, empty and named projects and formats expiry as time in the grant view", () =>
+    Effect.gen(function* () {
+      const offerFor = (allowed_projects: unknown) =>
+        Effect.map(intentOf(adminCall("POST", "enroll", enrollBody({ allowed_projects }))), (intent) => ssbrokerGrantOffer(ssbrokerDefaultPolicy, intent))
+      const all = yield* offerFor(null)
+      const none = yield* offerFor([])
+      const named = yield* offerFor(["acme/api", "acme/web"])
+      const scopes = [all?.choices[0]?.scope, none?.choices[0]?.scope, named?.choices[0]?.scope]
+      assert.strictEqual(new Set(scopes).size, 3)
+      assert.include(scopes[0] ?? "", '"projects":"all projects"')
+      assert.include(scopes[1] ?? "", '"projects":"no project"')
+      assert.include(scopes[2] ?? "", '"projects":["acme/api","acme/web"]')
+      assert.deepInclude(all?.choices[0]?.view ?? [], { label: "Projects", ref: "/projects", style: "plain" })
+      assert.deepInclude(none?.choices[0]?.view ?? [], { label: "Projects", ref: "/projects", style: "plain" })
+      assert.deepInclude(named?.choices[0]?.view ?? [], { label: "Project", ref: "/projects/0", style: "code" })
+      assert.deepInclude(all?.choices[0]?.view ?? [], { label: "Latest expiry", ref: "/expiresAtMs", style: "time" })
+      assert.include(all?.choices[0]?.label ?? "", "2027-01-05 12:00 UTC")
     }),
   )
 

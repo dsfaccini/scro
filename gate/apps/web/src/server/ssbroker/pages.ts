@@ -31,6 +31,7 @@ import {
   type SsbrokerGateTypes,
   ssbrokerGrantContains,
   ssbrokerGrantOffer,
+  type SsbrokerGrantProjects,
   SsbrokerGrantScope,
   ssbrokerGrantScopeFor,
   type SsbrokerIntent,
@@ -74,8 +75,8 @@ export const ssbrokerStores = {
   proposals: makeProposalStore(ssbrokerGateId, { policy: policyJson, edits: editsJson }),
 }
 
-const projectWords = (projects: ReadonlyArray<string> | undefined): string =>
-  projects === undefined ? "for all projects" : projects.length === 0 ? "for no project" : `for ${projects.join(", ")}`
+const projectWords = (projects: SsbrokerGrantProjects): string =>
+  typeof projects === "string" ? `for ${projects}` : `for ${projects.join(", ")}`
 
 const grantReach = (scope: SsbrokerGrantScope): string =>
   scope.action === "broker.machine.enroll"
@@ -89,11 +90,15 @@ const enrollSentence = (host: string, tier: string): Sentence => sentence`enroll
 const revokeSentence = (host: string): Sentence => sentence`revoke ${choice("host", shownName(host))} from the message broker`
 
 const grantSentence = (scope: SsbrokerGrantScope): Sentence =>
-  scope.action === "broker.machine.enroll" ? enrollSentence(scope.host, scope.tier) : revokeSentence(scope.host)
+  scope.action === "broker.machine.enroll"
+    ? sentence`enroll ${choice("host", shownName(scope.host))} as ${fact(scope.tier)}, with any keys`
+    : revokeSentence(scope.host)
 
 const ruleSentence = (rule: SsbrokerRule): Sentence | undefined => {
   if (rule.host === undefined) return undefined
-  if (rule.action === "broker.machine.enroll" && rule.tier !== undefined) return enrollSentence(rule.host, rule.tier)
+  if (rule.action === "broker.machine.enroll" && rule.tier !== undefined) {
+    return sentence`enroll ${choice("host", shownName(rule.host))} as ${fact(rule.tier)}, with any keys, projects and expiry`
+  }
   return rule.action === "broker.machine.revoke" ? revokeSentence(rule.host) : undefined
 }
 

@@ -24,13 +24,20 @@ const common = {
   limit: GrantLimit,
 }
 
+export const SsbrokerGrantProjects = Schema.Union([
+  Schema.Literal("all projects"),
+  Schema.Literal("no project"),
+  Schema.Array(Schema.NonEmptyString).check(Schema.isMinLength(1)),
+])
+export type SsbrokerGrantProjects = typeof SsbrokerGrantProjects.Type
+
 export const SsbrokerGrantScope = Schema.Union([
   Schema.Struct({
     ...common,
     action: Schema.Literal("broker.machine.enroll"),
     tier: Schema.Literal("ephemeral"),
-    /** The projects the machine may message about; absent: every project. */
-    projects: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+    /** The projects the machine may message about: `"all projects"`, `"no project"`, or the sorted names. */
+    projects: SsbrokerGrantProjects,
     /** The latest expiry an enrollment under the grant may set, in epoch milliseconds. */
     expiresAtMs: Schema.Int,
   }),
@@ -41,8 +48,11 @@ export type SsbrokerGrantScope = typeof SsbrokerGrantScope.Type
 export const SsbrokerGrant = grantSchema(SsbrokerGrantScope)
 export type SsbrokerGrant = typeof SsbrokerGrant.Type
 
-const sameProjects = (a: ReadonlyArray<string> | undefined, b: ReadonlyArray<string> | undefined): boolean =>
-  a === undefined || b === undefined ? a === b : a.length === b.length && a.every((p, i) => p === b[i])
+const grantProjectsOf = (projects: ReadonlyArray<string> | undefined): SsbrokerGrantProjects =>
+  projects === undefined ? "all projects" : projects.length === 0 ? "no project" : projects
+
+const sameProjects = (a: SsbrokerGrantProjects, b: SsbrokerGrantProjects): boolean =>
+  typeof a === "string" || typeof b === "string" ? a === b : a.length === b.length && a.every((p, i) => p === b[i])
 
 /**
  * Non-project rows in `grantView` for `broker.machine.enroll` (Action, Broker
@@ -54,7 +64,7 @@ export const maxSsbrokerGrantProjects = renderBounds.choiceItems - fixedEnrollGr
 export const ssbrokerGrantTooLargeMessage = "the enrollment names too many projects to fit a grant"
 
 const grantScopeFitsBounds = (scope: SsbrokerGrantScope): boolean => {
-  if (scope.action === "broker.machine.enroll" && (scope.projects?.length ?? 0) > maxSsbrokerGrantProjects) return false
+  if (scope.action === "broker.machine.enroll" && Array.isArray(scope.projects) && scope.projects.length > maxSsbrokerGrantProjects) return false
   const bounded = canonicalJson({
     ...scope,
     limit: { minutes: Math.max(scope.limit.minutes, 999_999), uses: Math.max(scope.limit.uses, 999_999) },
@@ -94,7 +104,7 @@ export const ssbrokerGrantScopeOf = (options: {
     ...scope,
     action: action.action,
     tier: enrollment.tier,
-    ...(enrollment.projects === undefined ? {} : { projects: enrollment.projects }),
+    projects: grantProjectsOf(enrollment.projects),
     expiresAtMs: enrollment.expiresAtMs,
   }
   return grantScopeFitsBounds(enrollScope) ? enrollScope : undefined
