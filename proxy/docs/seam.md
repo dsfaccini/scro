@@ -204,6 +204,15 @@ Content-Type: application/json
   the query as sent: the allowlist ignores case, a trailing slash, a repeated
   slash and percent-encoding, so the gate matches `/api/{method}` exactly and
   denies any other spelling.
+- On `api.hetzner.cloud`, on Tier-1 direct LLM hosts (`llm`), on remote MCP
+  hosts (`mcp`), and on any future HTTP gate, the proxy process likewise
+  selects one candidate by placeholder when several credentials match
+  (`docs/design/credential-selection.md`) (C-placeholder-selection-default),
+  including `scro-mcp-<credential_id>` for `mcp_oauth` credentials; one match
+  is the candidate whatever the request carries. Named PostgreSQL operations
+  (`pg`) route on `pg.scro.agent/mcp/<target_id>` by target contract and
+  operation kind and always send one candidate. Only `github` sends multiple
+  credential-group members to the gate process.
 - On a sigv4 host the proxy process also refuses query authentication, an
   `aws-chunked` body, a `content-encoding` on any host but S3, an S3 bucket
   name with a reserved suffix, a query string on a query, ec2 or json protocol

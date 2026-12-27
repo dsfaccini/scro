@@ -23,6 +23,7 @@ import {
   gatherHetznerIntent,
   hasDuplicateJsonKeys,
   hetznerApprovalContext,
+  hetznerCredentialChoice,
   hetznerDefaultPolicy,
   HetznerGrant,
   hetznerGrantContains,
@@ -708,6 +709,48 @@ describe("Hetzner Cloud gate core", () => {
         assert.isTrue(prefixChoice?.view.some((i) => i.label === "Pinned datacenter"))
         const ctx = hetznerApprovalContext(hetznerDefaultPolicy, createIntent, offer)
         assert.isTrue(ctx.some((c) => c.label === "No SSH key" && c.tone === "warning" && c.text.includes("root password")))
+      }),
+    )
+
+    it.effect("refuses multiple Hetzner candidates before read-through lookups and in hetznerCredentialChoice", () =>
+      Effect.gen(function* () {
+        assert.deepStrictEqual(hetznerCredentialChoice(["hetzner-dev"]), { _tag: "Chosen", credential: { id: "hetzner-dev" } })
+        const refused = hetznerCredentialChoice(["hetzner-dev", "hetzner-prod"])
+        assert.strictEqual(refused._tag, "Refused")
+        if (refused._tag === "Refused") {
+          assert.include(refused.message, "placeholder")
+        }
+
+        let fetches = 0
+        const resolver = HetznerResolver.of({
+          fetch: () => {
+            fetches++
+            return Effect.fail(new HetznerLookupFailed({ detail: "must not be called" }))
+          },
+          selfAddresses: Effect.succeed([]),
+        })
+        const multiDel: AuthorizeRequest = {
+          ...callOf("DELETE", "https://api.hetzner.cloud/v1/servers/42"),
+          credential_ids: ["hetzner-dev", "hetzner-prod"],
+          credential_stamps: { "hetzner-dev": "a".repeat(32), "hetzner-prod": "b".repeat(32) },
+        }
+        const delResult = yield* Effect.result(classifyHetznerWithLookups(multiDel).pipe(Effect.provideService(HetznerResolver, resolver)))
+        assert.isTrue(Result.isFailure(delResult))
+        if (Result.isFailure(delResult)) {
+          assert.strictEqual(delResult.failure.code, "several_credentials")
+          assert.include(delResult.failure.message, "placeholder")
+        }
+        const multiRename: AuthorizeRequest = {
+          ...callOf("PUT", "https://api.hetzner.cloud/v1/servers/42", JSON.stringify({ name: "renamed-vm" })),
+          credential_ids: ["hetzner-dev", "hetzner-prod"],
+          credential_stamps: { "hetzner-dev": "a".repeat(32), "hetzner-prod": "b".repeat(32) },
+        }
+        const renameResult = yield* Effect.result(classifyHetznerWithLookups(multiRename).pipe(Effect.provideService(HetznerResolver, resolver)))
+        assert.isTrue(Result.isFailure(renameResult))
+        if (Result.isFailure(renameResult)) {
+          assert.strictEqual(renameResult.failure.code, "several_credentials")
+        }
+        assert.strictEqual(fetches, 0)
       }),
     )
   })

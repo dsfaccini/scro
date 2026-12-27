@@ -289,3 +289,20 @@ func TestNoProxyReleaseAssetsOverlap(t *testing.T) {
 		}
 	}
 }
+
+func TestGatePicksAllowlist(t *testing.T) {
+	t.Parallel()
+	for _, gate := range []string{"github", "aws"} {
+		if !GatePicks(store.Credential{Gate: gate}, store.Credential{Gate: gate}) {
+			t.Errorf("GatePicks(%q, %q) = false, want true", gate, gate)
+		}
+	}
+	for _, gate := range []string{"", "cloudflare", "gcp", "googleworkspace", "azure", "railway", "fly", "slack", "hetzner", "llm", "mcp", "pg", "route", "future"} {
+		if GatePicks(store.Credential{Gate: gate}, store.Credential{Gate: gate}) {
+			t.Errorf("GatePicks(%q, %q) = true, want false", gate, gate)
+		}
+	}
+	if GatePicks(store.Credential{Gate: "github"}, store.Credential{Gate: "aws"}) {
+		t.Error("GatePicks(github, aws) = true, want false")
+	}
+}

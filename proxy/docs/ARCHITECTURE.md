@@ -244,26 +244,23 @@ For each HTTP request inside a terminated connection:
    `Authorization` value after its scheme word, which must be the
    injection's, ignoring case; for `basic` the password of the one
    `Authorization: Basic` value; for `header` the one value of the named
-   header. It is compared, never logged, and dropped with every client
-   credential header at step 7. None, or several outside one group that no
-   placeholder picks → `403` with a refusal that names why (see Refusals). On
-   `api.cloudflare.com` the placeholder picks among several gated or not,
-   and several that no placeholder picks → `403`, so a gate there sees one
-   candidate (C348). On `backboard.railway.com` one match is the candidate;
-   of several, a credential group's too, the placeholder the request carries
-   in `Authorization` or `project-access-token` picks one, a request that
-   carries neither gets the one under `RAILWAY_TOKEN`, else
-   `RAILWAY_API_TOKEN`, and any other → `403` (`docs/design/railway.md` §7.1). On a host of the
-   gate `fly` the placeholder picks among several, as on
-   `api.cloudflare.com`, and flyctl's `Bearer` before a placeholder counts
-   for a `flyv1` injection (`docs/design/fly.md` §5.1). On `slack.com` and
-   `files.slack.com` it picks among several too, such as a bot's and a
-   user's token. On a host of the sigv4 host table, the access key ID in
-   `Authorization` picks one AWS credential when several match or the token
-   holds another under distinct access key placeholder names. The ID must
-   equal the effective placeholder of exactly one AWS credential the token
-   may use, and that credential must match the request. Otherwise the proxy
-   returns `403` (C-aws-placeholder-selection).
+   header; for `mcp_oauth` the bearer token matches either the stored
+   placeholder or `scro-mcp-<credential_id>`. It is compared, never logged,
+   and dropped with every client credential header at step 7. None, or several
+   outside a GitHub credential group that no placeholder picks → `403` with a
+   refusal that names why (see Refusals). Every gate except `github` (and
+   `pg`, which routes on `pg.scro.agent` by target contract and operation
+   kind) selects one candidate in the proxy process before calling the gate
+   (`docs/design/credential-selection.md`) (C-placeholder-selection-default):
+   Cloudflare, Fly.io, Hetzner Cloud, Slack, direct LLM, remote MCP, generic
+   ask-rule (`route`) and ungated credentials pick by placeholder when several
+   match; Railway picks by placeholder and falls back to `RAILWAY_TOKEN` then
+   `RAILWAY_API_TOKEN` when neither header is sent (`docs/design/railway.md`
+   §7.1); Google Cloud, Google Workspace and Azure require the bearer
+   placeholder on their host tables; and on the sigv4 host table the access
+   key ID in `Authorization` picks one AWS credential when several match or
+   the token holds another under distinct access key placeholder names
+   (C-aws-placeholder-selection).
    A candidate that does not fit the host gives `403`. On the exact URL the
    proxy would send, before it reads the body, it applies the refusals of
    `docs/design/aws-proxy.md` §4 (see Refusals).
@@ -2182,9 +2179,10 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   `token.replace`, `token.set_credentials`, `credential.set_tokens`,
   `credential.add`, `credential.put` and `credential.set_env` at the challenge, and
   `credential.put_many` at the action. Two credentials for GitHub or AWS may
-  share a name. Cloudflare, Google, Google Workspace, Azure, Railway, Fly.io
-  and Slack require a name for each holder
-  (C348, C331, C-several-railway-tokens, C-aws-placeholder-selection). A name
+  share a name. Every other gate and ungated credential requires a distinct
+  placeholder name for each holder on one machine token
+  (`docs/design/credential-selection.md`) (C-placeholder-selection-default,
+  C348, C331, C-several-railway-tokens, C-aws-placeholder-selection). A name
   two credentials shared before this stays until a change touches one of
   them.
   `credential.set_folder` (`ids`, `folder`) moves stored credentials into a

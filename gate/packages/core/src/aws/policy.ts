@@ -198,7 +198,7 @@ export const awsCredentialChoice = (policy: Pick<AwsPolicy, "credentials">, cand
   if (candidates.length !== 1 || only === undefined) {
     return {
       _tag: "Refused",
-      message: `scro: denied a call with several AWS credentials (${candidates.join(", ")}): the AWS gate sends each call with exactly one\nGive each AWS credential its own hosts in the proxy process.`,
+      message: `scro: denied a call with several AWS credentials (${candidates.join(", ")}): the proxy process chooses one by its access key ID placeholder\nSign the request with one credential's placeholder access key ID.`,
     }
   }
   const account = callAccount(policy, candidates)
