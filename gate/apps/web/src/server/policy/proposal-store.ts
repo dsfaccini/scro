@@ -2,7 +2,7 @@ import { canonicalJson, type ProposalState } from "@scro/core"
 import { Policy, type PolicyEdit, ProposalChange } from "@scro/core/github"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
-import { canonicalPolicy } from "./store"
+import { canonicalPolicy, stripLegacyNoneGrantCaps } from "./store"
 
 /** One gate's proposal, over its policy `P` and edit `E`. */
 export interface StoredProposalOf<P, E> {
@@ -93,6 +93,7 @@ export interface ProposalStoreOf<P, E> {
 export const makeProposalStore = <P, E>(
   gate: string,
   codecs: { readonly policy: Schema.Codec<P, string>; readonly edits: Schema.Codec<ReadonlyArray<E>, string> },
+  decodeRawPolicy: (raw: string) => string = (raw) => raw,
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -105,7 +106,7 @@ export const makeProposalStore = <P, E>(
           instanceId: row.instance_id,
           reason: row.reason,
           edits: yield* Schema.decodeEffect(codecs.edits)(row.edits),
-          policy: yield* Schema.decodeEffect(codecs.policy)(row.policy),
+          policy: yield* Schema.decodeEffect(codecs.policy)(decodeRawPolicy(row.policy)),
           state: stateOf(row),
         }
         return proposal
@@ -237,6 +238,10 @@ export class ProposalStore extends Context.Service<ProposalStore, ProposalStoreO
 ) {
   static readonly layer = Layer.effect(
     ProposalStore,
-    makeProposalStore("github", { policy: Schema.fromJsonString(Policy), edits: Schema.fromJsonString(ProposalChange) }),
+    makeProposalStore(
+      "github",
+      { policy: Schema.fromJsonString(Policy), edits: Schema.fromJsonString(ProposalChange) },
+      stripLegacyNoneGrantCaps,
+    ),
   )
 }

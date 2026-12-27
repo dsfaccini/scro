@@ -300,12 +300,13 @@ agent and on the page.
   default-branch push or an auto-merge, any commit; or, in red, the whole
   repo; the scope states the width. A grant keeps out its exclusions: force
   pushes from every push grant, PRs from forks from every merge grant, and
-  sensitive paths from a merge grant and a grant for the default branch or
-  `release/*` (C-sentence-approval-form). A merge,
-  auto-merge, default-branch push or tag push never gets a whole-repo grant;
-  a tag push grant pins the commit its tag points to, a dispatch grant the
-  commit its ref points to, a status grant its commit and state (D121, D203,
-  C190). Such a grant could only repeat the request, so the page offers none. A gate label gets
+  sensitive paths from every newly offered merge, auto-merge and `git.push`
+  grant (C-sentence-approval-form, C-github-grant-scoping). A merge,
+  auto-merge, default-branch or `release/*` push, or tag push never gets a
+  whole-repo grant; `tag.push`, `workflow.dispatch`, and `status.set` have
+  grant cap `none` because each pins its commit (tag and commit, ref and
+  commit, commit and state) (D121, D203, C190, C-github-grant-scoping), so the
+  page offers no timed grant while still offering a Stop asking rule. A gate label gets
   only the grant for this PR, and none on a PR whose head branch is in a
   fork (spar-10 §2). An action a chatops command triggers, or a label
   rename, gets no grant. The Now page lists every grant in force, and End

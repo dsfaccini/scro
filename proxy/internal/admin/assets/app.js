@@ -12316,9 +12316,20 @@ function titleWords(title) {
 // signedWords says what an action on its signed targets does, for the GitHub
 // actions with words of their own and for the route gate; null for any other.
 // targets is a request's or a grant's, and a target a grant leaves out is any.
-function signedWords(gate, action, targets, { wholeRepo = false, pulls = null } = {}) {
+function signedWords(gate, action, targets, { wholeRepo = false, pulls = null, facts = null } = {}) {
   if (gate === "route" && action === "route.call" && typeof targets.host === "string" && typeof targets.method === "string") {
-    return ["send a ", said(targets.method), " request to ", said(targets.host)];
+    const summaryFact = Array.isArray(facts)
+      ? facts.find((f) => f && f.key === "route:summary" && typeof f.value === "string" && f.value.trim() !== "")
+      : null;
+    const summary = summaryFact ? summaryFact.value.trim() : null;
+    const path = typeof targets.path === "string" && targets.path !== "" ? targets.path : null;
+    const genericSummary = path ? `${targets.method} ${targets.host}${path}` : `${targets.method} ${targets.host}`;
+    if (summary && summary !== genericSummary) {
+      const [first] = summary.split(/[\s,]/, 1);
+      if (SENTENCE_VERBS.has(first.toLowerCase())) return [said(lowerFirst(summary))];
+    }
+    const target = path ? `${targets.host}${path}` : targets.host;
+    return ["send a ", said(targets.method), " request to ", said(target)];
   }
   if (gate !== "github" || typeof targets.repo !== "string") return null;
   const repo = said(targets.repo);
@@ -12328,7 +12339,7 @@ function signedWords(gate, action, targets, { wholeRepo = false, pulls = null } 
     return [action === "pr.merge" ? "merge " : "turn on auto-merge for ", pr, " into ", said(targets.base ?? "any branch"), " of ", repo];
   }
   if (action === "git.push") {
-    return ["push to ", said(wholeRepo || targets.branch === undefined ? "any branch but the default branch" : targets.branch), " of ", repo];
+    return ["push to ", said(wholeRepo || targets.branch === undefined ? "any branch but the default branch or release/*" : targets.branch), " of ", repo];
   }
   return null;
 }
@@ -12340,7 +12351,7 @@ function requestWords(c, review, pulls = null) {
   const [action] = change.actions;
   const targets = action?.targets ?? {};
   const plain = change.actions.length === 1 && targets.command === undefined && targets.bot === undefined;
-  const words = plain ? signedWords(c.model.gate, action.action, targets, { pulls }) : null;
+  const words = plain ? signedWords(c.model.gate, action.action, targets, { pulls, facts: change.facts }) : null;
   return words ?? titleOnly(c, review);
 }
 
@@ -12448,6 +12459,20 @@ function pullLink(c, change) {
   if (c.model.gate !== "github" || !targets || !Number.isSafeInteger(targets.pr) || !/^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/.test(targets.repo ?? "")) return null;
   return h("a", { class: "pull-link", href: `https://github.com/${targets.repo}/pull/${targets.pr}`, target: "_blank", rel: "noopener noreferrer" },
     `Open pull request ${targets.pr} on GitHub`);
+}
+
+// routeEditRulesLink opens the credential on the vault page to edit ask rules; null for any other gate.
+function routeEditRulesLink(c, change) {
+  if (c.model.gate !== "route") return null;
+  const id = typeof change.credential?.id === "string" ? change.credential.id : "";
+  if (!v.CREDENTIAL_ID.test(id)) return null;
+  return h("a", {
+    class: "pull-link",
+    href: `#credential=${encodeURIComponent(id)}`,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    "aria-label": `Edit rules for ${rm.reveal(id)}`,
+  }, "Edit rules");
 }
 
 const requestAction = (action) => action ? h("code", { class: "meta", translate: "no" }, breakable(action)) : null;
@@ -12613,6 +12638,7 @@ function renderReady(c) {
     const reach = chosen ? grantControl(c, chosen, granted, sentence) : null;
     const foot = tapFoot(c, { denyHref });
     const pull = pullLink(c, review.change);
+    const editRules = routeEditRulesLink(c, review.change);
     // The link names the pull request, so its row would say it again.
     const unsaid = review.facts.filter((f) => f.ref !== sensitive?.ref && !(pull && f.ref === `${review.prefix}/targets/pr`) && !saidRow(c, review, f, words));
     const rawFacts = c.model.gate === "github"
@@ -12658,6 +12684,7 @@ function renderReady(c) {
         moreFieldsRow,
         requestFacts(partitioned.groupedAgentRows, { inlineAgent: true, change: review.change, primarySection: review.primarySection }),
         pull,
+        editRules,
         checksFold(c)),
       gateLines(dedupedTier1Warnings),
       notesBar,
@@ -12731,7 +12758,7 @@ function renderGroup(c, notices) {
       requestFacts(facts),
       sameAddressNotice ? null : r.address,
       requestReviewNotes({ ...r, warnings }, ` for request ${i + 1}`),
-      h("div", { class: "member-links" }, pullLink(m, m.v.change),
+      h("div", { class: "member-links" }, pullLink(m, m.v.change), routeEditRulesLink(m, m.v.change),
         requestDetails(m, r, `ceremony-signed-${i + 1}`, `Details for request ${i + 1}`, { withChecks: true })));
   });
   const denyHref = rm.returnHref(status && status.ui_origin, "/approvals");

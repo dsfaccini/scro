@@ -5,8 +5,9 @@ of truth for names, default modes and grant caps. Rule patterns match action
 names with `*` per dotted segment (`pr.*`).
 
 **Default mode** is what a fresh policy says. **Grants** is the largest grant an
-approval may create: `none` means every request needs its own approval. `—`
-means the same as `none`.
+approval may create: `none` means no timed grant can be created, so every
+request needs its own approval unless a signed rule allows it. `—` means the
+same as `none`.
 **Conditions** are the target attributes a rule can match on; some need a
 resolver lookup through the proxy process's read-through fetch.
 
@@ -35,7 +36,7 @@ resolver lookup through the proxy process's read-through fetch.
 | `git.push` | Create or update a branch: git push, `createRef`, `updateRef`, `createCommitOnBranch` | allow; `ask` on the default branch and `release/*` | 24 h, 250 uses | repo, branch, forced, sensitive |
 | `git.create_object` | Create a blob, tree, commit or tag object in the git database (REST `git/blobs`, `git/trees`, `git/commits`, `git/tags`), or upload Git LFS objects; moves no ref | allow | 24 h, 100 uses | repo |
 | `branch.delete` | Delete a branch | allow; `ask` on the default branch and `release/*` | 24 h, 100 uses | repo, branch |
-| `tag.push` | Create or move a tag | ask | 1 h, 20 uses; a push's grant pins the commit, so none is offered for a push | repo, tag, forced |
+| `tag.push` | Create or move a tag | ask | none | repo, tag, forced |
 | `tag.delete` | Delete a tag | ask | 1 h, 20 uses | repo, tag |
 | `release.draft` | Create or edit a draft release, upload assets to a draft | allow | 24 h, 100 uses | repo |
 | `release.publish` | Publish a release, edit or upload assets to a published release | ask | none | repo, tag |
@@ -44,12 +45,12 @@ resolver lookup through the proxy process's read-through fetch.
 | `advisory.publish` | Publish an advisory (`state: published`) or request a CVE for it; neither can be undone | ask | 1 h, 20 uses | repo |
 | `advisory.collaborators` | Set the users or teams who collaborate on an advisory (`collaborating_users`, `collaborating_teams`); they get its private fork | ask | none | repo |
 | `advisory.report` | Report a vulnerability privately to a repo's maintainers | ask | none | repo |
-| `workflow.dispatch` | Trigger a workflow run; the approval page shows the workflow file, every input and the commit the ref points to, and compares a ref other than the default branch with it | ask on the default branch; `deny` on any other ref unless a rule names it (D178) | 1 h, 20 uses; a grant pins the commit, so none is offered | repo, workflow, ref |
+| `workflow.dispatch` | Trigger a workflow run; the approval page shows the workflow file, every input and the commit the ref points to, and compares a ref other than the default branch with it | ask on the default branch; `deny` on any other ref unless a rule names it (D178) | none | repo, workflow, ref |
 | `workflow.rerun` | Rerun a workflow run or its jobs; the gate looks up the run's event, workflow and branch or tag (D123, C230) | ask; `allow` when the run's event is `pull_request` | 1 h, 20 uses | repo, workflow, event, tagRun |
 | `workflow.cancel` | Cancel a run | allow | 24 h, 100 uses | repo, workflow |
 | `workflow.approve` | Approve a fork PR's workflow run | ask | none | repo, workflow |
 | `workflow.manage` | Enable or disable a workflow | ask | none | repo, workflow |
-| `status.set` | Create a commit status or check run | ask | 1 h, 50 uses; a grant pins the commit, so none is offered | repo, context |
+| `status.set` | Create a commit status or check run | ask | none | repo, context |
 | `bot.invoke` | Make a bot or AI agent act with its own token and the repo's secrets: mention it in a comment, issue, PR or review (a chatops command), assign it an issue or PR, or request its review (spar-07 H5) | ask | none | repo, bot, command |
 | `deployment.create` | Create a deployment or deployment status | ask | none | repo, environment |
 | `environment.approve` | Approve or reject a pending deployment | ask | none | repo, environment |
@@ -349,21 +350,22 @@ page. Some grants are narrower than the cap says (D121):
   on a fork's PR every push to the fork would run or merge under the label
   (spar-10 §2).
 
-- `pr.merge`, `pr.auto_merge`, a `git.push` to the default branch and
-  `tag.push` never get a whole-repo grant: across the repo, only a rule the
-  person signs allows them without asking, and a proposal adding one must
-  carry only that one edit, shows in red and waits for explicit confirmation
-  before signing.
+- `pr.merge`, `pr.auto_merge`, a `git.push` to the default branch or
+  `release/*` and `tag.push` never get a whole-repo grant: across the repo,
+  only a rule the person signs allows them without asking, and a proposal
+  adding one must carry only that one edit, shows in red and waits for explicit
+  confirmation before signing (C-github-grant-scoping).
 - A merge grant covers this PR's base, any PR into it but one from a fork;
   an auto-merge grant this PR at any head or any PR into its base; a
   default-branch push grant this branch at any commit, never a force push.
-  Each keeps out sensitive paths, as a `release/*` push grant does
-  (C-sentence-approval-form).
-- A `tag.push` grant pins its tag and the commit the tag points to, so it
-  never covers moving the tag (D203); a `workflow.dispatch` grant its ref and
-  the commit the ref points to; a `status.set` grant pins its commit and
-  state. Such a grant could only let the same change through again, so the
-  approval page offers none for these actions.
+  Every newly offered merge, auto-merge and `git.push` grant keeps out
+  sensitive paths; older signed grants without `sensitive: false` remain valid
+  until they expire (C-sentence-approval-form, C-github-grant-scoping).
+- `tag.push`, `workflow.dispatch` and `status.set` have grant cap `none`
+  because each pins its commit (`tag` and commit for `tag.push`, `ref` and
+  commit for `workflow.dispatch`, commit and `state` for `status.set`), so a
+  grant could only let the same change through again. They still offer a "Stop
+  asking" rule (C-github-grant-scoping).
 - An `advisory.publish` grant covers every advisory of its repo: the gate
   keeps no advisory as a target (C223).
 - Every `git.push` grant keeps out a force push, and every `workflow.rerun`

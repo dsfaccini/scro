@@ -44,8 +44,16 @@ const world = () => {
   const w = new TestWorld("signed")
   w.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: shaA, title: "Fix typo", labels: [] })
   w.github.defaultBranches.push({ repo: "octo/hello", branch: "main" }, { repo: "ada/hello", branch: "main" }, { repo: "bob/lib", branch: "main" })
-  // A default-branch push asks only for a commit GitHub has, whose changes the page can show.
-  w.github = { ...w.github, commits: [{ repo: "ada/hello", sha: shaA }] }
+  // A default-branch push asks only for a commit GitHub has, whose changes the page can show;
+  // wholeRepo push grants require a verified sensitive: false comparison for covered branches.
+  w.github = {
+    ...w.github,
+    commits: [{ repo: "ada/hello", sha: shaA }],
+    comparisons: [
+      { repo: "ada/hello", branch: "docs", sha: shaA, baseSha: shaA, status: "ahead", aheadBy: 1, behindBy: 0, commits: [], paths: ["README.md"], complete: true },
+      { repo: "ada/hello", branch: "release/1", sha: shaA, baseSha: shaA, status: "ahead", aheadBy: 1, behindBy: 0, commits: [], paths: ["README.md"], complete: true },
+    ],
+  }
   return w
 }
 
@@ -150,7 +158,7 @@ describe("owner addition 2: a push outside the listed owners", () => {
     }).pipe(Effect.provide(worldLayer(world()))),
   )
 
-  it.effect("C214: Any branch signs a grant that covers the fork's other branches, never its default branch", () =>
+  it.effect("C214: Any branch signs a grant that covers the fork's other branches, never its default branch or release/*", () =>
     Effect.gen(function* () {
       const { browser, phone } = yield* signedIn
       const held = yield* Effect.forkChild(brokerCall(newBranchPush("ada/hello", "fix-typo")))
@@ -158,18 +166,24 @@ describe("owner addition 2: a push outside the listed owners", () => {
       const { options } = yield* approvalDetail(browser, id)
       assert.strictEqual(options?.forAWhile?.label, "Pushes to fix-typo")
       assert.deepStrictEqual(options?.forAWhile?.widths.map((w) => [w.key, w.chip, w.stillAsks]), [
-        ["exact", "This branch", ["force pushes"]],
-        ["wholeRepo", "Any branch", ["force pushes"]],
+        ["exact", "This branch", ["force pushes", "pushes that change CI, build or dependency files"]],
+        ["wholeRepo", "Any branch", ["force pushes", "pushes that change CI, build or dependency files"]],
       ])
       const chosen = { width: "wholeRepo", minutes: 240 }
       assert.strictEqual((yield* browser.post(chooseRoute, "/api/approvals/choose", { approvalId: id, chosen })).status, 200)
       assert.strictEqual((yield* approve(browser, phone, id, { minutes: 240, uses: 250, width: "wholeRepo" })).status, 200)
       assert.strictEqual((yield* Fiber.join(held)).decision, "allow")
-      assert.match((yield* approvalDetail(browser, id)).grant?.text ?? "", /git\.push on anything in ada\/hello; still asks: force pushes/)
+      assert.match(
+        (yield* approvalDetail(browser, id)).grant?.text ?? "",
+        /git\.push on anything in ada\/hello; still asks: force pushes, pushes that change CI, build or dependency files/,
+      )
       assert.strictEqual((yield* brokerCall(newBranchPush("ada/hello", "docs"))).decision, "allow")
       const toMain = yield* Effect.forkChild(brokerCall(newBranchPush("ada/hello", "main")))
       yield* runOutHold()
       assert.strictEqual((yield* Fiber.join(toMain)).decision, "deny")
+      const toRelease = yield* Effect.forkChild(brokerCall(newBranchPush("ada/hello", "release/1")))
+      yield* runOutHold()
+      assert.strictEqual((yield* Fiber.join(toRelease)).decision, "deny")
     }).pipe(Effect.provide(worldLayer(world()))),
   )
 })

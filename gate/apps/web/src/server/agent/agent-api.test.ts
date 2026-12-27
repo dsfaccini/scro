@@ -1258,7 +1258,7 @@ describe("agent approvals", () => {
 
   const pktLine = (line: string) => `${(Buffer.byteLength(line) + 4).toString(16).padStart(4, "0")}${line}`
 
-  it.effect("persona-01 §2: can answers a tag grant only for the commit it was approved for", () => {
+  it.effect("persona-01 §2: tag.push refuses timed grants (grantCap none) and can reports policy ask", () => {
     const world = worldWithPrs()
     world.github = { ...world.github, commits: [{ repo: "octo/hello", sha: shaA }] }
     const tagPush: AgentRequest = {
@@ -1271,7 +1271,8 @@ describe("agent approvals", () => {
       const { browser, phone } = yield* setUpPhone
       const held = yield* Effect.forkChild(brokerCall(tagPush))
       const [id = ""] = yield* pendingApprovals(browser)
-      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 20 })).status, 200)
+      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 20 })).status, 409)
+      assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
       assert.strictEqual((yield* Fiber.join(held)).decision, "allow")
       const tag = (sha?: string) =>
         ask(laptop, {
@@ -1279,9 +1280,8 @@ describe("agent approvals", () => {
           action: "tag.push",
           targets: { repo: "octo/hello", tag: "v1.4.0", ...(sha === undefined ? {} : { sha }) },
         })
-      assert.strictEqual((yield* tag(shaA)).decidedBy, "grant")
-      for (const moved of [yield* tag(), yield* tag("b".repeat(40))]) {
-        assert.deepStrictEqual([moved.mode, moved.decidedBy], ["ask", "policy"])
+      for (const query of [yield* tag(shaA), yield* tag(), yield* tag("b".repeat(40))]) {
+        assert.deepStrictEqual([query.mode, query.decidedBy], ["ask", "policy"])
       }
     }).pipe(Effect.provide(worldLayer(world)))
   })

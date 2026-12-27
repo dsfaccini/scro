@@ -193,4 +193,17 @@ describe("approval-options §6.4: Stop asking", () => {
     assert.strictEqual(mode(botDraft.policy, act("review.dismiss", { repo: "acme/web", pr: 13, author: "dependabot[bot]" })), "allow")
     assert.strictEqual(mode(botDraft.policy, act("review.dismiss", { repo: "acme/web", pr: 14, author: "alice" })), "ask")
   })
+
+  it("offers Stop asking for tag.push, workflow.dispatch, and status.set under grantCaps: [], and withholds it when policy.grantCaps explicitly sets cap: none", () => {
+    const cases: ReadonlyArray<ClassifiedAction> = [
+      act("tag.push", { repo: "acme/web", tag: "box-123", forced: false }),
+      act("workflow.dispatch", { repo: "acme/web", workflow: "deploy.yml", ref: "main", defaultBranch: "main", sha }),
+      act("status.set", { repo: "acme/web", context: "ci/lint", state: "success", sha }),
+    ]
+    for (const action of cases) {
+      assert.isAtLeast(drafts(base, action).length, 1, `${action.action} with grantCaps: []`)
+      const capped: Policy = { ...base, grantCaps: [{ action: action.action, cap: "none" }] }
+      assert.deepStrictEqual(drafts(capped, action), [], `${action.action} with explicit cap: none`)
+    }
+  })
 })

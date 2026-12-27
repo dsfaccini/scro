@@ -82,16 +82,17 @@ describe("actions", () => {
     )
   })
 
-  it("caps grants of the daily actions at 24 h, a push at 250 uses and the rest at 100, keeps 1 h for the others, and grants no release publish or unnamed write", () => {
+  it("caps grants of the daily actions at 24 h, a push at 250 uses and the rest at 100, keeps 1 h for the others, and gives commit-pinned or unnamed actions cap none", () => {
     const daily = ["pr.merge", "pr.auto_merge", "label.add", "label.remove", "label.manage", "branch.delete", "pr.retarget", "review.dismiss", "comment.delete"] as const
     for (const name of daily) assert.deepStrictEqual(actions[name].grantCap, { minutes: 1440, uses: 100 }, name)
     assert.deepStrictEqual(actions["git.push"].grantCap, { minutes: 1440, uses: 250 })
-    for (const name of ["review.approve", "workflow.rerun", "tag.push", "tag.delete", "workflow.dispatch", "advisory.publish"] as const) {
+    for (const name of ["review.approve", "workflow.rerun", "tag.delete", "advisory.publish"] as const) {
       assert.deepStrictEqual(actions[name].grantCap, { minutes: 60, uses: 20 }, name)
     }
-    assert.deepStrictEqual(actions["status.set"].grantCap, { minutes: 60, uses: 50 })
-    assert.strictEqual(actions["release.publish"].grantCap, "none")
-    assert.strictEqual(actions["write.other"].grantCap, "none")
+    for (const name of ["tag.push", "workflow.dispatch", "status.set", "release.publish", "write.other"] as const) {
+      assert.strictEqual(actions[name].grantCap, "none", name)
+      assert.isUndefined(actions[name].capReason, name)
+    }
   })
 
   it("lets only the person allow publishing an advisory or changing its collaborators (C223)", () => {

@@ -7,7 +7,9 @@ import {
   type Grant,
   excludedBy,
   grantContains,
+  grantOverlaps,
   GrantScope,
+  grantScopeOf,
   grantCovers,
   grantLoophole,
   grantScopeFor,
@@ -95,7 +97,7 @@ describe("grantScopeFor", () => {
   })
 
   it("leaves the pushed commit out of a grant for a branch that is not the default (D49)", () => {
-    assert.deepStrictEqual(scope(push("feature", shaA)).targets, { branch: "feature", forced: false })
+    assert.deepStrictEqual(scope(push("feature", shaA)).targets, { branch: "feature", forced: false, sensitive: false })
   })
 
   it("spar-05 §7: an exact scope with no targets is not a whole-repo scope", () => {
@@ -244,12 +246,13 @@ describe("D121: pinned grants (spar-03 §4)", () => {
   const covers = (s: GrantScope, action: ClassifiedAction) =>
     grantCovers(policy, grant(s), { agentId: "laptop", action, now: 0 })
 
-  it("refuses a whole-repo grant for merges, auto-merges and default-branch pushes", () => {
+  it("refuses a whole-repo grant for merges, auto-merges, default-branch pushes and release/* pushes", () => {
     const autoMerge: ClassifiedAction = { ...merge(12, shaA), action: "pr.auto_merge" }
-    for (const action of [merge(12, shaA), autoMerge, push("main", shaA), push("dev", shaA, "dev")]) {
+    for (const action of [merge(12, shaA), autoMerge, push("main", shaA), push("dev", shaA, "dev"), push("release/1", shaA)]) {
       assert.strictEqual(reasonOf(scopeResult(action, "wholeRepo")), "not-grantable", action.action)
     }
-    assert.strictEqual(reasonOf(scopeResult(push("release/1", shaA), "wholeRepo")), "ok")
+    assert.strictEqual(reasonOf(scopeResult(push("release/1", shaA), "exact")), "ok")
+    assert.strictEqual(reasonOf(scopeResult(push("feature", shaA), "wholeRepo")), "ok")
   })
 
   it("pins a default-branch push grant to its commit", () => {
@@ -265,15 +268,13 @@ describe("D121: pinned grants (spar-03 §4)", () => {
     assert.strictEqual(reasonOf(scopeResult(unknownDefault, "exact")), "not-grantable")
   })
 
-  it("pins a status.set grant to its commit and state", () => {
-    const pinned = scope(status("pending"))
-    assert.deepStrictEqual(pinned.targets, { context: "ci", sha: shaA, state: "pending" })
-    assert.isTrue(covers(pinned, status("pending")))
-    assert.isFalse(covers(pinned, status("success")))
-    assert.isFalse(covers(pinned, status("pending", shaB)))
-    assert.strictEqual(reasonOf(scopeResult(status(undefined), "exact")), "not-grantable")
-    assert.strictEqual(reasonOf(scopeResult(status("success", null), "exact")), "not-grantable")
+  it("refuses status.set grants because they pin commit and state (grantCap none)", () => {
+    assert.strictEqual(actions["status.set"].grantCap, "none")
+    assert.strictEqual(reasonOf(scopeResult(status("pending"), "exact")), "not-grantable")
     assert.strictEqual(reasonOf(scopeResult(status("success"), "wholeRepo")), "not-grantable")
+    const stored = grantScopeOf({ agentId: "laptop", action: status("pending"), limit: hour, width: "exact" })
+    assert.deepStrictEqual(stored?.targets, { context: "ci", sha: shaA, state: "pending" })
+    if (stored !== undefined) assert.isFalse(covers(stored, status("pending")))
   })
 
   it("a stored whole-repo merge grant, or one missing a pin, covers nothing", () => {
@@ -283,53 +284,67 @@ describe("D121: pinned grants (spar-03 §4)", () => {
     assert.isFalse(covers(unpinnedMain, push("main", shaA)))
   })
 
-  it("a whole-repo push grant covers other branches but never the default one", () => {
-    const wide = scope(push("release/1", shaA), { width: "wholeRepo" })
-    assert.isTrue(covers(wide, push("release/2", shaB)))
+  it("a whole-repo push grant covers feature branches but never the default branch, release/* or sensitive paths", () => {
+    const wide = scope(push("feature/a", shaA), { width: "wholeRepo" })
+    assert.deepStrictEqual(wide.targets, { forced: false, sensitive: false })
+    assert.isTrue(covers(wide, push("feature/b", shaB)))
     assert.isFalse(covers(wide, push("main", shaB)))
+    assert.isFalse(covers(wide, push("release/1", shaB)))
+    assert.isFalse(covers(wide, { ...push("feature/b", shaB), targets: { ...push("feature/b", shaB).targets, sensitive: true } }))
+    const { sensitive: _s, ...unknownSensitive } = push("feature/b", shaB).targets
+    assert.isFalse(covers(wide, { ...push("feature/b", shaB), targets: unknownSensitive }))
+    const releaseExact = scope(push("release/1", shaA), { width: "exact" })
+    assert.isFalse(grantContains(wide, releaseExact))
+    assert.isFalse(grantOverlaps(wide, releaseExact))
+    assert.deepStrictEqual(
+      excludedBy(wide, { agentId: "laptop", action: { ...push("release/1", shaB), targets: { ...push("release/1", shaB).targets, sensitive: true } } }),
+      [],
+    )
+    // A legacy stored wholeRepo push grant (without sensitive) still fails closed against release/*, and a new sensitive: false grant does not contain a legacy feature grant without sensitive.
+    const legacyWide: GrantScope = { agentId: "laptop", action: "git.push", repo: "acme/web", wholeRepo: true, targets: { forced: false }, limit: hour }
+    assert.isFalse(covers(legacyWide, push("release/1", shaB)))
+    const legacyFeature: GrantScope = { agentId: "laptop", action: "git.push", repo: "acme/web", wholeRepo: false, targets: { branch: "feature/a", forced: false }, limit: hour }
+    assert.isFalse(grantContains(wide, legacyFeature))
   })
 
   it("a whole-repo push grant keeps its exclusions, and decodes as a grant scope (C214)", () => {
     const wideScope = (action: ClassifiedAction, letThrough: ReadonlyArray<"sensitive"> = []) =>
       Result.getOrThrow(grantScopeFor(policy, { agentId: "laptop", action, limit: hour, width: "wholeRepo", letThrough }))
-    const fork: ClassifiedAction = { action: "git.push", targets: { repo: "ada/web", branch: "fix-typo", defaultBranch: "main", forced: false }, unresolved: [] }
+    const fork: ClassifiedAction = { action: "git.push", targets: { repo: "ada/web", branch: "fix-typo", defaultBranch: "main", forced: false, sensitive: false }, unresolved: [] }
     const cases: ReadonlyArray<{ readonly wide: GrantScope; readonly targets: GrantScope["targets"] }> = [
-      { wide: wideScope(push("release/1", shaA)), targets: { forced: false, sensitive: false } },
-      { wide: wideScope(push("release/1", shaA), ["sensitive"]), targets: { forced: false } },
-      { wide: wideScope(push("feature", shaA)), targets: { forced: false } },
-      { wide: wideScope(fork), targets: { forced: false } },
+      { wide: wideScope(push("feature", shaA)), targets: { forced: false, sensitive: false } },
+      { wide: wideScope(push("feature", shaA), ["sensitive"]), targets: { forced: false } },
+      { wide: wideScope(fork), targets: { forced: false, sensitive: false } },
     ]
     for (const { wide, targets } of cases) {
       assert.deepStrictEqual([wide.wholeRepo, wide.targets], [true, targets])
       assert.deepStrictEqual(Schema.decodeUnknownSync(GrantScope)(wide), wide)
     }
-    const forced = push("release/2", shaB)
-    assert.isFalse(covers(wideScope(push("release/1", shaA)), { ...forced, targets: { ...forced.targets, forced: true } }))
+    const forced = push("feature/2", shaB)
+    assert.isFalse(covers(wideScope(push("feature", shaA)), { ...forced, targets: { ...forced.targets, forced: true } }))
     // A whole-repo grant still names no target but its exclusions.
     assert.isFalse(Schema.is(GrantScope)({ ...wideScope(push("feature", shaA)), targets: { branch: "feature", forced: false } }))
     assert.isFalse(Schema.is(GrantScope)({ ...wideScope(push("feature", shaA)), anyCommit: true }))
   })
 
-  it("persona-01 §2: a grant for a tag pins the commit, so it never covers moving the tag", () => {
+  it("persona-01 §2: tag.push has grantCap none and never covers any stored grant", () => {
     const tagPush = (sha?: string): ClassifiedAction => ({
       action: "tag.push",
       targets: { repo: "acme/web", tag: "v1.4.0", ...(sha === undefined ? {} : { sha }) },
       unresolved: [],
     })
-    const pinned = scope(tagPush(shaA))
-    assert.deepStrictEqual(pinned.targets, { tag: "v1.4.0", sha: shaA })
-    assert.isTrue(covers(pinned, tagPush(shaA)))
-    assert.isFalse(covers(pinned, tagPush(shaB)))
-    assert.isFalse(covers(pinned, tagPush()))
+    assert.strictEqual(actions["tag.push"].grantCap, "none")
+    assert.strictEqual(reasonOf(scopeResult(tagPush(shaA), "exact")), "not-grantable")
     assert.strictEqual(reasonOf(scopeResult(tagPush(shaA), "wholeRepo")), "not-grantable")
     assert.strictEqual(reasonOf(scopeResult(tagPush(), "exact")), "not-grantable")
-    const storedUnpinned: GrantScope = { ...pinned, targets: { tag: "v1.4.0" } }
-    assert.isFalse(covers(storedUnpinned, tagPush(shaA)))
+    const stored = grantScopeOf({ agentId: "laptop", action: tagPush(shaA), limit: hour, width: "exact" })
+    assert.deepStrictEqual(stored?.targets, { tag: "v1.4.0", sha: shaA })
+    if (stored !== undefined) assert.isFalse(covers(stored, tagPush(shaA)))
   })
 
   it("a branch grant stops covering once that branch is the default", () => {
     const dev = scope(push("dev", shaA))
-    assert.deepStrictEqual(dev.targets, { branch: "dev", forced: false })
+    assert.deepStrictEqual(dev.targets, { branch: "dev", forced: false, sensitive: false })
     assert.isFalse(covers(dev, push("dev", shaA, "dev")))
   })
 })
@@ -474,13 +489,12 @@ describe("spar-10 §1a: a dispatch grant pins the ref and the commit it points t
   const covers = (s: GrantScope, action: ClassifiedAction) =>
     grantCovers(policy, grant(s), { agentId: "laptop", action, now: 0 })
 
-  it("covers the dispatch at that commit only, and the page offers it as no grant at all", () => {
-    const pinned = scope(dispatch(shaA))
-    assert.deepStrictEqual(pinned.targets, { ref: "staging", workflow: "deploy.yml", sha: shaA })
-    assert.isTrue(covers(pinned, dispatch(shaA)))
-    assert.isFalse(covers(pinned, dispatch(shaB)))
-    const storedUnpinned: GrantScope = { ...pinned, targets: { ref: "staging", workflow: "deploy.yml" } }
-    assert.isFalse(covers(storedUnpinned, dispatch(shaA)))
+  it("has grantCap none, rejects stored grants, and explains why no grant is offered", () => {
+    assert.strictEqual(actions["workflow.dispatch"].grantCap, "none")
+    assert.strictEqual(reasonOf(grantScopeFor(policy, { agentId: "laptop", action: dispatch(shaA), limit: hour, width: "exact" })), "not-grantable")
+    const stored = grantScopeOf({ agentId: "laptop", action: dispatch(shaA), limit: hour, width: "exact" })
+    assert.deepStrictEqual(stored?.targets, { ref: "staging", workflow: "deploy.yml", sha: shaA })
+    if (stored !== undefined) assert.isFalse(covers(stored, dispatch(shaA)))
     assert.strictEqual(
       noGrantReason(policy, dispatch(shaA)),
       "a workflow.dispatch grant pins this commit, so it could only let this same change through again, which approving once does",
@@ -508,6 +522,37 @@ describe("spar-10 §1a: a dispatch grant pins the ref and the commit it points t
       noGrantReason(cappedPolicy, labelAdd("needs-design")),
       "label.add gets no grant: each request needs its own approval",
     )
+  })
+})
+
+describe("review.dismiss timed grants preserve author", () => {
+  const dismiss = (pr: number, author?: string): ClassifiedAction => ({
+    action: "review.dismiss",
+    targets: { repo: "acme/web", pr, ...(author === undefined ? {} : { author }) },
+    unresolved: [],
+  })
+  const covers = (s: GrantScope, action: ClassifiedAction) =>
+    grantCovers(policy, grant(s), { agentId: "laptop", action, now: 0 })
+
+  it("keeps author on exact and anyPr grants so approving a bot review dismissal never covers human reviews", () => {
+    const bot = dismiss(12, "coderabbitai[bot]")
+    const human = dismiss(12, "alice")
+    const unknown = dismiss(12)
+    assert.deepStrictEqual(offeredGrantWidths(policy, bot), ["exact", "anyPr", "wholeRepo"])
+
+    const exact = scope(bot, { width: "exact" })
+    assert.deepStrictEqual(exact.targets, { pr: 12, author: "coderabbitai[bot]" })
+    assert.isTrue(covers(exact, bot))
+    assert.isFalse(covers(exact, human))
+    assert.isFalse(covers(exact, unknown))
+    assert.isFalse(covers(exact, dismiss(13, "coderabbitai[bot]")))
+
+    const anyPr = scope(bot, { width: "anyPr" })
+    assert.deepStrictEqual(anyPr.targets, { author: "coderabbitai[bot]" })
+    assert.isTrue(covers(anyPr, bot))
+    assert.isTrue(covers(anyPr, dismiss(13, "coderabbitai[bot]")))
+    assert.isFalse(covers(anyPr, human))
+    assert.isFalse(covers(anyPr, unknown))
   })
 })
 
