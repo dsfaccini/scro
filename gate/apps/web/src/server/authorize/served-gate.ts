@@ -33,6 +33,8 @@ import type {
   GrantOffer,
   Loophole,
   Sentence,
+  ShadowedRule,
+  ShadowWarning,
 } from "@scro/core"
 import type { Effect, Option, Result, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
@@ -318,7 +320,7 @@ export interface ApprovalPages<T extends GateTypes, R> {
 }
 
 /** Kind of high-impact change flagged by `PolicyComparer.agentIssue`. */
-export type HighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "credential-map" | "grant-cap"
+export type HighImpactKind = "allow" | "gate-label" | "merge-label" | "chatops" | "chatops-scope" | "credential-map" | "grant-cap"
 
 /**
  * A high-impact change in `next` over `inForce` (requires a single-edit
@@ -369,6 +371,10 @@ export interface PolicyPages<T extends GateTypes> {
   }
   /** The loophole warnings the policy page shows beside `rule`, per action. */
   readonly ruleLoopholes: (rule: T["rule"]) => ReadonlyArray<{ readonly action: string; readonly loophole: Loophole }>
+  /** Rules in `policy` that can never win because an incomparable stricter rule covers them. */
+  readonly shadowWarnings?: (policy: T["policy"]) => ReadonlyArray<ShadowWarning>
+  /** Rules added/edited in `next` vs `baseline` that are shadowed by a stricter covering rule. */
+  readonly shadowedAddedRules?: (baseline: T["policy"], next: T["policy"]) => ReadonlyArray<ShadowedRule>
   /**
    * Whether the signed policy change names the gate (`policy/sign.ts`
    * `policyChange`). GitHub's does not: it keeps the form gate D75 signed

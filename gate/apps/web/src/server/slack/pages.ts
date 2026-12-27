@@ -17,6 +17,8 @@ import {
   slackEditGuide,
   slackEditsWithoutEffect,
   slackEditText,
+  slackShadowedAddedRules,
+  slackShadowWarnings,
   slackFact,
   slackGateId,
   type SlackGateTypes,
@@ -361,6 +363,8 @@ export const slackPolicyPages: PolicyPages<SlackGateTypes> = {
   lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: slackEditText,
   ruleLoopholes: slackRuleLoopholes,
+  shadowWarnings: slackShadowWarnings,
+  shadowedAddedRules: slackShadowedAddedRules,
   changeNamesGate: true,
   firstBaseline: () => slackDefaultPolicy,
   comparer: () => ({

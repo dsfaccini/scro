@@ -3177,15 +3177,28 @@ expect("store a preset's key under its own names: the names show in red and are 
   orNamed.sent.status === 201 && JSON.stringify(checks.keyNamed.names) === '["OPENROUTER_EAP_KEY"]' && checks.keyNamed.red
   && JSON.stringify(orNamedResult.body.env) === '["OPENROUTER_EAP_KEY"]', [orNamed.sent, checks.keyNamed, orNamedResult]);
 await page.click('#key-done button:has-text("Done")');
-// A Cloudflare key's store screen offers what agents may do (C365): Ask me
-// before changes by default; Let agents do what this token allows goes on,
-// once stored, to the gate app's page that signs it.
+// A Cloudflare key's store screen reads the account's current Cloudflare policy
+// state from the gate before the store tap (C365, C-cloudflare-store-choice-policy-state):
+// when the account asks before changes, it states that state, shows the allow
+// choice's account-wide all-machines scope and policy-editor link directly on
+// the choice, and goes on to the gate app's sign page if "allow" is picked.
 const cfAllow = await sendOffer("cloudflare", "cf_browser_check_allow_key_00000", { for: [] });
 await openLink(`#offer=${cfAllow.id}`);
 await keyAt("ready");
-checks.storeChoice = await page.evaluate(() => [...document.querySelectorAll("#key-main fieldset.choices label")].map((l) => [l.textContent, l.querySelector("input").checked]));
-expect("store a Cloudflare key: the store screen offers Ask me before changes, picked, and Let agents do what this token allows",
-  JSON.stringify(checks.storeChoice) === JSON.stringify([["Ask me before changes", true], ["Let agents do what this token allows", false]]), checks.storeChoice);
+await page.waitForFunction(() => document.querySelector("#key-choice fieldset.choices")?.getAttribute("data-cloudflare-policy") === "asks", null, { timeout: 15000 });
+checks.storeChoice = await page.evaluate(() => ({
+  labels: [...document.querySelectorAll("#key-main fieldset.choices label")].map((l) => [l.textContent, l.querySelector("input").checked]),
+  stateText: document.querySelector("#key-choice .choice-state")?.textContent || "",
+  scopeText: document.querySelector("#key-choice .choice-scope")?.textContent || "",
+  policyHref: document.querySelector("#key-choice .choice-scope a")?.getAttribute("href") || "",
+}));
+expect("store a Cloudflare key (policy asks): shows policy state, radio options, explicit account-wide scope, and policy editor link",
+  JSON.stringify(checks.storeChoice.labels) === JSON.stringify([["Ask me before changes", true], ["Let agents do what this token allows", false]])
+  && checks.storeChoice.stateText === "This account asks before changes."
+  && checks.storeChoice.scopeText.includes("Acme (a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4)")
+  && checks.storeChoice.scopeText.includes("every machine holding a key there")
+  && checks.storeChoice.scopeText.includes("Locked actions")
+  && checks.storeChoice.policyHref === "https://scro.example/policy?gate=cloudflare", checks.storeChoice);
 await page.check('#key-main input[name=key-choice][value=allow]');
 await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
 await capture("key-store-choice");
@@ -3194,12 +3207,58 @@ await keyAt("done");
 const cfAllowResult = await agentJSON("/v1/credential-offers/result", { offer_id: cfAllow.id });
 checks.storeChoiceNext = await page.evaluate(() => [...document.querySelectorAll("#key-done a.button")].map((a) => [a.textContent, a.getAttribute("href")]));
 checks.storeChoiceText = await text("#key-done p");
-expect("store a Cloudflare key: Let agents do what this token allows goes on to the gate app's page for the stored key",
+expect("store a Cloudflare key (policy asks): Let agents do what this token allows goes on to the gate app's page for the stored key",
   cfAllowResult.body.state === "stored"
   && JSON.stringify(checks.storeChoiceNext) === JSON.stringify([["Next: sign policy to allow", `https://scro.example/onboarding/cloudflare/${cfAllowResult.body.credential_id}`]])
   && checks.storeChoiceText.some((p) => p.includes("Default asks stay in force until you sign the policy on scro")),
   [cfAllowResult, checks.storeChoiceNext, checks.storeChoiceText]);
 await page.click('#key-done button:has-text("Done")');
+// When the account's active Cloudflare policy already allows every action (policy v4),
+// the store screen shows that state, omits the no-op radio choice, and after storing
+// skips both "Default asks stay in force" and "Next: sign policy to allow".
+await fetch("http://127.0.0.1:62787/fake/cloudflare-policy", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ allows: true, policy_version: 4 }),
+});
+const cfAlreadyAllows = await sendOffer("cloudflare", "cf_browser_check_already_allows_00", { for: [] });
+await openLink(`#offer=${cfAlreadyAllows.id}`);
+await keyAt("ready");
+await page.waitForFunction(() => document.querySelector("#key-choice fieldset.choices")?.getAttribute("data-cloudflare-policy") === "allows", null, { timeout: 15000 });
+await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
+checks.storeChoiceAlreadyAllows = await page.evaluate(() => ({
+  radios: document.querySelectorAll('#key-choice input[name="key-choice"]').length,
+  stateText: document.querySelector("#key-choice .choice-state")?.textContent || "",
+  scopeText: document.querySelector("#key-choice .choice-scope-full")?.textContent || "",
+  policyHref: document.querySelector("#key-choice .choice-scope-full a")?.getAttribute("href") || "",
+}));
+expect("store a Cloudflare key (policy already allows): shows policy v4 state, scope, policy editor link, and no radio buttons",
+  checks.storeChoiceAlreadyAllows.radios === 0
+  && checks.storeChoiceAlreadyAllows.stateText === "This account already lets agents act without asking (policy v4)."
+  && checks.storeChoiceAlreadyAllows.scopeText.includes("Acme (a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4)")
+  && checks.storeChoiceAlreadyAllows.scopeText.includes("every machine holding a key there")
+  && checks.storeChoiceAlreadyAllows.policyHref === "https://scro.example/policy?gate=cloudflare",
+  checks.storeChoiceAlreadyAllows);
+await capture("key-store-choice-allows");
+await page.click("#key-store");
+await keyAt("done");
+const cfAlreadyAllowsResult = await agentJSON("/v1/credential-offers/result", { offer_id: cfAlreadyAllows.id });
+checks.storeChoiceAlreadyAllowsDone = {
+  buttons: await page.evaluate(() => [...document.querySelectorAll("#key-done a.button")].map((a) => [a.textContent, a.getAttribute("href")])),
+  text: await text("#key-done p"),
+};
+expect("store a Cloudflare key (policy already allows): skips default-asks warning and Next sign button",
+  cfAlreadyAllowsResult.body.state === "stored"
+  && checks.storeChoiceAlreadyAllowsDone.buttons.length === 0
+  && !checks.storeChoiceAlreadyAllowsDone.text.some((p) => p.includes("Default asks stay in force"))
+  && checks.storeChoiceAlreadyAllowsDone.text.some((p) => p === "This account already lets agents act without asking (policy v4)."),
+  [cfAlreadyAllowsResult, checks.storeChoiceAlreadyAllowsDone]);
+await page.click('#key-done button:has-text("Done")');
+await fetch("http://127.0.0.1:62787/fake/cloudflare-policy", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ allows: false, policy_version: null }),
+});
 // A second GitHub key proposed for a token that already holds one (github-octo):
 // the challenge allows it, the store screen warns about routing and Replace,
 // unticking hides the warning, and one tap stores it.
@@ -3235,6 +3294,20 @@ checks.cfNoAICheck = (await text("#key-check"))[0] || "";
 expect("store a key whose service check fails: warns naming Workers AI and code 10000, and still lets the person store it",
   cfNoAI.sent.status === 201 && checks.cfNoAICheck.includes("Workers AI") && checks.cfNoAICheck.includes("code 10000") && checks.cfNoAICheck.includes("You can still store it."),
   [cfNoAI.sent, checks.cfNoAICheck]);
+await page.click("#key-store");
+await keyAt("done");
+await page.click('#key-done button:has-text("Done")');
+// Restricted ElevenLabs key lacking models_read: replayed from the scrubbed
+// offline fixture, reports a valid restricted key instead of a revoked error.
+const elRestricted = await sendOffer("elevenlabs", "sk_fixture_elevenlabs_restricted_000000", { for: [] });
+await openLink(`#offer=${elRestricted.id}`);
+await keyAt("ready");
+await page.waitForFunction(() => (document.getElementById("key-check")?.textContent || "").includes("models_read"), null, { timeout: 15000 });
+checks.elRestrictedCheck = (await text("#key-check"))[0] || "";
+expect("store a restricted ElevenLabs key lacking models_read: key check reports valid restricted key instead of failure",
+  elRestricted.sent.status === 201 && checks.elRestrictedCheck === "Valid restricted ElevenLabs key (missing models_read)."
+  && !checks.elRestrictedCheck.includes("Key check failed."),
+  [elRestricted.sent, checks.elRestrictedCheck]);
 await page.click("#key-store");
 await keyAt("done");
 await page.click('#key-done button:has-text("Done")');
@@ -3435,6 +3508,33 @@ checks.cfRequest = await page.evaluate(() => { const a = document.querySelector(
 expect("request: a Cloudflare request links the token page with the permissions it names", cfAsk.status === 201
   && checks.cfRequest?.href === "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%5D&name=scro"
   && checks.cfRequest.target === "_blank" && checks.cfRequest.text.startsWith("Cloudflare's key page with laptop-claude's permissions"), [cfAsk, checks.cfRequest]);
+await back("#key-view");
+// Broad Cloudflare account token on a heavily populated account (>64 KiB
+// unpaginated /workers/scripts payload, replayed from provider_responses.json).
+const cfHeavyAsk = await agentJSON("/v1/credential-requests", {
+  preset: "cloudflare",
+  env: ["CF_HEAVY_FIXTURE_TOKEN"],
+  secret_page: {
+    permissions: [
+      { key: "account_settings", type: "read" },
+      { key: "workers_scripts", type: "edit" },
+      { key: "workers_kv_storage", type: "edit" },
+      { key: "workers_r2", type: "edit" },
+      { key: "d1", type: "edit" },
+    ],
+  },
+});
+await openLink(`#request=${cfHeavyAsk.body.request_id}`);
+await keyAt("waitingForKey");
+await page.fill("#key-paste", "cf_fixture_heavy_account_000000");
+await page.click("#key-paste-use");
+await keyAt("ready");
+await page.waitForFunction(() => (document.getElementById("key-check")?.textContent || "").includes("Example Heavy Account"), null, { timeout: 15000 });
+checks.cfHeavyCheck = (await text("#key-check"))[0] || "";
+expect("request: broad Cloudflare token passes key check on >64 KiB /workers/scripts fixture",
+  cfHeavyAsk.status === 201
+  && checks.cfHeavyCheck === "Active Cloudflare token on Example Heavy Account; checked Account Settings, Workers Scripts, Workers KV, Workers R2, D1.",
+  [cfHeavyAsk, checks.cfHeavyCheck]);
 await back("#key-view");
 // A request for a Slack user token warns of its reach, and folds the steps that name the scopes.
 const slackAsk = await askKey("slack-user");

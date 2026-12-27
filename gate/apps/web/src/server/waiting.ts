@@ -180,6 +180,7 @@ export const proxyItems = (sources: ProxySources, now: number): ProxyPart => {
           requestId: notice.id,
           title: notice.title,
           names: notice.names === true,
+          ...(notice.rules === true ? { rules: true } : {}),
           expiresAt,
         })
       }

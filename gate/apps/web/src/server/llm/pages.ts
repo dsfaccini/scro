@@ -18,6 +18,8 @@ import {
   llmEditGuide,
   llmEditsWithoutEffect,
   llmEditText,
+  llmShadowedAddedRules,
+  llmShadowWarnings,
   type LlmGateTypes,
   llmGrantCapFor,
   llmGrantContains,
@@ -283,6 +285,8 @@ export const llmPolicyPages: PolicyPages<LlmGateTypes> = {
     ]),
   editText: llmEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(llmPolicyRules, rule),
+  shadowWarnings: llmShadowWarnings,
+  shadowedAddedRules: llmShadowedAddedRules,
   changeNamesGate: true,
   firstBaseline: () => llmDefaultPolicy,
   comparer: () => ({

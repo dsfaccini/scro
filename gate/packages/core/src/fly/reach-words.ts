@@ -34,4 +34,7 @@ export const flyTargetNames: Readonly<Record<string, string>> = {
   secret: "the secret",
   machine: "the Machine",
   volume: "the volume",
+  certificate: "the certificate",
+  release: "the release",
+  image: "the image",
 }

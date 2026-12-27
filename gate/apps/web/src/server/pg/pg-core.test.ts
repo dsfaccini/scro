@@ -21,6 +21,7 @@ import {
   evaluatePgAction,
   pgActions,
   pgApprovalContext,
+  pgCredentialChoice,
   pgGrantOffer,
   pgNoGrantReason,
   PgOperationPin,
@@ -143,6 +144,17 @@ describe("action.v1 and pg gate", () => {
     const driftRes = evaluatePgAction(policy, drifted)
     assert.strictEqual(driftRes.mode, "deny")
     assert.strictEqual(driftRes.reason, "contract_drift")
+
+    assert.deepStrictEqual(pgCredentialChoice(["pg-sample-exec"]), { _tag: "Chosen", credential: { id: "pg-sample-exec" } })
+    assert.strictEqual(pgCredentialChoice(["pg-sample-reader", "pg-sample-exec"])._tag, "Refused")
+
+    const wrongCred = classifyPgActionV1({
+      ...vec.action,
+      operation: { ...vec.action.operation, credential_id: "pg-other-exec" },
+    })
+    const wrongCredRes = evaluatePgAction(policy, wrongCred)
+    assert.strictEqual(wrongCredRes.mode, "deny")
+    assert.strictEqual(wrongCredRes.reason, "contract_drift")
   })
 
   it("wires pg.read timed grants end-to-end while keeping pg.mutation single-use", () => {

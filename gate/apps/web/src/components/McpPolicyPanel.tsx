@@ -12,7 +12,7 @@ import { Result, Schema } from "effect"
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { capText, filterMatches, gateChangeLines, gateRuleWarnings, ruleLoopholesWith } from "../lib/policy-view"
+import { capText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings, ruleLoopholesWith } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
@@ -767,6 +767,10 @@ export function McpPolicyPanel({ gatePick }: { readonly gatePick?: ReactNode }) 
             lines={gateChangeLines(reviewing.review.review)}
             loosens={reviewing.review.review.loosens}
             ruleWarnings={gateRuleWarnings(reviewing.review.review)}
+            shadowWarnings={reviewing.review.review.shadowWarnings ?? []}
+            shadowedRules={reviewing.review.review.shadowedRules ?? []}
+            empty={gateEmptyMessage(name, inForce.version, reviewing.review.review)}
+            allowPrimarySignWhenEmpty={inForce.version === null && reviewing.review.review.emptyReason === "matches_in_force"}
             busy={busy}
             opening={opening}
             signLabel="Sign on the vault page"

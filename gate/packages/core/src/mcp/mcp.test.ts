@@ -15,6 +15,7 @@ import {
   hasMcpSchemaDrift,
   mcpAllowAllPolicy,
   mcpApprovalContext,
+  mcpCredentialChoice,
   mcpDefaultPolicy,
   mcpGrantOffer,
   mcpRecheckDifference,
@@ -495,4 +496,13 @@ describe("mcp core", () => {
       assert.strictEqual(promptDraft === undefined ? "" : mcpRuleReach(promptDraft.rule), "get prompt release_notes on mcp-linear")
     }),
   )
+
+  it("selects a single MCP candidate and refuses multiple candidates with placeholder guidance", () => {
+    assert.deepStrictEqual(mcpCredentialChoice(["mcp-alpha"]), { _tag: "Chosen", credential: { id: "mcp-alpha" } })
+    const refused = mcpCredentialChoice(["mcp-alpha", "mcp-beta"])
+    assert.strictEqual(refused._tag, "Refused")
+    if (refused._tag === "Refused") {
+      assert.include(refused.message, "placeholder")
+    }
+  })
 })

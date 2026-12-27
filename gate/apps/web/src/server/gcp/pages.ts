@@ -20,6 +20,8 @@ import {
   gcpEditGuide,
   gcpEditsWithoutEffect,
   gcpEditText,
+  gcpShadowedAddedRules,
+  gcpShadowWarnings,
   type GcpGateTypes,
   gcpGrantContains,
   gcpGrantCapFor,
@@ -424,6 +426,8 @@ export const gcpPolicyPages: PolicyPages<GcpGateTypes> = {
     ]),
   editText: gcpEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(gcpPolicyRules, rule),
+  shadowWarnings: gcpShadowWarnings,
+  shadowedAddedRules: gcpShadowedAddedRules,
   changeNamesGate: true,
   // A Google Cloud policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.
   firstBaseline: () => gcpDefaultPolicy,

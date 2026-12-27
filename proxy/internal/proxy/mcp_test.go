@@ -25,6 +25,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/mcpoauth"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
@@ -281,5 +282,194 @@ func TestNamingHostIncludesAskOnlyCredentialAndCustomOfferAllowsAsk(t *testing.T
 	}
 	if err := admin.CheckCustomOffer(offer); err != nil {
 		t.Fatalf("CheckCustomOffer rejected ask-only custom offer: %v", err)
+	}
+}
+
+// TestMCPPlaceholderSelection verifies that holding multiple MCP credentials
+// on the same host and machine token selects deterministically by placeholder
+// for both static-key credentials and SchemeMCPOAuth credentials (using
+// mcpoauth.PlaceholderFor), sending one candidate to gate "mcp" and refusing
+// missing/unknown placeholders in MCP's JSON-RPC 2.0 error envelope.
+func TestMCPPlaceholderSelection(t *testing.T) {
+	t.Parallel()
+	upCA := sharedUpstreamCA(t)
+	const mcpHost = "mcp-multi.example.com"
+
+	var upMu sync.Mutex
+	var gotAuths []string
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upMu.Lock()
+		gotAuths = append(gotAuths, r.Header.Get("Authorization"))
+		upMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+	}))
+	up.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return upCA.Leaf(hello.ServerName) }}
+	up.StartTLS()
+	defer up.Close()
+	upAddr := up.Listener.Addr().String()
+
+	var gateMu sync.Mutex
+	var gateCalls []map[string]any
+	h := newHarness(t, func(c *Config) {
+		c.UpstreamRoots.AddCert(upCA.Certificate())
+		c.Resolver = fakeResolver{mcpHost: netip.MustParseAddr("127.0.0.1")}
+		var d net.Dialer
+		c.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if _, port, _ := net.SplitHostPort(address); port == "443" {
+				address = upAddr
+			}
+			return d.DialContext(ctx, network, address)
+		}
+	})
+	h.setAuthorize(func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
+		gateMu.Lock()
+		gateCalls = append(gateCalls, body)
+		gateMu.Unlock()
+		ids := body["credential_ids"].([]any)
+		credID := ids[0].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"decision": "allow", "credential_id": credID,
+			"request_hash": expectedHash(credID, body),
+		})
+	})
+
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds,
+		store.Credential{
+			ID: "mcp-alpha", Gate: mcp.Gate, Group: mcp.Gate,
+			Allow:  []allowlist.Rule{{Host: mcpHost, Methods: []string{"*"}, Path: "/**"}},
+			Deny:   []allowlist.Rule{},
+			Inject: []store.Injection{{Host: mcpHost, Scheme: store.SchemeBearer}},
+			Env:    []string{"MCP_ALPHA_TOKEN"}, Placeholder: "scro-mcp-alpha",
+		},
+		store.Credential{
+			ID: "mcp-beta", Gate: mcp.Gate, Group: mcp.Gate,
+			Allow:  []allowlist.Rule{{Host: mcpHost, Methods: []string{"*"}, Path: "/**"}},
+			Deny:   []allowlist.Rule{},
+			Inject: []store.Injection{{Host: mcpHost, Scheme: store.SchemeBearer}},
+			Env:    []string{"MCP_BETA_TOKEN"}, Placeholder: "scro-mcp-beta",
+		},
+	)
+	h.state.secrets["mcp-alpha"] = []byte("real-mcp-alpha")
+	h.state.secrets["mcp-beta"] = []byte("real-mcp-beta")
+	tok := h.state.tokens[h.tokenID]
+	tok.Credentials = append(tok.Credentials, "mcp-alpha", "mcp-beta")
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+
+	send := func(auth string) (int, string) {
+		t.Helper()
+		tc, br := h.terminated(mcpHost + ":443")
+		defer tc.Close()
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+		var authLine string
+		if auth != "" {
+			authLine = "Authorization: " + auth + "\r\n"
+		}
+		req := fmt.Sprintf("POST /mcp HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\n%sContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			mcpHost, authLine, len(body), body)
+		if _, err := io.WriteString(tc, req); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(br), &http.Request{Method: http.MethodPost})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(data)
+	}
+
+	if st, b := send("Bearer scro-mcp-alpha"); st != http.StatusOK {
+		t.Fatalf("mcp-alpha: %d %s", st, b)
+	}
+	if st, b := send("Bearer scro-mcp-beta"); st != http.StatusOK {
+		t.Fatalf("mcp-beta: %d %s", st, b)
+	}
+	for _, bad := range []string{"", "Bearer unknown"} {
+		st, b := send(bad)
+		if st != http.StatusForbidden || !strings.Contains(b, `"jsonrpc":"2.0"`) || !strings.Contains(b, "several credentials match") {
+			t.Fatalf("bad MCP auth %q = %d %s", bad, st, b)
+		}
+	}
+
+	gateMu.Lock()
+	if len(gateCalls) != 2 {
+		t.Fatalf("gateCalls = %d, want 2", len(gateCalls))
+	}
+	if ids, _ := gateCalls[0]["credential_ids"].([]any); len(ids) != 1 || ids[0] != "mcp-alpha" {
+		t.Fatalf("gateCalls[0] credential_ids = %v, want [mcp-alpha]", gateCalls[0]["credential_ids"])
+	}
+	if ids, _ := gateCalls[1]["credential_ids"].([]any); len(ids) != 1 || ids[0] != "mcp-beta" {
+		t.Fatalf("gateCalls[1] credential_ids = %v, want [mcp-beta]", gateCalls[1]["credential_ids"])
+	}
+	gateMu.Unlock()
+
+	upMu.Lock()
+	if !slices.Equal(gotAuths, []string{"Bearer real-mcp-alpha", "Bearer real-mcp-beta"}) {
+		t.Fatalf("upstream MCP auths = %v", gotAuths)
+	}
+	upMu.Unlock()
+
+	// Verify SchemeMCPOAuth selection via mcpoauth.PlaceholderFor(cred.ID) when
+	// two OAuth 2.1 MCP credentials share one host on the same machine token.
+	const oauthHost = "mcp-oauth-multi.example.com"
+	oauthA := store.Credential{
+		ID: "mcp-oauth-a", Gate: mcp.Gate, Group: mcp.Gate,
+		Allow:  []allowlist.Rule{{Host: oauthHost, Methods: []string{"*"}, Path: "/**"}},
+		Inject: []store.Injection{{Host: oauthHost, Scheme: store.SchemeMCPOAuth}},
+		MCPOAuth: &store.MCPOAuth{
+			ResourceOrigin: "https://" + oauthHost,
+			TokenEndpoint:  "https://auth.example/token",
+			ClientID:       "client-a",
+		},
+	}
+	oauthB := store.Credential{
+		ID: "mcp-oauth-b", Gate: mcp.Gate, Group: mcp.Gate,
+		Allow:  []allowlist.Rule{{Host: oauthHost, Methods: []string{"*"}, Path: "/**"}},
+		Inject: []store.Injection{{Host: oauthHost, Scheme: store.SchemeMCPOAuth}},
+		MCPOAuth: &store.MCPOAuth{
+			ResourceOrigin: "https://" + oauthHost,
+			TokenEndpoint:  "https://auth.example/token",
+			ClientID:       "client-b",
+		},
+	}
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds, oauthA, oauthB)
+	tok = h.state.tokens[h.tokenID]
+	tok.Credentials = append(tok.Credentials, oauthA.ID, oauthB.ID)
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+
+	for _, tc := range []struct {
+		bearer string
+		wantID string
+	}{
+		{mcpoauth.PlaceholderFor(oauthA.ID), oauthA.ID},
+		{mcpoauth.PlaceholderFor(oauthB.ID), oauthB.ID},
+		{"scro-mcp-unknown", ""},
+	} {
+		req, err := http.NewRequest(http.MethodPost, "https://"+oauthHost+"/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.RequestURI = "/mcp"
+		req.Header.Set("Authorization", "Bearer "+tc.bearer)
+		cands, kind, _ := h.proxy.match(tok, req, oauthHost+":443", false, pickNone)
+		if tc.wantID == "" {
+			if cands != nil || kind != refSeveralCredentials {
+				t.Fatalf("bearer %q: cands=%v kind=%v, want refSeveralCredentials", tc.bearer, cands, kind)
+			}
+			continue
+		}
+		if len(cands) != 1 || cands[0].ID != tc.wantID {
+			t.Fatalf("bearer %q: cands=%v, want [%s]", tc.bearer, credentialIDs(cands), tc.wantID)
+		}
 	}
 }

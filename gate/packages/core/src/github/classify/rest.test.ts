@@ -2,8 +2,9 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { type ActionName, actionNames } from "../actions"
 import type { ClassifiedAction, TargetKey, Targets } from "../classified-action"
-import { defaultPolicy, evaluate, type Policy } from "../policy"
+import { defaultChatops, defaultPolicy, evaluate, type Policy } from "../policy"
 import { Resolver } from "../resolver"
+import { ChatopsCommands } from "./chatops"
 import { classify } from "./index"
 import type { JsonValue } from "./json"
 import {
@@ -1546,6 +1547,32 @@ describe("spar-10 §2: a label action on a PR names the repo its head branch liv
       assert.deepStrictEqual(yield* labelOn(12), [a("label.add", { repo, pr: 12, headRepo: repo, label: "safe-to-test" })])
       assert.deepStrictEqual(yield* labelOn(13), [a("label.add", { repo, pr: 13, headRepo: "ada/web", label: "safe-to-test" })])
       assert.deepStrictEqual(yield* labelOn(3), [a("label.add", { repo, pr: 3, label: "safe-to-test" })])
+    }),
+  )
+})
+
+describe("C-chatops-word-repos: per-repo whole-word /deploy in REST classification", () => {
+  const scoped = defaultChatops.map((c) => (c.command === "/deploy" ? { ...c, wordRepos: ["acme/web"] } : c))
+  const issue = (targetRepo: string, body: string) =>
+    Effect.gen(function* () {
+      const req = yield* request("POST", `${api}/repos/${targetRepo}/issues`, { body: { title: "Docs", body } })
+      return (yield* classify(req)).map((x) => x.action)
+    }).pipe(Effect.provide(resolverLayer), Effect.provideService(ChatopsCommands, scoped))
+
+  it.effect("allows paths, URLs and inline code in a scoped repo while asking standalone /deploy and non-scoped repos", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* issue("acme/web", "See gate/docs/deploy/vm.md"), ["issue.create"])
+      assert.deepStrictEqual(yield* issue("acme/web", "See https://vercel.com/docs/deployments"), ["issue.create"])
+      assert.deepStrictEqual(yield* issue("acme/web", "Run `/deploy` to ship"), ["issue.create"])
+      assert.deepStrictEqual(yield* issue("acme/web", "/deploy"), ["issue.create", "deployment.create"])
+
+      assert.deepStrictEqual(yield* issue("acme/other", "See gate/docs/deploy/vm.md"), ["issue.create", "deployment.create"])
+      assert.deepStrictEqual(yield* issue("acme/other", "See https://vercel.com/docs/deployments"), [
+        "issue.create",
+        "deployment.create",
+      ])
+      assert.deepStrictEqual(yield* issue("acme/other", "Run `/deploy` to ship"), ["issue.create", "deployment.create"])
+      assert.deepStrictEqual(yield* issue("acme/other", "/deploy"), ["issue.create", "deployment.create"])
     }),
   )
 })

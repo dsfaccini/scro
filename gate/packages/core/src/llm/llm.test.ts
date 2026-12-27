@@ -13,6 +13,7 @@ import {
   gatherLlmIntent,
   isValidLlmModel,
   llmActions,
+  llmCredentialChoice,
   llmDefaultPolicy,
   llmDiffLoosens,
   llmGrantCapFor,
@@ -475,5 +476,14 @@ describe("direct llm composable ScopeAxis grants & stop-asking", () => {
     const [otherHero] = llmPresenter.approval(otherIntent)
     assert.strictEqual(otherHero?.title, "Get /v1/files/file_123/content")
     assert.isTrue(otherHero?.items.some((item) => item.label === "Path"))
+  })
+
+  it("selects a single LLM candidate and refuses multiple candidates with placeholder guidance", () => {
+    assert.deepStrictEqual(llmCredentialChoice(["openai-work"]), { _tag: "Chosen", credential: { id: "openai-work" } })
+    const refused = llmCredentialChoice(["openai-work", "openai-personal"])
+    assert.strictEqual(refused._tag, "Refused")
+    if (refused._tag === "Refused") {
+      assert.include(refused.message, "placeholder")
+    }
   })
 })

@@ -63,12 +63,20 @@ export const railwayStopAskingDrafts = (
   return ruleDraftsWith(railwayPolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
-/** What a draft's rule lets every agent do, after "may": `do service.deploy on service 0b1c… in environment 0b1c… of project 0b1c…`. */
-export const railwayRuleReach = (rule: RailwayRule): string => {
+const namedOrId = (idValue: string, name: string | undefined): string =>
+  name === undefined ? idValue : JSON.stringify(revealInvisible(name))
+
+/** What a draft's rule lets every agent do, after "may": `do service.deploy on service 0b1c… in environment 0b1c… of project 0b1c…`, or with quoted human names when `named` is supplied. */
+export const railwayRuleReach = (
+  rule: RailwayRule,
+  named?: { readonly project?: string; readonly environment?: string; readonly service?: string },
+): string => {
   const where = [
-    ...(rule.service === undefined ? [] : [`on service ${rule.service}`]),
-    ...(rule.environment === undefined ? [] : [`in environment ${rule.environment}`]),
-    ...(rule.project === undefined ? [] : [`${rule.environment === undefined && rule.service === undefined ? "in" : "of"} project ${rule.project}`]),
+    ...(rule.service === undefined ? [] : [`on service ${namedOrId(rule.service, named?.service)}`]),
+    ...(rule.environment === undefined ? [] : [`in environment ${namedOrId(rule.environment, named?.environment)}`]),
+    ...(rule.project === undefined
+      ? []
+      : [`${rule.environment === undefined && rule.service === undefined ? "in" : "of"} project ${namedOrId(rule.project, named?.project)}`]),
   ]
   return revealInvisible(`do ${rule.action}${where.length === 0 ? " anywhere" : ` ${where.join(" ")}`}`)
 }

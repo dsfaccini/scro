@@ -10,16 +10,19 @@
  * the rules that do decide, by copying each blocker's narrower conditions.
  */
 import { Result, Schema } from "effect"
-import { actionNames } from "./actions"
+import { actionNames, actions, exclusionKeys } from "./actions"
 import { canonicalJson } from "../intent"
+import { revealInvisible } from "../intent-schema"
 import { strictestMode } from "../mode"
 import { globMatches } from "../pattern"
+import { agentDimension, makeShadowChecker, type RuleDimension } from "../shadow"
 import {
   actionPatternMatches,
   botAuthorToken,
   type Conditions,
   defaultBranchToken,
   gateLabelToken,
+  githubPolicyRules,
   moreSpecific,
   type Policy,
   Rule,
@@ -159,3 +162,47 @@ export const ruleFixes = (policy: Policy, rule: Rule): ReadonlyArray<Rule> => {
   }
   return [...fixes.values()]
 }
+
+const githubShadowRuleText = (rule: Rule): string => {
+  const when = Object.entries(rule.when ?? {}).map(([key, value]) => `${key} ${revealInvisible(String(value))}`)
+  const scope = [`repo ${revealInvisible(rule.repo)}`, ...when].join(", ")
+  return `${rule.mode} ${revealInvisible(rule.action)} on ${scope}`
+}
+
+const githubFoldedConditions: ReadonlySet<string> = new Set(["label", "bot", "command", "author"])
+
+const githubShadows = makeShadowChecker(
+  githubPolicyRules,
+  [
+    { field: "repo", read: (r) => r.repo, rankIndex: 1 },
+    agentDimension<Rule>(),
+    ...targetConditionKeys.map(
+      (key, idx): RuleDimension<Rule> => ({
+        field: `when.${key}`,
+        read: (r) => r.when?.[key],
+        rankIndex: 3 + idx,
+        caseInsensitive: githubFoldedConditions.has(key),
+        starCoversUndefined: key !== "command" && key !== "kind",
+        starAppliesToAction: (a) => actionNames.some((n) => n === a && actions[n].conditions.includes(key)),
+      }),
+    ),
+    {
+      field: "when.ownerListed",
+      read: (r) => r.when?.ownerListed,
+      rankIndex: 3 + targetConditionKeys.length,
+      starCoversUndefined: false,
+    },
+    ...exclusionKeys.map(
+      (key, idx): RuleDimension<Rule> => ({
+        field: `when.${key}`,
+        read: (r) => r.when?.[key],
+        rankIndex: 4 + targetConditionKeys.length + idx,
+        starCoversUndefined: false,
+      }),
+    ),
+  ],
+  githubShadowRuleText,
+)
+
+export const githubShadowWarnings = githubShadows.shadowWarnings
+export const githubShadowedAddedRules = githubShadows.shadowedAddedRules

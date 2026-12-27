@@ -160,18 +160,26 @@ export const AwsGrantTargets = Schema.Struct({
   document: grantTarget,
   group: grantTarget,
   guardrail: grantTarget,
+  image: grantTarget,
   instance: grantTarget,
   job: grantTarget,
   key: grantTarget,
+  keyPair: grantTarget,
   logGroup: grantTarget,
   model: grantTarget,
   parameter: grantTarget,
   policy: grantTarget,
   provider: grantTarget,
+  resource: grantTarget,
   role: grantTarget,
   secret: grantTarget,
+  securityGroup: grantTarget,
   setting: grantTarget,
+  snapshot: grantTarget,
+  subnet: grantTarget,
   user: grantTarget,
+  volume: grantTarget,
+  vpc: grantTarget,
   window: grantTarget,
 })
 export type AwsGrantTargets = typeof AwsGrantTargets.Type
@@ -183,18 +191,26 @@ export const AwsGrantScopeTargets = Schema.Struct({
   document: grantTarget,
   group: grantTarget,
   guardrail: grantScopeTarget,
+  image: grantTarget,
   instance: grantTarget,
   job: grantTarget,
   key: grantScopeTarget,
+  keyPair: grantTarget,
   logGroup: grantTarget,
   model: grantScopeTarget,
   parameter: grantTarget,
   policy: grantTarget,
   provider: grantTarget,
+  resource: grantTarget,
   role: grantTarget,
   secret: grantTarget,
+  securityGroup: grantTarget,
   setting: grantTarget,
+  snapshot: grantTarget,
+  subnet: grantTarget,
   user: grantTarget,
+  volume: grantTarget,
+  vpc: grantTarget,
   window: grantTarget,
 })
 export type AwsGrantScopeTargets = typeof AwsGrantScopeTargets.Type
@@ -292,6 +308,8 @@ export const keyParent = (key: string): string | undefined => {
   return slash < 0 ? undefined : key.slice(0, slash + 1)
 }
 
+const indefinite = (word: string): string => (/^[aeiou]/i.test(word) ? `an ${word}` : `a ${word}`)
+
 /** Why `action` can get no grant of this width, or `undefined` when it can. The cap is checked apart. */
 export const awsGrantWidthIssue = (action: AwsCallAction, width: AwsGrantWidth): string | undefined => {
   const { call, targets } = action
@@ -303,9 +321,9 @@ export const awsGrantWidthIssue = (action: AwsCallAction, width: AwsGrantWidth):
   if (Object.values(targets).some((t) => t?.name === "*")) return `${action.action} names no single target, so it gets no grant`
   if ((action.facts.selectorKinds ?? []).length > 0) return `${action.action} picks targets by a selector the request does not name, so it gets no grant`
   if (objectActions.includes(action.action)) {
-    if (targets.bucket === undefined || targets.key === undefined) return `a ${action.action} grant needs the bucket and key, and this request names no object`
+    if (targets.bucket === undefined || targets.key === undefined) return `${indefinite(action.action)} grant needs the bucket and key, and this request names no object`
     if (targetAccount(targets.bucket, call) !== call.credentialAccount) {
-      return `a ${action.action} grant needs the bucket's expected owner to be the credential's account ${call.credentialAccount}; send the request with x-amz-expected-bucket-owner`
+      return `${indefinite(action.action)} grant needs the bucket's expected owner to be the credential's account ${call.credentialAccount}; send the request with x-amz-expected-bucket-owner`
     }
   }
   if (width === "exact") return undefined

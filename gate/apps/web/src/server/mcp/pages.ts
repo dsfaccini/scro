@@ -16,6 +16,8 @@ import {
   mcpEditGuide,
   mcpEditsWithoutEffect,
   mcpEditText,
+  mcpShadowedAddedRules,
+  mcpShadowWarnings,
   mcpGateId,
   type McpGateTypes,
   mcpGrantCapFor,
@@ -290,6 +292,8 @@ export const mcpPolicyPages: PolicyPages<McpGateTypes> = {
   lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: mcpEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(mcpPolicyRules, rule),
+  shadowWarnings: mcpShadowWarnings,
+  shadowedAddedRules: mcpShadowedAddedRules,
   changeNamesGate: true,
   firstBaseline: () => mcpDefaultPolicy,
   comparer: () => ({
