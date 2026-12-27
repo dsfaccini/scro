@@ -5,7 +5,7 @@ import { Link } from "@tanstack/react-router"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { gateChangeLines, gateRuleWarnings } from "../lib/policy-view"
+import { gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
@@ -200,17 +200,30 @@ export function CloudflareStoreChoice({ credential }: { readonly credential: str
           </p>
         </Banner>
       )}
-      {reviewing !== null && reviewing.review.added > 0 && reviewing.review.review.lines.length === 0 && !reviewing.review.review.tooLarge && (
+      {reviewing !== null &&
+        reviewing.review.added > 0 &&
+        reviewing.review.review.lines.length === 0 &&
+        !reviewing.review.review.tooLarge &&
+        reviewing.review.review.emptyReason !== "shadowed" &&
+        (reviewing.review.review.shadowWarnings ?? []).length === 0 && (
         <Banner tone="success">
           <p role="status">Nothing to sign: every request on {accountName(reviewing.review.account)} gets this answer already.</p>
         </Banner>
       )}
-      {reviewing !== null && reviewing.review.added > 0 && (reviewing.review.review.lines.length > 0 || reviewing.review.review.tooLarge) && (
+      {reviewing !== null &&
+        reviewing.review.added > 0 &&
+        (reviewing.review.review.lines.length > 0 ||
+          reviewing.review.review.tooLarge ||
+          reviewing.review.review.emptyReason === "shadowed" ||
+          (reviewing.review.review.shadowWarnings ?? []).length > 0) && (
         <Card title={<>On {accountName(reviewing.review.account)}</>}>
           <ChangesAndSign
             lines={gateChangeLines(reviewing.review.review)}
             loosens={reviewing.review.review.loosens}
             ruleWarnings={gateRuleWarnings(reviewing.review.review)}
+            shadowWarnings={reviewing.review.review.shadowWarnings ?? []}
+            shadowedRules={reviewing.review.review.shadowedRules ?? []}
+            empty={gateEmptyMessage("Cloudflare", reviewing.review.base, reviewing.review.review)}
             busy={busy}
             opening={opening}
             signLabel="Sign on the vault page"

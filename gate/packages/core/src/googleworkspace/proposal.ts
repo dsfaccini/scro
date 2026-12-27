@@ -8,7 +8,9 @@ import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { EditConflict } from "../proposal"
-import { WorkspaceActionNameSchema, WorkspaceGrantCapOverride, WorkspacePolicy, WorkspaceRule } from "./policy"
+import { agentDimension, makeShadowChecker, type RuleDimension } from "../shadow"
+import { workspaceConditionKeys } from "./actions"
+import { WorkspaceActionNameSchema, WorkspaceGrantCapOverride, WorkspacePolicy, workspacePolicyRules, WorkspaceRule } from "./policy"
 import { diffWorkspaceGrantCaps, diffWorkspaceModes, maxWorkspaceDiffWork, workspaceCapText } from "./policy-diff"
 
 export const WorkspacePolicyEdit = Schema.Union([
@@ -105,3 +107,22 @@ export const workspaceEditsWithoutEffect = (
     return modes !== undefined && modes.length === 0 ? [index] : []
   })
 }
+
+const workspaceShadows = makeShadowChecker(
+  workspacePolicyRules,
+  [
+    agentDimension<WorkspaceRule>(),
+    ...workspaceConditionKeys.map(
+      (key, idx): RuleDimension<WorkspaceRule> => ({
+        field: `when.${key}`,
+        read: (r) => r.when?.[key],
+        rankIndex: 3 + idx,
+        starCoversUndefined: false,
+      }),
+    ),
+  ],
+  workspaceRuleText,
+)
+
+export const workspaceShadowWarnings = workspaceShadows.shadowWarnings
+export const workspaceShadowedAddedRules = workspaceShadows.shadowedAddedRules

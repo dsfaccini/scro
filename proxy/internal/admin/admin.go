@@ -1054,7 +1054,7 @@ func (h *Handler) credentials(w http.ResponseWriter, _ *http.Request) {
 	st := h.o.Store.Snapshot()
 	out := []credentialView{}
 	for _, c := range st.Credentials {
-		out = append(out, credentialView{c.ID, c.Allow, nonNilRules(c.Ask), c.Deny, c.Inject, c.Gate, c.Group, nonNilStrings(c.Env), c.Placeholder, c.Folder, c.Label, c.Hint, c.Azure, c.UpdatedAt, c.GoogleGrant})
+		out = append(out, credentialView{c.ID, c.Allow, nonNilRules(c.Ask), c.Deny, c.Inject, c.Gate, c.Group, nonNilStrings(c.Env), c.Placeholder, c.Folder, c.Label, c.Hint, c.Azure, c.UpdatedAt.UTC(), c.GoogleGrant})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"credentials": out, "retired_credential_ids": nonNilStrings(st.RetiredCredentialIDs)})
 }

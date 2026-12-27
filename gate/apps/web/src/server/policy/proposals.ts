@@ -10,6 +10,7 @@ import {
   type GateTypes,
   type ProposalEvent,
   proposalTransition,
+  type ShadowWarning,
   stripInvisible,
 } from "@scro/core"
 import { maxProposalReasonLength } from "@scro/core/github"
@@ -23,7 +24,7 @@ import { everyGate, Gates, type GateServices } from "../gate-registry"
 import { ApiError, respond } from "../http"
 import { protectedRead, readAuthenticatedJson, readLocalMeta } from "../sessions"
 import { refuseHeldDraft, standingDeniesAgainst } from "../approvals/standing-denies"
-import { storeDraft } from "./handlers"
+import { enrichReview, storeDraft } from "./handlers"
 import type { StoredProposalOf } from "./proposal-store"
 import { closedProposal, staleProposal } from "./sign"
 
@@ -52,17 +53,37 @@ export class StaleBaseProposal extends Schema.TaggedError<StaleBaseProposal>()("
  * change is allowed only as a single-edit proposal so a red edit never hides
  * inside a larger proposal.
  */
+const ownerOnlyHighImpact = (issue: AgentProposalIssueOf): boolean =>
+  issue._tag === "HighImpact" && (issue.kind === "grant-cap" || issue.kind === "chatops-scope")
+
 const refusalForIssue = (issue: AgentProposalIssueOf, editCount: number): string | undefined => {
   if (issue._tag === "TooLarge") {
     return "scro could not compare this proposal within its work budget. Propose fewer edits at a time."
   }
-  if (issue.kind === "grant-cap") {
+  if (ownerOnlyHighImpact(issue)) {
     return `scro refused the proposal: ${issue.change}.`
   }
   if (editCount > 1) {
     return `scro refused the proposal: ${issue.change}. A proposal with a high-impact change may carry only that one edit; propose it on its own.`
   }
   return undefined
+}
+
+const shadowKey = (w: ShadowWarning): string =>
+  `${w.ruleText}\u0000${w.shadowedByText}\u0000${w.addFields.map((f) => `${f.field}=${f.value}`).join(",")}`
+
+/** Incomparable shadow warnings introduced by `next` that were not already present on `inForce`. */
+const newShadowWarnings = <T extends GateTypes, R>(
+  gate: ServedGate<T, R>,
+  inForce: T["policy"],
+  next: T["policy"],
+): ReadonlyArray<ShadowWarning> => {
+  const fn = gate.policyPages.shadowWarnings
+  if (fn === undefined) return []
+  const after = fn(next)
+  if (after.length === 0) return []
+  const before = new Set(fn(inForce).map(shadowKey))
+  return after.filter((w) => !before.has(shadowKey(w)))
 }
 
 /**
@@ -134,6 +155,7 @@ export const createProposal = <T extends GateTypes, R>(
       id: created.id,
       base: created.base,
       noEffect: comparer.noEffect(created.inForce, created.policy, change),
+      shadowWarnings: newShadowWarnings(gate, created.inForce, created.policy),
     }
   })
 
@@ -229,6 +251,7 @@ export const createProposalFromPolicy = <T extends GateTypes, R>(
       base: created.base,
       edits: change,
       noEffect: comparer.noEffect(created.inForce, created.policy, change),
+      shadowWarnings: newShadowWarnings(gate, created.inForce, created.policy),
     }
   })
 
@@ -453,6 +476,12 @@ const acceptedPolicy = <T extends GateTypes, R>(
         message: "scro could not check these edits within its work budget. Pick fewer edits, or reject the proposal.",
       })
     }
+    if (issue !== undefined && ownerOnlyHighImpact(issue)) {
+      return yield* new ApiError({
+        status: 400,
+        message: `scro refused the proposal: ${issue.change}.`,
+      })
+    }
     if (issue !== undefined && chosen.length > 1) {
       return yield* new ApiError({
         status: 400,
@@ -495,7 +524,7 @@ const reviewOf = <T extends GateTypes, R>(
     return edit === undefined ? [] : [edit]
   })
   return {
-    review: comparer.review(inForce, policy).json,
+    review: enrichReview(gate, inForce, policy, comparer.review(inForce, policy).json),
     noEffect: comparer.noEffect(inForce, policy, edits).flatMap((i) => {
       const index = chosen[i]
       return index === undefined ? [] : [index]
@@ -592,6 +621,12 @@ export const rebaseProposal = (request: Request) =>
             return yield* new ApiError({
               status: 409,
               message: "On the policy in force, scro could not check the proposal within its work budget. Reject the proposal.",
+            })
+          }
+          if (issue !== undefined && ownerOnlyHighImpact(issue)) {
+            return yield* new ApiError({
+              status: 409,
+              message: `On the policy in force, ${issue.change}. Reject the proposal.`,
             })
           }
           if (issue !== undefined && applicable.applied.length > 1) {

@@ -426,29 +426,47 @@ Nothing else moves: an OAuth login, the global key, R2 S3 keys,
 
 ### 6.7 Let agents do what this token allows
 
-Built (P9; C365, C369 to C372). Maya stores the token `buildbox` asked
-for with `scro add-key cloudflare --for buildbox`. It serves one Worker,
+Built (P9; C365, C369 to C372, C-cloudflare-store-choice-policy-state). Maya stores the token `buildbox` asked
+for with `scro key add cloudflare --for buildbox`. It serves one Worker,
 and Maya wants no asks for it.
 
 1. **The store screen, on the vault page.** Every route of §6.3 stores a
-   Cloudflare key there: the screen of a credential offer (`scro add-key`)
+   Cloudflare key there: the screen of a credential offer (`scro key add`)
    and of a credential request (a key pasted on it), and the credential
    form, which the `.env` import and the intake send a Cloudflare token to
-   (C357). Each shows "What agents may do": **Ask me before changes**,
-   picked, or **Let agents do what this token allows**
-   (`storeChoiceField`, `proxy/internal/admin/assets/app.js`). Neither
-   enters `credential.add`: the store tap signs the key alone. Maya picks
-   the second and taps once to store.
+   (C357). Before the store tap, the pre-store key check (`POST /v1/check-key`)
+   reads the token's Cloudflare account and asks the gate whether its active
+   Cloudflare policy already allows every store-choice action on that account
+   (`GET /v1/internal/cloudflare/store-choice`) (C-cloudflare-store-choice-policy-state).
+   - When the account asks before changes (or the policy state is unavailable,
+     such as for a multi-account token), "What agents may do" shows the
+     current state when known ("This account asks before changes.") and offers
+     **Ask me before changes**, picked, or **Let agents do what this token
+     allows** (`storeChoiceField`, `proxy/internal/admin/assets/app.js`). The
+     allow choice states its full scope directly on the choice — every
+     Cloudflare action on that account for every machine holding a key there,
+     while locked actions, deleting an Access app, billing, and user profile
+     writes stay denied — and links to the Cloudflare policy editor
+     (`/policy?gate=cloudflare`) for machine-scoped or read-only rules.
+     Neither choice enters `credential.add`: the store tap signs the key alone.
+   - When the active policy already allows every store-choice action on the
+     token's account, "What agents may do" states that directly ("This account
+     already lets agents act without asking (policy vN).", omitting
+     `(policy vN)` when no version number is present) with the same scope
+     and policy editor link, omits the radio choice, and skips the post-store
+     asks warning and sign button.
 2. **The hand-over to the gate app.** The vault page cannot sign a policy
    version: the gate process stores drafts only for a session on the UI
    origin, and every tap of a gate ceremony starts from a hand-off (C3).
-   So once the key is stored, the store screen says default asks stay in force
-   until the policy is signed and links "Next: sign policy to allow" to
-   `/onboarding/cloudflare/<credential id>` on
+   When the person picks **Let agents do what this token allows** on an
+   account that still asks, once the key is stored, the store screen says
+   default asks stay in force until the policy is signed and links "Next:
+   sign policy to allow" to `/onboarding/cloudflare/<credential id>` on
    `SCRO_PROXY_UI_ORIGIN` (`storeChoicePath`, `dotenv.js`), the way a
-   hand-off goes back to its return path. Without a UI origin the choice
-   is not shown. Without a session there, `/login` signs Maya in and comes
-   back (C234).
+   hand-off goes back to its return path. When the active policy already
+   allows actions on that account, no sign button or asks warning is shown.
+   Without a UI origin the choice is not shown. Without a session there,
+   `/login` signs Maya in and comes back (C234).
 3. **The account, from the token itself.** scro never sees Cloudflare's
    token page, where Maya picked the account. The gate app's page reads
    `GET /client/v4/accounts` with the new key through the read-through
@@ -528,8 +546,8 @@ gate shipped. All three are fixed:
   both paths (`proxy/e2e/browser/browser.mjs`).
 - **A gated key beside it works.** On `api.cloudflare.com` the request's
   placeholder picks the one candidate among gated and ungated credentials
-  (C348, `pickPlaceholder`, `proxy/internal/proxy`;
-  `TestCloudflareGatedBesideUngated`).
+  (`byPlaceholder`, `proxy/internal/proxy`;
+  `TestCloudflareGatedBesideUngated`) (C348).
 
 A gate that brings its own custody cannot keep an old key working: AWS's
 `sigv4`, Google's OAuth root. Its hosts take only credentials of its kind

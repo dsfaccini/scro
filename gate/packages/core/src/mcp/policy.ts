@@ -15,6 +15,7 @@ import type { PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { Mode } from "../mode"
 import { Glob, globMatches, globRank } from "../pattern"
 import {
@@ -88,7 +89,7 @@ export const mcpCredentialChoice = (candidates: ReadonlyArray<string>): McpCrede
     ? { _tag: "Chosen", credential: { id: only } }
     : {
         _tag: "Refused",
-        message: `scro: denied an MCP call with several credentials (${candidates.join(", ")})`,
+        message: `scro: denied an MCP call with several credentials (${candidates.join(", ")}): the proxy process chooses one by its placeholder\nSend the placeholder of one credential.`,
       }
 }
 
@@ -117,7 +118,7 @@ export const mcpPolicyRules: PolicyRules<McpCallAction, McpRule, McpPolicy, McpT
   meta,
   otherAction: "mcp.list",
   scopeRank: (rule) => Math.max(rank(rule.tool), rank(rule.uri), rank(rule.prompt), rank(rule.credential)),
-  conditionRanks: (rule) => [rank(rule.when?.agent), rule.when?.schemaSha256 === undefined ? -1 : 1000],
+  conditionRanks: (rule) => [rule.when?.schemaSha256 === undefined ? -1 : 1000],
   matchRule,
 }
 
@@ -512,3 +513,19 @@ export const mcpEditsWithoutEffect = (policy: McpPolicy, edits: ReadonlyArray<Mc
   }
   return out
 }
+
+const mcpShadows = makeShadowChecker(
+  mcpPolicyRules,
+  [
+    { field: "credential", read: (r) => r.credential, rankIndex: 1 },
+    { field: "tool", read: (r) => r.tool, rankIndex: 1 },
+    { field: "uri", read: (r) => r.uri, rankIndex: 1 },
+    { field: "prompt", read: (r) => r.prompt, rankIndex: 1 },
+    agentDimension<McpRule>(),
+    { field: "when.schemaSha256", read: (r) => r.when?.schemaSha256, rankIndex: 3, starCoversUndefined: false },
+  ],
+  mcpRuleText,
+)
+
+export const mcpShadowWarnings = mcpShadows.shadowWarnings
+export const mcpShadowedAddedRules = mcpShadows.shadowedAddedRules

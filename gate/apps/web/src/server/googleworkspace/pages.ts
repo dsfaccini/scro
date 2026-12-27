@@ -43,6 +43,8 @@ import {
   workspaceEditGuide,
   workspaceEditsWithoutEffect,
   workspaceEditText,
+  workspaceShadowedAddedRules,
+  workspaceShadowWarnings,
   type WorkspaceGateTypes,
   workspaceGrantContains,
   workspaceGrantOffer,
@@ -608,6 +610,8 @@ export const workspacePolicyPages: PolicyPages<WorkspaceGateTypes> = {
     ]),
   editText: workspaceEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(workspacePolicyRules, rule),
+  shadowWarnings: workspaceShadowWarnings,
+  shadowedAddedRules: workspaceShadowedAddedRules,
   changeNamesGate: true,
   suggestions: workspaceSuggestedDomains(workspaceGateId),
   // A Google Workspace policy names no owners whose defaults a first version adopts: it is reviewed against the defaults.

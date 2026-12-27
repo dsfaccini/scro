@@ -100,7 +100,7 @@ export interface HetznerCallAction {
 }
 
 export interface HetznerUnclassified {
-  readonly code: "bad_url" | "wrong_host" | "bad_path" | "bad_body"
+  readonly code: "bad_url" | "wrong_host" | "bad_path" | "bad_body" | "several_credentials"
   readonly message: string
 }
 
@@ -369,7 +369,16 @@ export const classifyHetznerWithLookups = (
     const parsed = parseServerRoute(call)
     if (Result.isFailure(parsed)) return yield* Effect.fail(parsed.failure)
     const { url, method, isServersCollection, serverId: id } = parsed.success
-    const credentialId = call.credential_ids[0] ?? ""
+    const requireOneCredential = (): Result.Result<string, HetznerUnclassified> => {
+      const [only] = call.credential_ids
+      if (only === undefined || call.credential_ids.length !== 1) {
+        return Result.fail({
+          code: "several_credentials",
+          message: `denied a call with several Hetzner Cloud credentials (${call.credential_ids.join(", ")}): scro looks up the server with the one credential it goes out with\nSend the placeholder of one credential as the token.`,
+        })
+      }
+      return Result.succeed(only)
+    }
 
     if (method === "POST" && isServersCollection) {
       if (call.body_truncated) {
@@ -456,6 +465,7 @@ export const classifyHetznerWithLookups = (
     }
 
     if (method === "DELETE" && id !== undefined) {
+      const credentialId = yield* Effect.fromResult(requireOneCredential())
       const info = yield* lookupServer(credentialId, id)
       if (Result.isFailure(info)) {
         return {
@@ -511,6 +521,7 @@ export const classifyHetznerWithLookups = (
           message: "PUT /v1/servers/{id} name must be a non-empty string",
         })
       }
+      const credentialId = yield* Effect.fromResult(requireOneCredential())
       const info = yield* lookupServer(credentialId, id)
       if (Result.isFailure(info)) {
         return {

@@ -107,11 +107,13 @@ export const hetznerGate: ServedGate<HetznerGateTypes, GateServices> = {
     decision.actions[0]?.action.serverId !== undefined,
   tryPairedGrant: ({ call, policy, decision, now }) => {
     const first = decision.actions[0]?.action
-    if (first === undefined) return Effect.succeedNone
+    const [credentialId] = call.credential_ids
+    if (first === undefined || credentialId === undefined || call.credential_ids.length !== 1) return Effect.succeedNone
     return consumeTrackedHetznerDelete({
       policy,
       agentId: call.agent_id,
       instanceId: call.instance_id,
+      credentialId,
       deleteRequestId: call.request_id,
       action: first,
       now,

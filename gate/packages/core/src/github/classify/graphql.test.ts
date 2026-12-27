@@ -723,6 +723,31 @@ describe("classifyGraphql", () => {
       }),
     )
 
+    it.effect("C-chatops-word-repos: /deploy wordRepos applies only to listed repos in GraphQL comments", () =>
+      Effect.gen(function* () {
+        const scoped = [{ command: "/deploy", action: "deployment.create", wordRepos: ["acme/web"] }] as const
+        const otherScoped = [{ command: "/deploy", action: "deployment.create", wordRepos: ["acme/other"] }] as const
+        for (const body of [
+          "See gate/docs/deploy/vm.md",
+          "See https://vercel.com/docs/deployments",
+          "Run `/deploy` to ship",
+        ]) {
+          const allowed = yield* classify({ query: comment(), variables: { body } }).pipe(
+            Effect.provideService(ChatopsCommands, scoped),
+          )
+          assert.deepStrictEqual(names(allowed), ["comment.create"], body)
+          const asked = yield* classify({ query: comment(), variables: { body } }).pipe(
+            Effect.provideService(ChatopsCommands, otherScoped),
+          )
+          assert.deepStrictEqual(names(asked), ["comment.create", "deployment.create"], body)
+        }
+        const standalone = yield* classify({ query: comment(), variables: { body: "/deploy" } }).pipe(
+          Effect.provideService(ChatopsCommands, scoped),
+        )
+        assert.deepStrictEqual(names(standalone), ["comment.create", "deployment.create"])
+      }),
+    )
+
     it.effect("C445: an anywhere command only inside a longer word still asks, and names that word", () =>
       Effect.gen(function* () {
         const path = yield* classify({ query: comment(), variables: { body: "See gate/docs/deploy/vm.md" } })

@@ -24,6 +24,7 @@ import { capWithin, type GrantCap } from "../grant"
 import type { PolicyChangePresentation } from "../gate-module"
 import { revealInvisible } from "../intent-schema"
 import type { Mode } from "../mode"
+import { globMatches } from "../pattern"
 import { actionPatternMatches, evaluateActionWorkWith, type Loophole, loopholesOf } from "../policy"
 import { boundText, renderBounds } from "../render-model"
 import { type CloudflareActionName, cloudflareActionNames, cloudflareActions, type CloudflareConditionKey, isCloudflareHighImpact } from "./actions"
@@ -149,6 +150,62 @@ const dimensions = (rules: ReadonlyArray<CloudflareRule>): ReadonlyArray<Dimensi
     dims.push({ name: "secretBindings", cells: [valueCell("true", "true"), valueCell("false", "false"), unknownCell, noneCell] })
   }
   return dims
+}
+
+/**
+ * Evaluates `policy` directly over every cell for `subjects` with `account`
+ * pinned to `[account]` and all remaining dimensions (`agent`, `zone`,
+ * `resource`, `recordType`, `secretBindings`) sampled from rules matching each
+ * subject on `account`. Returns `true` only if every evaluated cell returns
+ * `decision.mode === "allow"`; fails closed to `false` on work-budget
+ * exhaustion or unsampleable globs.
+ */
+export const cloudflareAllCellsAllowOnAccount = (
+  policy: CloudflarePolicy,
+  account: string,
+  targetSubjects: ReadonlyArray<{ readonly action: CloudflareActionName; readonly operation?: string }>,
+  work: number = maxCloudflareDiffWork,
+): boolean => {
+  let left = work
+  for (const subject of targetSubjects) {
+    const relevant = policy.rules.filter(
+      (r) =>
+        actionPatternMatches(cloudflareOtherAction, r.action, subject.action, subject.operation) &&
+        (r.account === undefined || r.account === "*" || globMatches(r.account, account)),
+    )
+    const dims: Array<Dimension> = []
+    for (const name of ["agent", "zone", "resource", "recordType"] satisfies ReadonlyArray<CloudflareDiffDimension>) {
+      const patterns = patternsOf(relevant, name)
+      if (patterns.length === 0) continue
+      const cells = globCells(patterns)
+      if (cells === undefined) return false
+      dims.push({ name, cells: name === "agent" ? cells : [...cells, unknownCell, noneCell] })
+    }
+    if (patternsOf(relevant, "secretBindings").length > 0) {
+      dims.push({ name: "secretBindings", cells: [valueCell("true", "true"), valueCell("false", "false"), unknownCell, noneCell] })
+    }
+    let combos: ReadonlyArray<ReadonlyArray<Cell>> = [[]]
+    for (const dim of dims) {
+      if (combos.length * dim.cells.length > left) return false
+      combos = combos.flatMap((combo) => dim.cells.map((cell) => [...combo, cell]))
+      left -= combos.length
+      if (left < 0) return false
+    }
+    for (const combo of combos) {
+      const sample = sampleFacts(dims, combo)
+      const action: CloudflareFactsAction = {
+        action: subject.action,
+        ...(subject.operation === undefined ? {} : { operation: subject.operation }),
+        unresolved: [],
+        facts: { ...sample.facts, account: [account] },
+      }
+      const result = evaluateActionWorkWith(cloudflareFactsRules, policy, sample.agentId, action)
+      left -= result.work
+      if (left < 0) return false
+      if (result.decision.mode !== "allow") return false
+    }
+  }
+  return true
 }
 
 const sampleFacts = (dims: ReadonlyArray<Dimension>, cells: ReadonlyArray<Cell>): { readonly agentId: string; readonly facts: CloudflareRuleFacts } => {

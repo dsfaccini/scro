@@ -7,7 +7,8 @@ import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { EditConflict } from "../proposal"
-import { RailwayActionNameSchema, RailwayGrantCapOverride, RailwayPolicy, RailwayRule } from "./policy"
+import { agentDimension, makeShadowChecker } from "../shadow"
+import { RailwayActionNameSchema, RailwayGrantCapOverride, RailwayPolicy, railwayPolicyRules, RailwayRule } from "./policy"
 import { diffRailwayGrantCaps, diffRailwayModes, maxRailwayDiffWork } from "./policy-diff"
 
 export const RailwayPolicyEdit = Schema.Union([
@@ -123,3 +124,19 @@ export const railwayEditsWithoutEffect = (
     return modes !== undefined && modes.length === 0 ? [index] : []
   })
 }
+
+const railwayShadows = makeShadowChecker(
+  railwayPolicyRules,
+  [
+    { field: "workspace", read: (r) => r.workspace, rankIndex: 1 },
+    agentDimension<RailwayRule>(),
+    { field: "project", read: (r) => r.project, rankIndex: 3 },
+    { field: "environment", read: (r) => r.environment, rankIndex: 4 },
+    { field: "service", read: (r) => r.service, rankIndex: 5 },
+    { field: "resource", read: (r) => r.resource, rankIndex: 6 },
+  ],
+  railwayRuleText,
+)
+
+export const railwayShadowWarnings = railwayShadows.shadowWarnings
+export const railwayShadowedAddedRules = railwayShadows.shadowedAddedRules

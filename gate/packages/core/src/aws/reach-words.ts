@@ -17,7 +17,7 @@ export const awsReachWords: Partial<Readonly<Record<AwsActionName, ReachPhrase>>
   "bedrock.async_invoke": "start any asynchronous request to",
   "object.put": ["put, replace, restore or change the tags or annotations of", "put, replace, restore or change the tags or annotations of any object"],
   "object.delete": ["delete, or set the retention or legal hold of,", "delete any object, or set its retention or legal hold,"],
-  // The one target scro reads from an EC2 request is an instance, and only four of these actions read one:
+  // The one EC2 target a rule condition names is an instance, and only four of these actions read one:
   // `data_read`, `instance_write`, `network_write` and `storage_write`.
   "ec2.data_read": [
     "read, secrets included, any password, console, startup script, launch settings or firmware data of",

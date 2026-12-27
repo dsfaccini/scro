@@ -20,18 +20,26 @@ export type AwsTargetKind =
   | "document"
   | "group"
   | "guardrail"
+  | "image"
   | "instance"
   | "job"
   | "key"
+  | "keyPair"
   | "logGroup"
   | "model"
   | "parameter"
   | "policy"
   | "provider"
+  | "resource"
   | "role"
   | "secret"
+  | "securityGroup"
   | "setting"
+  | "snapshot"
+  | "subnet"
   | "user"
+  | "volume"
+  | "vpc"
   | "window"
 
 /**
@@ -114,7 +122,17 @@ export const serviceTargets: Readonly<Record<ServiceModelName, ReadonlyArray<Tar
   ],
   "bedrock-runtime": [m("modelId", "model"), m("guardrailIdentifier", "guardrail")],
   secretsmanager: [m("SecretId", "secret"), m("SecretIdList", "secret")],
-  ec2: [m("InstanceId", "instance"), m("InstanceIds", "instance")],
+  ec2: [
+    m("InstanceId", "instance"),
+    m("InstanceIds", "instance"),
+    m("VpcId", "vpc"),
+    m("SubnetId", "subnet"),
+    m("VolumeId", "volume"),
+    m("SnapshotId", "snapshot"),
+    m("ImageId", "image"),
+    m("KeyName", "keyPair"),
+    m("KeyPairId", "keyPair"),
+  ],
   servicequotas: [],
   ssm: [
     m("DocumentName", "document"),
@@ -184,7 +202,23 @@ export const operationTargets: Readonly<Record<ServiceModelName, Readonly<Record
   secretsmanager: {
     CreateSecret: [m("Name", "secret")],
   },
-  ec2: {},
+  ec2: {
+    AssociateSecurityGroupVpc: [m("GroupId", "securityGroup")],
+    AuthorizeSecurityGroupEgress: [m("GroupId", "securityGroup")],
+    AuthorizeSecurityGroupIngress: [m("GroupId", "securityGroup")],
+    CreateTags: [m("Resources", "resource")],
+    DeleteSecurityGroup: [m("GroupId", "securityGroup")],
+    DeleteTags: [m("Resources", "resource")],
+    DescribeSecurityGroupReferences: [m("GroupId", "securityGroup")],
+    DisassociateSecurityGroupVpc: [m("GroupId", "securityGroup")],
+    ModifySecurityGroupAttribute: [m("GroupId", "securityGroup")],
+    ModifySecurityGroupRules: [m("GroupId", "securityGroup")],
+    ResetSecurityGroupAttribute: [m("GroupId", "securityGroup")],
+    RevokeSecurityGroupEgress: [m("GroupId", "securityGroup")],
+    RevokeSecurityGroupIngress: [m("GroupId", "securityGroup")],
+    UpdateSecurityGroupRuleDescriptionsEgress: [m("GroupId", "securityGroup")],
+    UpdateSecurityGroupRuleDescriptionsIngress: [m("GroupId", "securityGroup")],
+  },
   servicequotas: {},
   ssm: {
     CreateActivation: [m("IamRole", "role")],
@@ -258,12 +292,14 @@ const arnFits: Readonly<Record<AwsTargetKind, ReadonlyArray<readonly [service: s
   document: [["ssm", "document"]],
   group: [["iam", "group"]],
   guardrail: [["bedrock", "guardrail"]],
+  image: [["ec2", "image"]],
   instance: [
     ["ec2", "instance"],
     ["ssm", "managed-instance"],
   ],
   job: [["bedrock", undefined]],
   key: [],
+  keyPair: [["ec2", "key-pair"]],
   logGroup: [["logs", "log-group"]],
   model: [
     ["bedrock", undefined],
@@ -277,10 +313,16 @@ const arnFits: Readonly<Record<AwsTargetKind, ReadonlyArray<readonly [service: s
     ["iam", "workload-identity-provider"],
     ["iam", "workload-identity-template"],
   ],
+  resource: [["ec2", undefined]],
   role: [["iam", "role"]],
   secret: [["secretsmanager", "secret"]],
+  securityGroup: [["ec2", "security-group"]],
   setting: [["ssm", "servicesetting"]],
+  snapshot: [["ec2", "snapshot"]],
+  subnet: [["ec2", "subnet"]],
   user: [["iam", "user"]],
+  volume: [["ec2", "volume"]],
+  vpc: [["ec2", "vpc"]],
   window: [["ssm", "maintenancewindow"]],
 }
 

@@ -7,8 +7,9 @@ import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { EditConflict } from "../proposal"
+import { agentDimension, makeShadowChecker } from "../shadow"
 import { diffAzureGrantCaps, diffAzureModes, maxAzureDiffWork } from "./policy-diff"
-import { AzureActionNameSchema, AzureGrantCapOverride, AzurePolicy, AzureRule } from "./policy"
+import { AzureActionNameSchema, AzureGrantCapOverride, AzurePolicy, azurePolicyRules, AzureRule } from "./policy"
 
 export const AzurePolicyEdit = Schema.Union([
   Schema.TaggedStruct("AddRule", { rule: AzureRule }),
@@ -125,3 +126,18 @@ export const azureEditsWithoutEffect = (
     return modes !== undefined && modes.length === 0 ? [index] : []
   })
 }
+
+const azureShadows = makeShadowChecker(
+  azurePolicyRules,
+  [
+    { field: "subscription", read: (r) => r.subscription, rankIndex: 1, caseInsensitive: true },
+    agentDimension<AzureRule>(),
+    { field: "resourceGroup", read: (r) => r.resourceGroup, rankIndex: 3, caseInsensitive: true },
+    { field: "vault", read: (r) => r.vault, rankIndex: 4, caseInsensitive: true, starCoversUndefined: false },
+    { field: "resource", read: (r) => r.resource, rankIndex: 5, caseInsensitive: true },
+  ],
+  azureRuleText,
+)
+
+export const azureShadowWarnings = azureShadows.shadowWarnings
+export const azureShadowedAddedRules = azureShadows.shadowedAddedRules

@@ -244,26 +244,23 @@ For each HTTP request inside a terminated connection:
    `Authorization` value after its scheme word, which must be the
    injection's, ignoring case; for `basic` the password of the one
    `Authorization: Basic` value; for `header` the one value of the named
-   header. It is compared, never logged, and dropped with every client
-   credential header at step 7. None, or several outside one group that no
-   placeholder picks → `403` with a refusal that names why (see Refusals). On
-   `api.cloudflare.com` the placeholder picks among several gated or not,
-   and several that no placeholder picks → `403`, so a gate there sees one
-   candidate (C348). On `backboard.railway.com` one match is the candidate;
-   of several, a credential group's too, the placeholder the request carries
-   in `Authorization` or `project-access-token` picks one, a request that
-   carries neither gets the one under `RAILWAY_TOKEN`, else
-   `RAILWAY_API_TOKEN`, and any other → `403` (`docs/design/railway.md` §7.1). On a host of the
-   gate `fly` the placeholder picks among several, as on
-   `api.cloudflare.com`, and flyctl's `Bearer` before a placeholder counts
-   for a `flyv1` injection (`docs/design/fly.md` §5.1). On `slack.com` and
-   `files.slack.com` it picks among several too, such as a bot's and a
-   user's token. On a host of the sigv4 host table, the access key ID in
-   `Authorization` picks one AWS credential when several match or the token
-   holds another under distinct access key placeholder names. The ID must
-   equal the effective placeholder of exactly one AWS credential the token
-   may use, and that credential must match the request. Otherwise the proxy
-   returns `403` (C-aws-placeholder-selection).
+   header; for `mcp_oauth` the bearer token matches either the stored
+   placeholder or `scro-mcp-<credential_id>`. It is compared, never logged,
+   and dropped with every client credential header at step 7. None, or several
+   outside a GitHub credential group that no placeholder picks → `403` with a
+   refusal that names why (see Refusals). Every gate except `github` (and
+   `pg`, which routes on `pg.scro.agent` by target contract and operation
+   kind) selects one candidate in the proxy process before calling the gate
+   (`docs/design/credential-selection.md`) (C-placeholder-selection-default):
+   Cloudflare, Fly.io, Hetzner Cloud, Slack, direct LLM, remote MCP, generic
+   ask-rule (`route`) and ungated credentials pick by placeholder when several
+   match; Railway picks by placeholder and falls back to `RAILWAY_TOKEN` then
+   `RAILWAY_API_TOKEN` when neither header is sent (`docs/design/railway.md`
+   §7.1); Google Cloud, Google Workspace and Azure require the bearer
+   placeholder on their host tables; and on the sigv4 host table the access
+   key ID in `Authorization` picks one AWS credential when several match or
+   the token holds another under distinct access key placeholder names
+   (C-aws-placeholder-selection).
    A candidate that does not fit the host gives `403`. On the exact URL the
    proxy would send, before it reads the body, it applies the refusals of
    `docs/design/aws-proxy.md` §4 (see Refusals).
@@ -1282,7 +1279,8 @@ credential offers and credential requests in memory only.
   `POST /v1/credential-offers/check` and
   `POST /v1/credential-offers/result`.
   `POST /v1/credential-requests` takes `{preset, secret_page?, env?}` for a
-  preset key, `{credential, env}` for a names request, or
+  preset key, `{credential, env}` for a names request, `{credential, rules}`
+  for a rules request (`scro key rules propose`), or
   `{credentials, release?}` for a credential change request naming stored
   credential ids to add and/or remove (`403 action_off` when
   `SCRO_PROXY_TOKEN_SET_CREDENTIALS=off`, `400` on release-only — use
@@ -1300,11 +1298,21 @@ credential offers and credential requests in memory only.
   names of a credential the token uses: `404 unknown_credential` for one it
   does not use, `409 has_names` when it has them, `409 name_taken` as above;
   one open per token and credential, the latest ask naming the names;
-  answered once the credential has exactly them. Every ask answers
-  `{request_id, expires_at, url, title}`, `url` the vault page's `#request=`
-  link, which opens Edit placeholders with the asked names for a names request, and
-  `title` the preset's title, which `scro key request` prints, empty for a
-  names request.
+  answered once the credential has exactly them. A rules request,
+  `{credential, rules}` (`rules` holding optional `replace`, `allow`, `ask`,
+  `deny`, `remove_allow`, `remove_ask`, `remove_deny`, and for `custom`
+  credentials `hosts` and `inject`), asks for new route rules on a credential
+  the token uses: `404 unknown_credential` for one it does not use, `409
+  has_rules` when its rules already match, and `400 bad_request` when
+  validation or `CheckSetRules` refuses it; one open per token and credential,
+  the latest ask replacing its proposal; its `/result` returns `state:
+  "answered"` with `credential_id` and `matched` once `credential.set_rules`
+  commits or the credential's rules match while the token uses it. Every ask
+  answers `{request_id, expires_at, url, title}`, `url` the vault page's
+  `#request=` link (opening Edit placeholders for a names request and Edit
+  rules prefilled with the proposed diff and widening warnings for a rules
+  request), and `title` the preset's title, which `scro key request` prints,
+  empty for a names, rules, or change request.
 - An offer is `{offer_id, preset, label, folder, for, regions, allow,
   drop_deny, enc, ciphertext}`: 16 random bytes, a preset, a label and folder
   by the store's rules, the machine names it proposes, regions only for `aws`,
@@ -1350,7 +1358,10 @@ credential offers and credential requests in memory only.
   offer) or a key the vault page sealed to a seal key, runs
   the preset's read-only service check (`internal/keycheck`, never following
   redirects and never logging the secret or response body), and returns `ok`,
-  `failed` or `not_checked` before the store tap.
+  `failed` or `not_checked` before the store tap; for a single-account
+  Cloudflare key, it also reads the account's active Cloudflare policy state
+  from the gate (`docs/seam.md`, "Cloudflare store-choice policy read") when
+  available.
 - `credential.add` (`docs/formats.md`) stores the credential and adds it to
   the tokens it names with one commit and one audit record; `credential.replace`
   rotates a stored credential's secret in place, keeping its id, rules,
@@ -2182,9 +2193,10 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   `token.replace`, `token.set_credentials`, `credential.set_tokens`,
   `credential.add`, `credential.put` and `credential.set_env` at the challenge, and
   `credential.put_many` at the action. Two credentials for GitHub or AWS may
-  share a name. Cloudflare, Google, Google Workspace, Azure, Railway, Fly.io
-  and Slack require a name for each holder
-  (C348, C331, C-several-railway-tokens, C-aws-placeholder-selection). A name
+  share a name. Every other gate and ungated credential requires a distinct
+  placeholder name for each holder on one machine token
+  (`docs/design/credential-selection.md`) (C-placeholder-selection-default,
+  C348, C331, C-several-railway-tokens, C-aws-placeholder-selection). A name
   two credentials shared before this stays until a change touches one of
   them.
   `credential.set_folder` (`ids`, `folder`) moves stored credentials into a

@@ -42,7 +42,10 @@ import {
   testLayer,
   worldLayer,
 } from "@scro/web/test/harness"
-import { GateActionsReply } from "@scro/core"
+import { GateActionsReply, GatePolicyReply } from "@scro/core"
+import { cloudflareDefaultPolicy, type CloudflareRule } from "@scro/core/cloudflare"
+import { createPolicyDraft } from "@scro/web/src/server/policy/handlers"
+import { signDraft } from "@scro/web/test/harness"
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
 import type { Command } from "effect/cli"
@@ -139,7 +142,28 @@ describe("scro", () => {
                 placeholder: "scro-elevenlabs-raaniivf",
                 hosts: ["api.elevenlabs.io"],
                 updated_at: "2026-12-05T00:00:00Z",
-                upstream: { last_status: 200, last_at: "2026-12-06T12:05:00Z", last_401_at: "2026-12-06T12:00:00Z" },
+                upstream: {
+                  last_status: 200,
+                  last_at: "2026-12-06T12:05:00Z",
+                  last_401_at: "2026-12-06T12:00:00Z",
+                  last_401_missing_permission: "models_read",
+                },
+              },
+              {
+                id: "elevenlabs-restrict2",
+                status: "stored",
+                preset: "elevenlabs",
+                label: "tts-only",
+                env: ["ELEVENLABS_TTS_API_KEY"],
+                placeholder: "scro-elevenlabs-restrict2",
+                hosts: ["api.elevenlabs.io"],
+                updated_at: "2026-12-05T00:00:00Z",
+                upstream: {
+                  last_status: 401,
+                  last_at: "2026-12-06T12:06:00Z",
+                  last_401_at: "2026-12-06T12:06:00Z",
+                  last_401_missing_permission: "models_read",
+                },
               },
               {
                 id: "openai-w1s2k3t4",
@@ -174,7 +198,10 @@ describe("scro", () => {
         ])
         assert.deepStrictEqual(linesAfter("elevenlabs-raaniivf"), [
           "    last upstream: 200 at 2026-12-06T12:05:00Z",
-          "    last 401 at 2026-12-06T12:00:00Z, later requests succeeded",
+          "    last 401 at 2026-12-06T12:00:00Z (restricted key missing permission models_read), later requests succeeded",
+        ])
+        assert.deepStrictEqual(linesAfter("elevenlabs-restrict2"), [
+          "    last upstream: 401 at 2026-12-06T12:06:00Z: restricted key missing permission models_read (key is valid)",
         ])
         assert.deepStrictEqual(linesAfter("openai-w1s2k3t4"), [
           "    last upstream: 101 at 2026-12-06T12:10:00Z",
@@ -188,8 +215,14 @@ describe("scro", () => {
         assert.include(plain.out, "  your token offers github-a1b2c3d4; lookups read with github-e5f6g7h8, which the vault does not hold")
         const asJson = yield* run(url, "whoami", "--json").pipe(Effect.flatMap(json(WhoamiOutput)))
         assert.strictEqual(asJson.token?.id, "tok-1")
-        assert.strictEqual(asJson.credentials?.length, 5)
+        assert.strictEqual(asJson.credentials?.length, 6)
         assert.deepStrictEqual(asJson.credentials?.[2]?.upstream, {
+          last_status: 401,
+          last_at: "2026-12-06T12:06:00Z",
+          last_401_at: "2026-12-06T12:06:00Z",
+          last_401_missing_permission: "models_read",
+        })
+        assert.deepStrictEqual(asJson.credentials?.[3]?.upstream, {
           last_status: 101,
           last_at: "2026-12-06T12:10:00Z",
           last_401_at: "2026-12-06T12:07:00Z",
@@ -522,6 +555,70 @@ describe("scro", () => {
       const dummyEdits = tempFile("e.json", JSON.stringify([{ _tag: "AddOwner", owner: "acme" }]))
       assert.strictEqual((yield* run(url, "policy", "propose", dummyEdits, "--json-file", policyFile, "--reason", "both")).code, 1)
       assert.strictEqual((yield* run(url, "policy", "propose", "--reason", "neither")).code, 1)
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+
+  it.effect("#158: policy show and propose print incomparable shadow warnings and round-trip --json-file with shadowWarnings", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* setUpPhone
+      const account = "0123456789abcdef0123456789abcdef"
+      const denyRule: CloudflareRule = { action: "read", mode: "deny", account: "*", resource: "*", when: { agent: "laptop-claude" } }
+      const losingAllow: CloudflareRule = { action: "read", mode: "allow", account, when: { agent: "laptop-claude" } }
+      const v1 = { ...cloudflareDefaultPolicy, rules: [...cloudflareDefaultPolicy.rules, denyRule] }
+      const d1 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "cloudflare", base: null, policy: v1 })
+      assert.strictEqual(d1.status, 200)
+      assert.strictEqual((yield* signDraft(phone, d1, true)).status, 200)
+
+      const url = yield* serveAgentApi("laptop-claude")
+
+      // Proposing the losing allow prints a shadow warning naming the deny rule and "resource": "*".
+      const editsFile = tempFile("cf-losing.json", JSON.stringify([{ _tag: "AddRule", rule: losingAllow }]))
+      const proposed = yield* run(url, "policy", "propose", "--gate", "cloudflare", editsFile, "--reason", "Read my account")
+      assert.strictEqual(proposed.code, 0, proposed.err.join("\n"))
+      const proposedOut = proposed.out.join("\n")
+      assert.include(proposedOut, "Never takes effect")
+      assert.include(proposedOut, '"resource": "*"')
+
+      // Sign a version holding the losing allow, then confirm `scro policy show --gate cloudflare` prints the warning
+      // and its `--json` output round-trips back into `scro policy propose --json-file` without rejecting `shadowWarnings`.
+      const v2 = { ...v1, rules: [...v1.rules, losingAllow] }
+      const d2 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "cloudflare", base: 1, policy: v2 })
+      assert.strictEqual(d2.status, 200)
+      assert.strictEqual((yield* signDraft(phone, d2, false)).status, 200)
+
+      const shownText = yield* run(url, "policy", "show", "--gate", "cloudflare")
+      assert.strictEqual(shownText.code, 0, shownText.err.join("\n"))
+      assert.include(shownText.out.join("\n"), "shadow warning: Never takes effect")
+      assert.include(shownText.out.join("\n"), '"resource": "*"')
+
+      const shownJson = yield* run(url, "policy", "show", "--gate", "cloudflare", "--json")
+      assert.strictEqual(shownJson.code, 0, shownJson.err.join("\n"))
+      const decoded = yield* json(GatePolicyReply)(shownJson)
+      assert.lengthOf(decoded.shadowWarnings ?? [], 1)
+
+      const fixedEnv = {
+        ...decoded,
+        policy: {
+          ...v1,
+          rules: [...v1.rules, { ...losingAllow, resource: "*" }],
+        },
+      }
+      const fixedFile = tempFile("cf-fixed.json", JSON.stringify(fixedEnv))
+      const fixedRes = yield* run(
+        url,
+        "policy",
+        "propose",
+        "--gate",
+        "cloudflare",
+        "--json-file",
+        fixedFile,
+        "--reason",
+        "Add resource wildcard so allow wins",
+        "--json",
+      )
+      assert.strictEqual(fixedRes.code, 0, fixedRes.err.join("\n"))
+      const fixedCreated = yield* json(ProposalCreated)(fixedRes)
+      assert.isUndefined(fixedCreated.shadowWarnings)
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   )
 
@@ -1137,6 +1234,7 @@ describe("scro --json", () => {
         "key release",
         "key replace",
         "key request",
+        "key rules propose",
         "mcp adopt",
         "mcp wrap",
         "pg target put",

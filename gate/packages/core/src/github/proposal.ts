@@ -44,6 +44,7 @@ import {
   chatopsKey,
   ChatopsMatch,
   chatopsMatchOf,
+  chatopsWordReposOf,
   defaultBranchToken,
   GrantCapOverride,
   gateLabelToken,
@@ -212,6 +213,12 @@ const sameJson = (a: object, b: object): boolean => {
   return x !== null && x === canonicalText(b)
 }
 
+const sameWordRepos = (a: Pick<ChatopsCommand, "wordRepos">, b: Pick<ChatopsCommand, "wordRepos">): boolean => {
+  const x = [...chatopsWordReposOf(a)].sort()
+  const y = [...chatopsWordReposOf(b)].sort()
+  return x.length === y.length && x.every((repo, i) => repo === y[i])
+}
+
 interface Draft {
   rules: Array<Rule>
   gateLabels: Array<string>
@@ -257,9 +264,14 @@ const applyEdit = (draft: Draft, edit: PolicyEdit): string | undefined => {
       const same = (c: ChatopsCommand) => chatopsKey(c.command) === command
       const index = draft.chatops.findIndex(same)
       const known = draft.chatops[index]
-      // A `word` command added again to match anywhere, as chatops discovery offers it, matches
-      // anywhere in place and keeps its action, so the edit only tightens (C187).
-      if (known !== undefined && chatopsMatchOf(known) === "word" && chatopsMatchOf(edit.chatops) === "anywhere") {
+      // A `word` or repo-scoped command added again to match anywhere, as chatops discovery
+      // offers it, matches anywhere in place and keeps its action, so the edit only tightens (C187).
+      if (
+        known !== undefined &&
+        (chatopsMatchOf(known) === "word" || chatopsWordReposOf(known).length > 0) &&
+        chatopsMatchOf(edit.chatops) === "anywhere" &&
+        chatopsWordReposOf(edit.chatops).length === 0
+      ) {
         draft.chatops[index] = { command: known.command, action: known.action }
         return undefined
       }
@@ -270,7 +282,7 @@ const applyEdit = (draft: Draft, edit: PolicyEdit): string | undefined => {
       const match = chatopsMatchOf(edit.chatops)
       return remove(
         draft.chatops,
-        (c) => c.command === command && c.action === action && chatopsMatchOf(c) === match,
+        (c) => c.command === command && c.action === action && chatopsMatchOf(c) === match && sameWordRepos(c, edit.chatops),
         `chatops command ${command}`,
       )
     }
@@ -280,7 +292,13 @@ const applyEdit = (draft: Draft, edit: PolicyEdit): string | undefined => {
       const known = draft.chatops[index]
       if (known === undefined) return `chatops command ${command} is not in the policy`
       if (chatopsMatchOf(known) === edit.match) return `chatops command ${command} already matches ${edit.match}`
-      draft.chatops[index] = { command: known.command, action: known.action, ...(edit.match === "word" ? { match: edit.match } : {}) }
+      const wordRepos = chatopsWordReposOf(known)
+      draft.chatops[index] = {
+        command: known.command,
+        action: known.action,
+        ...(edit.match === "word" ? { match: edit.match } : {}),
+        ...(wordRepos.length === 0 ? {} : { wordRepos }),
+      }
       return undefined
     }
     case "SetGrantCap": {
@@ -438,6 +456,10 @@ export const lowerGitHubDesiredPolicy = (base: Policy, desired: Policy): Result.
     const next = desiredChatops.get(key)
     if (next === undefined) {
       chatopsEdits.push({ _tag: "RemoveChatopsCommand", chatops: entry })
+    } else if (!sameWordRepos(entry, next)) {
+      return Result.fail(
+        `Chatops per-repo whole-word scopes (wordRepos) for ${entry.command} cannot be represented by policy proposal edits; change them on the policy page`,
+      )
     } else if (entry.command === next.command && entry.action === next.action) {
       if (chatopsMatchOf(entry) !== chatopsMatchOf(next)) {
         chatopsEdits.push({ _tag: "SetChatopsMatch", command: entry.command, match: chatopsMatchOf(next) })
@@ -450,6 +472,11 @@ export const lowerGitHubDesiredPolicy = (base: Policy, desired: Policy): Result.
   for (const entry of desired.chatops) {
     const key = chatopsKey(entry.command)
     if (!baseChatops.has(key)) {
+      if (chatopsWordReposOf(entry).length > 0) {
+        return Result.fail(
+          `Chatops per-repo whole-word scopes (wordRepos) for ${entry.command} cannot be represented by policy proposal edits; change them on the policy page`,
+        )
+      }
       chatopsEdits.push({ _tag: "AddChatopsCommand", chatops: entry })
     }
   }

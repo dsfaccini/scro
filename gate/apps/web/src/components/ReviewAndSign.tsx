@@ -1,3 +1,4 @@
+import type { ShadowedRule, ShadowWarning } from "@scro/core"
 import { type ReactNode, useState } from "react"
 import type { PolicyReview, StandingDeny } from "../lib/api"
 import { type ActionLoophole, type ChangeLine, changeLines } from "../lib/policy-view"
@@ -16,8 +17,24 @@ import { Button, ErrorBanner } from "./ui"
  * override holds the sign button until it is lifted (C273), and `inRed`,
  * what only the person may allow, until they confirm it (C284).
  */
-export function ReviewAndSign({ review, ...rest }: { readonly review: PolicyReview; readonly inRed?: ReadonlyArray<string> } & SignProps) {
-  return <ChangesAndSign lines={changeLines(review.diff)} loosens={review.loosens} standingDenies={review.standingDenies} {...rest} />
+export function ReviewAndSign({
+  review,
+  shadowWarnings,
+  ...rest
+}: {
+  readonly review: PolicyReview
+  readonly inRed?: ReadonlyArray<string>
+  readonly shadowWarnings?: ReadonlyArray<ShadowWarning> | undefined
+} & SignProps) {
+  return (
+    <ChangesAndSign
+      lines={changeLines(review.diff)}
+      loosens={review.loosens}
+      shadowWarnings={shadowWarnings ?? review.shadowWarnings ?? []}
+      standingDenies={review.standingDenies}
+      {...rest}
+    />
+  )
 }
 
 /** A review's hand-off: its state, its read, its error and its Close (docs/design/ui-states.md §4.5). */
@@ -48,8 +65,57 @@ interface SignProps {
   readonly handedOff?: boolean
   /** Reads again, while handed off. */
   readonly onCheck?: () => void
+  /**
+   * When true on an empty diff (e.g. first-ever signing `version: null` of the
+   * defaults already in force), keep the primary Sign button visible instead
+   * of hiding it behind the "Sign it anyway" fold (`#159`).
+   */
+  readonly allowPrimarySignWhenEmpty?: boolean
   /** A failed hand-off, shown at the sign button. */
   readonly error?: string | null
+}
+
+const trimShadowPrefix = (message: string): string => {
+  const prefix = "Never takes effect: "
+  if (!message.startsWith(prefix)) return message
+  const rest = message.slice(prefix.length)
+  return rest === "" ? message : rest.charAt(0).toUpperCase() + rest.slice(1)
+}
+
+/**
+ * Incomparable stricter-rule shadow warnings (`#158`) and any other newly
+ * added rules shadowed by stricter rules (`#159`), surfaced up front before signing.
+ */
+function ShadowWarnings({
+  warnings,
+  shadowedRules,
+}: {
+  readonly warnings: ReadonlyArray<ShadowWarning>
+  readonly shadowedRules: ReadonlyArray<ShadowedRule>
+}) {
+  if (warnings.length === 0 && shadowedRules.length === 0) return null
+  return (
+    <div className="stack stack-sm">
+      {warnings.map((w, i) => (
+        <div key={`shadow-${w.rule}-${w.shadowedBy}-${i}`} className="rule-note stack stack-sm" role="note">
+          <p>
+            <Icon name="alert" /> <strong>Rule {w.rule + 1} never takes effect:</strong>{" "}
+            <code translate="no">{w.ruleText}</code>
+          </p>
+          <p>{trimShadowPrefix(w.message)}</p>
+        </div>
+      ))}
+      {shadowedRules.map((s, i) => (
+        <div key={`shadowed-${s.rule}-${s.shadowedBy}-${i}`} className="rule-note stack stack-sm" role="note">
+          <p>
+            <Icon name="alert" /> <strong>Rule {s.rule + 1} never takes effect:</strong>{" "}
+            <code translate="no">{s.ruleText}</code> is shadowed by <code translate="no">{s.shadowedByText}</code> (rule{" "}
+            {s.shadowedBy + 1}).
+          </p>
+        </div>
+      ))}
+    </div>
+  )
 }
 
 /**
@@ -60,6 +126,8 @@ export function ChangesAndSign({
   lines,
   loosens,
   ruleWarnings = [],
+  shadowWarnings = [],
+  shadowedRules = [],
   standingDenies = [],
   inRed = [],
   busy,
@@ -70,6 +138,7 @@ export function ChangesAndSign({
   empty = "No change in effect: every request gets the same answer as before.",
   onClose,
   closeLabel = "Close: no change in effect",
+  allowPrimarySignWhenEmpty = false,
   handedOff = false,
   onCheck,
   error = null,
@@ -77,6 +146,8 @@ export function ChangesAndSign({
   readonly lines: ReadonlyArray<ChangeLine>
   readonly loosens: boolean
   readonly ruleWarnings?: ReadonlyArray<ActionLoophole>
+  readonly shadowWarnings?: ReadonlyArray<ShadowWarning> | undefined
+  readonly shadowedRules?: ReadonlyArray<ShadowedRule> | undefined
   readonly standingDenies?: ReadonlyArray<StandingDeny>
   /**
    * High-impact allows a proposal introduces: shown in red under "Only you can
@@ -150,6 +221,7 @@ export function ChangesAndSign({
           </label>
         </div>
       )}
+      <ShadowWarnings warnings={shadowWarnings} shadowedRules={shadowedRules} />
       <LoopholeWarnings loopholes={ruleWarnings} />
       <StandingDenies denies={standingDenies} onLifted={(id) => setLifted((before) => new Set([...before, id]))} />
       {handedOff && (
@@ -162,7 +234,7 @@ export function ChangesAndSign({
           )}
         </p>
       )}
-      {lines.length === 0 && onClose !== undefined && !handedOff ? (
+      {lines.length === 0 && onClose !== undefined && !handedOff && !allowPrimarySignWhenEmpty ? (
         <>
           <div className="actions">
             <Button variant="primary" disabled={busy || opening} onClick={onClose}>

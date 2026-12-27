@@ -386,14 +386,16 @@ describe("the Hetzner Cloud gate", () => {
       method: string,
       url: string,
       body = "",
-      opts: { agentId?: string; instanceId?: string } = {},
-    ): AuthorizeRequest =>
-      Schema.decodeUnknownSync(AuthorizeRequestSchema)({
-        ...callFor({ method, url, body, candidates: [credId], agentId: opts.agentId ?? "zeppelin-claude" }),
+      opts: { agentId?: string; instanceId?: string; credentialId?: string } = {},
+    ): AuthorizeRequest => {
+      const cred = opts.credentialId ?? credId
+      return Schema.decodeUnknownSync(AuthorizeRequestSchema)({
+        ...callFor({ method, url, body, candidates: [cred], agentId: opts.agentId ?? "zeppelin-claude" }),
         gate: hetznerGateId,
-        credential_stamps: { [credId]: stamp },
+        credential_stamps: { [cred]: stamp },
         ...(opts.instanceId === undefined ? {} : { instance_id: opts.instanceId }),
       })
+    }
 
     const baseBody = (name: string, extra: Record<string, unknown> = {}) =>
       JSON.stringify({ name, server_type: "cx23", image: "ubuntu-24.04", location: "fsn1", ssh_keys: ["mac"], ...extra })
@@ -499,10 +501,14 @@ describe("the Hetzner Cloud gate", () => {
       assert.strictEqual(delForeign.decision, "deny")
       if (delForeign.decision === "deny") assert.isTrue(delForeign.pending_approval)
 
-      // 7. Another machine trying to delete tracked server 101 STILL ASKS!
+      // 7. Another machine or another Hetzner credential trying to delete tracked server 101 STILL ASKS!
       const delOtherAgent = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/101", "", { agentId: "other-mac" }), aborted.signal)
       assert.strictEqual(delOtherAgent.decision, "deny")
       if (delOtherAgent.decision === "deny") assert.isTrue(delOtherAgent.pending_approval)
+
+      const delOtherCred = yield* decide(testGate, customCall("DELETE", "https://api.hetzner.cloud/v1/servers/101", "", { credentialId: "hetzner-cloud-other999" }), aborted.signal)
+      assert.strictEqual(delOtherCred.decision, "deny")
+      if (delOtherCred.decision === "deny") assert.isTrue(delOtherCred.pending_approval)
 
       // 8. Rename-out voids delete cover on 101; rename-in gains nothing on 888.
       serverState.set("101", { name: "prod-renamed", serverType: "cx23", location: "fsn1", created: isoNow })
