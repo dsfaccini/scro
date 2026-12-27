@@ -8,13 +8,15 @@ import { Effect, Result } from "effect"
 import type { AuthorizeRequest } from "../authorize-request"
 import { utf8 } from "../digest"
 import { quoteSuppliedText } from "../intent-schema"
-import { type FlyGrant, flyGrantContains, flyGrantCovers, flyGrantScopeOf, type FlyGrantWidth, flyGrantWidthsFor } from "./grant"
+import { type FlyGrant, flyGrantContains, flyGrantCovers, flyGrantIssue, flyGrantScopeOf, type FlyGrantWidth, flyGrantWidthsFor } from "./grant"
 import { buildFlyIntent, flyRetryRequest, gatherFlyIntent } from "./intent"
 import { classifyFlyWithLookups, type FlyCallAction, FlyLookupFailed, type FlyLookupAnswer, FlyResolver, makeFlyAppCache } from "./lookup"
 import { evaluateFly, flyDefaultPolicy, type FlyPolicy, type FlyRule } from "./policy"
-import { flyApprovalContext, flyPreselectedWidth, flyPresenter } from "./present"
-import { app, call, gql, M, machine, realRequests, type Sent } from "./requests.fixture"
+import { flyApprovalContext, flyGrantOffer, flyNoGrantReason, flyOperationWords, flyPreselectedWidth, flyPresenter } from "./present"
+import { flyTargetNames } from "./reach-words"
+import { app, call, F, gql, M, machine, R, realRequests, type Sent } from "./requests.fixture"
 import { flyStopAskingDrafts } from "./stop-asking"
+import { namedTarget } from "../sentence"
 
 const credential = "fly"
 const stamp = "f1".repeat(16)
@@ -207,13 +209,132 @@ describe("the grants", () => {
     }),
   )
 
-  it.effect("preselect wholeApp for a deploy's Machine change and anyOperation for an exec", () =>
+  it.effect("preselect wholeApp only for deploy-sequence machine.write operations and anyOperation for exec", () =>
     Effect.gen(function* () {
       assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf(onMachine(machine)))), "wholeApp")
+      assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf({ method: "POST", url: `${M}/apps/${app}/machines`, body: { config: { image: "img:1" } } }))), "wholeApp")
+      assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf({ method: "POST", url: `${F}/api/v1/builds`, body: { app_name: app } }))), "wholeApp")
+      assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf({ method: "POST", url: `${F}/api/v1/releases`, body: { app_name: app, image: "img:1" } }))), "wholeApp")
+      assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf({ method: "PUT", url: `${R}/v2/${app}/manifests/deployment-01`, body: {} }))), "wholeApp")
       assert.strictEqual(flyPreselectedWidth(one(yield* actionsOf(realRequests["machine.exec"]))), "anyOperation")
       assert.isUndefined(flyPreselectedWidth(one(yield* actionsOf(realRequests["machine.write"], fakeFly({})))))
+      for (const nonDeploy of [
+        { method: "DELETE", url: `${M}/apps/${app}/machines/${machine}` },
+        stopMachine(machine),
+        { method: "POST", url: `${M}/apps/${app}/machines/${machine}/cordon`, body: {} },
+        { method: "POST", url: `${M}/apps/${app}/machines/${machine}/signal`, body: { signal: 15 } },
+        { method: "DELETE", url: `${R}/v2/${app}/blobs/sha256:abc` },
+        gql(`mutation { saveDeploymentSource(input: { appId: "${app}", provider: "github", repositoryId: "repo-1" }) { app { id } } }`),
+      ] satisfies ReadonlyArray<Sent>) {
+        assert.isUndefined(flyPreselectedWidth(one(yield* actionsOf(nonDeploy))), nonDeploy.url)
+      }
     }),
   )
+
+  it.effect("resolves org_slug personal via /v1/tokens/current when unambiguous, and explains the alias when unresolved", () =>
+    Effect.gen(function* () {
+      const tokenUrl = `${M}/tokens/current`
+      const resolvedFake = fakeFly({ [tokenUrl]: json({ tokens: [{ org_slug: "acme-personal", token_id: "t1" }] }) })
+      const resolved = one(yield* actionsOf(realRequests["app.write"], resolvedFake))
+      assert.strictEqual(resolved.org, "acme-personal")
+      assert.isUndefined(resolved.orgAlias)
+      assert.deepStrictEqual(resolved.unknown, [])
+      assert.isUndefined(resolved.lookupFailed)
+      // Apps_create drops vacuous wholeApp width even when org and app are known.
+      assert.deepStrictEqual(flyGrantWidthsFor(resolved), ["exact"])
+      const resolvedCall = authorize(realRequests["app.write"])
+      const resolvedDecision = evaluateFly(flyDefaultPolicy, { agentId: "laptop", actions: [resolved] })
+      const resolvedIntent = buildFlyIntent({
+        call: resolvedCall,
+        url: resolvedCall.url,
+        decision: resolvedDecision,
+        gathered: yield* gatherFlyIntent(resolvedCall, resolvedDecision),
+        credential: { id: credential },
+        bodyHmac: "0".repeat(64),
+      })
+      assert.deepStrictEqual(
+        flyGrantOffer(flyDefaultPolicy, resolvedIntent)?.choices.map((c) => c.width),
+        ["exact"],
+      )
+      assert.deepStrictEqual(
+        flyStopAskingDrafts(flyDefaultPolicy, resolvedIntent).map((d) => [d.reach, d.rule.org]),
+        [
+          ["app", "acme-personal"],
+          ["org", "acme-personal"],
+        ],
+      )
+
+      // Unresolved personal alias (missing lookup, multi-org token, or literal "personal" answer) stays askable with a clear noGrantReason.
+      for (const answers of [
+        {},
+        { [tokenUrl]: json({ tokens: [{ org_slug: "org-a" }, { org_slug: "org-b" }] }) },
+        { [tokenUrl]: json({ tokens: [{ org_slug: "personal" }] }) },
+      ]) {
+        const unresolved = one(yield* actionsOf(realRequests["app.write"], fakeFly(answers)))
+        assert.isUndefined(unresolved.org)
+        assert.strictEqual(unresolved.orgAlias, "personal")
+        assert.deepStrictEqual(unresolved.unknown, ["org"])
+        assert.isUndefined(unresolved.lookupFailed)
+        assert.include(flyGrantIssue(unresolved) ?? "", '"personal" org alias')
+        assert.notInclude(flyGrantIssue(unresolved) ?? "", "names a target scro cannot read")
+        const unresolvedCall = authorize(realRequests["app.write"])
+        const unresolvedDecision = evaluateFly(flyDefaultPolicy, { agentId: "laptop", actions: [unresolved] })
+        const unresolvedIntent = buildFlyIntent({
+          call: unresolvedCall,
+          url: unresolvedCall.url,
+          decision: unresolvedDecision,
+          gathered: yield* gatherFlyIntent(unresolvedCall, unresolvedDecision),
+          credential: { id: credential },
+          bodyHmac: "0".repeat(64),
+        })
+        assert.isNull(flyGrantOffer(flyDefaultPolicy, unresolvedIntent))
+        assert.deepStrictEqual(flyStopAskingDrafts(flyDefaultPolicy, unresolvedIntent), [])
+        assert.include(flyNoGrantReason(flyDefaultPolicy, unresolvedIntent) ?? "", '"personal" org alias')
+      }
+    }),
+  )
+
+  it.effect("drops vacuous wholeApp width on graphql:createApp and omits (none) from Managed Postgres Vault widthLabel", () =>
+    Effect.gen(function* () {
+      const createGql = gql(`mutation { createApp(input: { organizationId: "org-1", name: "${app}" }) { app { id } } }`)
+      const createAction: FlyCallAction = {
+        ...one(yield* actionsOf(createGql)),
+        org: "acme",
+        unknown: [],
+      }
+      assert.deepStrictEqual(flyGrantWidthsFor(createAction), ["exact"])
+
+      const pgSent: Sent = { method: "POST", url: `${M}/postgres/pg_1/databases/app/query`, body: { sql: "SELECT 1" } }
+      const pgAction = one(yield* actionsOf(pgSent, fakeFly({})))
+      const pgCall = authorize(pgSent)
+      const pgDecision = evaluateFly(flyDefaultPolicy, { agentId: "laptop", actions: [pgAction] })
+      const pgIntent = buildFlyIntent({
+        call: pgCall,
+        url: pgCall.url,
+        decision: pgDecision,
+        gathered: { facts: [], agentText: [], unreviewable: [] },
+        credential: { id: credential },
+        bodyHmac: "0".repeat(64),
+      })
+      const offer = flyGrantOffer(flyDefaultPolicy, pgIntent)
+      const anyOp = offer?.choices.find((c) => c.width === "anyOperation")
+      assert.isDefined(anyOp)
+      assert.strictEqual(anyOp?.label, "Run any SQL (reads and writes) on the Postgres cluster pg_1")
+      assert.notInclude(anyOp?.label ?? "", "(none)")
+      assert.notInclude(anyOp?.label ?? "", "(unknown)")
+    }),
+  )
+
+  it("humanizes scro:release-* and graphql:createAddOn operation words and names certificate, release, and image targets", () => {
+    assert.strictEqual(flyOperationWords("scro:release-create"), "Create release")
+    assert.strictEqual(flyOperationWords("scro:release-update"), "Update release")
+    assert.strictEqual(flyOperationWords("scro:build-create"), "Create build")
+    assert.strictEqual(flyOperationWords("graphql:createAddOn"), "Create add-on")
+    assert.strictEqual(flyOperationWords("graphql:updateAddOn"), "Update add-on")
+    assert.strictEqual(namedTarget(flyTargetNames, "certificate/app.example.com"), "the certificate app.example.com")
+    assert.strictEqual(namedTarget(flyTargetNames, "release/rel_1"), "the release rel_1")
+    assert.strictEqual(namedTarget(flyTargetNames, "image/deployment-01"), "the image deployment-01")
+  })
 })
 
 describe("the approval", () => {

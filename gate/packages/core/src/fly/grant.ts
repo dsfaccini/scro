@@ -53,21 +53,32 @@ const widthKeys: Readonly<Record<FlyGrantWidth, ReadonlyArray<FlySignedKey>>> = 
   wholeApp: ["org", "app"],
 }
 
-/** Why `action` gets no grant, or `undefined` when it can. The cap is checked apart. */
-export const flyGrantIssue = (action: FlyCallAction): string | undefined =>
-  action.org === undefined || action.app === undefined || action.resource === undefined || action.unknown.length > 0
-    ? `${action.action} names a target scro cannot read, so it gets no grant`
-    : action.lookupFailed !== undefined
-      ? `${action.action} needs a lookup that failed, so it gets no grant`
-      : undefined
+const appCreateOperations: ReadonlySet<string> = new Set(["Apps_create", "graphql:createApp"])
 
-/** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource, `wholeApp` when it names an app. */
+/** Why `action` gets no grant, or `undefined` when it can. The cap is checked apart. */
+export const flyGrantIssue = (action: FlyCallAction): string | undefined => {
+  if (action.lookupFailed !== undefined) return `${action.action} needs a lookup that failed, so it gets no grant`
+  if (
+    action.orgAlias === "personal" &&
+    action.org === undefined &&
+    action.app !== undefined &&
+    action.resource !== undefined &&
+    action.unknown.every((k) => k === "org")
+  ) {
+    return `${action.action} uses Fly.io's "personal" org alias instead of the org's slug, so it gets no grant`
+  }
+  return action.org === undefined || action.app === undefined || action.resource === undefined || action.unknown.length > 0
+    ? `${action.action} names a target scro cannot read, so it gets no grant`
+    : undefined
+}
+
+/** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource, `wholeApp` when it names an existing app. */
 export const flyGrantWidthsFor = (action: FlyCallAction): ReadonlyArray<FlyGrantWidth> => {
   if (flyGrantIssue(action) !== undefined) return []
   return [
     "exact",
     ...(action.resource === "" ? [] : (["anyOperation"] satisfies ReadonlyArray<FlyGrantWidth>)),
-    ...(action.app === "" ? [] : (["wholeApp"] satisfies ReadonlyArray<FlyGrantWidth>)),
+    ...(action.app === "" || appCreateOperations.has(action.operationId) ? [] : (["wholeApp"] satisfies ReadonlyArray<FlyGrantWidth>)),
   ]
 }
 

@@ -88,7 +88,7 @@ export const unavailableFlyResolver: FlyResolver["Service"] = FlyResolver.of({
 })
 
 /** The paths the gate `GET`s on `api.machines.dev`, for `SCRO_PROXY_GATE_FLY_FETCH_PATHS`. */
-export const flyFetchPaths: ReadonlyArray<string> = ["/v1/apps/*", "/v1/apps/*/volumes/*"]
+export const flyFetchPaths: ReadonlyArray<string> = ["/v1/apps/*", "/v1/apps/*/volumes/*", "/v1/tokens/current"]
 
 /** A path value the gate sends as it is: nothing to escape, never `.` or `..`. */
 const plainSegment = /^[A-Za-z0-9_-]{1,255}$/
@@ -135,24 +135,52 @@ const lookUpVolume = (credentialId: string, app: string, volumeId: string) =>
     return typeof on === "boolean" ? found(on) : failed("Fly.io's volume answer says nothing of its snapshots")
   })
 
+const lookUpPersonalOrg = (credentialId: string, stamp: string) =>
+  Effect.gen(function* () {
+    const { apps, now } = yield* FlyResolver
+    const key = `${credentialId}\u0000${stamp}\u0000personal-org:`
+    const cached = apps.get(key, now())
+    if (cached !== undefined) return found(cached)
+    const answer = yield* send("the token org lookup", credentialId, Result.succeed(`${api}/v1/tokens/current`))
+    if (answer._tag === "Failed") return answer
+    const tokens = answer.value["tokens"]
+    if (!Array.isArray(tokens)) return failed("Fly.io's token answer names no tokens")
+    const slugs = new Set<string>()
+    for (const token of tokens) {
+      if (!isJsonObject(token)) continue
+      const slug = token["org_slug"]
+      if (typeof slug === "string" && slug !== "personal" && plainSegment.test(slug)) slugs.add(slug)
+    }
+    const [only] = slugs
+    if (slugs.size !== 1 || only === undefined) return failed("Fly.io's token answer names no single org slug")
+    apps.set(key, only, now())
+    return found(only)
+  })
+
 interface Read {
   readonly apps: ReadonlyMap<string, Looked<string>>
   readonly volumes: ReadonlyMap<string, Looked<boolean>>
+  readonly personalOrg: Looked<string> | undefined
 }
 
 const readAll = (credentialId: string, stamp: string, lookups: ReadonlyArray<FlyLookup>) =>
   Effect.gen(function* () {
     const apps = new Map<string, Looked<string>>()
     const volumes = new Map<string, Looked<boolean>>()
+    let personalOrg: Looked<string> | undefined
     yield* Effect.forEach(
       lookups,
       (l) =>
         l.kind === "app"
           ? Effect.map(lookUpApp(credentialId, stamp, l.app), (o) => void apps.set(l.app, o))
-          : Effect.map(lookUpVolume(credentialId, l.app, l.volumeId), (v) => void volumes.set(`${l.app}/${l.volumeId}`, v)),
+          : l.kind === "volume"
+            ? Effect.map(lookUpVolume(credentialId, l.app, l.volumeId), (v) => void volumes.set(`${l.app}/${l.volumeId}`, v))
+            : Effect.map(lookUpPersonalOrg(credentialId, stamp), (o) => {
+                personalOrg = o
+              }),
       { concurrency: 4, discard: true },
     )
-    return { apps, volumes } satisfies Read
+    return { apps, volumes, personalOrg } satisfies Read
   })
 
 /** One action of a call with what its lookups read. */
@@ -164,6 +192,7 @@ export interface FlyCallAction extends FlyAction {
 const lookupWords: Readonly<Record<FlyLookup["kind"], string>> = {
   app: "the app's org",
   volume: "whether the volume's snapshots can restore it",
+  "personal-org": "the personal org's slug",
 }
 
 const notShown = (action: FlyAction, kind: FlyLookup["kind"], detail: string): string =>
@@ -177,7 +206,7 @@ const resolveAction = (action: FlyAction, read: Read): { readonly action: FlyCal
   const unknown = new Set<FlyTargetKind>(action.unknown)
   const failures: Array<string> = []
   const findings: Array<FlyFinding> = []
-  let { org } = action
+  let { org, orgAlias } = action
   let name = action.action
   for (const l of action.lookups) {
     if (l.kind === "app" && unresolved.delete("org")) {
@@ -185,6 +214,16 @@ const resolveAction = (action: FlyAction, read: Read): { readonly action: FlyCal
       if (o._tag === "Found") org = o.value
       else {
         failures.push(notShown(action, "app", o.detail))
+        unknown.add("org")
+      }
+    }
+    if (l.kind === "personal-org" && unresolved.delete("org")) {
+      const o = read.personalOrg
+      if (o !== undefined && o._tag === "Found") {
+        org = o.value
+        orgAlias = undefined
+      } else {
+        // Leave `lookupFailed` unset so an unresolved `"personal"` alias still asks (fail-closed doubt, no grant).
         unknown.add("org")
       }
     }
@@ -199,11 +238,13 @@ const resolveAction = (action: FlyAction, read: Read): { readonly action: FlyCal
       }
     }
   }
+  const { orgAlias: _dropAlias, ...rest } = action
   return {
     action: {
-      ...action,
+      ...rest,
       action: name,
       org,
+      ...(orgAlias === undefined ? {} : { orgAlias }),
       unknown: [...unknown],
       unresolved: [...unresolved],
       ...(failures.length === 0 ? {} : { lookupFailed: failures.join("\n") }),
