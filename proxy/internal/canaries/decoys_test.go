@@ -18,17 +18,39 @@ func TestDecoySamplersMatchRealGrammarAndLifecycle(t *testing.T) {
 	}
 	defer m.Close()
 
-	// Proxy token decoy must parse identically to a real machine token and carry zero "_c_".
-	rawTok, err := m.SampleProxyTokenDecoy(nil)
-	if err != nil {
-		t.Fatal(err)
+	// Proxy token decoys must match the real machine token prefix grammar (scro_<11>_<43>) rather than a canary prefix.
+	const wantProxyTokenLen = len("scro_") + 11 + 1 + 43
+	var rawTok string
+	nonCanaryPrefixed := false
+	for i := 0; i < 8; i++ {
+		tok, err := m.SampleProxyTokenDecoy(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			rawTok = tok
+		}
+		if !strings.HasPrefix(tok, "scro_") || len(tok) != wantProxyTokenLen {
+			t.Fatalf("proxy token decoy failed real prefix/length grammar: %q (len=%d)", tok, len(tok))
+		}
+		if strings.HasPrefix(tok, "scro_c_") && len(tok) == wantProxyTokenLen+len("c_") {
+			t.Fatalf("proxy token decoy must not carry scro_c_ prefix: %s", tok)
+		}
+		if !strings.HasPrefix(tok, "scro_c_") {
+			nonCanaryPrefixed = true
+		}
+		id, secret, err := store.ParseToken(tok)
+		if err != nil || len(id) != 11 || len(secret) != 32 {
+			t.Fatalf("proxy token decoy failed real ParseToken: id=%q err=%v", id, err)
+		}
 	}
-	if strings.Contains(rawTok, "_c_") {
-		t.Fatalf("proxy token decoy must not carry _c_ prefix: %s", rawTok)
+	if !nonCanaryPrefixed {
+		t.Fatal("expected sampled proxy token decoys not to carry a fixed scro_c_ prefix")
 	}
-	id, secret, err := store.ParseToken(rawTok)
-	if err != nil || len(id) != 11 || len(secret) != 32 {
-		t.Fatalf("proxy token decoy failed real ParseToken: id=%q err=%v", id, err)
+	// A real-grammar token whose random base64url bytes contain "_c_" must still parse cleanly.
+	withUnderscoreC := store.FormatToken("aaaaaaaaa_c", make([]byte, 32))
+	if id, secret, err := store.ParseToken(withUnderscoreC); err != nil || id != "aaaaaaaaa_c" || len(secret) != 32 {
+		t.Fatalf("real-grammar token containing _c_ failed ParseToken: id=%q err=%v", id, err)
 	}
 
 	// Placeholder decoy must validate identically to a real placeholder.

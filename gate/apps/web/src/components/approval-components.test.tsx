@@ -1,13 +1,14 @@
 import { buildIntent, defaultPolicy, evaluate, type Intent } from "@scro/core/github"
 import { readFileSync } from "node:fs"
 import { titleWords, ViewSection } from "@scro/core"
-import { assert, describe, it } from "@effect/vitest"
+import { afterEach, assert, beforeEach, describe, it, vi } from "@effect/vitest"
 import { Schema } from "effect"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRouter, RouterContextProvider } from "@tanstack/react-router"
 import { renderToStaticMarkup } from "react-dom/server"
 import { routeTree } from "../routeTree.gen"
 import type { ApprovalDetail, ApprovalOptions } from "../lib/approval-api"
+import { endsAbout } from "../lib/duration"
 import { reads } from "../lib/reads"
 import { AfterDecisionSetting } from "./AfterDecisionSetting"
 import { AgentText } from "./AgentText"
@@ -344,6 +345,15 @@ describe("approval page components", () => {
   })
 
   describe("a time picked (approval-options §6.3)", () => {
+    const pinnedMidday = new Date(2026, 5, 15, 12, 0, 0)
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(pinnedMidday)
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
     const options = (cap: number): ApprovalOptions => ({
       once: "This request only",
       forAWhile: {
@@ -361,10 +371,26 @@ describe("approval page components", () => {
     it("says until when, how many times and what still asks, and lists the longer times as over the limit", () => {
       const html = decision({ options: options(60) }, { pick })
       assert.match(said(html), /Let laptop create bltest-vm until [^ ]+( [AP]M)? up to 20 times/)
+      assert.include(said(html), `Let laptop create bltest-vm until ${endsAbout(60, pinnedMidday.getTime())} up to 20 times`)
       assert.include(html, "Still asks: servers in another project.")
       assert.match(html, /<option value="\d" disabled="">for 24 h \(the limit is 1 h\)<\/option>/)
       assert.notInclude(html, "another time…")
       assert.include(decision({ options: options(1440) }, { pick }), ">another time…</option>")
+    })
+
+    it("formats the next day when a 1 h grant crosses midnight (23:30 UTC and 23:30 local)", () => {
+      const utcCrossMidnight = Date.UTC(2026, 11, 26, 23, 30, 0)
+      vi.setSystemTime(utcCrossMidnight)
+      const utcHtml = decision({ options: options(60) }, { pick })
+      assert.include(said(utcHtml), `Let laptop create bltest-vm until ${endsAbout(60, utcCrossMidnight)} up to 20 times`)
+
+      const localCrossMidnight = new Date(2026, 11, 26, 23, 30, 0)
+      vi.setSystemTime(localCrossMidnight)
+      const expectedEnd = endsAbout(60, localCrossMidnight.getTime())
+      const timeOnly = new Date(localCrossMidnight.getTime() + 60 * 60_000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+      assert.notStrictEqual(expectedEnd, timeOnly)
+      const localHtml = decision({ options: options(60) }, { pick })
+      assert.include(said(localHtml), `Let laptop create bltest-vm until ${expectedEnd} up to 20 times`)
     })
 
     it("says why a page opens on a wider yes, only while that pick stands (C351)", () => {

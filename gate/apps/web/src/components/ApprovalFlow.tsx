@@ -14,7 +14,7 @@ import { desktopClassHere } from "../lib/device"
 import { cameBackToFinished, markFinished, onReturnToFinished, stepBack } from "../lib/finished-approval"
 import { decided, reads } from "../lib/reads"
 import { type ApprovalPage, type ApprovalPick, approvalFlow, approvalReads, keepPick, keptPick } from "../ui-flows/approval"
-import { useApprovalReads, useUiFlow } from "../ui-flows/flow"
+import { readCommittedDecision, useApprovalReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 
 /** The address this document loaded, or `null` when the browser does not say. */
@@ -247,15 +247,30 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
       })
   }
 
-  /** Denies, then reads the outcome; a failed deny reads too, since another device may have decided meanwhile. */
+  /**
+   * Denies, then reads the outcome so the flow moves on with the decided detail
+   * in cache for `DecidedLine`. Keeping the POST separate from the readback
+   * ensures a committed deny never falls back to `DenyFailed` (which lands on
+   * `Decided` instead of `MovingOn`) or stalls on a stale pre-deny read.
+   */
   const denyBy = (call: () => Promise<unknown>) => {
     send({ _tag: "Deny" })
-    call()
-      .then(refreshAfterPending)
-      .catch((cause: unknown) => {
+    call().then(
+      () => {
+        void readCommittedDecision({
+          readInitial: refreshAfterPending,
+          readRetry: refresh,
+          onExhausted: (cause) => {
+            send({ _tag: "DenyFailed", message: errorMessage(cause) })
+            check()
+          },
+        })
+      },
+      (cause: unknown) => {
         send({ _tag: "DenyFailed", message: errorMessage(cause) })
         check()
-      })
+      },
+    )
   }
   const agentId = page._tag === "Loading" || page._tag === "Failed" ? undefined : page.detail.agentId
   const deny = ({ reason, standing }: DenyChoice) =>

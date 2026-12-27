@@ -1539,31 +1539,80 @@ describe("phone layout", () => {
 
   it("C273: a policy change that would let a denied request through lists the deny with Ask me again, and signs only once it is lifted", async () => {
     // Stop asking is for every agent, so another agent's same request drafts a version that lets the denied one through.
-    const openLabelAsk = async (agentId: string) => {
+    const openLabelAsk = async (agentId: string): Promise<string> => {
       holdAuthorize(origin, authorizeCall(agentId, "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "wanted" })), held.signal)
+      // Wait for the held authorize call to persist the pending approval before navigating to /approvals.
+      await page.waitForFunction(
+        async (targetAgent) => {
+          const response = await fetch("/api/waiting")
+          if (!response.ok) return false
+          const body: unknown = await response.json()
+          if (body === null || typeof body !== "object" || !("items" in body) || !Array.isArray(body.items)) return false
+          return body.items.some(
+            (item: unknown) =>
+              item !== null &&
+              typeof item === "object" &&
+              "kind" in item &&
+              item.kind === "approval" &&
+              "agentId" in item &&
+              item.agentId === targetAgent &&
+              "approval" in item &&
+              item.approval !== null &&
+              typeof item.approval === "object" &&
+              "summary" in item.approval &&
+              typeof item.approval.summary === "string" &&
+              /label/.test(item.approval.summary),
+          )
+        },
+        agentId,
+        { timeout: 15_000 },
+      )
       await page.goto(`${origin}/approvals`)
       await page.locator("a[href^='/approvals/apr_']", { hasText: /label/ }).first().click()
+      await page.locator('[data-flow="approval"][data-event="Read"]').waitFor()
       await word(page, "How long").waitFor()
+      return new URL(page.url()).pathname.split("/").at(-1) ?? ""
     }
-    await openLabelAsk("laptop-claude")
-    await denyOpen(page, "hour")
-    await page.locator(".decided-line", { hasText: /^Last denied: label\.manage / }).waitFor()
+    let deniedApprovalId: string | undefined
+    let lifted = false
+    try {
+      deniedApprovalId = await openLabelAsk("laptop-claude")
+      const denyReply = page.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === "/api/approvals/deny",
+      )
+      await denyOpen(page, "hour")
+      assert.isTrue((await denyReply).ok())
+      await page.locator(".decided-line", { hasText: /^Last denied: label\.manage / }).waitFor()
 
-    await openLabelAsk("buildbox")
-    await pickWord(page, "How long", /^from now on/)
-    await pickWord(page, "Who", /^every machine/)
-    await page.getByRole("button", { name: "Review the policy change" }).click()
-    const denies = page.locator(".diff-held")
-    await denies.getByText("Held by your denies").waitFor()
-    const sign = page.getByRole("button", { name: /^Sign version \d+ on the vault page$/ })
-    assert.isTrue(await sign.isDisabled())
-    await fitsWidth("a policy review a deny holds")
-    await denies.getByRole("button", { name: /^Ask me again: laptop-claude: / }).click()
-    await denies.getByText(/^Ended\. laptop-claude's next try asks you\.$/).waitFor()
-    assert.isFalse(await sign.isDisabled())
-    await page.getByRole("button", { name: "Back", exact: true }).click()
-    await word(page, "How long").waitFor()
-    assert.deepStrictEqual(errors, [])
+      await openLabelAsk("buildbox")
+      await pickWord(page, "How long", /^from now on/)
+      await pickWord(page, "Who", /^every machine/)
+      await page.getByRole("button", { name: "Review the policy change" }).click()
+      const denies = page.locator(".diff-held")
+      await denies.getByText("Held by your denies").waitFor()
+      const sign = page.getByRole("button", { name: /^Sign version \d+ on the vault page$/ })
+      assert.isTrue(await sign.isDisabled())
+      await fitsWidth("a policy review a deny holds")
+      await denies.getByRole("button", { name: /^Ask me again: laptop-claude: / }).click()
+      await denies.getByText(/^Ended\. laptop-claude's next try asks you\.$/).waitFor()
+      lifted = true
+      assert.isFalse(await sign.isDisabled())
+      await page.getByRole("button", { name: "Back", exact: true }).click()
+      await word(page, "How long").waitFor()
+      assert.deepStrictEqual(errors, [])
+    } finally {
+      if (deniedApprovalId !== undefined && !lifted) {
+        await page
+          .evaluate(async (approvalId) => {
+            await fetch("/api/approvals/ask-again", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ approvalId }),
+            })
+          }, deniedApprovalId)
+          .catch(() => undefined)
+      }
+    }
   })
 
   it("a proposal that allows a high-impact action shows that rule in red, and signs only after the confirmation", async () => {

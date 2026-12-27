@@ -59,10 +59,87 @@ const vaultRead = async (path) => {
   const cookie = (await context.cookies("https://broker.test")).map((c) => `${c.name}=${c.value}`).join("; ");
   return (await fetch(`http://127.0.0.1:62081${path}`, { headers: cookie ? { cookie } : {} })).json();
 };
+const isAlreadyHandled = (err) => String(err).includes("Route is already handled");
 const safeFulfill = (route, response) =>
   route.fulfill(response).catch((err) => {
-    if (!String(err).includes("Route is already handled")) throw err;
+    if (!isAlreadyHandled(err)) throw err;
   });
+const safeContinue = (route, overrides) =>
+  (overrides ? route.continue(overrides) : route.continue()).catch((err) => {
+    if (!isAlreadyHandled(err)) throw err;
+  });
+const safeFallback = (route, overrides) =>
+  (overrides ? route.fallback(overrides) : route.fallback()).catch((err) => {
+    if (!isAlreadyHandled(err)) throw err;
+  });
+const safeAbort = (route, code) =>
+  route.abort(code).catch((err) => {
+    if (!isAlreadyHandled(err)) throw err;
+  });
+const activeRoutes = new Map();
+const routeKey = (url) => (url instanceof RegExp ? `re:${url.source}/${url.flags}` : `str:${String(url)}`);
+// setRoute replaces any active handler for url on page, tracks in-flight async
+// invocations so clearRoute drains them, and guards each route against double
+// fulfillment or fulfillment after unroute.
+async function setRoute(url, handler) {
+  await clearRoute(url);
+  const key = routeKey(url);
+  const entry = { url, active: true, inFlight: new Set(), wrapped: null };
+  entry.wrapped = (route) => {
+    if (!entry.active) return safeFallback(route);
+    let settled = false;
+    let settlePromise = null;
+    const guarded = {
+      request: () => route.request(),
+      fulfill: (res) => {
+        if (settled) return Promise.resolve();
+        settled = true;
+        settlePromise = entry.active ? safeFulfill(route, res) : safeFallback(route);
+        return settlePromise;
+      },
+      continue: (overrides) => {
+        if (settled) return Promise.resolve();
+        settled = true;
+        settlePromise = safeContinue(route, overrides);
+        return settlePromise;
+      },
+      fallback: (overrides) => {
+        if (settled) return Promise.resolve();
+        settled = true;
+        settlePromise = safeFallback(route, overrides);
+        return settlePromise;
+      },
+      abort: (code) => {
+        if (settled) return Promise.resolve();
+        settled = true;
+        settlePromise = safeAbort(route, code);
+        return settlePromise;
+      },
+    };
+    const p = Promise.resolve()
+      .then(() => handler(guarded))
+      .then(() => (settled ? settlePromise : safeFallback(route)))
+      .finally(() => entry.inFlight.delete(p));
+    entry.inFlight.add(p);
+    return p;
+  };
+  activeRoutes.set(key, entry);
+  await page.route(url, entry.wrapped);
+}
+async function clearRoute(url) {
+  const key = routeKey(url);
+  const entry = activeRoutes.get(key);
+  if (!entry) {
+    await page.unroute(url);
+    return;
+  }
+  entry.active = false;
+  activeRoutes.delete(key);
+  await page.unroute(url, entry.wrapped);
+  while (entry.inFlight.size > 0) {
+    await Promise.allSettled([...entry.inFlight]);
+  }
+}
 // assigned matches a vault-assigned credential id of the preset (C149): its
 // name, "-" and 8 of the suffix alphabet, which has no 0, 1, l or o.
 const assigned = (preset) => new RegExp(`^${preset}-[a-kmnp-z2-9]{8}$`);
@@ -584,7 +661,7 @@ async function openApprovalFixture(id, name, check, mutateIntent = null) {
   const intent = JSON.parse(model.signed.change);
   if (mutateIntent) mutateIntent(intent);
   const recordURL = `https://broker.test/v1/requests/${model.request_id}`;
-  await page.route(recordURL, (route) => route.fulfill({ json: {
+  await setRoute(recordURL, (route) => route.fulfill({ json: {
     gate: model.gate, agent_id: intent.agentId, credential_ids: [intent.credential.id],
     method: intent.request.method, url: intent.request.sentUrl, body_hmac: intent.request.bodyHmac,
     body_truncated: intent.request.bodyTruncated, signing: intent.request.signing, held: true, arrived_at: Date.now(),
@@ -598,7 +675,7 @@ async function openApprovalFixture(id, name, check, mutateIntent = null) {
     expect(`${name}: the review appears before any approval tap`, await enabled("#ceremony-approve")
       && fakeLog().filter((item) => item.event === "finish").length === finishes, await text("#ceremony-main"));
   } finally {
-    await page.unroute(recordURL);
+    await clearRoute(recordURL);
   }
 }
 
@@ -1361,10 +1438,10 @@ expect("sign-in: back to the UI origin with the code", page.url() === `https://s
 // unlocked, as a restart's unverified list does.
 let statusPatch = null;
 let untilUnlock = false;
-await page.route("https://broker.test/v1/status", async (route) => {
+await setRoute("https://broker.test/v1/status", async (route) => {
   const real = await vaultRead("/v1/status");
   if (untilUnlock && real.vault === "unlocked") statusPatch = null;
-  await safeFulfill(route, { json: { ...real, ...statusPatch }, headers: { "cache-control": "no-store" } });
+  await route.fulfill({ json: { ...real, ...statusPatch }, headers: { "cache-control": "no-store" } });
 });
 const unverified = { passkeys_verified: false };
 async function lockVault() {
@@ -1463,7 +1540,7 @@ for (const fragment of ["#unlock=//evil.example", "#unlock=/%2F%2Fevil.example",
 expect("unlock hand-off: a return path that is not a page on the UI origin is refused and goes nowhere",
   checks.unlockHostile.every((x) => x.href.startsWith("https://broker.test/") && x.form === 0
     && x.refused === "The link that opened this page names no scro page to go back to. Open it again from scro."), checks.unlockHostile);
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 
 // ---- the vault views still work without a hand-off ----
 // A browser with no read cookie lists nothing until one read tap.
@@ -1774,11 +1851,11 @@ await capture("passkey-offer-app-tap");
 // With another passkey that unlocks, the add waits the security delay: the
 // proxy process's answer, stubbed so the offer stays open.
 const inHours = (h) => new Date(Date.now() + h * 3600e3).toISOString().replace(/\.\d{3}Z$/, "Z");
-await page.route("https://broker.test/v1/actions", (route) => route.fulfill({ status: 200, contentType: "application/json",
+await setRoute("https://broker.test/v1/actions", (route) => route.fulfill({ status: 200, contentType: "application/json",
   body: JSON.stringify({ ok: true, pending: { id: "AQIDBAUGBwgJCgsMDQ4PEA", earliest_finish_at: inHours(24), latest_finish_at: inHours(24 * 8) } }) }));
 await page.click("#tap-approve");
 const appPending = await settle(() => text("#notice"), (t) => t.some((x) => x.startsWith("Waiting:")));
-await page.unroute("https://broker.test/v1/actions");
+await clearRoute("https://broker.test/v1/actions");
 expect("app offer: a waiting add names the offer by its code", appPending.ok
   && appPending.last.some((t) => t.startsWith(`Waiting: add the passkey offered with code ${appOffer.code}.`) && !/scro checked/.test(t)), appPending.last);
 // Dismissed on the page, the offer stays open on the proxy process.
@@ -2222,7 +2299,7 @@ const mintedStatusRoute = async (route) => {
   }
   await route.continue();
 };
-await page.route("**/v1/status", mintedStatusRoute);
+await setRoute("**/v1/status", mintedStatusRoute);
 try {
   const failedStatusHit = new Promise((r) => { onMintedStatusHit = r; });
   await page.click("#tap-approve");
@@ -2271,7 +2348,7 @@ try {
     && mintedMissingHashState.rawDownloadCount === 0,
     mintedMissingHashState);
 } finally {
-  await page.unroute("**/v1/status", mintedStatusRoute);
+  await clearRoute("**/v1/status");
 }
 await page.click("#minted button:has-text('Retry reading proxy CA')");
 const minted = (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-codex");
@@ -4381,15 +4458,15 @@ await back("#info-dialog");
 // A token that changed since the page read it: the proxy process refuses the
 // whole change, and the dialog shows the token as it now is, with the ticks
 // kept.
-await page.route("https://broker.test/v1/tokens", async (route) => {
+await setRoute("https://broker.test/v1/tokens", async (route) => {
   const real = await vaultRead("/v1/tokens");
-  route.fulfill({ json: { tokens: real.tokens.map((t) => (t.agent_id === "laptop-aws" ? { ...t, stamp: "0".repeat(32) } : t)) }, headers: { "cache-control": "no-store" } });
+  await route.fulfill({ json: { tokens: real.tokens.map((t) => (t.agent_id === "laptop-aws" ? { ...t, stamp: "0".repeat(32) } : t)) }, headers: { "cache-control": "no-store" } });
 });
 await page.goto("about:blank");
 await page.goto("https://broker.test/#credentials");
 await page.waitForSelector(ghRow(SHARED));
 await openAgents();
-await page.unroute("https://broker.test/v1/tokens");
+await clearRoute("https://broker.test/v1/tokens");
 await tickAgent("laptop-aws");
 await tickAgent("laptop-codex");
 await page.click("#agents-form button[type=submit]");
@@ -4425,7 +4502,7 @@ expect("machines: the credential is back with the machines it had, and the audit
   && checks.agentsAudit.last.some((x) => /Credential machines changed.*github-octo · given to laptop-aws · taken from laptop-codex/.test(x)), [await usersOf(), checks.agentsAudit.last.slice(0, 4)]);
 // With token.set_credentials off, the pencil menu has no such item.
 const agentsOffBase = await vaultRead("/v1/status");
-await page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+await setRoute("https://broker.test/v1/status", (route) => route.fulfill({
   json: { ...agentsOffBase, token_set_credentials: "off" }, headers: { "cache-control": "no-store" } }));
 await page.goto("about:blank");
 await page.goto("https://broker.test/#credentials");
@@ -4434,7 +4511,7 @@ await page.click(`${ghRow(SHARED)} details.row-menu > summary`);
 await page.waitForSelector(".row-menu-list button");
 checks.agentsOff = await text(".row-menu-list button");
 expect("machines: with token.set_credentials off, the pencil menu has no Machines that use it", checks.agentsOff.includes("Edit rules") && !checks.agentsOff.includes("Machines that use it"), checks.agentsOff);
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 await page.goto("about:blank");
 await page.goto("https://broker.test/#tokens");
 await page.waitForSelector("#token-list li");
@@ -4713,7 +4790,7 @@ expect("mint again: token.replace signs the old token's alerts, and the new toke
 await page.click("#minted button:has-text('Done, hide the token')");
 // A replace that fails revokes nothing: the proxy process's answer is stubbed as a refusal.
 const awsOld = (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-aws");
-await page.route("https://broker.test/v1/actions", (route) => (/"kind":"token\.(mint|replace)"/.test(route.request().postData() || "")
+await setRoute("https://broker.test/v1/actions", (route) => (/"kind":"token\.(mint|replace)"/.test(route.request().postData() || "")
   ? route.fulfill({ status: 503, json: { error: "unavailable", message: "stubbed mint failure" } }) : route.continue()));
 await rowAction("#token-list > li:has(.item-title:has-text('laptop-aws'))", "New token like this");
 await page.waitForSelector("#token-dialog[open]");
@@ -4730,7 +4807,7 @@ checks.againFails = { error: (await text("#token-dialog .dialog-error p"))[0], t
   tokens: (await vaultRead("/v1/tokens")).tokens.filter((t) => t.agent_id === "laptop-aws").map((t) => t.id) };
 expect("mint again: a replace that fails opens no other tap and leaves the old token", /stubbed mint failure/i.test(checks.againFails.error || "") && checks.againFails.tap === 0
   && JSON.stringify(checks.againFails.tokens) === JSON.stringify([awsOld.id]), checks.againFails);
-await page.unroute("https://broker.test/v1/actions");
+await clearRoute("https://broker.test/v1/actions");
 // Keep: a plain token.mint, and a line, not a button, says where to revoke the old token later.
 await page.check("#token-form input[name=again_old][value=keep]");
 await page.click("#token-form button[type=submit]");
@@ -4780,13 +4857,13 @@ await page.click("#minted button:has-text('Done, hide the token')");
     const path = new URL(route.request().url()).pathname;
     if (path === "/v1/tokens" && staleReads > 0) {
       staleReads--;
-      return safeFulfill(route, { status: 200, json: { tokens: stored.filter((t) => t.id !== codex.id) } });
+      return route.fulfill({ status: 200, json: { tokens: stored.filter((t) => t.id !== codex.id) } });
     }
-    if (path === "/v1/machine-offers") return safeFulfill(route, { status: 200, json: { offers } });
+    if (path === "/v1/machine-offers") return route.fulfill({ status: 200, json: { offers } });
     const body = route.request().postData() || "";
     if (path === "/v1/actions" && body.includes("token.replace")) {
       signedActions.push(JSON.parse(body));
-      return safeFulfill(route, { status: 503, json: { error: "unavailable", message: "stubbed enroll failure" } });
+      return route.fulfill({ status: 503, json: { error: "unavailable", message: "stubbed enroll failure" } });
     }
     return route.continue();
   };
@@ -4796,7 +4873,7 @@ await page.click("#minted button:has-text('Done, hide the token')");
     await page.waitForSelector("#token-dialog[open]");
     return { ...(await againForm()), note: (await text("#token-offer-note"))[0], cidrsShown: await visible("#token-cidrs"), whereShown: await visible("#token-where") };
   };
-  await page.route("**/v1/**", intercept);
+  await setRoute("**/v1/**", intercept);
   try {
     // The page's first read of the tokens misses the one the offer replaces.
     staleReads = 1;
@@ -4833,7 +4910,7 @@ await page.click("#minted button:has-text('Done, hide the token')");
       && /Token AAAAAAAAAAA is gone\. It was revoked or replaced\. Stop setup on the machine, then run it again without --replace\./.test(gone.note)
       && /nothing was enrolled/i.test(refused.error || "") && refused.taps === 0, [gone, refused]);
   } finally {
-    await page.unroute("**/v1/**", intercept);
+    await clearRoute("**/v1/**");
     await page.goto("about:blank");
     await page.goto("https://broker.test/#credentials");
     const dismissed = await page.evaluate(async (id) => (await fetch(`/v1/machine-offers/${id}`, { method: "DELETE" })).status, created);
@@ -4885,8 +4962,7 @@ const twin = awsTwins.find((t) => t.id !== awsOld.id);
 // stubTokens changes the token list this page reads.
 const stubTokens = async (edit) => {
   const real = await vaultRead("/v1/tokens");
-  await page.unroute("https://broker.test/v1/tokens");
-  await page.route("https://broker.test/v1/tokens", (route) => route.fulfill({ json: { tokens: real.tokens.map(edit) }, headers: { "cache-control": "no-store" } }));
+  await setRoute("https://broker.test/v1/tokens", (route) => route.fulfill({ json: { tokens: real.tokens.map(edit) }, headers: { "cache-control": "no-store" } }));
   await page.goto("about:blank");
   await page.goto("https://broker.test/#credentials");
   await page.waitForSelector(ghRow(awsId));
@@ -4918,7 +4994,7 @@ expect("machines: a long name wraps at 320 px", checks.twinLong.some((x) => x.na
 await capture("credential-agents-long-name");
 await back("#agents-dialog");
 await page.setViewportSize({ width: 1280, height: 900 });
-await page.unroute("https://broker.test/v1/tokens");
+await clearRoute("https://broker.test/v1/tokens");
 await page.goto("about:blank");
 await page.goto("https://broker.test/#credentials");
 await page.waitForSelector(ghRow(awsId));
@@ -4941,7 +5017,7 @@ await tapApprove();
 await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
 checks.twinExpired = (await text("#notice"))[0];
 expect("machines: an expired token that gains it can use it once it is renewed", checks.twinExpired === `laptop-aws token ${twin.id} can use it once you renew its expired token.`, checks.twinExpired);
-await page.unroute("https://broker.test/v1/tokens");
+await clearRoute("https://broker.test/v1/tokens");
 
 // ---- a token that outlives the window, and extending the window ----
 // The bootstrap's token lasts 24 h and the window 1 h, so the notice names the lock and that token's expiry.
@@ -5248,7 +5324,7 @@ expect("setup link: once the vault is set up the page says so, fills nothing and
 
 // ---- the setup view, shown by a status that says setup is needed ----
 const setupBase = await vaultRead("/v1/status");
-await page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+await setRoute("https://broker.test/v1/status", (route) => route.fulfill({
   json: { ...setupBase, vault: "uninitialized", setup_needed: true, window_ends_at: null, passkeys: [] },
   headers: { "cache-control": "no-store" },
 }));
@@ -5278,7 +5354,7 @@ checks.setupHeadingRect = await page.evaluate(() => {
 });
 expect("V2: #setup-title is visible (not 1x1 sr-only clipped)", checks.setupHeadingRect.width > 10 && checks.setupHeadingRect.height > 10, checks.setupHeadingRect);
 await capture("vault-setup");
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 
 // ---- a form draft lasts 24 h ----
 const passkeyDraftAge = (ms) => page.evaluate((age) => localStorage.setItem("scro.draft.passkey",
@@ -5295,7 +5371,7 @@ expect("form draft: one saved 23 h 59 min ago is offered to resume, one saved 24
 // ---- a status whose state_seq went down, and a window cap below 24 h ----
 const stubStatus = async (edit) => {
   const base = await vaultRead("/v1/status");
-  return page.route("https://broker.test/v1/status", (route) => safeFulfill(route, {
+  return setRoute("https://broker.test/v1/status", (route) => route.fulfill({
     json: { ...base, ...edit },
     headers: { "cache-control": "no-store" },
   }));
@@ -5313,7 +5389,7 @@ await capture("state-rollback");
 await page.click("#state-warning button:has-text('I restored it on purpose')");
 checks.rollbackKept = { shown: await visible("#state-warning"), seen: await page.evaluate(() => localStorage.getItem("scro.state_seq")) };
 expect("state_seq: I restored it on purpose hides the warning and keeps the lower state as seen", !checks.rollbackKept.shown && checks.rollbackKept.seen === String(seenSeq - 1), checks.rollbackKept);
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 // C154: with a cap below 24 h, unlock and Extend offer the quick choices below the cap and the cap, and start at the cap.
 await stubStatus({ max_window_s: 6 * 3600 });
 await openLink("#vault");
@@ -5330,7 +5406,7 @@ checks.cappedChipsAfterClick = await page.evaluate(() => ({
 expect("V7: 6 h cap chip survives clicking 1 h and radiogroup keeps aria-describedby",
   checks.cappedChipsAfterClick.values.includes("21600") && checks.cappedChipsAfterClick.described.includes("extend-duration-ends"), checks.cappedChipsAfterClick);
 await page.keyboard.press("Escape");
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 
 // ---- O2-a: Vault-local Text size in Settings sheet (Small keeps inputs >= 16px & targets px-floored >= 44px) ----
 await openLink("#vault");
@@ -5682,14 +5758,14 @@ await offeredBy();
 await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
 await capture("security-change");
 // The cancel itself, stubbed so the stubbed change stays.
-await page.route("https://broker.test/v1/actions", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) }));
+await setRoute("https://broker.test/v1/actions", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) }));
 await page.click(`${addChangeEl} button:has-text('Cancel')`);
 await tapApprove();
 checks.addChange.cancelled = (await settle(() => text("#notice"), (t) => t.some((x) => x.startsWith("Cancelled:")))).last;
-await page.unroute("https://broker.test/v1/actions");
+await clearRoute("https://broker.test/v1/actions");
 // The audit record of the started add.
 const auditRoute = /^https:\/\/broker\.test\/v1\/audit\?/;
-await page.route(auditRoute, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ records: [
+await setRoute(auditRoute, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ records: [
   { kind: "security.start", time: hoursFromNow(-1), passkey_id: state.passkey.id, action: { kind: "passkey.add", credential_id: addChange.target, name: addedName } }] }) }));
 await openLink("#audit");
 await page.waitForSelector("#audit:not([hidden]) #audit-list li .agent-text", { timeout: 15000 });
@@ -5698,7 +5774,7 @@ checks.addChange.audit = await page.evaluate(() => {
   return { meta: li.querySelector(".meta[translate]").textContent, unchecked: [...li.querySelectorAll(".agent-text > p")].map((p) => p.textContent) };
 });
 await capture("audit-started-add");
-await page.unroute(auditRoute);
+await clearRoute(auditRoute);
 // Pagination: Show older appends older pages without duplicating records, stops at End of audit log, resets on view change, and fits 320px/390px light/dark.
 {
   const auditCalls = [];
@@ -5706,7 +5782,7 @@ await page.unroute(auditRoute);
   const r2 = mkRec(2, "vault.unlock", "p2");
   const r1 = mkRec(1, "vault.lock", "p1");
   const r0 = mkRec(0, "vault.setup", "");
-  await page.route(auditRoute, (route) => {
+  await setRoute(auditRoute, (route) => {
     const url = new URL(route.request().url());
     auditCalls.push(url.search);
     const fetchMode = url.searchParams.get("fetch");
@@ -5754,7 +5830,7 @@ await page.unroute(auditRoute);
   await page.waitForFunction(() => !document.body.classList.contains("busy") && document.getElementById("audit-status")?.textContent === "Showing 1 · End of audit log", null, { timeout: 15000 });
   await page.selectOption("#audit-view", "exclude");
   await page.waitForFunction(() => !document.body.classList.contains("busy") && document.getElementById("audit-more")?.hidden === false, null, { timeout: 15000 });
-  await page.unroute(auditRoute);
+  await clearRoute(auditRoute);
   expect("audit pagination: Show older loads older page, deduplicates, preserves newest-first order, shows End of audit log, resets on filter change, and fits 320px/390px",
     beforeMore.status === "Showing 2"
     && JSON.stringify(beforeMore.items) === JSON.stringify(["Vault unlocked", "Vault locked"])
@@ -5765,12 +5841,12 @@ await page.unroute(auditRoute);
     { beforeMore, afterMore, moreBoxPhone, overflow320, auditCalls });
 }
 // While the vault is locked, Cancel still works and Finish waits for an unlock (C-cancel-while-locked).
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 await stubStatus({ vault: "locked", security_changes: [dueChange] });
 await openLink("#vault");
 await page.waitForSelector("#security-changes:not([hidden])", { timeout: 15000 });
 checks.lockedChange = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#security-changes .security-change button")].map((b) => [b.textContent, !b.disabled])));
-await page.unroute("https://broker.test/v1/status");
+await clearRoute("https://broker.test/v1/status");
 await openLink("#vault");
 expect("security change: while the vault is locked, Cancel works and Finish waits for an unlock",
   checks.lockedChange.Cancel === true && checks.lockedChange.Finish === false, checks.lockedChange);
@@ -5839,7 +5915,7 @@ expect("ca.replace: replaces the proxy CA in place, updates /v1/status and /v1/c
 await page.keyboard.press("Escape");
 // CA command dialog: offers direct and forwarder refresh commands, and withholds the forwarder refresh command with a retry button when /v1/ca.pem fails, redirects, or returns malformed/mismatched certificate bytes.
 let caPemMode = "error";
-await page.route("**/v1/ca.pem", async (route) => {
+await setRoute("**/v1/ca.pem", async (route) => {
   if (caPemMode === "error") {
     await route.fulfill({ status: 500, contentType: "text/plain", body: "unavailable" });
     return;
@@ -5902,7 +5978,7 @@ expect("ca command: rejects malformed/mismatched PEM whose DER hash does not mat
 
 caPemMode = "ok";
 let tamperStatusSha = true;
-await page.route("**/v1/status", async (route) => {
+await setRoute("**/v1/status", async (route) => {
   if (!tamperStatusSha) {
     await route.continue();
     return;
@@ -5928,7 +6004,7 @@ expect("ca command: withholds copyable commands and any raw download when /v1/st
   && caCmdMismatchedStatus.hasRetryButton, caCmdMismatchedStatus);
 
 tamperStatusSha = false;
-await page.unroute("**/v1/status");
+await clearRoute("**/v1/status");
 await page.click("#setup-dialog-body button:has-text('Retry reading proxy CA')");
 await page.waitForSelector('#setup-dialog-body pre[aria-label="Command that refreshes the token forwarder CA"]', { timeout: 15000 });
 const caCmdRecovered = {
@@ -5968,7 +6044,7 @@ const caSectionRecovered = {
 expect("setup lines caSection: retry recovers both the direct CA command and the agent-scoped forwarder refresh command",
   caSectionRecovered.directCopyCount === 1
   && caSectionRecovered.forwarderCommand === `sudo scro setup forwarder --user NAME --refresh-ca ${caAfter.ca_sha256} --agent laptop-claude`, caSectionRecovered);
-await page.unroute("**/v1/ca.pem");
+await clearRoute("**/v1/ca.pem");
 await page.keyboard.press("Escape");
 
 // Stale-tab CA rotation across different OpenSSL subjects: the page's cached status still holds caAfter.ca_hash,
@@ -5990,8 +6066,8 @@ await page.keyboard.press("Escape");
     /^[0-9a-f]{8}$/.test(rotatedHash) && rotatedHash !== caAfter.ca_hash && rotatedSha !== caAfter.ca_sha256,
     { rotatedHash, cachedHash: caAfter.ca_hash, rotatedSha, cachedSha: caAfter.ca_sha256 });
 
-  await page.route("**/v1/ca.pem", (route) => route.fulfill({ status: 200, contentType: "application/x-pem-file", body: rotatedPem }));
-  await page.route("**/v1/status", (route) => route.fulfill({
+  await setRoute("**/v1/ca.pem", (route) => route.fulfill({ status: 200, contentType: "application/x-pem-file", body: rotatedPem }));
+  await setRoute("**/v1/status", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
     body: JSON.stringify({ ...caAfter, ca_sha256: rotatedSha, ca_hash: rotatedHash }),
@@ -6030,8 +6106,8 @@ await page.keyboard.press("Escape");
     { staleSectionDirect, staleSectionForwarder, rotatedHash, cachedHash: caAfter.ca_hash });
   await page.keyboard.press("Escape");
 
-  await page.unroute("**/v1/ca.pem");
-  await page.unroute("**/v1/status");
+  await clearRoute("**/v1/ca.pem");
+  await clearRoute("**/v1/status");
 }
 await page.click('#nav a[href="#vault"]');
 
@@ -6365,10 +6441,10 @@ await page.click('#nav a[href="#vault"]');
     diagnostics: {},
   };
   const enabledStatus = { ...(await vaultRead("/v1/status")), breach_canaries_enabled: true };
-  await page.route("**/v1/status", (route) =>
+  await setRoute("**/v1/status", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(enabledStatus) }),
   );
-  await page.route("**/v1/canaries", (route) =>
+  await setRoute("**/v1/canaries", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(canaryFixture) }),
   );
   await page.goto("about:blank");
@@ -6396,8 +6472,8 @@ await page.click('#nav a[href="#vault"]');
   const reflowPolicy = await checkNoHorizontalOverflow(page);
   expect("canary policy sheet has zero overflow at 320px", reflowPolicy.ok, reflowPolicy);
   await back("#canary-policy-dialog");
-  await page.unroute("**/v1/canaries");
-  await page.unroute("**/v1/status");
+  await clearRoute("**/v1/canaries");
+  await clearRoute("**/v1/status");
 }
 
 // ---- mobile overflow, touch-target and axe regression checks (390x844 and 320x640) ----
@@ -6482,7 +6558,7 @@ await page.click('#nav a[href="#vault"]');
 
   // PG named-ops Vault #approval= (3-slot .lead-box, collapsed More fields & Arguments, Approve above fold on 390x844).
   const pgRecordURL = `https://broker.test/v1/requests/${cases["approval-once"].model.request_id}`;
-  await page.route(pgRecordURL, (route) => route.fulfill({
+  await setRoute(pgRecordURL, (route) => route.fulfill({
     json: {
       gate: "pg",
       agent_id: "laptop-claude",
@@ -6518,13 +6594,13 @@ await page.click('#nav a[href="#vault"]');
     }
     await checkMobile("ceremony-pg-approval");
   } finally {
-    await page.unroute(pgRecordURL);
+    await clearRoute(pgRecordURL);
   }
 
   // PG named-ops Vault #pg-target=<offer_id> enrollment dialog (8-digit code, Tier-1 private-endpoint warning, Enroll button).
   const pgOfferId = "pgOffer0123456789abcdA";
-  await page.route(`**/v1/pg-target-offers/${pgOfferId}`, (route) =>
-    safeFulfill(route, {
+  await setRoute(`**/v1/pg-target-offers/${pgOfferId}`, (route) =>
+    route.fulfill({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
@@ -6576,7 +6652,7 @@ await page.click('#nav a[href="#vault"]');
     }
   }
   await checkMobile("ceremony-pg-target");
-  await page.unroute(`**/v1/pg-target-offers/${pgOfferId}`);
+  await clearRoute(`**/v1/pg-target-offers/${pgOfferId}`);
   await page.keyboard.press("Escape");
 }
 
@@ -7003,10 +7079,10 @@ await page.click('#nav a[href="#vault"]');
     await page.waitForSelector("#read-needed:not([hidden])");
     let refusing = true;
     let refusals = 0;
-    await page.route("**/v1/credentials", (route) => {
+    await setRoute("**/v1/credentials", (route) => {
       if (!refusing) return route.fallback();
       refusals += 1;
-      return safeFulfill(route, blocked);
+      return route.fulfill(blocked);
     });
     await page.click("#read-button");
     await page.waitForSelector("#tap[open]");
@@ -7018,7 +7094,7 @@ await page.click('#nav a[href="#vault"]');
     refusing = false;
     const { ok, last } = await settle(() => page.evaluate(() => ({ rows: document.querySelectorAll("#credential-list > li").length, view: document.getElementById("credentials").checkVisibility(), hash: location.hash, unread: document.body.classList.contains("unread"), wait: !document.getElementById("startup-wait").hidden })), (v) => v.rows > 0 && !v.wait, 15000);
     expect("startup wait: the lists load once the signed action's refresh works", ok, last);
-    await page.unroute("**/v1/credentials");
+    await clearRoute("**/v1/credentials");
   }
 }
 
@@ -7031,9 +7107,9 @@ await page.click('#nav a[href="#vault"]');
   const intercept = async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
-    if (req.method() === "POST" && (path === "/v1/actions" || path === "/v1/blocks")) return safeFulfill(route, reply({}));
-    if (path === "/v1/canaries") return safeFulfill(route, reply({ incidents: [incident], policies: [], decoys: [], diagnostics: {} }));
-    if (path === "/v1/status") return safeFulfill(route, reply({ ...status, breach_canaries_enabled: true }));
+    if (req.method() === "POST" && (path === "/v1/actions" || path === "/v1/blocks")) return route.fulfill(reply({}));
+    if (path === "/v1/canaries") return route.fulfill(reply({ incidents: [incident], policies: [], decoys: [], diagnostics: {} }));
+    if (path === "/v1/status") return route.fulfill(reply({ ...status, breach_canaries_enabled: true }));
     return route.continue();
   };
   const outcome = async () => {
@@ -7041,7 +7117,7 @@ await page.click('#nav a[href="#vault"]');
     await settle(() => page.evaluate(() => document.body.classList.contains("busy")), (b) => !b);
     return page.evaluate(() => ({ notice: document.getElementById("notice").textContent, error: document.getElementById("error").hidden ? null : document.getElementById("error").textContent }));
   };
-  await page.route("**/v1/**", intercept);
+  await setRoute("**/v1/**", intercept);
   try {
     await page.goto("about:blank");
     await page.goto("https://broker.test/#tokens");
@@ -7062,7 +7138,7 @@ await page.click('#nav a[href="#vault"]');
     expect("breach detection: a saved policy reads as done", saved.error === null && /breach detection set to/.test(saved.notice), saved);
     await page.waitForLoadState("networkidle");
   } finally {
-    await page.unroute("**/v1/**", intercept);
+    await clearRoute("**/v1/**");
   }
 }
 
@@ -7102,7 +7178,7 @@ await page.click('#nav a[href="#vault"]');
         sent += 1;
         if (answer === null) return route.abort();
         if (answer.status === 200) removed = true;
-        return safeFulfill(route, answer);
+        return route.fulfill(answer);
       }
       if (req.method() !== "GET") return route.continue();
       let reply = null;
@@ -7111,7 +7187,7 @@ await page.click('#nav a[href="#vault"]');
         reply = json({ ...real, [k.list]: [...items, ...names.slice(removed ? 1 : 0).map((n) => k.like(items[0] || {}, n))] });
       }
       if (holding) await new Promise((go) => held.push({ path, go }));
-      return reply ? safeFulfill(route, reply) : route.fallback();
+      return reply ? route.fulfill(reply) : route.fallback();
     };
     const state = () => page.evaluate(({ rows, count, gone }) => {
       const list = document.querySelector(rows);
@@ -7134,7 +7210,7 @@ await page.click('#nav a[href="#vault"]');
       await page.waitForSelector("#tap:not([open])", { state: "attached" });
     };
     const idle = () => settle(() => page.evaluate(() => document.body.classList.contains("busy")), (b) => !b);
-    await page.route("**/v1/**", intercept);
+    await setRoute("**/v1/**", intercept);
     try {
       await page.goto("about:blank");
       await page.goto(`https://broker.test/${k.hash}`);
@@ -7186,7 +7262,7 @@ await page.click('#nav a[href="#vault"]');
       expect(`remove: an older read never brings the ${k.what} back, and the focus stays`, older.ok && !later.listed && !later.cameBack && later.focus.includes(names[1]), later);
     } finally {
       release();
-      await page.unroute("**/v1/**", intercept);
+      await clearRoute("**/v1/**");
     }
   }
 }
