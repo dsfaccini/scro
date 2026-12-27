@@ -33,12 +33,17 @@ runtime RPMs are updated with `tdnf` at image build time.
 
 ## Entrypoint
 
-`encfs-init.sh` validates `EncfsSideCarArgs`, runs `remotefs`, and on first boot
-creates the data directories (`proxy`, `gate`, `caddy/data`, `caddy/config`,
-`seam`) and writes a matching 32-byte hex seam secret atomically to
-`seam/proxy` (mode `0600`, UID `65532`) and `seam/gate` (mode `0600`, UID `1000`)
-before atomically creating `.scro-init`. On `SIGTERM`/`SIGINT` it syncs,
-unmounts the filesystem, closes `remote-crypt-0`, and exits.
+`encfs-init.sh` validates `EncfsSideCarArgs`, runs `remotefs`, verifies that
+`/mnt/remote/.filesystem-0` is an active mountpoint and `/mnt/remote/share`
+resolves to it, and on first boot creates the data directories (`proxy`, `gate`,
+`caddy/data`, `caddy/config`, `seam`) and writes a matching 32-byte hex seam
+secret atomically to `seam/proxy` (mode `0600`, UID `65532`) and `seam/gate`
+(mode `0600`, UID `1000`) before atomically creating `.scro-init`. Empty seam
+files are regenerated before `.scro-init` is written. Its keepalive loop exits
+non-zero if the mount disappears or `azmount` stops running. On
+`SIGTERM`/`SIGINT` it disarms signal traps, syncs, retries unmounting
+`/mnt/remote/.filesystem-0` in a bounded loop until it succeeds, and then closes
+`remote-crypt-0`.
 
 ## Build and test
 

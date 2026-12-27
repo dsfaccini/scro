@@ -253,21 +253,28 @@ func TestPatchAllowlistAndHygiene(t *testing.T) {
 }
 
 type initTestEnv struct {
-	root        string
-	share       string
-	mount       string
-	binDir      string
-	chownLog    string
-	shutdownLog string
+	root         string
+	share        string
+	mount        string
+	binDir       string
+	azmountBin   string
+	azmountCmd   *exec.Cmd
+	chownLog     string
+	shutdownLog  string
+	umountCount  string
+	mountpointRC string
 }
 
 func newInitTestEnv(t *testing.T, remotefsExit string) initTestEnv {
 	t.Helper()
 	root := t.TempDir()
+	mount := filepath.Join(root, ".filesystem-0")
 	share := filepath.Join(root, "share")
-	mount := filepath.Join(root, "mount")
 	binDir := filepath.Join(root, "bin")
-	if err := os.MkdirAll(share, 0o755); err != nil {
+	if err := os.MkdirAll(mount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(mount, share); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -276,6 +283,32 @@ func newInitTestEnv(t *testing.T, remotefsExit string) initTestEnv {
 
 	chownLog := filepath.Join(root, "chown.log")
 	shutdownLog := filepath.Join(root, "shutdown.log")
+	umountCount := filepath.Join(root, "umount.count")
+	mountpointRC := filepath.Join(root, "mountpoint.rc")
+	if err := os.WriteFile(mountpointRC, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Copy /bin/sleep to a private path so azmount_alive() matches /proc/<pid>/exe
+	// deterministically without touching other processes on the host.
+	azmountBin := filepath.Join(binDir, "azmount")
+	sleepSrc, err := os.ReadFile("/bin/sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(azmountBin, sleepSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	azmountCmd := exec.Command(azmountBin, "60")
+	if err := azmountCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if azmountCmd.Process != nil {
+			_ = azmountCmd.Process.Kill()
+			_ = azmountCmd.Wait()
+		}
+	})
 
 	writeStub := func(name, body string) {
 		p := filepath.Join(binDir, name)
@@ -286,16 +319,33 @@ func newInitTestEnv(t *testing.T, remotefsExit string) initTestEnv {
 	writeStub("remotefs", `echo "remotefs $*" >> "`+filepath.Join(root, "remotefs.log")+`"; exit `+remotefsExit)
 	writeStub("chown", `echo "$*" >> "`+chownLog+`"; exit 0`)
 	writeStub("sync", `echo "sync" >> "`+shutdownLog+`"; exit 0`)
-	writeStub("umount", `echo "umount $*" >> "`+shutdownLog+`"; exit 0`)
+	writeStub("mountpoint", `rc=$(cat "`+mountpointRC+`" 2>/dev/null || echo 1); exit "$rc"`)
+	writeStub("umount", `
+count=0
+if [ -f "`+umountCount+`" ]; then count=$(cat "`+umountCount+`"); fi
+count=$((count + 1))
+echo "$count" > "`+umountCount+`"
+fail_n="${STUB_UMOUNT_FAIL_N:-0}"
+if (( count <= fail_n )); then
+  echo "umount-busy $count $*" >> "`+shutdownLog+`"
+  exit 32
+fi
+echo "umount $*" >> "`+shutdownLog+`"
+exit 0
+`)
 	writeStub("cryptsetup", `echo "cryptsetup $*" >> "`+shutdownLog+`"; exit 0`)
 
 	return initTestEnv{
-		root:        root,
-		share:       share,
-		mount:       mount,
-		binDir:      binDir,
-		chownLog:    chownLog,
-		shutdownLog: shutdownLog,
+		root:         root,
+		share:        share,
+		mount:        mount,
+		binDir:       binDir,
+		azmountBin:   azmountBin,
+		azmountCmd:   azmountCmd,
+		chownLog:     chownLog,
+		shutdownLog:  shutdownLog,
+		umountCount:  umountCount,
+		mountpointRC: mountpointRC,
 	}
 }
 
@@ -305,6 +355,8 @@ func (e initTestEnv) env(extra ...string) []string {
 		"ENCFS_SHARE=" + e.share,
 		"ENCFS_MOUNT=" + e.mount,
 		"REMOTEFS_BIN=" + filepath.Join(e.binDir, "remotefs"),
+		"AZMOUNT_BIN=" + e.azmountBin,
+		"ENCFS_UMOUNT_INTERVAL=0",
 	}
 	return append(base, extra...)
 }
@@ -462,7 +514,7 @@ func TestEncfsInit_FirstBootAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantShutdown := "sync\nsync\nsync\numount " + e.mount + "\ncryptsetup close remote-crypt-0"
+	wantShutdown := "sync\nsync\nsync\numount " + e.mount + "\nsync\ncryptsetup close remote-crypt-0"
 	if got := strings.TrimSpace(string(shutdownRaw)); got != wantShutdown {
 		t.Fatalf("sync/shutdown sequence = %q, want %q", got, wantShutdown)
 	}
@@ -519,5 +571,207 @@ func TestEncfsInit_PartialSeamRegeneratesMatchingPair(t *testing.T) {
 	}
 	if string(proxySeam) == oldProxy {
 		t.Fatalf("expected partial seam state to regenerate a new matching secret")
+	}
+}
+
+func TestEncfsInit_UnmountedMountDirFailsClosed(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	if err := os.WriteFile(e.mountpointRC, []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "./encfs-init.sh")
+	cmd.Env = e.env("EncfsSideCarArgs=dGVzdA==")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected failure when mount_dir is not a mountpoint, output:\n%s", out)
+	}
+	if !strings.Contains(string(out), "not an active mountpoint") {
+		t.Fatalf("expected mountpoint error message, got:\n%s", out)
+	}
+	if _, statErr := os.Stat(filepath.Join(e.share, ".scro-init")); statErr == nil {
+		t.Fatalf(".scro-init must not be created when mount_dir is unmounted")
+	}
+	if _, statErr := os.Stat(filepath.Join(e.share, "seam")); statErr == nil {
+		t.Fatalf("seam dir must not be created when mount_dir is unmounted")
+	}
+}
+
+func TestEncfsInit_ShareMismatchFailsClosed(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	if err := os.Remove(e.share); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(e.share, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "./encfs-init.sh")
+	cmd.Env = e.env("EncfsSideCarArgs=dGVzdA==")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected failure when share does not resolve to mount_dir, output:\n%s", out)
+	}
+	if !strings.Contains(string(out), "does not resolve to") {
+		t.Fatalf("expected resolve mismatch error, got:\n%s", out)
+	}
+	if _, statErr := os.Stat(filepath.Join(e.share, ".scro-init")); statErr == nil {
+		t.Fatalf(".scro-init must not be created when share does not resolve to mount_dir")
+	}
+	if _, statErr := os.Stat(filepath.Join(e.share, "seam")); statErr == nil {
+		t.Fatalf("seam dir must not be created when share does not resolve to mount_dir")
+	}
+}
+
+func TestEncfsInit_CleanupRetriesBusyUmount(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "STUB_UMOUNT_FAIL_N=2")
+
+	raw, err := os.ReadFile(e.shutdownLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(raw)
+	for _, want := range []string{
+		"umount-busy 1 " + e.mount,
+		"umount-busy 2 " + e.mount,
+		"umount " + e.mount,
+		"cryptsetup close remote-crypt-0",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("shutdown log missing %q:\n%s", want, log)
+		}
+	}
+	if strings.Index(log, "umount "+e.mount) > strings.Index(log, "cryptsetup close remote-crypt-0") {
+		t.Fatalf("cryptsetup close ran before umount succeeded:\n%s", log)
+	}
+}
+
+func TestEncfsInit_CleanupDeadlineLogsAndSkipsClose(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	cmd := exec.Command("bash", "./encfs-init.sh")
+	cmd.Env = e.env("EncfsSideCarArgs=dGVzdA==", "STUB_UMOUNT_FAIL_N=99")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make(chan struct{}, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			if strings.HasPrefix(scanner.Text(), "sealed disk ready:") {
+				ready <- struct{}{}
+				_, _ = io.Copy(io.Discard, stdout)
+				return
+			}
+		}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("timed out waiting for ready; stderr:\n%s", stderr.String())
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("expected clean exit at deadline, got %v\nstderr:\n%s", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "remained busy") {
+		t.Fatalf("expected busy warning on stderr, got:\n%s", stderr.String())
+	}
+	raw, err := os.ReadFile(e.shutdownLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "cryptsetup close") {
+		t.Fatalf("must not run cryptsetup close while mount remained busy:\n%s", raw)
+	}
+	countRaw, err := os.ReadFile(e.umountCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(countRaw)) != "40" {
+		t.Fatalf("expected 40 umount attempts, got %q", strings.TrimSpace(string(countRaw)))
+	}
+}
+
+func TestEncfsInit_EmptySeamRegeneratesMatchingPair(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	if err := os.MkdirAll(filepath.Join(e.share, "seam"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.share, "seam/proxy"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.share, "seam/gate"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==")
+
+	proxySeam, err := os.ReadFile(filepath.Join(e.share, "seam/proxy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateSeam, err := os.ReadFile(filepath.Join(e.share, "seam/gate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !seamHexRe.Match(proxySeam) || !bytes.Equal(proxySeam, gateSeam) {
+		t.Fatalf("expected 0-byte seam files to regenerate a matching 64-hex pair")
+	}
+}
+
+func TestEncfsInit_KeepaliveExitsWhenAzmountDies(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	cmd := exec.Command("bash", "./encfs-init.sh")
+	cmd.Env = e.env("EncfsSideCarArgs=dGVzdA==")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make(chan struct{}, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			if strings.HasPrefix(scanner.Text(), "sealed disk ready:") {
+				ready <- struct{}{}
+				_, _ = io.Copy(io.Discard, stdout)
+				return
+			}
+		}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("timed out waiting for ready; stderr:\n%s", stderr.String())
+	}
+
+	if err := e.azmountCmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.azmountCmd.Wait()
+
+	if err := cmd.Wait(); err == nil {
+		t.Fatalf("expected non-zero exit when azmount dies")
+	}
+	if !strings.Contains(stderr.String(), "azmount is no longer running") {
+		t.Fatalf("expected azmount liveness error, got:\n%s", stderr.String())
 	}
 }
