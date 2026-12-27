@@ -262,6 +262,7 @@ export const cloudflareTeardownMode = (policy: CloudflarePolicy, agentId: string
 /** The cap in force for a grant of `action` at `width`: a teardown grant takes the delete's. */
 export const cloudflareWidthCapFor = (policy: Pick<CloudflarePolicy, "grantCaps">, action: CloudflareCallAction, width: CloudflareGrantWidth): GrantCap => {
   if (width !== teardownWidth) return cloudflareGrantCapFor(policy, action.action, width)
+  if (cloudflareGrantCapFor(policy, action.action) === "none") return "none"
   const create = cloudflareTeardownCreate(action)
   return create === undefined ? "none" : teardownCap(cloudflareGrantCapFor(policy, create.deletes))
 }

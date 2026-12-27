@@ -49,6 +49,7 @@ export {
   cloudflareGrantWidthsFor,
   CloudflareTargetsSchema,
   cloudflareTeardownCreate,
+  cloudflareTeardownMode,
   cloudflareTeardownTarget,
   cloudflareWidthCapFor,
   coveringCloudflareGrants,

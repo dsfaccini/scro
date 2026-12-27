@@ -3,7 +3,7 @@ import { assert, describe, it } from "vitest"
 import { reachedPicks, wrongSelections } from "../../test/approval-picks"
 import type { ApprovalPick } from "../ui-flows/approval"
 import type { ApprovalOptions, ForAWhileWidth } from "./approval-api"
-import { countChoices, type FormDetail, formParts, isPairedDeleteWidth, notOffered, pickParts, pickWidth, stillAsksOf, timeChoices, whoChoices, widthCapOf } from "./approval-form"
+import { countChoices, customTimePick, type FormDetail, formParts, isPairedDeleteWidth, notOffered, pickParts, pickWidth, stillAsksOf, timeChoices, whoChoices, widthCapOf } from "./approval-form"
 import { endsAbout } from "./duration"
 
 const once: ApprovalPick = { _tag: "Once" }
@@ -290,5 +290,11 @@ describe("a teardown width", () => {
     assert.isFalse(times.some((x) => x.startsWith("for ")))
     assert.deepStrictEqual(countChoices(server.options, pick), { count: 1, choices: [] })
     assert.deepStrictEqual(stillAsksOf(server.options, pick), ["any other create or delete"])
+  })
+
+  it("does not hijack another time from just once into teardown", () => {
+    const customFromOnce = customTimePick(server.options, once, timeChoices(server, once, 0).choices)
+    assert.deepInclude(customFromOnce, { _tag: "ForAWhile", key: "server" })
+    assert.isNull(customTimePick(server.options, teardownPick(server), timeChoices(server, teardownPick(server), 0).choices))
   })
 })

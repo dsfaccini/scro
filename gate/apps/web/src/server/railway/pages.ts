@@ -49,6 +49,7 @@ import {
   railwayPolicyRules,
   railwayTargetNames,
   railwayTeardownCreate,
+  railwayTeardownMode,
   railwayWidthCapFor,
 } from "@scro/core/railway"
 import { Effect, Result, Schema } from "effect"
@@ -259,10 +260,12 @@ export const railwayApprovalPages: ApprovalPages<RailwayGateTypes, GateServices>
       scope: RailwayGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(
-          checkedRailwayGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
-          (error: GrantError) => error.message,
-        ),
+        scope.width === teardownWidth && (intent.actions.length !== 1 || railwayTeardownMode(policy, intent.agentId, action) !== "ask")
+          ? Result.fail("The policy in force does not allow this grant.")
+          : Result.mapError(
+              checkedRailwayGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+              (error: GrantError) => error.message,
+            ),
     })
   },
   approvalContext: railwayApprovalContext,

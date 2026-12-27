@@ -45,7 +45,7 @@ const createFields = new Set(["name", "type", "image", "location", "ssh_keys"])
 const lookupFields = new Set(["name", "status", "type", "location", "created", "addresses"])
 
 /** What the policy decides on the delete of the server a create makes: Hetzner's rules know it by its name. */
-const teardownMode = (policy: HetznerPolicy, agentId: string, server: string) =>
+export const hetznerTeardownMode = (policy: HetznerPolicy, agentId: string, server: string) =>
   evaluateHetzner(policy, { agentId, actions: [{ action: "server.delete", targets: { server }, unresolved: [], server }] }).mode
 
 const pinSummary = (scope: HetznerGrantScope): string => {
@@ -168,7 +168,7 @@ export const hetznerGrantOffer = (
   const bodyNoNameHmac = hetznerIntentBodyNoNameHmac(intent)
   const choices = hetznerGrantWidthsFor(action).flatMap((width) => {
     const widthCap = hetznerWidthCapFor(policy, action.action, width)
-    if (widthCap === "none" || (width === teardownWidth && (intent.actions.length !== 1 || action.server === undefined || teardownMode(policy, intent.agentId, action.server) !== "ask"))) return []
+    if (widthCap === "none" || (width === teardownWidth && (intent.actions.length !== 1 || action.server === undefined || hetznerTeardownMode(policy, intent.agentId, action.server) !== "ask"))) return []
     const scope = hetznerGrantScopeOf({
       agentId: intent.agentId,
       action,
@@ -293,7 +293,7 @@ export const hetznerPolicyEnds = (
   const decision = storedDecision(policy, intent)
   const instanceId = "instanceId" in intent ? intent.instanceId : undefined
   if (grant !== null && grant.scope.width === teardownWidth) {
-    return teardownEnds(decision.mode, teardownMode(policy, intent.agentId, grant.scope.server), grant.scope.limit, hetznerGrantCapFor(policy, "server.delete"))
+    return teardownEnds(decision.mode, hetznerTeardownMode(policy, intent.agentId, grant.scope.server), grant.scope.limit, hetznerGrantCapFor(policy, "server.delete"))
   }
   // A `namePrefix` grant ends whenever a policy change denies or allows `server.delete` on the prefix
   // or denies/caps `server.create`, so create and paired delete always end together.

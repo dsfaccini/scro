@@ -44,6 +44,7 @@ export {
   railwayGrantWidths,
   railwayGrantWidthsFor,
   railwayTeardownCreate,
+  railwayTeardownMode,
   railwayTeardownTarget,
   railwayWidthCapFor,
   RailwayTargetsSchema,

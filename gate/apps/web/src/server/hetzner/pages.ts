@@ -63,6 +63,7 @@ import {
   hetznerServerAxis,
   hetznerLocationAxis,
   hetznerStopAskingDrafts,
+  hetznerTeardownMode,
   hetznerWidthCapFor,
   isHetznerHighImpact,
   isValidHetznerPrefix,
@@ -375,21 +376,24 @@ export const hetznerApprovalPages: ApprovalPages<HetznerGateTypes, GateServices>
       scope: HetznerGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(
-          checkedHetznerGrant(
-            policy,
-            {
-              agentId: intent.agentId,
-              instanceId: "instanceId" in intent ? intent.instanceId : undefined,
-              action,
-              bodyHmac: intentRequestBodyHmac(intent),
-              bodyNoNameHmac: hetznerIntentBodyNoNameHmac(intent),
-            },
-            scope,
-            text,
-          ),
-          (error: GrantError) => error.message,
-        ),
+        scope.width === teardownWidth &&
+        (intent.actions.length !== 1 || action.server === undefined || hetznerTeardownMode(policy, intent.agentId, action.server) !== "ask")
+          ? Result.fail("The policy in force does not allow this grant.")
+          : Result.mapError(
+              checkedHetznerGrant(
+                policy,
+                {
+                  agentId: intent.agentId,
+                  instanceId: "instanceId" in intent ? intent.instanceId : undefined,
+                  action,
+                  bodyHmac: intentRequestBodyHmac(intent),
+                  bodyNoNameHmac: hetznerIntentBodyNoNameHmac(intent),
+                },
+                scope,
+                text,
+              ),
+              (error: GrantError) => error.message,
+            ),
     })
   },
   approvalContext: hetznerApprovalContext,

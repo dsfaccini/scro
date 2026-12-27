@@ -43,6 +43,7 @@ import {
   isFlyHighImpact,
   parseFlyIntent,
   flyTeardownCreate,
+  flyTeardownMode,
   flyWidthCapFor,
   flyPresenter,
   flyReachWords,
@@ -223,10 +224,12 @@ export const flyApprovalPages: ApprovalPages<FlyGateTypes, GateServices> = {
       scope: FlyGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(
-          checkedFlyGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
-          (error: GrantError) => error.message,
-        ),
+        scope.width === teardownWidth && (intent.actions.length !== 1 || flyTeardownMode(policy, intent.agentId, action) !== "ask")
+          ? Result.fail("The policy in force does not allow this grant.")
+          : Result.mapError(
+              checkedFlyGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+              (error: GrantError) => error.message,
+            ),
     })
   },
   approvalContext: flyApprovalContext,

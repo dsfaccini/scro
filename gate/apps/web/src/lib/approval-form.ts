@@ -273,6 +273,16 @@ export const timeChoices = (
   }
 }
 
+/** The grant pick opened when the person chooses "another time…" from a non-timed pick; skips teardown when a reach width exists. */
+export const customTimePick = (options: ApprovalOptions | null, pick: ApprovalPick, choices: ReadonlyArray<FormChoice>): ApprovalPick | null => {
+  if (pick._tag === "ForAWhile") return null
+  return (
+    choices.find((c) => c.pick?._tag === "ForAWhile" && pickedWidth(options, c.pick)?.teardown !== true)?.pick ??
+    choices.find((c) => c.pick?._tag === "ForAWhile")?.pick ??
+    null
+  )
+}
+
 const countSteps: ReadonlyArray<number> = [1, 5, 10, 20, 50, 100, 200, 500, 1000, 5000, 10000]
 
 /** How many uses the grant has, and the other counts under its cap; no choices for a yes without a time. */

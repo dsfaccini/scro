@@ -119,6 +119,7 @@ export const railwayTeardownMode = (policy: RailwayPolicy, agentId: string, acti
 /** The cap in force for a grant of `action` at `width`: a teardown grant takes the delete's. */
 export const railwayWidthCapFor = (policy: Pick<RailwayPolicy, "grantCaps">, action: RailwayCallAction, width: RailwayGrantWidth): GrantCap => {
   if (width !== teardownWidth) return railwayGrantCapFor(policy, action.action)
+  if (railwayGrantCapFor(policy, action.action) === "none") return "none"
   const create = railwayTeardownCreate(action)
   return create === undefined ? "none" : teardownCap(railwayGrantCapFor(policy, create.deletes))
 }

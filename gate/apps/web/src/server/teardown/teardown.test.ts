@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type AuthorizeRequest, AuthorizeRequest as AuthorizeRequestSchema, type AuthorizeResponse, sentenceText } from "@scro/core"
+import { type AuthorizeRequest, AuthorizeRequest as AuthorizeRequestSchema, type AuthorizeResponse, canonicalJson, challengeDigest, parseCanonicalJson, sentenceText } from "@scro/core"
 import type { GateTypes } from "@scro/core"
 import { cloudflareDefaultPolicy } from "@scro/core/cloudflare"
 import { flyDefaultPolicy } from "@scro/core/fly"
@@ -13,6 +13,7 @@ import { hetznerDefaultPolicy, hetznerGateId, HetznerLookupFailed, HetznerResolv
 import { railwayDefaultPolicy } from "@scro/core/railway"
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Effect, Fiber, Layer, Result, Schema } from "effect"
+import { Base64Url } from "effect/encoding"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { utf8 } from "../../../../../packages/core/src/digest"
@@ -35,8 +36,10 @@ import {
   runOutHold,
   setUp,
   signDraft,
+  tap,
   TestBrowser,
   TestWorld,
+  vaultCall,
   worldLayer,
 } from "../../../test/harness"
 import { railwayCall, testRailway, testRailwayGate } from "../../../test/railway-gate"
@@ -535,6 +538,102 @@ describe.each(cases)("a teardown grant: $name", (c) => {
       assert.deepStrictEqual(yield* report({ request_id: call.request_id, status: 201, resource_id: c.made }), { status: 200, body: `{"state":"untracked"}` })
     }).pipe(Effect.provide(layer())),
   )
+
+  it.effect("refuses to track an id scro already saw created, both while live and after deletion", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* signedIn
+      yield* tracked(c, browser, phone)
+      const second = yield* approvedCreate(c, browser, phone)
+      assert.deepStrictEqual(yield* report({ request_id: second.call.request_id, status: 201, resource_id: c.made }), { status: 200, body: `{"state":"untracked"}` })
+      // First grant still deletes once; afterwards a third create returning the same id is still refused.
+      assert.strictEqual((yield* now(c, c.call(c.remove(c.made)))).decision, "allow")
+      const third = yield* approvedCreate(c, browser, phone)
+      assert.deepStrictEqual(yield* report({ request_id: third.call.request_id, status: 201, resource_id: c.made }), { status: 200, body: `{"state":"untracked"}` })
+      yield* asks(c, c.call(c.remove(c.made)), "a delete after a reused id was reported")
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("stays in force when a new policy allows the create, and ends when it denies the create", () =>
+    Effect.gen(function* () {
+      const [create, remove] = c.actions
+      if (create === remove) return
+      const { browser, phone } = yield* signedIn
+      yield* tracked(c, browser, phone)
+      yield* signPolicyOf(c, browser, phone, null, { rules: [{ action: create, mode: "allow" }] })
+      assert.strictEqual(yield* liveGrants, 1)
+      yield* signPolicyOf(c, browser, phone, 1, { rules: [{ action: create, mode: "deny" }] })
+      assert.strictEqual(yield* liveGrants, 0)
+      yield* asks(c, c.call(c.remove(c.made)), "a delete after the create was denied")
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("refuses to finish a teardown grant when the live policy denies the delete or caps the create to none", () =>
+    Effect.gen(function* () {
+      const [create, remove] = c.actions
+      if (create === remove) return
+      const { browser, phone } = yield* signedIn
+      const beginTeardown = Effect.gen(function* () {
+        yield* asks(c, c.call(c.create), "the create")
+        const [id = ""] = yield* pendingApprovals(browser)
+        const begun = yield* begin("approval.begin", { approval_id: id, supports_choice_cap: true })
+        if (begun._tag !== "Success") return assert.fail("approval.begin refused")
+        const choice = begun.success.model.grant?.choices.find((x) => x.width === "teardown")
+        if (choice === undefined) return assert.fail("expected teardown choice")
+        const scope = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(Result.getOrThrow(parseCanonicalJson(choice.scope)))
+        const grantText = Result.getOrThrow(canonicalJson({ ...scope, limit: { minutes: c.minutes, uses: 1 } }))
+        return { id, ceremonyId: begun.success.ceremony_id, model: begun.success.model, grantText }
+      })
+      const finishTeardown = (b: { readonly ceremonyId: string; readonly model: { readonly signed: { readonly change: string; readonly nonce: string } }; readonly grantText: string }) =>
+        Effect.gen(function* () {
+          const digest = yield* challengeDigest({
+            intent: Result.getOrThrow(parseCanonicalJson(b.model.signed.change)),
+            grantScope: Result.getOrThrow(parseCanonicalJson(b.grantText)),
+            nonce: Result.getOrThrow(Base64Url.decode(b.model.signed.nonce)),
+          })
+          const assertion = yield* tap(phone, Base64Url.encode(digest))
+          return yield* vaultCall("approval.finish", { ceremony_id: b.ceremonyId, grant: b.grantText, assertion })
+        })
+
+      // Delete becomes denied between begin and finish: finish must reject the teardown grant.
+      const first = yield* beginTeardown
+      yield* signPolicyOf(c, browser, phone, null, { rules: [{ action: remove, mode: "deny" }] })
+      const deniedFinish = yield* finishTeardown(first)
+      assert.strictEqual(deniedFinish.status, 409)
+      assert.strictEqual(yield* liveGrants, 0)
+
+      // Restore delete to ask, then cap the create action itself to "none" between begin and finish.
+      yield* signPolicyOf(c, browser, phone, 1, {})
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`UPDATE approvals SET status = 'denied' WHERE id = ${first.id}`.pipe(Effect.orDie)
+      const second = yield* beginTeardown
+      yield* signPolicyOf(c, browser, phone, 2, { grantCaps: [{ action: create, cap: "none" }] })
+      const uncappedFinish = yield* finishTeardown(second)
+      assert.strictEqual(uncappedFinish.status, 409)
+      assert.strictEqual(yield* liveGrants, 0)
+    }).pipe(Effect.provide(layer())),
+  )
+})
+
+describe("Hetzner teardown narrows by live name and creation time", () => {
+  const [hetzner] = cases
+  it.effect("asks when the tracked server was renamed or predates the create", () => {
+    if (hetzner === undefined) return assert.fail("a case")
+    const c = hetzner
+    return Effect.gen(function* () {
+      const { browser, phone } = yield* signedIn
+      yield* tracked(c, browser, phone)
+      const at = yield* Clock.currentTimeMillis
+      // Renamed away from the create's name: must ask.
+      hetznerServers.set(c.made, { name: "renamed-prod", created: new Date(at + 1000).toISOString() })
+      yield* asks(c, c.call(c.remove(c.made)), "a delete of a renamed server")
+      // Created well before the create was authorized (beyond 60 s skew): must ask.
+      hetznerServers.set(c.made, { name: "build", created: new Date(at - 120_000).toISOString() })
+      yield* asks(c, c.call(c.remove(c.made)), "a delete of a pre-existing server")
+      // Restore matching name and fresh creation time: delete goes through once.
+      hetznerServers.set(c.made, { name: "build", created: new Date(at + 1000).toISOString() })
+      assert.strictEqual((yield* now(c, c.call(c.remove(c.made)))).decision, "allow")
+    }).pipe(Effect.provide(layer()))
+  })
 })
 
 describe("a teardown grant across a restart", () => {

@@ -17,6 +17,7 @@ export {
   flyGrantWidths,
   flyGrantWidthsFor,
   flyTeardownCreate,
+  flyTeardownMode,
   flyTeardownTarget,
   flyWidthCapFor,
   FlyTargetsSchema,

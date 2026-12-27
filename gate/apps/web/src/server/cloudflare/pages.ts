@@ -56,6 +56,7 @@ import {
   cloudflarePolicyRules,
   cloudflareTargetNames,
   cloudflareTeardownCreate,
+  cloudflareTeardownMode,
   cloudflareWidthCapFor,
 } from "@scro/core/cloudflare"
 import { Effect, Result, Schema, SchemaTransformation } from "effect"
@@ -408,10 +409,12 @@ export const cloudflareApprovalPages: ApprovalPages<CloudflareGateTypes, GateSer
       scope: CloudflareGrantScope,
       widthsOf: (scope) => [scope],
       expected: (scope) =>
-        Result.mapError(
-          checkedCloudflareGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
-          (error: GrantError) => error.message,
-        ),
+        scope.width === teardownWidth && (intent.actions.length !== 1 || cloudflareTeardownMode(policy, intent.agentId, action) !== "ask")
+          ? Result.fail("The policy in force does not allow this grant.")
+          : Result.mapError(
+              checkedCloudflareGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+              (error: GrantError) => error.message,
+            ),
     })
   },
   approvalContext: cloudflareApprovalContext,

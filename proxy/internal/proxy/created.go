@@ -79,13 +79,16 @@ func (p *Proxy) reportCreated(ctx context.Context, requestID string, path []stri
 }
 
 // reportNotCreated tells the gate process that no answer to a create can say
-// what it made. The agent's connection may be gone, so the report outlives it.
+// what it made.
 func (p *Proxy) reportNotCreated(ctx context.Context, requestID string, status int) {
-	p.sendCreated(context.WithoutCancel(ctx), gate.CreateOutcome{RequestID: requestID, Status: status, Ambiguous: true})
+	p.sendCreated(ctx, gate.CreateOutcome{RequestID: requestID, Status: status, Ambiguous: true})
 }
 
 func (p *Proxy) sendCreated(ctx context.Context, outcome gate.CreateOutcome) {
-	ctx, cancel := context.WithTimeout(ctx, createdReportTimeout)
+	// The agent's connection may close before the outcome finishes posting;
+	// keep the report alive up to createdReportTimeout so the gate does not
+	// leave a pending row behind.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createdReportTimeout)
 	defer cancel()
 	if err := p.gate.ReportCreateOutcome(ctx, outcome); err != nil && p.log != nil {
 		p.log.Warn("create outcome report failed", "request_id", outcome.RequestID, "error", err)
