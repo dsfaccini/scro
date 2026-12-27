@@ -4426,6 +4426,11 @@ html:has(.ask) {
   overflow-wrap: anywhere;
 }
 
+.gate-badge:first-child + .queue-action {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .machine-chip {
   display: inline-flex;
   align-items: center;
