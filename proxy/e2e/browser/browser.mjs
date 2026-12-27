@@ -3098,6 +3098,97 @@ expect("store a Custom key: one tap stores it with the offer's own host, rule, i
   && cuStored && JSON.stringify(cuStored.allow) === JSON.stringify(custom.allow) && JSON.stringify(cuStored.inject) === JSON.stringify(custom.inject),
   [cuResult, cuStored]);
 await page.click('#key-done button:has-text("Done")');
+// A batch (scro key add-batch, C-batch-key-add): one screen shows every
+// credential in full, one tap stores them all, and a key two of them share is
+// stored for each as a credential of its own.
+async function sendBatch(keys, credentials) {
+  const id = crypto.getRandomValues(new Uint8Array(16));
+  const sealKey = vault.fromB64u((await vaultRead("/v1/status")).seal_key);
+  const values = [];
+  for (const [i, key] of keys.entries()) {
+    const { enc, ciphertext } = await vault.hpkeSeal({ recipient: sealKey, info: vault.credentialOfferInfo(id, `batch.${i}`), plaintext: new TextEncoder().encode(key) });
+    values.push({ enc: vault.b64u(enc), ciphertext: vault.b64u(ciphertext) });
+  }
+  const sent = await agentJSON("/v1/credential-offers/batch", { offer_id: vault.b64u(id), values,
+    credentials: credentials.map((c) => ({ folder: "", for: [], regions: [], allow: [], drop_deny: [], ...c })) });
+  return { id: vault.b64u(id), sent };
+}
+const credentialIds = async () => (await vaultRead("/v1/credentials")).credentials.map((c) => c.id).sort();
+const batchSpec = [
+  { value: 0, preset: "openrouter", label: "batch read", for: ["laptop-claude"], env: ["BATCH_READ_KEY"] },
+  { value: 0, preset: "openrouter", label: "batch write", env: ["BATCH_WRITE_KEY"] },
+  { value: 1, preset: "custom", label: "batch team", hosts: ["batch.example.test"], allow: [{ host: "batch.example.test", methods: ["GET"], path: "/api/**" }],
+    inject: [{ host: "batch.example.test", scheme: "bearer" }], env: ["BATCH_TEAM_KEY"], for: ["laptop-claude"] },
+];
+const batch = await sendBatch(["sk-or-v1-browser-check-batch-shared", "team_browser_check_batch_key_0000"], batchSpec);
+await openLink("#credentials");
+await page.waitForSelector("#keys-waiting:not([hidden]) li", { timeout: 15000 });
+checks.batchWaiting = await text("#keys-waiting-list li");
+expect("Waiting: a batch shows as one row with its count, sender and code", batch.sent.status === 201 && checks.batchWaiting.length === 1
+  && /^3 credentials from (.+ \()?laptop-claude/.test(checks.batchWaiting[0]) && checks.batchWaiting[0].includes(batch.sent.body.code), [batch.sent, checks.batchWaiting]);
+await openLink(`#offer=${batch.id}`);
+await keyAt("ready");
+await page.waitForFunction(() => [...document.querySelectorAll("#batch-entries [id$=-check]")].every((e) => e.textContent !== "Checking…"), null, { timeout: 15000 });
+const batchHeld = await page.$eval("#key-store", (el) => el.disabled);
+checks.batchReady = await page.evaluate(() => ({
+  title: document.getElementById("key-dialog-title").textContent,
+  code: document.getElementById("key-code").textContent,
+  buttons: [...document.querySelectorAll("#key-view .key-foot button")].map((b) => b.textContent),
+  entries: [...document.querySelectorAll("#batch-entries > section")].map((s) => ({
+    title: s.querySelector("h2").textContent,
+    rows: Object.fromEntries([...s.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent.replace(/\s+/g, " ").trim()])),
+  })),
+}));
+const [bRead, bWrite, bTeam] = checks.batchReady.entries;
+expect("store a batch: one screen shows each credential's key, machines, hosts, rules and placeholder names, and Store waits for the red confirmation",
+  batchHeld && checks.batchReady.title === "Store 3 credentials" && checks.batchReady.code === batch.sent.body.code && checks.batchReady.entries.length === 3
+  && JSON.stringify(checks.batchReady.buttons) === JSON.stringify(["Store all 3 with passkey", "Reject all 3"])
+  && bRead.title.startsWith("batch read") && /^Key 1, .*shared with batch write$/.test(bRead.rows.Key) && bRead.rows.Machines === "laptop-claude" && bRead.rows["Placeholder names"] === "BATCH_READ_KEY"
+  && bRead.rows.Hosts === "openrouter.ai" && bWrite.rows.Machines === "None" && /shared with batch read$/.test(bWrite.rows.Key)
+  && /^Key 2, /.test(bTeam.rows.Key) && !/shared/.test(bTeam.rows.Key) && bTeam.rows["Allow rules"] === "GET batch.example.test/api/**" && bTeam.rows["How the key is sent"] === "batch.example.test: bearer",
+  [batchHeld, checks.batchReady]);
+await capture("key-batch");
+await page.check("#key-widen");
+await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
+let batchTaps = 0;
+const countAssertion = () => { batchTaps++; };
+cdp.on("WebAuthn.credentialAsserted", countAssertion);
+await page.click("#key-store");
+await keyAt("done");
+cdp.off("WebAuthn.credentialAsserted", countAssertion);
+const batchResult = await agentJSON("/v1/credential-offers/result", { offer_id: batch.id });
+const batchIds = (batchResult.body.credentials || []).map((c) => c.credential_id);
+const batchStored = await Promise.all(batchIds.map(storedCredential));
+const batchToken = (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-claude");
+expect("store a batch: one tap stores three credentials, the shared key under two ids with their own names, on the machines each names",
+  batchTaps === 1 && batchResult.body.state === "stored" && new Set(batchIds).size === 3
+  && JSON.stringify(batchStored.map((c) => [c.label, c.env])) === JSON.stringify(batchSpec.map((c) => [c.label, c.env]))
+  && batchToken.credentials.includes(batchIds[0]) && !batchToken.credentials.includes(batchIds[1]) && batchToken.credentials.includes(batchIds[2]),
+  [batchTaps, batchResult, batchStored, batchToken]);
+await capture("key-batch-stored");
+await page.click('#key-done button:has-text("Done")');
+// Reject drops the whole batch without a tap.
+const beforeReject = await credentialIds();
+const rejected = await sendBatch(["sk-or-v1-browser-check-batch-reject"], batchSpec.slice(0, 2).map((c, i) => ({ ...c, env: [`REJECT_KEY_${i}`] })));
+await openLink(`#offer=${rejected.id}`);
+await keyAt("ready");
+await page.click("#key-reject");
+await keyAt("rejected");
+const rejectResult = await agentJSON("/v1/credential-offers/result", { offer_id: rejected.id });
+expect("reject a batch: nothing is stored, and scro key add-batch reads rejected", rejectResult.body.state === "rejected"
+  && JSON.stringify(await credentialIds()) === JSON.stringify(beforeReject), [rejectResult, await text("#key-view")]);
+await capture("key-batch-rejected");
+// A key its service refuses holds the whole batch: Store stays off.
+const refused = await sendBatch(["sk-or-v1-browser-check-batch-good", "sk-or-v1-browser-check-refused-key"], [
+  { value: 0, preset: "openrouter", label: "good" }, { value: 1, preset: "openrouter", label: "bad" }]);
+await openLink(`#offer=${refused.id}`);
+await keyAt("ready");
+await page.waitForSelector("#batch-recheck", { timeout: 15000 });
+checks.batchRefused = { check: (await text("#key-check"))[0], disabled: await page.$eval("#key-store", (el) => el.disabled) };
+expect("store a batch: one refused key names its credential and holds Store for all", checks.batchRefused.disabled && /for bad, so none can be stored/.test(checks.batchRefused.check), checks.batchRefused);
+await capture("key-batch-refused");
+await page.click("#key-reject");
+await keyAt("rejected");
 // A preset's key under its own placeholder names (scro add-key --env):
 // the names show in red, with no second confirmation, and are stored.
 const orNamed = await sendOffer("openrouter", "sk-or-v1-browser-check-named-0000", { for: [], env: ["OPENROUTER_EAP_KEY"] });

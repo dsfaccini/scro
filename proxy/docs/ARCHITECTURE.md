@@ -61,7 +61,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/store` | Persistent records (credentials, tokens, passkeys, cloud jobs, vault metadata) in `state.json`. |
 | `internal/audit` | Hash-chained append-only `audit.jsonl`. |
 | `internal/blocks` | The blocks in force, in `blocks.json`: start, lift, and the check before a request and before the credential is attached (see "Blocks"). |
-| `internal/admin` | Vault listener: JSON API, the relay, the request record read, the assertion check, passkey offers, the intake's changes, read and seal, `credential.add` and the credential offer and request reads, embedded vault page. Keeps the passkey list as last verified. |
+| `internal/admin` | Vault listener: JSON API, the relay, the request record read, the assertion check, passkey offers, the intake's changes, read and seal, `credential.add`, `credential.add_many`, the credential offer and request reads, a batch offer's reject, embedded vault page. Keeps the passkey list as last verified. |
 | `internal/fetch` | Fetch listener: `/v1/fetch`, with the AWS gate's fetch shapes, `/v1/passkeys`, `/v1/vault-state`, `/v1/credentials`, `/v1/token-expiries` and `/v1/notices`. |
 | `internal/sigv4` | The sigv4 host table, the AWS SigV4 signer with S3's rules, the AWS gate's declared headers, the refusals before the gate (`Check`) with the `aws-chunked` and reserved bucket suffix checks, the parse of an AWS key pair, the mint guard's markers, the object read check and the read-through fetch's floor (`docs/design/aws-proxy.md` §3 to §6, §8, §9). The proxy listener runs the checks before the gate, `Inject` signs with the signer, and `config` and `internal/fetch` check the floor. Pure. |
 | `internal/cloudflare` | What the proxy process knows of `api.cloudflare.com`: the declared headers, the checks before the gate (`Check`) and Cloudflare's v4 error envelope (`ErrorBody`), `docs/design/cloudflare.md` §7. Pure. |
@@ -1081,7 +1081,7 @@ uninitialized ──setup──▶ locked ──unlock(duration)──▶ unlock
   what an agent can do with the stored credentials: `token.mint`,
   `token.renew`, `token.replace`, `token.set_credentials` that adds a
   credential, `credential.set_tokens` that gives one, `token.set_cidrs`,
-  `credential.put`, `credential.put_many`, `credential.add`,
+  `credential.put`, `credential.put_many`, `credential.add`, `credential.add_many`,
   `credential.replace`, `credential.set_rules`, `jwt_trust.put`,
   `jwt_trust.remove` (C275) and `block.lift`. These get `403 approves_only` once its
   assertion verifies, and the vault page offers only the passkeys that unlock
@@ -1264,7 +1264,8 @@ A key made on a computer reaches the vault sealed to a seal key
 credential offers and credential requests in memory only.
 
 ```
-— ──send──▶ waiting ──credential.add / credential.replace──▶ stored
+— ──send──▶ waiting ──credential.add / add_many / replace──▶ stored
+               │ └──reject (a batch offer)──▶ rejected
                │                          │
                └── 10 min after send, lock, restart ──▶ closed
 ```
@@ -1360,13 +1361,29 @@ credential offers and credential requests in memory only.
   (`aws`, `gcp`, `google-workspace`, `azure`, `fly`, or `secret`). The box records the sender's machine name, token id and label
   and agent addr, and answers `201 {offer_id, code, for, expires_at,
   answers}`. At most 8 wait (`409 offers_full`); an id sent before → `409
-  offer_exists`. `result`, by the sending token only, answers `{state,
+  offer_exists`. A batch offer (`scro key add-batch`, C-batch-key-add) is
+  `POST /v1/credential-offers/batch` with `{offer_id, values, credentials}`:
+  `values` is 1 to 32 sealed keys, each `{enc, ciphertext}`; `credentials` is
+  2 to 32 entries, each `value`, the index of the key it stores, and the
+  members of a credential offer but the sealed key. Values are numbered by
+  first use, and entries that share one have the same kind of key: `aws`
+  shares only with `aws`, and `fly` only with `fly`. It takes a body of at
+  most 640 KiB, no `gcp`, `google-workspace`, `google-search-console`, `azure` or `mcp`
+  entry (`400 bad_request`, naming the entry), and answers `201 {offer_id,
+  code, expires_at}`. `POST /v1/credential-offers/batch/check` takes
+  `{credentials}` alone, at most 128 KiB, and answers `200 {}`, so the CLI refuses before it
+  reads a key. A batch answers no credential request. Its `result` adds
+  `credentials`, `[{credential_id, agents, env}]` in the entries' order once
+  stored, and its `state` may be `rejected`. `result`, by the sending token only, answers `{state,
   credential_id, agents, env}`; a closed or unknown offer → `404`.
 - The vault listener serves `GET /v1/credential-offers` (the waiting ones,
   to a browser with a read cookie, C302)
   and `GET /v1/credential-offers/{offer_id}` with a read cookie: everything but
   the sealed bytes, plus
-  `sealed_sha256` and the key's length. `seal_key` is in `GET /v1/status`
+  `sealed_sha256` and the key's length; a batch offer has `batch`, its entries
+  as such offers, each with its `value`. `DELETE
+  /v1/credential-offers/{offer_id}` with a read cookie rejects a batch offer
+  that waits and wipes its sealed bytes (`404` for another offer). `seal_key` is in `GET /v1/status`
   while unlocked. `POST /v1/check-key` (with a read cookie, while unlocked)
   opens a waiting offer (filling `env` from the stored credential for a replace
   offer) or a key the vault page sealed to a seal key, runs
@@ -1375,12 +1392,15 @@ credential offers and credential requests in memory only.
   `failed` or `not_checked` before the store tap; for a single-account
   Cloudflare key, it also reads the account's active Cloudflare policy state
   from the gate (`docs/seam.md`, "Cloudflare store-choice policy read") when
-  available.
+  available. For a batch offer it checks every entry and answers `{entries}`,
+  one result per entry; the box keeps each, and `credential.add_many` reads
+  them.
 - `credential.add` (`docs/formats.md`) stores the credential and adds it to
   the tokens it names with one commit and one audit record; `credential.replace`
   rotates a stored credential's secret in place, keeping its id, rules,
   placeholder names, tokens and policies; either one naming an offer moves the
-  offer to `stored` with its result.
+  offer to `stored` with its result. `credential.add_many` stores a batch
+  offer's credentials with one commit and one audit record, or none of them.
 - Every offer closes at a lock and at an unlock, since it lives in the window
   it was sent in, and at a restart. A closed offer's sealed bytes are wiped.
   Without an agent host, the reads and an action naming an offer → `404
@@ -1968,7 +1988,8 @@ credential offers and credential requests in memory only.
   fine pointer (D133).
 - Taps per flow: setup 2 (create, possession; 3 when the authenticator does not
   evaluate PRF at create), unlock 1, each gate ceremony 1, a new credential 1
-  (`credential.add`, its tokens with it), a credential offer 1, Edit secret 2 (read the vault key,
+  (`credential.add`, its tokens with it), a credential offer 1, a batch offer 1
+  for up to 32 credentials, Edit secret 2 (read the vault key,
   sign), `credential.put_many` 2 for up to 32 credentials (read the vault key
   and seal every secret, sign), `passkey.add` 4–5 for a passkey that unlocks
   (read the vault key, create, PRF if needed, possession, assertion) and 3 for
@@ -2087,7 +2108,7 @@ hand-offs and the checks; `make test-js` runs it against
 `internal/admin` on the vault listener. JSON in and out; binary values are
 base64url without padding. Every response has `Cache-Control: no-store`.
 Request bodies are at most 64 KiB, or 512 KiB for a challenge or action
-request whose action is `credential.put_many`, and decoded strictly: unknown
+request whose action is `credential.put_many` or `credential.add_many`, and decoded strictly: unknown
 members and trailing data → `400`. Errors are `{"error": code, "message": text}`; the
 message never echoes request data. Every response, page, API and relay alike, carries
 `Content-Security-Policy` (`default-src 'self'`, no inline script or style,
@@ -2130,6 +2151,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
 | `credential.put` | `assertion`, `ciphertext` |
 | `credential.put_many` | `assertion`, `ciphertexts` (one per item, in the action's order) |
 | `credential.add`, `credential.replace` | `assertion`, `sealed`; with `offer`, `assertion` only |
+| `credential.add_many` | `assertion` |
 | `passkey.add` | `assertion`, `registration`, `possession`; with `offer`, `assertion` only |
 | every other kind | `assertion` |
 
@@ -2205,7 +2227,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   credentials holds is refused with `409 name_taken`, since the setup
   lines give the name only the first holder's placeholder: `token.mint`,
   `token.replace`, `token.set_credentials`, `credential.set_tokens`,
-  `credential.add`, `credential.put` and `credential.set_env` at the challenge, and
+  `credential.add`, `credential.add_many`, `credential.put` and `credential.set_env` at the challenge, and
   `credential.put_many` at the action. Two credentials for GitHub or AWS may
   share a name. Every other gate and ungated credential requires a distinct
   placeholder name for each holder on one machine token
@@ -2225,7 +2247,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   that lists it, each with its record MAC sealed again (C463); a token from
   before C463 may still list it, and the page marks it deleted there. The proxy process checks only the id
   rule: the vault page assigns ids.
-- A credential stored by `credential.put`, `put_many`, `credential.add` or
+- A credential stored by `credential.put`, `put_many`, `credential.add`, `add_many` or
   `credential.replace` carries a key hint (C472), so the person can find the key on its
   provider's page. The proxy process sets it from the opened secret: the
   last 4 characters of a secret of at least 20 printable ASCII characters
@@ -2288,6 +2310,9 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   secret with the matching seal key, checks it as the intake checks a value and as an
   AWS key pair for `sigv4`, seals it under the vault key, and commits the
   credential and each token's list with its record MAC at once.
+- `credential.add_many` (`offer`, `credentials`) stores every credential of a
+  batch offer under `credential.add`'s checks, all or none ("Keys from a
+  machine", C-batch-key-add).
 - `credential.replace` (`id`, `sealed_sha256`, `offer`) rotates a stored
   credential's secret in place from a secret sealed to a seal key.
   It opens the sealed secret, checks its shape
@@ -2307,7 +2332,7 @@ Members of `POST /v1/actions` besides `action` and `nonce`, exactly these:
   app's offer, its possession and the offer list work either way.
 - Status codes: `400` invalid request or content, `401` nonce, assertion,
   registration or possession fails, `403` wrong setup code or vault key,
-  `token.set_credentials`, `credential.set_tokens` or a `credential.add` with
+  `token.set_credentials`, `credential.set_tokens`, or a `credential.add` or `credential.add_many` with
   `tokens` turned off (`action_off`), a signer that approves
   only for an action that needs a passkey that unlocks (`approves_only`), or a
   passkey record MAC (`passkey_mac`) or the state (`state_mac`) does not verify,

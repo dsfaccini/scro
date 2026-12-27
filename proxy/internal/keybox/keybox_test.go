@@ -37,12 +37,14 @@ func offer(n byte, preset string) Offer {
 
 func TestTransition(t *testing.T) {
 	legal := map[[2]uint8]OfferState{
-		{uint8(Waiting), uint8(EventStore)}: Stored,
-		{uint8(Waiting), uint8(EventClose)}: OfferClosed,
-		{uint8(Stored), uint8(EventClose)}:  OfferClosed,
+		{uint8(Waiting), uint8(EventStore)}:  Stored,
+		{uint8(Waiting), uint8(EventReject)}: Rejected,
+		{uint8(Waiting), uint8(EventClose)}:  OfferClosed,
+		{uint8(Stored), uint8(EventClose)}:   OfferClosed,
+		{uint8(Rejected), uint8(EventClose)}: OfferClosed,
 	}
-	for _, s := range []OfferState{Waiting, Stored, OfferClosed} {
-		for _, e := range []OfferEvent{EventStore, EventClose} {
+	for _, s := range []OfferState{Waiting, Stored, Rejected, OfferClosed} {
+		for _, e := range []OfferEvent{EventStore, EventReject, EventClose} {
 			got, err := Transition(s, e)
 			want, ok := legal[[2]uint8{uint8(s), uint8(e)}]
 			if ok != (err == nil) || ok && got != want {

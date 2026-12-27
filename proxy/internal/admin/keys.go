@@ -31,6 +31,9 @@ type KeyBox interface {
 	Offers() []keybox.Offer
 	Offer(id []byte) (keybox.Offer, error)
 	Store(id []byte, r keybox.StoredResult) error
+	SetChecks(id []byte, checks []keybox.CheckState) error
+	StoreBatch(id []byte, results []keybox.StoredResult) error
+	Reject(id []byte) error
 	KeyRequests
 	RecordReleases(tokenID string, ids []string)
 	Close()
@@ -63,6 +66,17 @@ func (h *Handler) closeKeys() {
 // docs/formats.md, "Seal key").
 type credentialAddAction struct {
 	kindField
+	addFields
+	// Offer is the credential offer whose sealed secret this stores; absent
+	// when the vault page sealed it and the request carries it.
+	Offer webauthn.Base64URL `json:"offer,omitempty"`
+	// MCPOAuth binds a SchemeMCPOAuth credential to its immutable enrollment target.
+	MCPOAuth *store.MCPOAuth `json:"mcp_oauth,omitempty"`
+}
+
+// addFields are the members credential.add and each credential.add_many item
+// share: the whole of one new credential and the tokens that gain it.
+type addFields struct {
 	ID string `json:"id"`
 	// SealedSHA256 is SHA-256(enc ‖ ciphertext) of the sealed secret, hex.
 	SealedSHA256 string            `json:"sealed_sha256"`
@@ -79,25 +93,37 @@ type credentialAddAction struct {
 	// Tokens are the stored tokens that gain the credential, sorted, unique;
 	// absent for none.
 	Tokens []string `json:"tokens,omitempty"`
-	// Offer is the credential offer whose sealed secret this stores; absent
-	// when the vault page sealed it and the request carries it.
-	Offer webauthn.Base64URL `json:"offer,omitempty"`
-	// MCPOAuth binds a SchemeMCPOAuth credential to its immutable enrollment target.
-	MCPOAuth *store.MCPOAuth `json:"mcp_oauth,omitempty"`
 }
 
-// fields are the action's members a credential.put of a new credential
-// shares, so they are checked by the same rules.
-func (a *credentialAddAction) fields() credentialFields {
+// fields are the members a credential.put of a new credential shares, so
+// they are checked by the same rules.
+func (a addFields) fields() credentialFields {
 	return credentialFields{ID: a.ID, CiphertextSHA256: a.SealedSHA256, Allow: a.Allow, Ask: a.Ask, Deny: a.Deny, Inject: a.Inject,
-		Gate: a.Gate, Group: a.Group, Env: a.Env, Placeholder: a.Placeholder, Folder: a.Folder, MCPOAuth: a.MCPOAuth}
+		Gate: a.Gate, Group: a.Group, Env: a.Env, Placeholder: a.Placeholder, Folder: a.Folder}
+}
+
+func (a *credentialAddAction) fields() credentialFields {
+	f := a.addFields.fields()
+	f.MCPOAuth = a.MCPOAuth
+	return f
 }
 
 func (a *credentialAddAction) check(limits) error {
+	if err := a.addFields.check(a.fields()); err != nil {
+		return err
+	}
+	if len(a.Offer) > 0 && len(a.Offer) != keybox.IDSize {
+		return errors.New("offer must be a 16-byte credential offer id")
+	}
+	return nil
+}
+
+// check validates what credential.add and a credential.add_many item share;
+// f is a's fields with what the action adds to them.
+func (a addFields) check(f credentialFields) error {
 	if !sha256HexPattern.MatchString(a.SealedSHA256) {
 		return errors.New("sealed_sha256 must be 64 lowercase hex digits")
 	}
-	f := a.fields()
 	if err := f.check(); err != nil {
 		return err
 	}
@@ -111,9 +137,6 @@ func (a *credentialAddAction) check(limits) error {
 		if i > 0 && a.Tokens[i-1] >= id {
 			return errors.New("tokens must be sorted and unique")
 		}
-	}
-	if len(a.Offer) > 0 && len(a.Offer) != keybox.IDSize {
-		return errors.New("offer must be a 16-byte credential offer id")
 	}
 	return nil
 }
@@ -320,29 +343,7 @@ type sealedSecret struct {
 // action names is a host of the offer's preset, so a key sent for one
 // service is only ever attached on its hosts. It returns the offer.
 func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer, error) {
-	if len(a.Tokens) > 0 && h.o.TokenSetCredentialsOff {
-		return keybox.Offer{}, &apiError{http.StatusForbidden, "action_off", "token.set_credentials is off on this proxy process (SCRO_PROXY_TOKEN_SET_CREDENTIALS=off), and so is credential.add with tokens; store the credential without tokens and mint a token for it"}
-	}
-	if err := checkReplaces(st, a.ID, false); err != nil {
-		return keybox.Offer{}, err
-	}
-	for _, id := range a.Tokens {
-		if !slices.ContainsFunc(st.Tokens, func(t store.Token) bool { return t.ID == id }) {
-			return keybox.Offer{}, badRequest("tokens names a token that is not stored")
-		}
-	}
-	next := putCredentials(st.Credentials, a.fields().credential())
-	if err := checkStored(next); err != nil {
-		return keybox.Offer{}, err
-	}
-	var gaining []store.Token
-	for _, tok := range st.Tokens {
-		if slices.Contains(a.Tokens, tok.ID) {
-			tok.Credentials = append(slices.Clone(tok.Credentials), a.ID)
-			gaining = append(gaining, tok)
-		}
-	}
-	if err := checkNamesOnce(gaining, next, a.ID); err != nil {
+	if err := h.checkNewCredentials(st, []addFields{a.addFields}, []store.Credential{a.fields().credential()}); err != nil {
 		return keybox.Offer{}, err
 	}
 	if len(a.Offer) == 0 {
@@ -358,31 +359,8 @@ func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer
 	if hex.EncodeToString(o.SealedSHA256[:]) != a.SealedSHA256 {
 		return keybox.Offer{}, badRequest("sealed_sha256 is not the offer's sealed key")
 	}
-	var hosts []string
-	if o.Preset == presets.Custom || o.Preset == mcp.Gate {
-		for _, host := range o.Hosts {
-			if h, err := allowlist.CanonicalHost(host); err == nil {
-				hosts = append(hosts, h)
-			}
-		}
-	} else if p, ok := presets.Named(o.Preset); ok {
-		hosts = p.ForRegions(o.Regions).Hosts()
-	} else {
-		return keybox.Offer{}, noCredentialOffer()
-	}
-	named := func(host string) bool {
-		h, err := allowlist.CanonicalHost(host)
-		return err == nil && slices.Contains(hosts, h)
-	}
-	for _, r := range slices.Concat(a.Allow, a.Ask, a.Deny) {
-		if !named(r.Host) {
-			return keybox.Offer{}, badRequest(outsideOffer(o))
-		}
-	}
-	for _, in := range a.Inject {
-		if !named(in.Host) {
-			return keybox.Offer{}, badRequest(outsideOffer(o))
-		}
+	if err := checkOfferReach(o, a.addFields); err != nil {
+		return keybox.Offer{}, err
 	}
 	if o.MCPOAuth != nil {
 		if a.MCPOAuth == nil ||
@@ -393,10 +371,87 @@ func (h *Handler) checkAdd(st store.State, a *credentialAddAction) (keybox.Offer
 			return keybox.Offer{}, badRequest("mcp_oauth binding must match the credential offer")
 		}
 	}
-	if o.Gate != "" && a.Gate != o.Gate {
-		return keybox.Offer{}, badRequest(fmt.Sprintf("the action gate %q does not match the offer's gate %q", a.Gate, o.Gate))
-	}
 	return o, nil
+}
+
+// checkNewCredentials checks the new credentials of one action against the
+// state together: items are its members and creds their records, in order.
+func (h *Handler) checkNewCredentials(st store.State, items []addFields, creds []store.Credential) error {
+	ids := make([]string, len(items))
+	for i, a := range items {
+		if len(a.Tokens) > 0 && h.o.TokenSetCredentialsOff {
+			return &apiError{http.StatusForbidden, "action_off", "token.set_credentials is off on this proxy process (SCRO_PROXY_TOKEN_SET_CREDENTIALS=off), and so is credential.add with tokens; store the credential without tokens and mint a token for it"}
+		}
+		if err := checkReplaces(st, a.ID, false); err != nil {
+			return err
+		}
+		for _, id := range a.Tokens {
+			if !slices.ContainsFunc(st.Tokens, func(t store.Token) bool { return t.ID == id }) {
+				return badRequest("tokens names a token that is not stored")
+			}
+		}
+		ids[i] = a.ID
+	}
+	next := putCredentials(st.Credentials, creds...)
+	if err := checkStored(next); err != nil {
+		return err
+	}
+	return checkNamesOnce(gainingTokens(st, items), next, ids...)
+}
+
+// gainingTokens are the stored tokens that gain a credential of items, each
+// with the ids it gains appended in the order of items.
+func gainingTokens(st store.State, items []addFields) []store.Token {
+	var gaining []store.Token
+	for _, tok := range st.Tokens {
+		had := len(tok.Credentials)
+		tok.Credentials = slices.Clone(tok.Credentials)
+		for _, a := range items {
+			if slices.Contains(a.Tokens, tok.ID) && !slices.Contains(tok.Credentials, a.ID) {
+				tok.Credentials = append(tok.Credentials, a.ID)
+			}
+		}
+		if len(tok.Credentials) > had {
+			gaining = append(gaining, tok)
+		}
+	}
+	return gaining
+}
+
+// checkOfferReach refuses an action that names a host its offer o does not
+// reach, or another gate than the one o asks for: a key sent for one service
+// is only ever attached on its hosts.
+func checkOfferReach(o keybox.Offer, a addFields) error {
+	var hosts []string
+	if o.Preset == presets.Custom || o.Preset == mcp.Gate {
+		for _, host := range o.Hosts {
+			if h, err := allowlist.CanonicalHost(host); err == nil {
+				hosts = append(hosts, h)
+			}
+		}
+	} else if p, ok := presets.Named(o.Preset); ok {
+		hosts = p.ForRegions(o.Regions).Hosts()
+	} else {
+		return noCredentialOffer()
+	}
+	named := func(host string) bool {
+		h, err := allowlist.CanonicalHost(host)
+		return err == nil && slices.Contains(hosts, h)
+	}
+	for _, r := range slices.Concat(a.Allow, a.Ask, a.Deny) {
+		if !named(r.Host) {
+			return badRequest(outsideOffer(o))
+		}
+	}
+	for _, in := range a.Inject {
+		if !named(in.Host) {
+			return badRequest(outsideOffer(o))
+		}
+	}
+	if o.Gate != "" && a.Gate != o.Gate {
+		return badRequest(fmt.Sprintf("the action gate %q does not match the offer's gate %q", a.Gate, o.Gate))
+	}
+	return nil
 }
 
 // outsideOffer is the refusal of an action that names a host its offer does not reach.
@@ -437,68 +492,20 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 	if len(body.Offer) == 0 {
 		enc, ciphertext, info = req.Sealed.Enc, req.Sealed.Ciphertext, vault.AddInfo(body.ID)
 	}
-	if sum := vault.SealedSHA256(enc, ciphertext); hex.EncodeToString(sum[:]) != body.SealedSHA256 {
-		return nil, badRequest("the sealed secret does not match sealed_sha256")
-	}
-	var secretErr error
-	check, want := secretCheck(body.Gate, body.Placeholder, body.Inject, &secretErr)
-	if rootCheck, named := offerRootCheck(offer, &secretErr); rootCheck != nil {
-		check, want = rootCheck, named
-	}
-	stored, err := h.o.Vault.Reseal(info, enc, ciphertext, body.ID, check)
-	switch {
-	case errors.Is(err, vault.ErrLocked):
-		return nil, conflict("vault_locked", "this action needs an unlocked vault")
-	case errors.Is(err, vault.ErrSealed):
-		return nil, badRequest("the sealed secret does not open with the seal key for this credential, or opens to a secret outside 1 byte to 8 KiB or with U+0000")
-	case secretErr != nil:
-		return nil, badRequest("the sealed secret is not " + want + ": " + secretErr.Error())
-	case err != nil:
-		return nil, err
-	}
-	f := body.fields()
-	sum := sha256.Sum256(stored)
-	f.CiphertextSHA256 = hex.EncodeToString(sum[:])
-	cred, err := h.newCredential(f, stored, time.Now().Add(hintReadTimeout))
+	cred, ciphertextSHA256, err := h.openNewCredential(body.fields(), body.Label, offer, sealedFor{info, enc, ciphertext}, time.Now().Add(hintReadTimeout))
 	if err != nil {
 		return nil, err
 	}
-	if offer.GoogleRoot != nil && cred.GoogleGrant != nil && !offer.GoogleRoot.Grants(cred.GoogleGrant) {
-		return nil, badRequest(otherGrant)
-	}
-	cred.Label = body.Label
-	if err := h.seal(&cred.MAC, cred.MACMessage); err != nil {
+	toks := gainingTokens(st, []addFields{body.addFields})
+	if err := h.sealTokens(toks); err != nil {
 		return nil, err
 	}
-	var toks []store.Token
-	for _, id := range body.Tokens {
-		i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == id })
-		tok := st.Tokens[i]
-		if !slices.Contains(tok.Credentials, body.ID) {
-			tok.Credentials = append(slices.Clone(tok.Credentials), body.ID)
-		}
-		if err := h.seal(&tok.MAC, tok.MACMessage); err != nil {
-			return nil, err
-		}
-		toks = append(toks, tok)
-	}
-	if err := h.recordEntry(a, signer.CredentialID, req, audit.Entry{CiphertextSHA256: f.CiphertextSHA256}); err != nil {
+	if err := h.recordEntry(a, signer.CredentialID, req, audit.Entry{CiphertextSHA256: ciphertextSHA256}); err != nil {
 		return nil, err
 	}
 	err = h.commit(func(st *store.State) error {
 		setSignCount(st, signer)
-		if stored, retired := st.CredentialIDTaken(cred.ID); stored || retired {
-			return conflict("credential_exists", "a credential with this id is stored or was")
-		}
-		for _, tok := range toks {
-			i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == tok.ID })
-			if i < 0 {
-				return badRequest("tokens names a token that is not stored")
-			}
-			st.Tokens[i] = tok
-		}
-		st.Credentials = putCredentials(st.Credentials, cred)
-		return nil
+		return commitNewCredentials(st, []store.Credential{cred}, toks)
 	})
 	if err != nil {
 		return nil, err
@@ -523,6 +530,79 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 		}
 	}
 	return resp, nil
+}
+
+// sealedFor is a secret sealed to the seal key, with the HPKE info it opens for.
+type sealedFor struct{ info, enc, ciphertext []byte }
+
+// openNewCredential opens in with the seal key, checks it as the intake
+// checks a value and as the root offer names, and seals it under the vault
+// key for f's id: the sealed record of a new credential and its stored
+// ciphertext's SHA-256, hex. It stores nothing.
+func (h *Handler) openNewCredential(f credentialFields, label string, offer keybox.Offer, in sealedFor, readBy time.Time) (store.Credential, string, error) {
+	fail := func(err error) (store.Credential, string, error) { return store.Credential{}, "", err }
+	if sum := vault.SealedSHA256(in.enc, in.ciphertext); hex.EncodeToString(sum[:]) != f.CiphertextSHA256 {
+		return fail(badRequest("the sealed secret does not match sealed_sha256"))
+	}
+	var secretErr error
+	check, want := secretCheck(f.Gate, f.Placeholder, f.Inject, &secretErr)
+	if rootCheck, named := offerRootCheck(offer, &secretErr); rootCheck != nil {
+		check, want = rootCheck, named
+	}
+	stored, err := h.o.Vault.Reseal(in.info, in.enc, in.ciphertext, f.ID, check)
+	switch {
+	case errors.Is(err, vault.ErrLocked):
+		return fail(conflict("vault_locked", "this action needs an unlocked vault"))
+	case errors.Is(err, vault.ErrSealed):
+		return fail(badRequest("the sealed secret does not open with the seal key for this credential, or opens to a secret outside 1 byte to 8 KiB or with U+0000"))
+	case secretErr != nil:
+		return fail(badRequest("the sealed secret is not " + want + ": " + secretErr.Error()))
+	case err != nil:
+		return fail(err)
+	}
+	sum := sha256.Sum256(stored)
+	f.CiphertextSHA256 = hex.EncodeToString(sum[:])
+	cred, err := h.newCredential(f, stored, readBy)
+	if err != nil {
+		return fail(err)
+	}
+	if offer.GoogleRoot != nil && cred.GoogleGrant != nil && !offer.GoogleRoot.Grants(cred.GoogleGrant) {
+		return fail(badRequest(otherGrant))
+	}
+	cred.Label = label
+	if err := h.seal(&cred.MAC, cred.MACMessage); err != nil {
+		return fail(err)
+	}
+	return cred, f.CiphertextSHA256, nil
+}
+
+// sealTokens gives each of toks the record MAC of its new credential list.
+func (h *Handler) sealTokens(toks []store.Token) error {
+	for i := range toks {
+		if err := h.seal(&toks[i].MAC, toks[i].MACMessage); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// commitNewCredentials puts creds, whose ids must be new, and the changed
+// toks in st. On an error the caller's commit writes nothing.
+func commitNewCredentials(st *store.State, creds []store.Credential, toks []store.Token) error {
+	for _, cred := range creds {
+		if stored, retired := st.CredentialIDTaken(cred.ID); stored || retired {
+			return conflict("credential_exists", "a credential with this id is stored or was")
+		}
+	}
+	for _, tok := range toks {
+		i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == tok.ID })
+		if i < 0 {
+			return badRequest("tokens names a token that is not stored")
+		}
+		st.Tokens[i] = tok
+	}
+	st.Credentials = putCredentials(st.Credentials, creds...)
+	return nil
 }
 
 // checkReplace checks credential.replace against the state, at the challenge
@@ -772,11 +852,15 @@ type credentialOfferView struct {
 	Length       int                   `json:"length"`
 	Answers      *webauthn.Base64URL   `json:"answers"`
 	CredentialID string                `json:"credential_id"`
+	// Batch are a batch offer's entries, absent from any other offer.
+	Batch []batchEntryView `json:"batch,omitempty"`
 }
 
 func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	title := o.Preset
-	if p, ok := presets.Named(o.Preset); ok {
+	if o.Batch != nil {
+		title = o.Batch.Title()
+	} else if p, ok := presets.Named(o.Preset); ok {
 		title = p.Title
 	} else if o.MCPOAuth != nil && len(o.Hosts) > 0 {
 		if h, port, err := net.SplitHostPort(o.Hosts[0]); err == nil && port == "443" {
@@ -799,6 +883,7 @@ func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 		a := webauthn.Base64URL(o.Answers)
 		v.Answers = &a
 	}
+	v.Batch = viewBatch(o)
 	if o.Result != nil {
 		v.CredentialID = o.Result.CredentialID
 	}
@@ -871,10 +956,31 @@ type checkKeyRequest struct {
 	Request webauthn.Base64URL `json:"request,omitempty"`
 }
 
+// checkSealed opens sealed and runs in's preset's read-only service check on it.
+func (h *Handler) checkSealed(ctx context.Context, in keycheck.Input, sealed sealedFor) (keycheck.Result, error) {
+	res := keycheck.Result{Status: keycheck.StatusNotChecked, Summary: "Not checked for this service."}
+	if h.o.KeyChecker == nil {
+		return res, nil
+	}
+	err := h.o.Vault.OpenSealed(sealed.info, sealed.enc, sealed.ciphertext, func(secret []byte) error {
+		in.Secret = secret
+		res = h.o.KeyChecker.Check(ctx, in)
+		return nil
+	})
+	switch {
+	case errors.Is(err, vault.ErrLocked):
+		return keycheck.Result{}, conflict("vault_locked", "this action needs an unlocked vault")
+	case errors.Is(err, vault.ErrSealed):
+		return keycheck.Result{}, badRequest("the sealed secret does not open with the seal key for this credential")
+	}
+	return res, err
+}
+
 // checkKey serves POST /v1/check-key: opens a
 // waiting credential offer or a key the vault page sealed to the seal key,
 // runs the preset's read-only service check, and returns ok, failed or
-// not_checked before the store tap. Never logs the secret or response body.
+// not_checked before the store tap; for a batch offer it answers one result
+// per entry and records them. Never logs the secret or response body.
 func (h *Handler) checkKey(w http.ResponseWriter, r *http.Request) {
 	if err := h.requireUnlocked(); err != nil {
 		h.writeError(w, err)
@@ -906,6 +1012,16 @@ func (h *Handler) checkKey(w http.ResponseWriter, r *http.Request) {
 		o, err := h.o.Keys.Offer(req.Offer)
 		if err != nil || o.State != keybox.Waiting {
 			h.writeError(w, noCredentialOffer())
+			return
+		}
+		if o.Batch != nil {
+			results, err := h.checkBatchKeys(r.Context(), o)
+			if err != nil {
+				h.writeError(w, err)
+				return
+			}
+			h.o.Logger.Info("batch key check", "entries", len(results))
+			writeJSON(w, http.StatusOK, map[string]any{"entries": results})
 			return
 		}
 		preset, info, enc, ciphertext, env = o.Preset, vault.OfferInfo(o.ID, o.Preset), o.Enc, o.Ciphertext, o.Env
@@ -945,28 +1061,10 @@ func (h *Handler) checkKey(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, badRequest("check-key requires offer or sealed"))
 		return
 	}
-	res := keycheck.Result{Status: keycheck.StatusNotChecked, Summary: "Not checked for this service."}
-	if h.o.KeyChecker != nil {
-		err := h.o.Vault.OpenSealed(info, enc, ciphertext, func(secret []byte) error {
-			res = h.o.KeyChecker.Check(r.Context(), keycheck.Input{
-				Preset:     preset,
-				Secret:     secret,
-				Env:        env,
-				SecretPage: secretPage,
-			})
-			return nil
-		})
-		switch {
-		case errors.Is(err, vault.ErrLocked):
-			h.writeError(w, conflict("vault_locked", "this action needs an unlocked vault"))
-			return
-		case errors.Is(err, vault.ErrSealed):
-			h.writeError(w, badRequest("the sealed secret does not open with the seal key for this credential"))
-			return
-		case err != nil:
-			h.writeError(w, err)
-			return
-		}
+	res, err := h.checkSealed(r.Context(), keycheck.Input{Preset: preset, Env: env, SecretPage: secretPage}, sealedFor{info, enc, ciphertext})
+	if err != nil {
+		h.writeError(w, err)
+		return
 	}
 	if preset == "cloudflare" && len(res.Accounts) == 1 && h.o.Relay != nil {
 		if reader, ok := h.o.Relay.(cloudflareStoreChoiceReader); ok {

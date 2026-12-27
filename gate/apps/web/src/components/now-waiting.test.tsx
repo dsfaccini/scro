@@ -43,6 +43,7 @@ const items: ReadonlyArray<WaitingItem> = [
     agentId: "zeppelin-claude",
     at: t0 - 2 * minute,
     offerId: "O1",
+    batch: false,
     title: "DeepSeek",
     sender: "Mac",
     code: "4821 9930",

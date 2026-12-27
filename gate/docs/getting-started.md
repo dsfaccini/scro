@@ -307,7 +307,7 @@ reaches every repository, and one token covers every owner (gate D154).
 
 ## Get credentials into the vault
 
-Three routes, and what each exposes:
+Four routes, and what each exposes:
 
 1. **Make the token on the approver device and paste it there.** The value
    exists only on that device; GitHub's token page on a phone is the slow
@@ -325,6 +325,15 @@ Three routes, and what each exposes:
    intake: the review opens the GitHub credential form with the value filled
    in (`proxy/docs/intake.md` §4). gh's own login is never uploaded: `scro
    key import` lists it as left behind.
+4. **`scro key add` on the laptop**, for a key you just made. You paste it at
+   a hidden prompt, it goes to the vault sealed, and one tap on the phone
+   stores it. For several keys, `scro key add-batch keys.json` stores them all
+   with one tap; the file describes the credentials and holds no key
+   ([Several new keys at once](../../proxy/docs/how-it-works.md#day-to-day)).
+   A key you copied sits in the laptop's clipboard until `scro` empties it
+   after you paste, and anything running as you there can read what you type:
+   run it where you watch the agents, never on a machine where they run
+   unwatched.
 
 ## Move a machine that already holds tokens
 

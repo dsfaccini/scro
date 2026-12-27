@@ -255,6 +255,14 @@ waiting offer and request under "Waiting for you" (Now, C197; the approvals
 queue until Now exists), each row opening the vault page, and the vault
 page's Credentials view lists them where keys are added.
 
+**Several credentials in one offer** (C-batch-key-add): `scro key add-batch
+FILE [--stdin]` reads a JSON file that describes 2 to 32 credentials and holds
+no key, asks for each distinct key once, and sends one batch offer. Credentials
+that name one `key_name` store the same key, each with its own id, rules and
+machines. The offer's code covers every sealed key. The routes and bounds are
+in `proxy/docs/ARCHITECTURE.md`, "Keys from a machine"; the action, in
+`proxy/docs/formats.md`.
+
 ### 4.4 Credential requests: `scro request-key`
 
 ```
@@ -396,9 +404,11 @@ A credential offer:
 stateDiagram-v2
   direction LR
   [*] --> waiting: send
-  waiting --> stored: credential.add naming it commits
+  waiting --> stored: credential.add or credential.add_many naming it commits
+  waiting --> rejected: Reject all, a batch offer only
   waiting --> closed: 10 min, lock, restart
   stored --> closed: 10 min after send, lock, restart
+  rejected --> closed: 10 min after send, lock, restart
 ```
 
 A credential request:
@@ -459,10 +469,13 @@ stateDiagram-v2
   storing --> failed: refused
   failed --> reading: Start again
   ready --> dismissed: Dismiss
+  ready --> rejected: Reject all, a batch offer only
+  failed --> rejected: Reject all, a batch offer only
   waitingForKey --> dismissed: Dismiss
   handedToEdit --> [*]
   done --> [*]: Done
   dismissed --> [*]
+  rejected --> [*]
   gone --> [*]: Back to credentials
 ```
 
@@ -641,6 +654,14 @@ Dismiss
 (`app.js`); the stored-credential line shows only when one of the preset
 exists.
 
+**Store a batch** (`scro key add-batch`, C-batch-key-add): the source and code
+lines, then one card per credential with its key ("Key 1, 40 characters,
+shared with write"), key check, machines, hosts, placeholder names, rules, gate,
+folder and id. What widens a preset shows in red, and one checkbox confirms all
+of it. The page checks every key first; a key its service refuses, or a service that does not answer, keeps **Store
+all 3 with passkey** off and offers **Check again**. **Reject all 3** drops the
+batch without a tap. Nothing on the screen is editable.
+
 **Done:**
 
 ```
@@ -652,7 +673,7 @@ buildbox gets DEEPSEEK_API_KEY at its next scro run.
 With no agent: "Stored as deepseek-k3n9x2ab. No machine uses it yet." with
 **Let a machine use it** before **Done** (ui-states §4.9).
 
-**Gone:** "This key no longer waits: it was stored, it was not stored by
+**Gone:** "This key no longer waits: it was stored or rejected, it was not stored by
 12:14, or the vault locked." For a request: "This request is closed:
 buildbox has a DeepSeek key, it was not answered by 13:03, or the vault
 locked." Then **Back to credentials**.
@@ -678,6 +699,7 @@ each.
 | Flow | Today | Designed |
 |---|---|---|
 | A key made on the computer, for one existing token | 3 and a second confirmation, the key carried to the phone, the setup command carried back | **1**, nothing carried |
+| 2 to 32 keys made on the computer (`scro key add-batch`) | 1 each | **1** |
 | A key pasted on the phone, for one existing token | 3 and a second confirmation, the setup command carried | **1** |
 | An agent asks; the person sends from the computer | no flow | **1** |
 | `.env` import of up to 32 keys | 2 | 1 (step 5, §9) |

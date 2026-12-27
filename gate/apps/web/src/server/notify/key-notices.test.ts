@@ -80,6 +80,10 @@ describe("key notices, from one poll", () => {
       title: "A TypeSafe key from zeppelin-claude waits",
       body: "Code 4821 9930. Store it on the vault page.",
     })
+    assert.deepStrictEqual(keyNoticeText(offer("O3", { preset: "batch", title: "3 credentials" })), {
+      title: "3 credentials from Mac wait",
+      body: "Code 4821 9930. Store them on the vault page.",
+    })
     assert.deepStrictEqual(keyNoticeText(request("R1")), { title: "buildbox asks for a DeepSeek key", body: "Add it on the vault page." })
     const named: KeyNotice = { kind: "credential_request", id: "R2".padEnd(22, "A"), preset: "deepseek", title: "DeepSeek", agent_id: "buildbox", token_label: "", expires_at: "2026-11-26T13:14:00Z", names: true }
     assert.deepStrictEqual(keyNoticeText(named), {

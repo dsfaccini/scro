@@ -31,7 +31,7 @@ them from their work.
 
 - The design, `docs/design/service-onboarding.md`. You own this file.
 - The pieces service onboarding runs: `scro doctor`, `scro key import` and the
-  intake, `scro key add`, `scro key replace` and `scro key request`, `scro setup`, `scro run`,
+  intake, `scro key add`, `scro key add-batch`, `scro key replace` and `scro key request`, `scro setup`, `scro run`,
   `scro token request`, the vault page's credential form and `.env` import,
   the gate app's onboarding page, and each preset's secret page.
 - The person-facing docs: `gate/docs/getting-started.md` from "Get

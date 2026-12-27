@@ -1241,6 +1241,7 @@ describe("scro --json", () => {
         "gateway",
         "import",
         "key add",
+        "key add-batch",
         "key import",
         "key names",
         "key release",

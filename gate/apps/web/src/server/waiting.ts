@@ -21,7 +21,7 @@ import { SqlClient, SqlSchema } from "effect/sql"
 import { type Entry, orderWaiting, type PushWaiting, type TokenStage, type WaitingItem, type WaitingSource, waitingId } from "../lib/waiting-api"
 import { GrantBundles } from "./bundles/store"
 import { FrozenBranches } from "./github/frozen-branches"
-import type { ProxyNotice } from "./proxy-notices"
+import { batchPreset, type ProxyNotice } from "./proxy-notices"
 import { listedNotices, ProxyReads } from "./proxy-reads"
 import type { TokenExpiry } from "./proxy-token-expiries"
 import type { VaultState } from "./proxy-vault-state"
@@ -155,6 +155,7 @@ export const proxyItems = (sources: ProxySources, now: number): ProxyPart => {
           at: expiresAt - offerLifetimeMillis,
           offerId: notice.id,
           title: notice.title,
+          batch: notice.preset === batchPreset,
           sender: notice.token_label === "" ? notice.agent_id : notice.token_label,
           code: notice.code,
           expiresAt,

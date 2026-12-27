@@ -20,12 +20,13 @@ export const WaitingItem = Schema.Union([
   /** The kind name `approval` must not change: released apps read it to know which waiting rows name approvals. */
   Schema.Struct({ kind: Schema.Literal("approval"), ...item, approval: ApprovalSummary }),
   Schema.Struct({ kind: Schema.Literal("proposal"), ...item, proposalId: Schema.String, gate: Schema.String }),
-  /** A credential offer from `scro add-key`; `sender` is its token label, else its agent id. */
+  /** A credential offer from `scro key add`, or a batch from `scro key add-batch`; `sender` is its token label, else its agent id. */
   Schema.Struct({
     kind: Schema.Literal("offer"),
     ...item,
     offerId: Schema.String,
     title: Schema.String,
+    batch: Schema.Boolean,
     sender: Schema.String,
     code: Schema.String,
     expiresAt: Schema.Number,

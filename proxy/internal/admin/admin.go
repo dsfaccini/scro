@@ -42,7 +42,7 @@ const (
 	// MaxBodyBytes bounds every request body but those of MaxPutManyBodyBytes.
 	MaxBodyBytes = 64 << 10
 	// MaxPutManyBodyBytes bounds a challenge or action request whose action is
-	// credential.put_many: up to 32 credentials with their rules and ciphertexts.
+	// credential.put_many or credential.add_many: up to 32 credentials with their rules and ciphertexts.
 	MaxPutManyBodyBytes = 512 << 10
 	// DefaultMaxWindow and DefaultMaxTokenTTL apply when Options leaves the limit zero.
 	DefaultMaxWindow   = 7 * 24 * time.Hour
@@ -421,6 +421,7 @@ func New(o Options) (*Handler, error) {
 	h.mux.HandleFunc("GET /v1/intakes/{intake_id}", h.readers(h.intakeRead))
 	h.mux.HandleFunc("GET /v1/credential-offers", h.readers(h.credentialOfferList))
 	h.mux.HandleFunc("GET /v1/credential-offers/{offer_id}", h.readers(h.credentialOfferRead))
+	h.mux.HandleFunc("DELETE /v1/credential-offers/{offer_id}", h.readers(h.credentialOfferReject))
 	h.mux.HandleFunc("GET /v1/credential-requests", h.readers(h.credentialRequestList))
 	h.mux.HandleFunc("GET /v1/credential-requests/{request_id}", h.readers(h.credentialRequestRead))
 	h.mux.HandleFunc("POST /v1/check-key", h.readers(h.checkKey))
@@ -617,7 +618,7 @@ func tooLargeError(limit int) error {
 // action request of n bytes, read under MaxPutManyBodyBytes.
 func checkBodySize(kind string, n int) error {
 	limit := MaxBodyBytes
-	if kind == KindCredentialPutMany {
+	if kind == KindCredentialPutMany || kind == KindCredentialAddMany {
 		limit = MaxPutManyBodyBytes
 	}
 	if n > limit {
@@ -1550,6 +1551,10 @@ func (h *Handler) checkActionAllowed(a parsedAction) error {
 	}
 	if add, ok := a.body.(*credentialAddAction); ok {
 		_, err := h.checkAdd(h.o.Store.Snapshot(), add)
+		return err
+	}
+	if many, ok := a.body.(*credentialAddManyAction); ok {
+		_, err := h.checkAddMany(h.o.Store.Snapshot(), many)
 		return err
 	}
 	if rep, ok := a.body.(*credentialReplaceAction); ok {

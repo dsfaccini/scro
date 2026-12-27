@@ -638,6 +638,9 @@ https.createServer({ cert: readFileSync(`${tlsDir}/tls.crt`), key: readFileSync(
     }
     return json(res, 200, { success: true, result: [] });
   }
+  if (auth === "Bearer sk-or-v1-browser-check-refused-key") {
+    return json(res, 401, { error: { message: "No auth credentials found", code: 401 } });
+  }
   if (host === "openrouter.ai" || host === "api.deepseek.com" || host === "api.openai.com" || host === "api.anthropic.com") {
     return json(res, 200, { data: [] });
   }

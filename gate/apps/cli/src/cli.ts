@@ -62,6 +62,7 @@ import { type AskError } from "./intake/ask"
 import { runImport } from "./intake/flow"
 import { sourceIds } from "./intake/sources"
 import { addKeyWithEnvFile, askAgents, type CustomOffer, noTokenText, replaceKey, validateOfferGate } from "./keys/add-key"
+import { addBatch } from "./keys/add-batch"
 import { addKeyPresets } from "./keys/preset-names"
 import { locationPattern } from "./keys/google-root"
 import { googleAccessValues, googleSignInFlags, type GoogleSignInInput } from "./keys/google-sign-in"
@@ -72,7 +73,8 @@ import { requestNames } from "./keys/request-names"
 import { proposeKeyRules, validateRulesProposalInput } from "./keys/propose-rules"
 import { setupEnvInProcess } from "./keys/setup-env"
 import { connectFromPrompt, setupDoneLines } from "./keys/setup-proxy"
-import { type Injection, parseInjection, parseRule } from "./keys/wire"
+import { rules } from "./keys/rules"
+import { type Injection, parseInjection } from "./keys/wire"
 import { mcpServer } from "./mcp"
 import { formatAdoptLines, mcpAdoptCommandEffect, runMcpAdoptWithEnv } from "./mcp-adopt/adopt"
 import { mcpWrap } from "./mcp-wrap/wrap"
@@ -1820,20 +1822,6 @@ const setupCommand = Command.make("setup").pipe(
   ]),
 )
 
-const rules = (flag: string, texts: ReadonlyArray<string>) =>
-  Effect.forEach(texts, (text) => {
-    const rule = parseRule(text)
-    return rule === undefined ||
-      rule.methods.some((m) => m !== "*" && !/^[A-Z]+$/.test(m)) ||
-      (rule.methods.includes("*") && rule.methods.length > 1)
-      ? Effect.fail(
-          new UsageError({
-            message: `${flag} takes a rule as the vault page writes one, METHODS host/path, such as "POST api.cloudflare.com/client/v4/accounts/*/cfd_tunnel/*/token"; got ${JSON.stringify(text)}`,
-          }),
-        )
-      : Effect.succeed(rule)
-  })
-
 /**
  * The members `scro add-key custom` names beside its allow rules; refuses them on a preset's key,
  * which takes `--env` alone: names that replace its preset's.
@@ -2197,6 +2185,30 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
 const keyAddCommand = makeAddKeyCommand("add", ["key", "add"])
 const addKeyCommand = makeAddKeyCommand("add-key", ["add-key"]).pipe(Command.unlisted)
 
+const keyAddBatchCommand = Command.make(
+  "add-batch",
+  {
+    file: Argument.String("file").pipe(
+      Argument.withDescription(
+        'A JSON file that describes the credentials and holds no key: {"credentials": [...]}, 2 to 32 of them. Each has preset and label, and takes the other flags of scro key add by name: for, env, folder, region, allow, drop_deny, gate, and for custom host, inject, ask and deny. Give credentials that store the same key one key_name: you paste that key once.',
+      ),
+    ),
+    stdin: Flag.Boolean("stdin").pipe(
+      Flag.withDescription("Read the keys from stdin, one line for each key in the file's order, a shared key once; for the preset aws, ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
+      Flag.withDefault(false),
+    ),
+  },
+  (input) => reported(exited(addBatch(["key", "add-batch", input.file, ...(input.stdin ? ["--stdin"] : [])], input))),
+).pipe(
+  Command.withDescription(
+    "Send several keys you made to the vault; store them all with one tap on your phone, or none. Several credentials can share one key, each with its own rules and machines. Run it on a computer where you watch the agents, as scro key add. A key that is a file or a sign-in (gcp, google-search-console, google-workspace, azure) takes scro key add.",
+  ),
+  Command.withExamples([
+    { command: "scro key add-batch keys.json", description: "Check the file, ask for each key once, then store every credential with one tap" },
+    { command: "scro key add-batch keys.json --stdin < keys.txt", description: "The same, with one key per line on stdin" },
+  ]),
+)
+
 const credentialIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 const keyReplaceCommand = Command.make(
@@ -2554,12 +2566,13 @@ const keyPresetsCommand = Command.make("presets", {}, () =>
 
 const keyCommand = Command.make("key").pipe(
   Command.withDescription(
-    "Manage vaulted credentials: list lists this token's keys, presets lists the presets add takes, add sends a new key, replace rotates a stored key in place, request asks the person for a key or stored credential ids, names asks to change placeholder names, rules proposes route-rule changes, release takes keys off this token, import moves local keys into the vault.",
+    "Manage vaulted credentials: list lists this token's keys, presets lists the presets add takes, add sends a new key, add-batch sends several for one tap, replace rotates a stored key in place, request asks the person for a key or stored credential ids, names asks to change placeholder names, rules proposes route-rule changes, release takes keys off this token, import moves local keys into the vault.",
   ),
   Command.withSubcommands([
     keyListCommand,
     keyPresetsCommand,
     keyAddCommand,
+    keyAddBatchCommand,
     keyReplaceCommand,
     keyRequestCommand,
     keyNamesCommand,

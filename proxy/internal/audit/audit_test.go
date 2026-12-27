@@ -1089,3 +1089,52 @@ func TestVerifyJWTTrustPut(t *testing.T) {
 		}
 	}
 }
+
+// TestVerifyCredentialAddMany: a batch's record names one stored ciphertext
+// per credential of its action; any other shape fails closed.
+func TestVerifyCredentialAddMany(t *testing.T) {
+	auth := softpasskey.New("vault.test", "https://vault.test")
+	first, reg1, _ := auth.Register([]byte{0})
+	sum := strings.Repeat("ab", 32)
+	cred := func(id string) string {
+		return `{"allow":[{"host":"api.example.com","methods":["GET"],"path":"/**"}],"deny":[],"env":["EXAMPLE_API_KEY"],"gate":"","group":"","id":"` + id +
+			`","inject":[{"host":"api.example.com","scheme":"bearer"}],"sealed_sha256":"` + sum + `"}`
+	}
+	many := func(offer string, creds ...string) string {
+		return `{"credentials":[` + strings.Join(creds, ",") + `],"kind":"credential.add_many"` + offer + `}`
+	}
+	offer := `,"offer":"AAECAwQFBgcICQoLDA0ODw"`
+	verify := func(action string, sums ...string) error {
+		path := filepath.Join(t.TempDir(), "audit.jsonl")
+		l, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		e := signedEntry(t, first, t0.Add(time.Minute), action)
+		e.CiphertextsSHA256 = sums
+		for _, one := range []Entry{signedEntry(t, first, t0, passkeyActionJSON("vault.setup", first, reg1)), e} {
+			if err := l.Append(one); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, _, err = Verify(path)
+		return err
+	}
+	if err := verify(many(offer, cred("one"), cred("two")), sum, sum); err != nil {
+		t.Fatalf("Verify of a stored batch = %v", err)
+	}
+	for name, err := range map[string]error{
+		"one ciphertext for two":    verify(many(offer, cred("one"), cred("two")), sum),
+		"no ciphertexts":            verify(many(offer, cred("one"), cred("two"))),
+		"a ciphertext not a hash":   verify(many(offer, cred("one"), cred("two")), sum, "x"),
+		"one credential":            verify(many(offer, cred("one")), sum),
+		"one id twice":              verify(many(offer, cred("one"), cred("one")), sum, sum),
+		"no offer":                  verify(many("", cred("one"), cred("two")), sum, sum),
+		"a member it does not have": verify(many(offer+`,"x":1`, cred("one"), cred("two")), sum, sum),
+	} {
+		if !errors.Is(err, ErrBadSignature) {
+			t.Errorf("%s: Verify = %v, want ErrBadSignature", name, err)
+		}
+	}
+}

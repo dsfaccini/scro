@@ -927,6 +927,7 @@ const KIND_TITLES = {
   "ca.replace": "Replace the proxy CA",
   "credential.put": "Store a credential",
   "credential.add": "Store a credential",
+  "credential.add_many": "Store credentials",
   "credential.replace": "Replace a credential",
   "credential.put_many": "Store credentials",
   "credential.delete": "Delete a credential",
@@ -969,6 +970,7 @@ const KIND_INTROS = {
   "ca.replace": "Creates a new ECDSA P-384 proxy CA and serves new TLS certificates from it without restarting. Machine tokens stay valid; refresh direct machines with the CA command and forwarded machines with the forwarder refresh command.",
   "credential.put": "Stores the credential below. You sign the sealed secret's hash.",
   "credential.add": "Stores the new credential below for the machines it names. You sign the sealed secret's hash.",
+  "credential.add_many": "Stores every new credential below for the machines each names, or none. You sign each sealed secret's hash.",
   "credential.replace": "Replaces the stored credential's secret in place, keeping its id, rules, placeholder names, machines and policies. You sign the sealed secret's hash.",
   "credential.delete": "Deletes this credential and its sealed secret, and every machine that uses it drops it. No request can use it after this.",
   "token.mint": "Creates a machine token for this machine. The page shows it once, right after.",
@@ -1164,6 +1166,7 @@ async function describeField(key, value, action) {
 
 async function describeAction(action, notes) {
   if (action.kind === "credential.put_many") return describePutMany(action, notes);
+  if (action.kind === "credential.add_many") return describeAddMany(action);
   const fold = ["credential.put", "credential.add", "credential.set_rules"].includes(action.kind) ? presetFold(action) : null;
   const rows = [["Action", h("code", null, action.kind)]];
   for (const key of Object.keys(action).sort()) {
@@ -1218,6 +1221,24 @@ async function describePutMany(action, notes = new Map()) {
     title: `Store ${count(n, "credential")}`,
     intro: `This tap signs all ${count(n, "credential")} below at once: the proxy process stores every one or none. It receives only the sealed secrets; their hashes are part of what you sign.${action.intake ? " It also seals the intake: scro key import then replaces exactly the entries listed with placeholders." : ""}`,
     rows,
+    foldable: true,
+  };
+}
+
+// describeAddMany shows every member of each credential.add_many item, one
+// block per credential.
+async function describeAddMany(action) {
+  const items = [];
+  for (const c of action.credentials) {
+    const { rows } = await describeAction({ kind: "credential.add", ...c });
+    items.push(h("section", { class: "bulk-item", "aria-label": `Credential ${c.id}` },
+      h("h3", { class: "bulk-item-title" }, mono(c.id)),
+      factList(rows.slice(1).filter(([label]) => label !== FIELD_LABELS.id))));
+  }
+  return {
+    title: `Store ${count(items.length, "credential")}`,
+    intro: KIND_INTROS[action.kind],
+    rows: [["Action", h("code", null, action.kind)], ["Batch", mono(action.offer)], ["Credentials", h("div", { class: "bulk-items" }, items)]],
     foldable: true,
   };
 }
@@ -1899,6 +1920,7 @@ const WIDENING = {
   "credential.put": "store a credential",
   "credential.put_many": "store credentials",
   "credential.add": "store a credential",
+  "credential.add_many": "store credentials",
   "credential.replace": "replace a credential",
   "credential.set_rules": "change a credential's rules",
   "credential.set_tokens": "give a credential to a machine",
@@ -1936,6 +1958,7 @@ const TAP_VERBS = {
   "ca.replace": "Replace with passkey",
   "credential.put": "Store with passkey",
   "credential.add": "Store with passkey",
+  "credential.add_many": "Store with passkey",
   "credential.replace": "Replace with passkey",
   "credential.put_many": "Store with passkey",
   "credential.delete": "Delete with passkey",
@@ -3121,7 +3144,7 @@ async function applyPresetSocketUpdate(c, { preset, rules }) {
 // it stores rules for: those its rules open that the stored credential's
 // did not, for a Replace or a rules change, else all its rules open.
 function actionMintWarnings(presets, action) {
-  const items = action.kind === "credential.put_many" ? action.credentials
+  const items = ["credential.put_many", "credential.add_many"].includes(action.kind) ? action.credentials
     : ["credential.add", "credential.put", "credential.set_rules"].includes(action.kind) ? [action] : [];
   const stored = (c) => (c.replaces || action.kind === "credential.set_rules" ? credentials.find((x) => x.id === c.id) || null : null);
   return [...new Set(items.flatMap((c) => mintNoteWarnings(presets, c, stored(c))))];
@@ -8984,6 +9007,17 @@ let keyOffers = [];
 // lists, the ones no credential of the asking token answers yet.
 let keyRequests = [];
 
+// offerCodeOf derives an offer's code from what its tap signs: its id and its
+// sealed SHA-256, or for a batch those of its values.
+async function offerCodeOf(o) {
+  const values = [];
+  for (const e of o.batch || []) values[e.value] = e.sealed_sha256;
+  return v.credentialOfferCode(v.fromB64u(o.offer_id), o.batch ? await v.batchSealedSha256(values) : o.sealed_sha256);
+}
+
+// offerNoun names what an offer holds: "OpenAI key", or a batch's "3 credentials".
+const offerNoun = (o) => (o.batch ? o.title : `${o.title} key`);
+
 // loadKeys reads the waiting offers. A proxy process with no agent host takes
 // none, and a locked vault holds none.
 async function loadKeys() {
@@ -8994,7 +9028,7 @@ async function loadKeys() {
       const offered = await readList("/v1/credential-offers");
       const asked = offered && await readList("/v1/credential-requests");
       if (asked) {
-        keyOffers = await Promise.all(offered.offers.map(async (o) => ({ ...o, code: await v.credentialOfferCode(v.fromB64u(o.offer_id), o.sealed_sha256) })));
+        keyOffers = await Promise.all(offered.offers.map(async (o) => ({ ...o, code: await offerCodeOf(o) })));
         keyRequests = asked.requests;
       }
     } catch (err) {
@@ -9049,7 +9083,7 @@ function renderKeysWaiting() {
   $("keys-waiting").hidden = !keyOffers.length && !keyRequests.length;
   fill($("keys-waiting-list"), keyOffers.map((o) => h("li", null,
     h("div", { class: "item-main" },
-      h("p", { class: "item-title" }, o.replaces ? `Replace ${o.replaces} from ${senderName(o)}` : `${o.title} key from ${senderName(o)}`),
+      h("p", { class: "item-title" }, o.replaces ? `Replace ${o.replaces} from ${senderName(o)}` : `${offerNoun(o)} from ${senderName(o)}`),
       h("p", { class: "meta" }, `${clock(o.sent_at)} · code `, h("span", { class: "mono", translate: "no" }, o.code), o.gate === LLM_GATE ? " · gate llm" : "", ` · waits until ${clock(o.expires_at)}`)),
     h("div", { class: "item-actions" },
       h("button", { type: "button", class: "small", onclick: () => openKey({ offerId: o.offer_id }) }, "Review")))),
@@ -9199,6 +9233,12 @@ async function readKey(flow) {
   }
   if (!live()) return;
   if (!presetCache) await loadPresets();
+  if (o && o.batch) {
+    if (!takeBatch(k, o)) return sendKey("gone");
+    k.offer = { ...o, code: await offerCodeOf(o) };
+    if (live()) sendKey("offer");
+    return;
+  }
   const p = o && o.preset === CUSTOM_PRESET
     ? customPreset(o)
     : o && o.preset === "mcp"
@@ -9225,10 +9265,26 @@ async function readKey(flow) {
 // takeOffer makes the offer o the key the run stores, with its proposals.
 // The offer's label wins over one typed while the request waited.
 async function takeOffer(k, o) {
-  k.offer = { ...o, code: await v.credentialOfferCode(v.fromB64u(o.offer_id), o.sealed_sha256) };
+  k.offer = { ...o, code: await offerCodeOf(o) };
   k.label = o.label || k.label;
   k.folder = o.folder || "";
   if (setCredentialsOn()) for (const t of tokens) if (o.for.includes(t.agent_id)) k.proposed.add(t.id);
+}
+
+// takeBatch makes each entry of the batch offer o a run of its own in k.batch,
+// as the entry proposes it, and reports whether the page knows every preset.
+// missing are the machines an entry names that have no token.
+function takeBatch(k, o) {
+  k.preset = { name: "batch", title: o.title, gate: "", env: [] };
+  k.batch = o.batch.map((e, i) => {
+    const preset = e.preset === CUSTOM_PRESET ? customPreset(e) : (presetCache || []).find((p) => p.name === e.preset);
+    const run = newKeyRun({ offerId: `${o.offer_id}:${i}` });
+    if (!preset) return null;
+    const machines = setCredentialsOn() ? tokens.filter((t) => e.for.includes(t.agent_id)) : [];
+    return { ...run, preset, offer: e, id: credentialIdForKeyRun(run.source, preset.name), label: e.label, folder: e.folder || "",
+      picked: new Set(machines.map((t) => t.id)), missing: e.for.filter((a) => !machines.some((t) => t.agent_id === a)), check: null };
+  });
+  return !k.batch.includes(null);
 }
 
 // CUSTOM_PRESET is the preset a credential offer for a service with no preset
@@ -9274,6 +9330,13 @@ function keyRules(k) {
 const keyEnv = (k) => ((k.offer.env || []).length ? k.offer.env : k.preset.env || []);
 
 function keyAction(k) {
+  if (k.batch) {
+    const credentials = k.batch.map((e) => {
+      const { kind: _kind, offer: _offer, ...item } = keyAction(e);
+      return item;
+    });
+    return { kind: "credential.add_many", offer: k.offer.offer_id, credentials };
+  }
   if (k.replaces) {
     const action = { kind: "credential.replace", id: k.replaces.id, sealed_sha256: k.offer.sealed_sha256 };
     if (!k.offer.sealed) action.offer = k.offer.offer_id;
@@ -9325,6 +9388,7 @@ async function prepareKey(k) {
   const action = keyAction(k);
   k.ch = null;
   updateKeyButton(k);
+  if (k.batch && !batchChecked(k)) return;
   if (!k.replaces && findKeyClash(k)) return;
   const ch = await challengeFor(action);
   if (!ak || ak.data !== k || v.canonicalize(keyAction(k)) !== v.canonicalize(action)) return;
@@ -9394,6 +9458,11 @@ function updateKeyClash(k) {
 function updateKeyButton(k) {
   const button = $("key-store");
   if (!button) return;
+  if (k.batch) {
+    button.disabled = !k.ch || (!k.widened && k.batch.some(batchWidens));
+    $("key-reject").disabled = false;
+    return;
+  }
   if (k.replaces) {
     button.textContent = `Replace ${k.replaces.id} with passkey`;
     button.disabled = !k.ch;
@@ -9457,6 +9526,7 @@ function renderKeyChoice(k) {
 // runKeyCheck verifies the offer or pasted key against its service before the
 // store tap; a failure warns without blocking store.
 async function runKeyCheck(k) {
+  if (k.batch) return runBatchCheck(k);
   const box = $("key-check");
   if (!box) return;
   if (k.preset.name === CUSTOM_PRESET || k.preset.name === "mcp" || (k.offer && k.offer.mcp_oauth)) {
@@ -9543,7 +9613,130 @@ function safeOAuthReturnHref(raw) {
   return null;
 }
 
+// ---- a batch: every credential in full, one tap for all (C-batch-key-add) ----
+
+// batchChecked reports whether every entry's key passed its service's check,
+// which the proxy process asks before it signs a batch's challenge.
+const batchChecked = (k) => k.batch.every((e) => e.check && e.check.status !== "failed");
+
+// batchWidens reports whether entry e shows rows in red.
+const batchWidens = (e) => widenings(e.offer).length > 0 || (e.offer.env || []).length > 0;
+
+// batchKeyLine names the key an entry stores by its place among the keys the
+// person pasted, and the entries that store the same one.
+function batchKeyLine(k, e) {
+  const others = k.batch.filter((x) => x !== e && x.offer.value === e.offer.value).map((x) => x.label);
+  return `Key ${e.offer.value + 1}, ${e.offer.length} characters${others.length ? `, shared with ${andList(others)}` : ""}`;
+}
+
+function batchEntry(k, e, i) {
+  const o = e.offer;
+  const rules = keyRules(e);
+  const fold = presetFold(rules);
+  const wide = widenings(o);
+  const custom = o.preset === CUSTOM_PRESET;
+  const rule = (key, one, many) => (rules[key] && rules[key].length ? [[one, fold && key !== "ask" ? foldedRules(key, fold) : list(rules[key].map(ruleText))]] : many);
+  const machines = agentNames([...e.picked]);
+  const sockets = o.gate === LLM_GATE ? llmWsWarning(llmProviderOfAllow(rules.allow, rules.ask || [])) : null;
+  return h("section", { class: "bulk-item", "aria-labelledby": `batch-${i}-title` },
+    h("h2", { class: "bulk-item-title", id: `batch-${i}-title` }, e.label, h("span", { class: "badge outline" }, custom ? "Custom" : o.title)),
+    factList([
+      ["Key", batchKeyLine(k, e)],
+      ["Key check", h("span", { id: `batch-${i}-check` }, "Checking…")],
+      ["Machines", machines.length ? machines.join(", ") : "None"],
+      ...(custom ? wide : [
+        ["Hosts", list([...new Set([...rules.allow, ...(rules.ask || [])].map((r) => r.host))].map(mono))],
+        ["Placeholder names", (o.env || []).length ? h("ul", { class: "plain danger" }, o.env.map((n) => h("li", null, mono(n)))) : envNodes(keyEnv(e))],
+        ...wide,
+        ...rule("allow", "Allows", []),
+        ...rule("ask", "Asks", []),
+        ...rule("deny", "Denies", []),
+      ]),
+      ...(o.gate ? [["Gate", mono(o.gate)]] : []),
+      ...(e.folder ? [["Folder", e.folder]] : []),
+      ["Credential id", mono(e.id)],
+    ]),
+    e.missing.length && setCredentialsOn() ? h("p", { class: "banner warn" }, `No machine is named ${andList(e.missing)}, so it does not get this key.`) : null,
+    sockets ? h("p", { class: "banner warn" }, h("strong", null, "WebSockets disabled while gated: "), `${sockets} are refused on gated credentials.`) : null);
+}
+
+function renderBatchReady(k) {
+  const o = k.offer;
+  const n = k.batch.length;
+  $("key-dialog-title").textContent = `Store ${count(n, "credential")}`;
+  const red = k.batch.filter(batchWidens).map((e) => e.label);
+  const github = h("p", { id: "key-github-warning", class: "banner warn", role: "status", hidden: true });
+  updateSecondGithubWarning(github, "github", k.batch.filter((e) => e.preset.gate === "github").flatMap((e) => [...e.picked]));
+  fill($("key-main"),
+    h("p", null, `From ${senderName(o)} at ${clock(o.sent_at)}.`),
+    h("p", null, "Code ", h("span", { class: "offer-code mono", translate: "no", id: "key-code" }, o.code), ". Store them only if your terminal shows the same."),
+    h("div", { class: "bulk-items", id: "batch-entries" }, k.batch.map((e, i) => batchEntry(k, e, i))),
+    setCredentialsOn() ? null : h("p", { class: "hint" }, "Changing a machine's credentials is off on this proxy process, so this stores the keys alone; add a machine for them after."),
+    github,
+    warningBlock(actionMintWarnings(presetCache, keyAction(k)), "key-warn"),
+    red.length ? h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
+      h("h2", { id: "key-danger-title" }, "Changes in red"),
+      h("p", null, `Shown above for ${andList(red)}.`),
+      h("label", { class: "check confirm" },
+        h("input", { type: "checkbox", id: "key-widen", onchange: (ev) => {
+          k.widened = ev.target.checked;
+          updateKeyButton(k);
+        } }),
+        h("span", null, "I reviewed the changes in red and want them"))) : null,
+    foldDialog("key-signed", "Everything the passkey signs", h("div", { id: "key-fold-rows" })),
+    h("div", { class: "key-foot-meta" },
+      h("div", { id: "key-check", role: "status" }),
+      h("p", { class: "hint", id: "key-tap-note" }, unlocksPrompt()),
+      h("div", { id: "key-failed", hidden: true })),
+    h("footer", { class: "tap-foot key-foot" },
+      h("div", { class: "row" },
+        h("button", { type: "button", id: "key-store", disabled: true, onclick: run(() => storeKey(k)) }, `Store all ${n} with passkey`),
+        h("button", { type: "button", class: "secondary", id: "key-reject", onclick: run(() => rejectBatch(k)) }, `Reject all ${n}`))));
+  updateKeyButton(k);
+  renderKeyFold(k).catch(showError);
+  runBatchCheck(k).catch(showError);
+}
+
+// runBatchCheck checks every key of the batch and then gets the challenge. A
+// key its service refuses holds the whole batch: the proxy process stores all
+// of it or nothing.
+async function runBatchCheck(k) {
+  const box = $("key-check");
+  fill(box, h("p", { class: "hint" }, `Checking ${count(new Set(k.batch.map((e) => e.offer.value)).size, "key")}…`));
+  let entries;
+  try {
+    ({ entries } = await api("POST", "/v1/check-key", { offer: k.offer.offer_id }));
+  } catch (err) {
+    const failed = { status: "failed", summary: err instanceof PageError ? err.message : "Could not check the key." };
+    entries = k.batch.map(() => failed);
+  }
+  if (!ak || ak.data !== k || ak.state !== "ready") return;
+  k.batch.forEach((e, i) => {
+    e.check = entries[i];
+    fill($(`batch-${i}-check`), e.check.status === "ok" ? h("span", { class: "ok-text" }, e.check.summary)
+      : e.check.status === "failed" ? h("span", { class: "danger-text" }, e.check.summary)
+        : e.check.summary || "Not checked for this service.");
+  });
+  const failed = k.batch.filter((e) => e.check.status === "failed").map((e) => e.label);
+  if (!failed.length) {
+    fill(box);
+    return prepareKey(k);
+  }
+  fill(box, h("div", { class: "banner warn" },
+    h("p", null, h("strong", null, "Key check failed "), `for ${andList(failed)}, so none can be stored. Check again, or reject all and send them again.`),
+    h("div", { class: "row" }, h("button", { type: "button", class: "small secondary", id: "batch-recheck", onclick: run(() => runBatchCheck(k)) }, "Check again"))));
+}
+
+// rejectBatch drops the batch: nothing of it can be stored any more. It needs
+// no passkey, since it only takes away what waits.
+async function rejectBatch(k) {
+  await api("DELETE", `/v1/credential-offers/${k.offer.offer_id}`);
+  clearTimeout(keyChallengeTimer);
+  sendKey("reject");
+}
+
 function renderKeyReady(k) {
+  if (k.batch) return renderBatchReady(k);
   const o = k.offer;
   if (k.replaces) {
     const stored = k.replaces;
@@ -9732,7 +9925,7 @@ async function storeKey(k) {
 }
 
 function showKeyBusy(k, on, note) {
-  if (on) $("key-store").disabled = true;
+  if (on) for (const button of $("key-main").querySelectorAll(".key-foot button")) button.disabled = true;
   else updateKeyButton(k);
   $("key-tap-note").textContent = note;
 }
@@ -9813,6 +10006,15 @@ const ADD_KEY_VIEWS = {
   prompting: (k) => showKeyBusy(k, true, "Follow your device's passkey prompt."),
   storing: (k) => showKeyBusy(k, true, "Storing…"),
   done: (k) => {
+    if (k.batch) {
+      fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
+        h("p", null, h("strong", null, `Stored ${count(k.batch.length, "credential")}.`)),
+        h("ul", { class: "plain" }, k.res.credentials.map((c, i) => h("li", null, mono(c.id), ` (${k.batch[i].label}). `,
+          c.tokens.length ? pickUp(c.tokens, keyEnv(k.batch[i])) : "No machine uses it yet."))),
+        h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
+      $("key-done").focus();
+      return;
+    }
     const id = k.res.id;
     if (k.replaces) {
       const agents = [...new Set((k.res.tokens || []).map((t) => t.agent_id))];
@@ -9855,7 +10057,8 @@ const ADD_KEY_VIEWS = {
     const err = k.error;
     const text = err instanceof PageError ? err.message : String(err);
     const box = $("key-failed");
-    if (isRejectedSealedOffer(k)) {
+    if (k.batch) $("key-reject").disabled = false;
+    else if (isRejectedSealedOffer(k)) {
       const cliCmd = k.replaces ? `scro key replace ${k.replaces.id}` : `scro key add ${(k.preset && k.preset.name) || "custom"}`;
       if (k.offer.mcp_oauth || (!k.replaces && k.preset && k.preset.name === "mcp")) {
         fill(box,
@@ -9885,6 +10088,14 @@ const ADD_KEY_VIEWS = {
       h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, err instanceof PageError ? err.code : "error"))));
     box.hidden = false;
   },
+  rejected: (k) => {
+    fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
+      h("p", null, h("strong", null, `Rejected all ${k.batch.length}.`)),
+      h("p", null, "Nothing was stored. The terminal that sent them says so too."),
+      h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
+    $("key-done").focus();
+    loadKeys().catch(showError);
+  },
   gone: (k) => {
     stopKeyPoll();
     $("key-dialog-title").textContent = "Store a key";
@@ -9892,7 +10103,7 @@ const ADD_KEY_VIEWS = {
     fill($("key-main"),
       h("p", null, r
         ? `This request is closed: ${requesterName(r)} has ${v.withArticle(r.title)} key, it was not answered by ${clock(r.expires_at)}, or the vault locked.`
-        : "This key no longer waits: it was stored, it was not stored within 10 minutes of sending, or the vault locked."),
+        : "This key no longer waits: it was stored or rejected, it was not stored within 10 minutes of sending, or the vault locked."),
       h("p", null, h("button", { type: "button", "data-close": "" }, "Back to credentials")));
   },
   dismissed: (k) => {
@@ -9900,7 +10111,7 @@ const ADD_KEY_VIEWS = {
     renderKeysWaiting();
     if (k.offer && !k.offer.sealed) {
       const o = k.offer;
-      notice(`The ${o.title} key from ${senderName(o)} waits until ${clock(o.expires_at)}, or until you lock the vault. Review it under Waiting.`);
+      notice(`The ${offerNoun(o)} from ${senderName(o)} ${o.batch ? "wait" : "waits"} until ${clock(o.expires_at)}, or until you lock the vault. Review ${o.batch ? "them" : "it"} under Waiting.`);
     } else if (k.request) {
       notice(`${requesterName(k.request)}'s request for ${v.withArticle(k.request.title)} key stays open until ${clock(k.request.expires_at)}, or until you lock the vault.`);
     }
@@ -14637,6 +14848,7 @@ const AUDIT_LABELS = {
   "ca.replace": "Proxy CA replaced",
   "credential.put": "Credential stored",
   "credential.add": "Credential stored",
+  "credential.add_many": "Credentials stored",
   "credential.replace": "Credential replaced",
   "credential.put_many": "Credentials stored",
   "credential.delete": "Credential deleted",
@@ -14707,7 +14919,7 @@ function auditRow(r, names) {
   if (r.kind === "jwt_trust.exchange" && r.action) {
     detail.push(r.action.trust_id, r.action.instance_id, r.action.result || "ok");
   }
-  if (r.kind === "credential.put_many") detail.push(`${count(r.action.credentials.length, "credential")}: ${r.action.credentials.map((c) => c.id).join(", ")}`);
+  if (r.kind === "credential.put_many" || r.kind === "credential.add_many") detail.push(`${count(r.action.credentials.length, "credential")}: ${r.action.credentials.map((c) => c.id).join(", ")}`);
   if (r.kind === "token.set_credentials") detail.push(`now ${r.action.credentials.join(", ") || "none"}`);
   if (r.kind === "credential.set_folder") detail.push(`${r.action.ids.join(", ")} ${r.action.folder ? `to ${r.action.folder}` : "out of every folder"}`);
   if (r.kind === "token.set_label" || r.kind === "credential.set_label") detail.push(r.action.label ? `label ${r.action.label}` : "label cleared");

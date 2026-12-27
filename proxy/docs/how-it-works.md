@@ -269,6 +269,29 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
   a terminal multiplexer, a process on the same terminal or a debugger, can
   read the keystrokes. On such a machine, the agent runs
   `scro key request` and you paste the key on your phone.
+- **Several new keys at once**: `scro key add-batch keys.json` sends 2 to 32
+  credentials for one tap. The file describes them and holds no key; each
+  takes the flags of `scro key add` by name. Credentials with the same
+  `key_name` share one key: you paste that key once, and scro stores it for
+  each as a credential of its own. A `key_name` is a short name you make up,
+  such as `team`: a letter, then up to 31 of a-z, 0-9, `_` and `-`. Leave it
+  out for a key only one credential stores.
+
+  ```json
+  {
+    "credentials": [
+      {"preset": "typesafe", "label": "read", "key_name": "team", "for": ["buildbox"], "env": ["READ_API_KEY"]},
+      {"preset": "typesafe", "label": "write", "key_name": "team", "for": ["laptop"], "env": ["WRITE_API_KEY"]},
+      {"preset": "openai", "label": "ci", "for": ["buildbox"]}
+    ]
+  }
+  ```
+
+  The phone shows every credential in full. One tap stores all of them, or
+  **Reject all** drops them. If a service refuses one of the keys or does not
+  answer, none can be stored; check again there. scro says so where it has no
+  check for a service. A key that is a file or a sign-in (`gcp`,
+  `google-search-console`, `google-workspace`, `azure`) takes `scro key add`.
 - **Rotate a key in place** from your computer: `scro key replace <credential id>`
   reads the new secret at a hidden prompt, seals it for the vault and sends it
   to the vault page, where one tap replaces the secret while keeping the

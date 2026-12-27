@@ -74,6 +74,7 @@ An action is a JSON object with a `kind` and the full content of the change.
 | `credential.set_env` | `id`, `env` (`[]` for none) |
 | `credential.set_tokens` | `id`; `add` and `remove`, the tokens that gain the credential and those that lose it, each absent for none and at least one present: items of `id` and `stamp`, the token stamp (hex), sorted by `id`, no token twice |
 | `credential.add` | `id`, `sealed_sha256` (hex), `allow`, `deny`, `inject`, `gate`, `group`, `env`; `ask`, `placeholder`, `folder` and `label`, each absent for none; `tokens`, stored token ids, sorted, unique, absent for none; `offer`, a credential offer's id, absent when the page sealed the secret |
+| `credential.add_many` | `offer`, a batch offer's id; `credentials`, 2 to 32 items in the batch's order, ids unique: each has the members of `credential.add` but `kind` and `offer` |
 | `credential.replace` | `id`, `sealed_sha256` (hex); `offer`, a credential offer's id, absent when the page sealed the secret |
 | `token.mint` | `agent_id`, `credentials`, `ttl_s`, `source_cidrs`; `label`, absent for none; `bind_first_use`, `true` with `source_cidrs` `[]` for a bearer token its first use binds (C159), else absent; `alerts_s`, the token's expiry alerts, absent for none (C179); for a key-bound token from a machine offer (C-hardware-machine-identity), `offer` (16 bytes, base64url), `public_key` (P-256 SPKI, base64url), `key_tier` (`secure_enclave`, `tpm2`, or `forwarder`), and `secret_sha256` (32 bytes, base64url) with `source_cidrs` `[]` and no `bind_first_use` |
 | `token.revoke` | `id` |
@@ -219,6 +220,19 @@ An action is a JSON object with a `kind` and the full content of the change.
   audit record holds the action and `ciphertext_sha256`, the stored
   ciphertext's. Vector `credential.add` pins its canonical action and
   challenge.
+- `credential.add_many` stores every credential of a batch offer, or none,
+  with one assertion (C-batch-key-add). Item *i* is entry *i* of the batch: its
+  `sealed_sha256` is that of the sealed value the entry stores, so entries that
+  share a value name the same one. Each item gets every check of
+  `credential.add` with `offer`, and two items never give one token the same
+  placeholder name twice. The proxy process refuses the batch until
+  `POST /v1/check-key` ran for it (`409 key_unchecked`), and while a check
+  failed: the service refused the key or did not answer (`409
+  key_check_failed`). A service scro has no check for does not hold the batch.
+  The proxy process opens each item's value, seals it for that credential
+  under the vault key, and commits the credentials and the tokens' lists at
+  once. Its one audit record holds the action and `ciphertexts_sha256`, the
+  stored ciphertexts' in the items' order.
 - `credential.replace` rotates a stored credential's secret in place from a
   secret sealed to the seal key ("Seal key"), with one assertion.
   Its request carries `sealed` (`{enc, ciphertext}`)
@@ -408,16 +422,17 @@ or served.
 | sealed secret | RFC 9180 base mode, HKDF-SHA256, AES-256-GCM, `aad` empty: either DHKEM(P-256, HKDF-SHA256) with `enc` (65 bytes) or MLKEM768-X25519 with `enc` (1120 bytes: 1088-byte ML-KEM-768 ciphertext ‖ 32-byte ephemeral X25519 public key), and `ciphertext` (the secret, 1 byte to 8 KiB, plus a 16-byte tag) |
 | `info`, the page's own seal | `"scro/v1/credential-add" ‖ 0x0A ‖ credential id` |
 | `info`, a credential offer | `"scro/v1/credential-offer" ‖ 0x0A ‖ offer id (base64url) ‖ 0x0A ‖ preset` |
-| `sealed_sha256` | hex `SHA-256(enc ‖ ciphertext)` |
-| offer code | the first 4 bytes of `SHA-256("scro/v1/credential-offer-code" ‖ 0x00 ‖ offer id (16 bytes) ‖ SHA-256(enc ‖ ciphertext))` as a big-endian integer, modulo 10^8, two groups of 4 decimal digits, e.g. `4821 9930` |
+| `info`, value *i* of a batch offer | a credential offer's, with `batch.<i>` (*i* from 0, decimal) in place of the preset |
+| `sealed_sha256` | hex `SHA-256(enc ‖ ciphertext)`; a batch offer's is `SHA-256` over its values' raw 32-byte `sealed_sha256`, concatenated in order |
+| offer code | the first 4 bytes of `SHA-256("scro/v1/credential-offer-code" ‖ 0x00 ‖ offer id (16 bytes) ‖ sealed_sha256 (32 bytes))` as a big-endian integer, modulo 10^8, two groups of 4 decimal digits, e.g. `4821 9930` |
 
 - The proxy process derives both pairs at each unlock and zeroes/drops them at the lock.
   A new vault key makes new seal keys, so a secret sealed in one vault opens
   in no other.
-- `scro key add` and `scro key replace` prefer `seal_key_mlkem768_x25519` when the proxy process serves it, falling back to `seal_key` (P-256) against an older proxy process. The vault page keeps P-256 (`seal_key` in `GET /v1/status`) until approver browsers support ML-KEM.
+- `scro key add`, `scro key add-batch` and `scro key replace` prefer `seal_key_mlkem768_x25519` when the proxy process serves it, falling back to `seal_key` (P-256) against an older proxy process. The vault page keeps P-256 (`seal_key` in `GET /v1/status`) until approver browsers support ML-KEM.
 - `info` names the seal's use: a secret sealed for one credential id opens for
   no other, and an offer's for no other offer or preset.
-- `scro key add` and `scro key replace` print the offer code from the bytes they sealed; the vault page
+- `scro key add`, `scro key add-batch` and `scro key replace` print the offer code from the bytes they sealed; the vault page
   derives it from the offer id and the `sealed_sha256` its tap signs, and the
   person compares the two.
 - `docs/testdata/seal_key.json` pins the derivation from a vault key, seals
@@ -425,7 +440,8 @@ or served.
   (credential offers and `credential.add`) and refusals for another preset,
   credential id or use, a flipped ciphertext byte, and a secret holding U+0000;
   under `mlkem768_x25519`, credential-offer seals and refusals for another
-  preset, wrong use, a flipped ciphertext byte, and a secret holding U+0000.
+  preset, wrong use, a flipped ciphertext byte, and a secret holding U+0000;
+  under `batch`, a batch's value `info` strings, sealed SHA-256 and code.
 
 ## Passkey responses
 
@@ -904,7 +920,7 @@ when its role took effect. The field is absent while the role is off.
 | `recovery` | Optional RFC 3339 activation time from the matching verified passkey record. Absent before the first verified unlock after startup and for a passkey without a verified active role. A verified enrollment stays visible across an ordinary lock. |
 
 The proxy process computes the MAC while unlocked, at `credential.put`, `credential.put_many` (one per item),
-`credential.add`, `credential.replace`, `credential.delete` (recomputing affected tokens and cloud jobs), `credential.set_folder` (one per credential it moves), `credential.set_rules`, `credential.set_env`, `credential.set_tokens` (one per token it names), `token.mint`,
+`credential.add`, `credential.add_many`, `credential.replace`, `credential.delete` (recomputing affected tokens and cloud jobs), `credential.set_folder` (one per credential it moves), `credential.set_rules`, `credential.set_env`, `credential.set_tokens` (one per token it names), `token.mint`,
 `token.replace`, `token.renew`, `token.set_credentials`, `token.set_label`, `token.set_cidrs`,
 `token.set_alerts`, a token's first use (C159), `jwt_trust.put` and `passkey.add`. At `vault.setup` the proxy process has no vault key, so the vault
 page computes the first passkey's MAC and sends it as `passkey_mac`; the first

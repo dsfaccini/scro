@@ -158,7 +158,11 @@ func (h *Handler) serveNotices(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.cfg.Notices != nil {
 		for _, o := range h.cfg.Notices.Offers() {
-			add(json.Marshal(noticeView{"credential_offer", o.ID, o.Preset, presetTitle(o.Preset), o.Sender.AgentID, o.Sender.TokenLabel, o.Code, utcSeconds(o.ExpiresAt), false, false}))
+			title := presetTitle(o.Preset)
+			if o.Batch != nil {
+				title = o.Batch.Title()
+			}
+			add(json.Marshal(noticeView{"credential_offer", o.ID, o.Preset, title, o.Sender.AgentID, o.Sender.TokenLabel, o.Code, utcSeconds(o.ExpiresAt), false, false}))
 		}
 		tokens, creds := h.cfg.Tokens.Tokens(), h.cfg.Credentials.Credentials()
 		for _, q := range h.cfg.Notices.Requests() {

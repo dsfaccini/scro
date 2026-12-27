@@ -16,7 +16,7 @@ import {
   openBaseMlkem768X25519,
   toHex,
 } from "../intake/hpke-test-keys"
-import { offerCode, offerInfo, sealedSha256, sealOffer } from "./seal"
+import { batchSealedSha256, batchValueUse, offerCode, offerInfo, sealedSha256, sealOffer } from "./seal"
 import { fromBase64Url } from "./wire"
 
 const path = new URL("../../../../../proxy/docs/testdata/seal_key.json", import.meta.url)
@@ -65,6 +65,13 @@ const Vectors = Schema.Struct({
   pk: Schema.String,
   cases: Schema.Array(Case),
   mlkem768_x25519: PqSection,
+  batch: Schema.Struct({
+    offer_id: Schema.String,
+    value_infos: Schema.Array(Schema.String),
+    value_sealed_sha256: Schema.Array(Schema.String),
+    sealed_sha256: Schema.String,
+    code: Schema.String,
+  }),
 })
 
 const vectors = Schema.decodeUnknownSync(Vectors)(JSON.parse(readFileSync(path, "utf8")))
@@ -160,5 +167,15 @@ describe("the seal key vectors", () => {
       failed = true
     }
     assert.isTrue(failed)
+  })
+})
+
+describe("a batch's values and code", () => {
+  it("reproduce seal_key.json's batch: each value's info by its place, and a code over every value", async () => {
+    const { batch } = vectors
+    assert.deepStrictEqual(batch.value_infos.map((_, i) => new TextDecoder().decode(offerInfo(batch.offer_id, batchValueUse(i)))), [...batch.value_infos])
+    const sealed = await batchSealedSha256(batch.value_sealed_sha256.map((hex) => new Uint8Array(Buffer.from(hex, "hex"))))
+    assert.strictEqual(toHex(sealed), batch.sealed_sha256)
+    assert.strictEqual(await offerCode(fromBase64Url(batch.offer_id), sealed), batch.code)
   })
 })
