@@ -11,18 +11,23 @@
  * - `wholeApp`: any operation of the same action on any resource of the same
  *   app, such as every Machine update, release and image push of one
  *   `fly deploy`. Offered where the action names an app.
+ * - `teardown`: only the delete of the one Machine the approved create makes.
+ *   This module never covers a request with it: the gate process does, by the
+ *   id it tracked (`../teardown.ts`).
  *
  * An action whose org, app or resource is unknown gets no grant: each such
  * request needs its own approval.
  */
 import { Result, Schema } from "effect"
-import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
+import { coveringGrantsWith, fitsCap, type GrantCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
+import type { Mode } from "../mode"
+import { teardownCap, type TeardownCreate, teardownScopeIssue, type TeardownTarget, teardownUnmadeId, teardownWidth } from "../teardown"
 import type { FlyCallAction } from "./lookup"
-import { FlyActionNameSchema, type FlyDecision, flyGrantCapFor, type FlyPolicy } from "./policy"
+import { FlyActionNameSchema, type FlyDecision, evaluateFly, flyGrantCapFor, type FlyPolicy } from "./policy"
 import { type FlySignedKey, flySignedAction, flySignedKeys } from "./recheck"
 
-export const flyGrantWidths = ["exact", "anyOperation", "wholeApp"] as const
+export const flyGrantWidths = ["exact", "anyOperation", "wholeApp", teardownWidth] as const
 export const FlyGrantWidth = Schema.Literals(flyGrantWidths)
 export type FlyGrantWidth = typeof FlyGrantWidth.Type
 
@@ -38,9 +43,11 @@ export const FlyGrantScope = Schema.Struct({
   width: FlyGrantWidth,
   /** The operation id, for `exact`. */
   operationId: Schema.optionalKey(Schema.NonEmptyString),
+  /** For `teardown`: the action that deletes what the approved create made. */
+  deletes: Schema.optionalKey(FlyActionNameSchema),
   targets: FlyTargetsSchema,
   limit: GrantLimit,
-})
+}).check(Schema.makeFilter(teardownScopeIssue))
 export type FlyGrantScope = typeof FlyGrantScope.Type
 
 export const FlyGrant = grantSchema(FlyGrantScope)
@@ -51,6 +58,7 @@ const widthKeys: Readonly<Record<FlyGrantWidth, ReadonlyArray<FlySignedKey>>> = 
   exact: flySignedKeys,
   anyOperation: flySignedKeys,
   wholeApp: ["org", "app"],
+  teardown: flySignedKeys,
 }
 
 const appCreateOperations: ReadonlySet<string> = new Set(["Apps_create", "graphql:createApp"])
@@ -72,6 +80,42 @@ export const flyGrantIssue = (action: FlyCallAction): string | undefined => {
     : undefined
 }
 
+const known = (v: string | undefined): v is string => v !== undefined && v !== ""
+
+const machinePlace = (action: FlyCallAction): string | undefined =>
+  action.lookupFailed === undefined && action.unknown.length === 0 && known(action.org) && known(action.app) ? `${action.org}/${action.app}` : undefined
+
+/** A Machine create, whose one new Machine a teardown grant may delete; `undefined` for any other request. */
+export const flyTeardownCreate = (action: FlyCallAction): TeardownCreate<"machine.write"> | undefined => {
+  const partition = machinePlace(action)
+  return action.action !== "machine.write" || action.operationId !== "Machines_create" || partition === undefined
+    ? undefined
+    : { kind: "machine", noun: "Machine", deletes: "machine.write", partition, idPath: ["id"] }
+}
+
+/** The one Machine a delete names; `undefined` for any other request. */
+export const flyTeardownTarget = (action: FlyCallAction): TeardownTarget | undefined => {
+  const partition = machinePlace(action)
+  if (action.action !== "machine.write" || action.operationId !== "Machines_delete" || partition === undefined) return undefined
+  const id = /^machine\/([^/]+)$/.exec(action.resource ?? "")?.[1]
+  return id === undefined ? undefined : { kind: "machine", partition, id }
+}
+
+/** What the policy decides on the delete of what the create in `action` will make; `deny` for any other request. */
+export const flyTeardownMode = (policy: FlyPolicy, agentId: string, action: FlyCallAction): Mode => {
+  const create = flyTeardownCreate(action)
+  return create === undefined
+    ? "deny"
+    : evaluateFly(policy, { agentId, actions: [{ ...action, action: create.deletes, operationId: "Machines_delete", resource: `machine/${teardownUnmadeId}` }] }).mode
+}
+
+/** The cap in force for a grant of `action` at `width`: a teardown grant takes the delete's. */
+export const flyWidthCapFor = (policy: Pick<FlyPolicy, "grantCaps">, action: FlyCallAction, width: FlyGrantWidth): GrantCap => {
+  if (width !== teardownWidth) return flyGrantCapFor(policy, action.action)
+  const create = flyTeardownCreate(action)
+  return create === undefined ? "none" : teardownCap(flyGrantCapFor(policy, create.deletes))
+}
+
 /** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource, `wholeApp` when it names an existing app. */
 export const flyGrantWidthsFor = (action: FlyCallAction): ReadonlyArray<FlyGrantWidth> => {
   if (flyGrantIssue(action) !== undefined) return []
@@ -79,6 +123,7 @@ export const flyGrantWidthsFor = (action: FlyCallAction): ReadonlyArray<FlyGrant
     "exact",
     ...(action.resource === "" ? [] : (["anyOperation"] satisfies ReadonlyArray<FlyGrantWidth>)),
     ...(action.app === "" || appCreateOperations.has(action.operationId) ? [] : (["wholeApp"] satisfies ReadonlyArray<FlyGrantWidth>)),
+    ...(flyTeardownCreate(action) === undefined ? [] : ([teardownWidth] satisfies ReadonlyArray<FlyGrantWidth>)),
   ]
 }
 
@@ -102,12 +147,14 @@ export const flyGrantScopeOf = (options: {
 }): FlyGrantScope | undefined => {
   const { agentId, groupId, action, width, limit } = options
   if (!flyGrantWidthsFor(action).includes(width)) return undefined
+  const deletes = width === teardownWidth ? flyTeardownCreate(action)?.deletes : undefined
   return {
     agentId,
     ...(groupId === undefined ? {} : { groupId }),
     action: action.action,
     width,
     ...(width === "exact" ? { operationId: action.operationId } : {}),
+    ...(deletes === undefined ? {} : { deletes }),
     targets: targetsAt(action, width),
     limit,
   }
@@ -119,7 +166,7 @@ export const flyGrantScopeFor = (
   options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: FlyCallAction; readonly width: FlyGrantWidth; readonly limit: GrantLimit },
 ): Result.Result<FlyGrantScope, GrantError> => {
   const { action, limit } = options
-  const cap = flyGrantCapFor(policy, action.action)
+  const cap = flyWidthCapFor(policy, action, options.width)
   if (cap === "none") return Result.fail(new GrantError({ reason: "not-grantable", message: `${action.action} cannot be granted` }))
   const issue = flyGrantIssue(action)
   if (issue !== undefined) return Result.fail(new GrantError({ reason: "not-grantable", message: issue }))
@@ -159,6 +206,7 @@ export const flyGrantCovers = (
 ): boolean => {
   const { scope } = grant
   const { action } = request
+  if (scope.width === teardownWidth) return false
   return (
     grantStatus(grant, request.now) === "active" &&
     fitsCap(scope.limit, flyGrantCapFor(policy, scope.action)) &&
@@ -183,7 +231,9 @@ export const flyGrantContains = (outer: FlyGrantScope, inner: FlyGrantScope): bo
   if (
     outer.agentId.toLowerCase() !== inner.agentId.toLowerCase() ||
     !grantGroupContains(outer.groupId, inner.groupId) ||
-    outer.action !== inner.action
+    outer.action !== inner.action ||
+    outer.width === teardownWidth ||
+    inner.width === teardownWidth
   ) {
     return false
   }

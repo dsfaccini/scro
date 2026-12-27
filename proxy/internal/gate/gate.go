@@ -243,6 +243,10 @@ type Decision struct {
 	// PendingApproval is a deny's pending_approval: a pending approval names
 	// this call. The proxy process reads it only to order its request table.
 	PendingApproval bool
+	// CreatedIDPath is an allow's created_id_path: where the service's answer
+	// holds the id of what this create makes. The proxy process then reports
+	// that id (ReportCreateOutcome). Empty on any other call.
+	CreatedIDPath []string
 }
 
 // Recorder keeps the request record of each authorize call, for the vault
@@ -358,6 +362,8 @@ type wireResponse struct {
 	Status       int     `json:"status"`
 	ContentType  string  `json:"content_type"`
 	Body         *string `json:"body"`
+	// CreatedIDPath is optional: a gate built before it sends none.
+	CreatedIDPath []string `json:"created_id_path"`
 }
 
 // Authorize makes one authorize call. It returns an error for a call without a
@@ -522,7 +528,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		if subtle.ConstantTimeCompare([]byte(w.RequestHash), []byte(want)) != 1 {
 			return Decision{}, errors.New("authorize call: request_hash does not match the request")
 		}
-		return Decision{Allow: true, CredentialID: w.CredentialID}, nil
+		return Decision{Allow: true, CredentialID: w.CredentialID, CreatedIDPath: w.CreatedIDPath}, nil
 	case "deny":
 		deny := Decision{Status: w.Status, ContentType: w.ContentType}
 		switch string(pending) {
@@ -610,6 +616,22 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 	return Decision{}, errors.New("authorize call: decision is neither allow nor deny")
 }
 
+// CreateOutcome is what the proxy process saw of a create whose allow named
+// created_id_path (docs/seam.md §1): the service's status, 0 with no answer,
+// and the id at that path, or Ambiguous when it cannot tell.
+type CreateOutcome struct {
+	RequestID  string `json:"request_id"`
+	Status     int    `json:"status"`
+	ResourceID string `json:"resource_id,omitempty"`
+	Ambiguous  bool   `json:"ambiguous,omitempty"`
+}
+
+// ReportCreateOutcome posts o to `{gate}/v1/create-outcome`. When it fails,
+// the gate tracks no resource, so deleting it asks the person.
+func (c *Client) ReportCreateOutcome(ctx context.Context, o CreateOutcome) error {
+	return c.reportOutcome(ctx, "create outcome", "/v1/create-outcome", o.RequestID, o)
+}
+
 // HetznerCreateOutcome is the upstream outcome of an authorized
 // `POST /v1/servers` call reported to the gate process so only positively
 // observed, lookup-verified server IDs become deletable under a `namePrefix`
@@ -629,10 +651,16 @@ type HetznerCreateOutcome struct {
 // create to `{gate}/v1/hetzner/create-outcome`. Errors fail closed on the gate
 // (the server ID is not tracked, so deleting it asks the person).
 func (c *Client) ReportHetznerCreateOutcome(ctx context.Context, o HetznerCreateOutcome) error {
-	if o.RequestID == "" {
-		return errors.New("hetzner create outcome: missing request_id")
+	return c.reportOutcome(ctx, "hetzner create outcome", "/v1/hetzner/create-outcome", o.RequestID, o)
+}
+
+// reportOutcome posts one create's outcome to path on the gate process; what
+// names the report in an error.
+func (c *Client) reportOutcome(ctx context.Context, what, path, requestID string, outcome any) error {
+	if requestID == "" {
+		return errors.New(what + ": missing request_id")
 	}
-	payload, err := json.Marshal(o)
+	payload, err := json.Marshal(outcome)
 	if err != nil {
 		return err
 	}
@@ -642,7 +670,7 @@ func (c *Client) ReportHetznerCreateOutcome(ctx context.Context, o HetznerCreate
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	endpoint := strings.TrimSuffix(c.endpoint, "/v1/authorize") + "/v1/hetzner/create-outcome"
+	endpoint := strings.TrimSuffix(c.endpoint, "/v1/authorize") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
@@ -651,12 +679,12 @@ func (c *Client) ReportHetznerCreateOutcome(ctx context.Context, o HetznerCreate
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("hetzner create outcome: %w", stripURL(err))
+		return fmt.Errorf("%s: %w", what, stripURL(err))
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("hetzner create outcome: status %d", resp.StatusCode)
+		return fmt.Errorf("%s: status %d", what, resp.StatusCode)
 	}
 	return nil
 }

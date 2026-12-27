@@ -28,8 +28,9 @@ import {
   ruleDraftsWith,
   type StopAskingMachineReach,
 } from "../stop-asking"
+import { teardownEnds } from "../teardown"
 import { cloudflareModelFamily } from "./ai-model"
-import { type CloudflareGrant, coveringCloudflareGrants, isAccountWorkerRoute, isCloudflareModelAction } from "./grant"
+import { type CloudflareGrant, coveringCloudflareGrants, isAccountWorkerRoute, isCloudflareModelAction, cloudflareTeardownMode } from "./grant"
 import { type CloudflareIntent, cloudflareIntentActions } from "./intent"
 import {
   type CloudflareConditions,
@@ -40,6 +41,7 @@ import {
   type CloudflareRule,
   evaluateCloudflare,
   ruleFacts,
+  cloudflareGrantCapFor,
 } from "./policy"
 import { cloudflareAskedAction } from "./present"
 
@@ -171,6 +173,11 @@ export const cloudflarePolicyEnds = (
   now: number,
 ): "policy" | "forbidden" | null => {
   const decision = storedDecision(policy, intent)
+  if (grant !== null && grant.scope.deletes !== undefined) {
+    const [create] = cloudflareIntentActions(intent)
+    const deleteMode = create === undefined ? "deny" : cloudflareTeardownMode(policy, intent.agentId, create)
+    return teardownEnds(decision.mode, deleteMode, grant.scope.limit, cloudflareGrantCapFor(policy, grant.scope.deletes))
+  }
   return policyEndsWith(
     decision.mode,
     grant === null ? null : () => coveringCloudflareGrants(policy, decision, [grant], { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined,

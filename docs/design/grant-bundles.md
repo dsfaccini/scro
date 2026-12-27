@@ -76,6 +76,8 @@ an opaque name.
   (`gate/apps/web/src/server/db/migrations/0049_hetzner_tracked_servers.ts`).
   Hetzner members in v1 are limited to `width: "server"` (exact server name;
   for `server.create`, body-HMAC-pinned as required by `HetznerGrantScope`).
+- **No `teardown` members.** A teardown grant deletes what one approved create
+  makes, and a bundle has no such create (C-tracked-create-teardown).
 - **No silent skipping of ungrantable actions.** An `ask` or `deny` action with
   `grantCap = "none"` is always a hard refusal.
 - **No partial bundle activation on policy-floor failure.** If any member fails
@@ -99,7 +101,7 @@ Exact existing contracts this design builds on (verified at `d4756175`):
 | Gate module interface | `gate/packages/core/src/gate-module.ts` (`GateModule`, `GateTypes`) | Each module owns `rules.meta(action)`, `defaultPolicy`, `coveringGrants`, `present`, `standingDenyKey`. |
 | Policy evaluator & caps | `gate/packages/core/src/policy.ts` (`evaluateActionWorkWith`, `grantCapForWith`, `grantCapCeiling`, `ActionMeta.locked`, `ActionMeta.loophole`, `ActionMeta.widthCaps`) | Locked actions are always `deny`. `grantCapForWith` returns `"none"` for locked actions and built-in `"none"` actions (e.g. GitHub `account.activity`, which has `defaultMode: "allow"` and `grantCap: "none"`). |
 | Grant bounds & spending | `gate/packages/core/src/grant.ts` (`GrantLimit`, `GrantCap`, `fitsCap`, `groupOf`, `grantGroupMatches`, `grantGroupContains`, `grantExpiresAt`, `grantStatus`) | Bundle activations mint real rows in `grants`, so `flow.ts` (`spendGrants`), `grant-store.ts` (`use`), and `groupOf(instance_id)` work unchanged at match time. |
-| Grant widths per gate | `github`: `exact`, `anyCommit`, `anyPr`, `anyWorkflow`, `anyRef`, `wholeRepo`; `aws`: `exact`, `keyPrefix`; `cloudflare`: `exact`, `anyOperation`, `anyResource`, `modelFamily`, `anyModel`; `fly`: `exact`, `anyOperation`, `wholeApp`; `gcp`: `exact`; `googleworkspace`: `exact`, `anyAttachments`, `internalDomain`, `internalDomainAnyAttachments`, `anyRole`; `azure`: `exact`, `anyOfType`, `anyInGroup`; `hetzner`: `server`, `namePrefix` (excluded in v1); `mcp`: `tool`, `uri`, `uriPrefix`, `prompt`; `railway`: `exact`, `anyOperation`; `slack`: `thread`, `conversation`, `conversationPostEdit`, `anyPublic`, `anyPublicPostEdit`, `conversationBroadcast`, `conversationPostEditBroadcast`, `method`; `polar`: `customer`, `anyCustomer`, `product`, `benefit`, `item`, `action`; `route`: `none` (excluded). | Each member's `scope` validates against its own gate's codec minus `agentId`/`groupId`/`limit`. |
+| Grant widths per gate | `github`: `exact`, `anyCommit`, `anyPr`, `anyWorkflow`, `anyRef`, `wholeRepo`; `aws`: `exact`, `keyPrefix`; `cloudflare`: `exact`, `anyOperation`, `anyResource`, `modelFamily`, `anyModel`, `teardown` (excluded); `fly`: `exact`, `anyOperation`, `wholeApp`, `teardown` (excluded); `gcp`: `exact`; `googleworkspace`: `exact`, `anyAttachments`, `internalDomain`, `internalDomainAnyAttachments`, `anyRole`; `azure`: `exact`, `anyOfType`, `anyInGroup`; `hetzner`: `server`, `namePrefix` (excluded in v1), `teardown` (excluded); `mcp`: `tool`, `uri`, `uriPrefix`, `prompt`; `railway`: `exact`, `anyOperation`, `teardown` (excluded); `slack`: `thread`, `conversation`, `conversationPostEdit`, `anyPublic`, `anyPublicPostEdit`, `conversationBroadcast`, `conversationPostEditBroadcast`, `method`; `polar`: `customer`, `anyCustomer`, `product`, `benefit`, `item`, `action`; `route`: `none` (excluded). | Each member's `scope` validates against its own gate's codec minus `agentId`/`groupId`/`limit`. |
 | GitHub exclusions & high-impact | `gate/packages/core/src/github/actions.ts` (`exclusionKeys = ["forced", "sensitive", "fork", "tagRun"]`, `highImpactActions`, `highImpactPushBranches`, `isHighImpact`); `gate/packages/core/src/github/grant.ts` (`grantExclusions`, `highImpactPush`, `onlyThePerson`, `grantLoophole`) | Fixed exclusions (`forced`, `fork`, `tagRun`) are mandatory. Optional `sensitive` defaults to `false`; dropping it requires explicit opt-in and sets `highImpact: true`. |
 | High-impact across other gates | `ServedGate.policyPages.agentGuide.highImpact(action)` | Evaluated for every member across all gates. |
 | Standing deny | `gate/apps/web/src/server/approvals/standing-denies.ts` (`standingDeniesAgainst`), `replace.ts` (`staysDenied`) | Checked per member gate on both template signing and activation. |
@@ -186,6 +188,7 @@ are rejected with `400 bad_request`.
 3. Constructing a synthetic full scope `{ ...scope, agentId: "validation", limit: maxLimit }`
    decodes strictly through `gate.pages.grantScopeJson` (with excess property checks).
 4. Gate-specific v1 restrictions:
+   - every gate: `scope.width` is never `"teardown"`.
    - `hetzner`: `scope.width` must equal `"server"` (never `"namePrefix"`).
    - `github`: `scope.targets` must include all fixed exclusions required by
      `grantExclusions` (`forced: false` for `git.push`, `fork: false` for

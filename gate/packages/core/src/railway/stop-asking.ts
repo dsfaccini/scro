@@ -21,9 +21,10 @@ import {
   ruleDraftsWith,
   type StopAskingMachineReach,
 } from "../stop-asking"
-import { coveringRailwayGrants, type RailwayGrant } from "./grant"
+import { teardownEnds } from "../teardown"
+import { coveringRailwayGrants, type RailwayGrant, railwayTeardownMode } from "./grant"
 import { type RailwayIntent, railwayIntentActions } from "./intent"
-import { evaluateRailway, railwayOtherAction, RailwayPolicy, railwayPolicyRules, type RailwayRule, ruleFacts } from "./policy"
+import { evaluateRailway, railwayGrantCapFor, railwayOtherAction, RailwayPolicy, railwayPolicyRules, type RailwayRule, ruleFacts } from "./policy"
 import { railwayAskedAction } from "./present"
 
 /** Where a Railway "from now on" rule reaches: the request's service in its environment, its environment, or its project. */
@@ -92,5 +93,10 @@ export const railwayLetsThrough = (policy: RailwayPolicy, intent: RailwayIntent,
 /** What `policy` does to a yes made for the stored request (C246): `grant` is `null` for an approved request. */
 export const railwayPolicyEnds = (policy: RailwayPolicy, intent: RailwayIntent, grant: RailwayGrant | null, now: number): "policy" | "forbidden" | null => {
   const decision = storedDecision(policy, intent)
+  if (grant !== null && grant.scope.deletes !== undefined) {
+    const [create] = railwayIntentActions(intent)
+    const deleteMode = create === undefined ? "deny" : railwayTeardownMode(policy, intent.agentId, create)
+    return teardownEnds(decision.mode, deleteMode, grant.scope.limit, railwayGrantCapFor(policy, grant.scope.deletes))
+  }
   return policyEndsWith(decision.mode, grant === null ? null : () => coveringRailwayGrants(policy, decision, [grant], { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined)
 }

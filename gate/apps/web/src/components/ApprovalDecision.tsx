@@ -6,6 +6,7 @@ import type { ApprovalDetail, ForAWhileWidth } from "../lib/approval-api"
 import {
   axisName,
   countChoices,
+  customTimePick,
   effectiveCapReason,
   formatCount,
   type FormChoice,
@@ -462,7 +463,7 @@ export function ApprovalDecision({
   const times = count.count === 1 ? "1 time" : `${formatCount(count.count)} times`
   const spoken = `Let ${who.text} ${sentenceText(parts)} ${time.text}${count.choices.length === 0 ? "" : ` up to ${times}`}`
   const customTime = () => {
-    const first = pick._tag === "ForAWhile" ? null : time.choices.find((c) => c.pick?._tag === "ForAWhile")?.pick
+    const first = customTimePick(options, pick, time.choices)
     if (first != null) onPick(first)
     setOtherTime(true)
   }

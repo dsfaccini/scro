@@ -68,6 +68,7 @@ import { SilentSettlementEmitter } from "../notify/silent-settlement"
 import { WebConfig } from "../config"
 import { bodyKey, retryKey } from "../crypto"
 import { readLocalMeta } from "../sessions"
+import { findTeardown, recordTeardownCreate, spendTeardown, type TeardownCall } from "../teardown/store"
 import type { ApprovalRecordOf, ServedGate } from "./served-gate"
 
 /**
@@ -101,6 +102,8 @@ export type Outcome =
       readonly credential: string
       readonly approvalId?: string
       readonly grantIds?: ReadonlyArray<string>
+      /** Where the service's answer holds the id of what this create makes, for a teardown grant. */
+      readonly createdIdPath?: ReadonlyArray<string>
     }
   | {
       readonly _tag: "Deny"
@@ -115,7 +118,7 @@ export type Outcome =
 const allow = (
   reason: string,
   credential: { readonly id: string },
-  extra: { approvalId?: string; grantIds?: ReadonlyArray<string> } = {},
+  extra: { approvalId?: string; grantIds?: ReadonlyArray<string>; createdIdPath?: ReadonlyArray<string> } = {},
 ): Outcome => ({
   _tag: "Allow",
   reason,
@@ -241,6 +244,60 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       ),
     )
 
+  const teardownCall = (call: AuthorizeRequest, credential: T["credential"]): TeardownCall | undefined => {
+    const credentialStamp = call.credential_stamps[credential.id]
+    return credentialStamp === undefined
+      ? undefined
+      : { gate: module.id, requestId: call.request_id, agentId: call.agent_id, instanceId: call.instance_id, credentialId: credential.id, credentialStamp }
+  }
+
+  /** Notes a create that its approval's teardown grant may delete, and returns where its answer holds the new id. */
+  const noteCreate = (call: AuthorizeRequest, decision: Decision, credential: T["credential"], approvalId: string, now: number) =>
+    Effect.gen(function* () {
+      const [only, ...others] = decision.actions
+      const create = only === undefined || others.length > 0 ? undefined : gate.teardown?.created(only.action)
+      const bound = teardownCall(call, credential)
+      return create === undefined || bound === undefined ? Option.none<ReadonlyArray<string>>() : yield* recordTeardownCreate(bound, create, approvalId, now)
+    })
+
+  /**
+   * Allows the delete of what an approved create made, by the approval's
+   * teardown grant, after the re-check. None when no such grant names it.
+   */
+  const spendTeardownGrant = (
+    call: AuthorizeRequest,
+    policy: T["policy"],
+    capturedVersion: number | null,
+    decision: Decision,
+    credential: T["credential"],
+    signal: AbortSignal,
+    commitFreeze: Effect.Effect<void, never, R>,
+  ) =>
+    Effect.gen(function* () {
+      const none = Option.none<Outcome>()
+      const { teardown } = gate
+      const [only, ...others] = decision.actions
+      if (teardown === undefined || only === undefined || others.length > 0) return none
+      const target = teardown.target(only.action)
+      const bound = teardownCall(call, credential)
+      if (target === undefined || bound === undefined) return none
+      const find = (now: number) => findTeardown(bound, target, only.action.action, teardown.cap(policy, only.action), now)
+      if (Option.isNone(yield* find(yield* Clock.currentTimeMillis))) return none
+      const changed = yield* recheck(call, policy, [only.action], gate.withFreshLookups)
+      if (Option.isSome(changed)) return Option.some(deny(409, "changed", changed.value))
+      const sql = yield* SqlClient.SqlClient
+      return yield* Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const match = yield* find(now)
+        if (Option.isNone(match)) return none
+        const refusal = yield* allowRefusal(call, decision, credential, signal, capturedVersion)
+        if (refusal !== undefined) return Option.some(refusal)
+        yield* spendTeardown(bound, target, match.value, now)
+        yield* commitFreeze
+        return Option.some(allow("teardown-grant", credential, { grantIds: [match.value.grantId], approvalId: match.value.approvalId }))
+      }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+    })
+
   /**
    * Allows by consuming an approved approval, after the re-check. None when
    * another request consumed it first, or when the approval is not for this
@@ -288,7 +345,10 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         if (gate.onAllow !== undefined) {
           yield* gate.onAllow({ call, decision, credential, approvalId: record.id, now, policyVersion: capturedVersion })
         }
-        return Option.some(allow("approval", credential, { approvalId: record.id }))
+        const createdIdPath = yield* noteCreate(call, decision, credential, record.id, now)
+        return Option.some(
+          allow("approval", credential, { approvalId: record.id, ...(Option.isNone(createdIdPath) ? {} : { createdIdPath: createdIdPath.value }) }),
+        )
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
       if (
         Option.isSome(consumedOutcome) &&
@@ -616,6 +676,9 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         if (Option.isSome(paired)) return paired.value
       }
 
+      const tornDown = yield* spendTeardownGrant(call, policy, capturedVersion, decision, credential, signal, commitFreeze)
+      if (Option.isSome(tornDown)) return tornDown.value
+
       return yield* Effect.scoped(
         holdOn(call, url, policy, capturedVersion, decision, credential, fingerprint, hmac, denyKey, signal, commitFreeze),
       )
@@ -818,7 +881,12 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       const { origin } = yield* WebConfig
       if (outcome._tag === "Allow") {
         const hash = yield* allowRequestHash(call, outcome.credential)
-        return { decision: "allow", credential_id: outcome.credential, request_hash: hash } satisfies AuthorizeResponse
+        return {
+          decision: "allow",
+          credential_id: outcome.credential,
+          request_hash: hash,
+          ...(outcome.createdIdPath === undefined ? {} : { created_id_path: outcome.createdIdPath }),
+        } satisfies AuthorizeResponse
       }
       const documentationUrl = outcome.approvalId === undefined ? `${origin}/approvals` : approvalUrl(origin, outcome.approvalId)
       const { pendingApproval } = outcome

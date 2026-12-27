@@ -663,6 +663,10 @@ picked at the cap (C351, C379, C519), the one exception to §6.3's narrowest pic
 The AWS gate's asks do not hold: its settled approval lets the agent's retry
 through.
 
+A create the gate can track also offers `teardown`, as "just once, and delete
+it within 1 h" in the time picker: the create goes once, and only the delete of
+what it made follows (C-tracked-create-teardown).
+
 ## 8. Dependencies
 
 - Design review D1 (the vault page's fold, Approve on the first screen) and

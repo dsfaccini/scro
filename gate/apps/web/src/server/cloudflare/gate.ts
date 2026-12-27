@@ -27,6 +27,9 @@ import {
   classifyCloudflareWithLookups,
   coveringCloudflareGrants,
   gatherCloudflareIntent,
+  cloudflareGrantCapFor,
+  cloudflareTeardownCreate,
+  cloudflareTeardownTarget,
 } from "@scro/core/cloudflare"
 import { Effect, Result } from "effect"
 import { expireApprovalIn, expireOverdueIn } from "../approvals/approvals"
@@ -96,6 +99,11 @@ export const cloudflareGate: ServedGate<CloudflareGateTypes, GateServices> = {
     }),
   // The Cloudflare gate freezes nothing: an `allow` goes out as it is.
   holdBack: () => Effect.succeed(Result.succeed(Effect.void)),
+  teardown: {
+    created: cloudflareTeardownCreate,
+    target: cloudflareTeardownTarget,
+    cap: (policy, { action }) => cloudflareGrantCapFor(policy, action),
+  },
   pages: cloudflareApprovalPages,
   policyPages: cloudflarePolicyPages,
 }

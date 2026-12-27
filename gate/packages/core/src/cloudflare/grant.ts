@@ -25,6 +25,9 @@
  * - `anyModel`: for `ai.invoke` model calls (`resource.startsWith("model/")`),
  *   any `ai.invoke` op on any `model/*` in the pinned account. Never covers
  *   `/browser-rendering/*`, `/ai/websearch`, or unknown-resource calls.
+ * - `teardown`: only the delete of the one D1 database the approved create makes.
+ *   This module never covers a request with it: the gate process does, by the
+ *   id it tracked (`../teardown.ts`).
  *
  * An action whose account, zone, resource or record is unknown gets no
  * grant: each such request needs its own approval. Doubt about the secret
@@ -32,15 +35,17 @@
  * the bindings scro could not read.
  */
 import { Result, Schema } from "effect"
-import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
+import { coveringGrantsWith, fitsCap, type GrantCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
 import { type CloudflareActionName, cloudflareAnyResourceWidthCaps } from "./actions"
+import type { Mode } from "../mode"
+import { teardownCap, type TeardownCreate, teardownScopeIssue, type TeardownTarget, teardownUnmadeId, teardownWidth } from "../teardown"
 import { cloudflareModelFamily } from "./ai-model"
 import type { CloudflareCallAction } from "./lookup"
-import { CloudflareActionNameSchema, type CloudflareDecision, cloudflareGrantCapFor, type CloudflarePolicy } from "./policy"
+import { CloudflareActionNameSchema, type CloudflareDecision, evaluateCloudflare, cloudflareGrantCapFor, type CloudflarePolicy } from "./policy"
 import { type CloudflareSignedKey, cloudflareSignedAction, cloudflareSignedKeys } from "./recheck"
 
-export const cloudflareGrantWidths = ["exact", "anyOperation", "anyResource", "modelFamily", "anyModel"] as const
+export const cloudflareGrantWidths = ["exact", "anyOperation", "anyResource", "modelFamily", "anyModel", teardownWidth] as const
 export const CloudflareGrantWidth = Schema.Literals(cloudflareGrantWidths)
 export type CloudflareGrantWidth = typeof CloudflareGrantWidth.Type
 
@@ -133,10 +138,14 @@ export const CloudflareGrantScope = Schema.Struct({
   width: CloudflareGrantWidth,
   /** The operation id, for `exact`. */
   operationId: Schema.optionalKey(Schema.NonEmptyString),
+  /** For `teardown`: the action that deletes what the approved create made. */
+  deletes: Schema.optionalKey(CloudflareActionNameSchema),
   targets: CloudflareTargetsSchema,
   limit: GrantLimit,
 }).check(
   Schema.makeFilter((scope) => {
+    const teardown = teardownScopeIssue(scope)
+    if (teardown !== undefined) return teardown
     if (scope.width !== "exact" && scope.operationId !== undefined) {
       return `a ${scope.width} grant must omit operationId`
     }
@@ -223,10 +232,46 @@ export const cloudflareGrantIssue = (action: CloudflareCallAction): string | und
       ? `${action.action} needs a lookup that failed, so it gets no grant`
       : undefined
 
+const pinnedAccount = (action: CloudflareCallAction): string | undefined =>
+  action.lookupFailed === undefined && action.unknown.length === 0 && action.account !== "" ? action.account : undefined
+
+/** A D1 database create, whose one new database a teardown grant may delete; `undefined` for any other request. */
+export const cloudflareTeardownCreate = (action: CloudflareCallAction): TeardownCreate<"d1.delete"> | undefined => {
+  const partition = pinnedAccount(action)
+  return action.action !== "d1.write" || action.operationId !== "d1-create-database" || partition === undefined
+    ? undefined
+    : { kind: "d1", noun: "database", deletes: "d1.delete", partition, idPath: ["result", "uuid"] }
+}
+
+/** The one D1 database a delete names; `undefined` for any other request. */
+export const cloudflareTeardownTarget = (action: CloudflareCallAction): TeardownTarget | undefined => {
+  const partition = pinnedAccount(action)
+  if (action.action !== "d1.delete" || action.operationId !== "d1-delete-database" || partition === undefined) return undefined
+  const id = /^d1\/([^/]+)$/.exec(action.resource ?? "")?.[1]
+  return id === undefined ? undefined : { kind: "d1", partition, id }
+}
+
+/** What the policy decides on the delete of what the create in `action` will make; `deny` for any other request. */
+export const cloudflareTeardownMode = (policy: CloudflarePolicy, agentId: string, action: CloudflareCallAction): Mode => {
+  const create = cloudflareTeardownCreate(action)
+  return create === undefined
+    ? "deny"
+    : evaluateCloudflare(policy, { agentId, actions: [{ ...action, action: create.deletes, operationId: "d1-delete-database", resource: `d1/${teardownUnmadeId}` }] }).mode
+}
+
+/** The cap in force for a grant of `action` at `width`: a teardown grant takes the delete's. */
+export const cloudflareWidthCapFor = (policy: Pick<CloudflarePolicy, "grantCaps">, action: CloudflareCallAction, width: CloudflareGrantWidth): GrantCap => {
+  if (width !== teardownWidth) return cloudflareGrantCapFor(policy, action.action, width)
+  if (cloudflareGrantCapFor(policy, action.action) === "none") return "none"
+  const create = cloudflareTeardownCreate(action)
+  return create === undefined ? "none" : teardownCap(cloudflareGrantCapFor(policy, create.deletes))
+}
+
 /** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource, `anyResource` for allowed data-plane actions with a pinned account and valid target, plus `modelFamily`/`anyModel` on `ai.invoke` model calls with a pinned account. */
 export const cloudflareGrantWidthsFor = (action: CloudflareCallAction): ReadonlyArray<CloudflareGrantWidth> => {
   if (cloudflareGrantIssue(action) !== undefined) return []
-  if (action.resource === "") return ["exact"]
+  const teardown: ReadonlyArray<CloudflareGrantWidth> = cloudflareTeardownCreate(action) === undefined ? [] : [teardownWidth]
+  if (action.resource === "") return ["exact", ...teardown]
   if (isDnsRecordAction(action) && (singleDnsRecordType(action) === undefined || renamesDnsRecord(action))) return ["exact"]
   if (isCloudflareModelAction(action) && hasPinnedAccount(action)) {
     const family = cloudflareModelFamily(action.resource)
@@ -240,7 +285,7 @@ export const cloudflareGrantWidthsFor = (action: CloudflareCallAction): Readonly
   ) {
     return ["exact", "anyOperation", "anyResource"]
   }
-  return ["exact", "anyOperation"]
+  return ["exact", "anyOperation", ...teardown]
 }
 
 const targetsAt = (action: CloudflareCallAction, width: CloudflareGrantWidth): CloudflareTargets => {
@@ -272,7 +317,7 @@ const targetsAt = (action: CloudflareCallAction, width: CloudflareGrantWidth): C
     }
     return out
   }
-  for (const k of width === "exact" ? cloudflareSignedKeys : anyOperationKeys) {
+  for (const k of width === "exact" || width === teardownWidth ? cloudflareSignedKeys : anyOperationKeys) {
     const v = signed[k]
     if (v !== undefined && v !== "") out[k] = v
   }
@@ -293,12 +338,14 @@ export const cloudflareGrantScopeOf = (options: {
 }): CloudflareGrantScope | undefined => {
   const { agentId, groupId, action, width, limit } = options
   if (!cloudflareGrantWidthsFor(action).includes(width)) return undefined
+  const deletes = width === teardownWidth ? cloudflareTeardownCreate(action)?.deletes : undefined
   return {
     agentId,
     ...(groupId === undefined ? {} : { groupId }),
     action: action.action,
     width,
     ...(width === "exact" ? { operationId: action.operationId } : {}),
+    ...(deletes === undefined ? {} : { deletes }),
     targets: targetsAt(action, width),
     limit,
   }
@@ -310,7 +357,7 @@ export const cloudflareGrantScopeFor = (
   options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: CloudflareCallAction; readonly width: CloudflareGrantWidth; readonly limit: GrantLimit },
 ): Result.Result<CloudflareGrantScope, GrantError> => {
   const { action, width, limit } = options
-  const cap = cloudflareGrantCapFor(policy, action.action, width)
+  const cap = cloudflareWidthCapFor(policy, action, width)
   if (cap === "none") return Result.fail(new GrantError({ reason: "not-grantable", message: `${action.action} cannot be granted at ${width}` }))
   const issue = cloudflareGrantIssue(action)
   if (issue !== undefined) return Result.fail(new GrantError({ reason: "not-grantable", message: issue }))
@@ -350,6 +397,7 @@ export const cloudflareGrantCovers = (
 ): boolean => {
   const { scope } = grant
   const { action } = request
+  if (scope.width === teardownWidth) return false
   if ((scope.width === "modelFamily" || scope.width === "anyModel") && !isCloudflareModelAction(action)) return false
   return (
     grantStatus(grant, request.now) === "active" &&
@@ -379,7 +427,9 @@ export const cloudflareGrantContains = (outer: CloudflareGrantScope, inner: Clou
   if (
     outer.agentId.toLowerCase() !== inner.agentId.toLowerCase() ||
     !grantGroupContains(outer.groupId, inner.groupId) ||
-    outer.action !== inner.action
+    outer.action !== inner.action ||
+    outer.width === teardownWidth ||
+    inner.width === teardownWidth
   ) {
     return false
   }

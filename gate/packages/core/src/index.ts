@@ -140,6 +140,7 @@ export {
   type BodyPreviewLimitsConfig,
   callBodyDigest,
   CandidateCredentials,
+  CreatedIdPath,
   CredentialStamp,
   type DenyShape,
   effectiveBodyPreviewLimit,
@@ -279,6 +280,16 @@ export {
   unshownProblem,
   wholeBody,
 } from "./unshown"
+export {
+  teardownCap,
+  type TeardownCreate,
+  teardownEnds,
+  teardownScopeIssue,
+  teardownSentence,
+  teardownStillAsks,
+  type TeardownTarget,
+  teardownWidth,
+} from "./teardown"
 export {
   capWithin,
   coveringGrantsWith,

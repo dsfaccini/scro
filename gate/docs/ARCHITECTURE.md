@@ -354,6 +354,8 @@ agent and on the page.
   judged on the request the yes was made for: `policy` when the version
   allows that request, `forbidden` when it denies it or caps the grant
   below its time or uses. The vault page names each before the tap (C246).
+  A teardown grant ends only when the version denies the create or its delete,
+  or caps the delete lower (C-tracked-create-teardown).
   A deny that stands for an hour wins over both a later grant and a
   policy version: it is checked before any yes and before the policy's
   allow (`decideOnce` in `flow.ts`), and a version that would allow its

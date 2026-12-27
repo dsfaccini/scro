@@ -7,9 +7,9 @@
  * classified action, never from the agent's text. GitHub's are
  * `../github/approval-options.ts`.
  */
-import { actionLabel, canScopeRuleToAgent, type GrantLimit, type GrantOffer, namedTarget, type OperationWords, type ReachPhrase, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, titleWords, type ViewSection } from "@scro/core"
+import { actionLabel, canScopeRuleToAgent, type GrantLimit, type GrantOffer, namedTarget, operationSentence, type OperationWords, type ReachPhrase, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, type TeardownCreate, teardownSentence, teardownStillAsks, teardownWidth, titleSentence, titleWords, type ViewSection } from "@scro/core"
 import type { ApprovalOptions, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
-import { formatCapReason } from "../../lib/cap-reason"
+import { formatCapLimit, formatCapReason } from "../../lib/cap-reason"
 
 /**
  * 15 min, 1 h, 4 h, 8 h and 24 h, those under the cap, and the cap itself
@@ -39,6 +39,14 @@ export const operationOf = (
   const title = view[0]?.title
   return title === undefined || !summary.startsWith(start) ? undefined : { action: action.action, operation: titleWords(title), target: namedTarget(names, summary.slice(start.length)), any: phrases[action.action] }
 }
+
+/** The words of a teardown width: the request's own sentence, then what is deleted (C-tracked-create-teardown). */
+export const teardownWords = (create: TeardownCreate, operation: OperationWords | undefined, view: ReadonlyArray<ViewSection>, summary: string, reach: string, cap: GrantLimit) => ({
+  chip: "Delete it later",
+  reach,
+  parts: teardownSentence(operation === undefined ? titleSentence(view[0]?.title ?? summary) : operationSentence(operation), create.noun),
+  cap,
+})
 
 /** One "from now on" draft, in words. */
 export interface GateReachWords {
@@ -84,19 +92,23 @@ export const gateApprovalOptions = (input: {
       : offer.choices.flatMap((choice) => {
           const words = input.width(choice.width)
           if (words === undefined) return []
-          const effectiveCap = words.cap ?? offer.cap
+          const cap = words.cap ?? choice.cap
+          const effectiveCap = cap ?? offer.cap
           const widthCapReason =
-            input.capReason === undefined ? undefined : formatCapReason(input.capReason, effectiveCap)
+            choice.width === teardownWidth
+              ? `The delete is capped at ${formatCapLimit(effectiveCap)}, as your policy caps any grant of it.`
+              : input.capReason === undefined ? undefined : formatCapReason(input.capReason, effectiveCap)
           return [
             {
               key: choice.width,
               chip: words.chip,
               reach: words.reach,
               ...(words.parts === undefined ? {} : { parts: words.parts }),
-              ...(words.cap === undefined ? {} : { cap: words.cap }),
+              ...(cap === undefined ? {} : { cap }),
               ...(widthCapReason === undefined ? {} : { capReason: widthCapReason }),
               ...(words.tone === undefined ? {} : { tone: words.tone }),
-              stillAsks: [],
+              ...(choice.width === teardownWidth ? { teardown: true } : {}),
+              stillAsks: choice.width === teardownWidth ? teardownStillAsks : [],
             },
           ]
         })

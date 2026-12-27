@@ -121,6 +121,8 @@ export const ForAWhileWidth = Schema.Struct({
   uses: Schema.optionalKey(Schema.Int),
   /** Optional tone hint for warning-toned widths (e.g. Hetzner `namePrefix` paired delete). */
   tone: Schema.optionalKey(Schema.Literals(["info", "warning", "danger"])),
+  /** This yes sends the request once, and then lets only what it creates be deleted, within the time (C-tracked-create-teardown). */
+  teardown: Schema.optionalKey(Schema.Boolean),
   /** Proposed prefix (approved server name cut at last `-`) when this width lets the person edit a prefix. */
   prefixDefault: Schema.optionalKey(Schema.String),
   /** Approved server name that any edited prefix must match. */

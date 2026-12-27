@@ -21,6 +21,9 @@ import {
   hetznerRecheckDifference,
   hetznerStandingDenyKey,
   hetznerTargetKinds,
+  hetznerGrantCapFor,
+  hetznerTeardownCreate,
+  hetznerTeardownTarget,
 } from "@scro/core/hetzner"
 import { Effect, Result } from "effect"
 import { expireApprovalIn, expireOverdueIn } from "../approvals/approvals"
@@ -118,6 +121,11 @@ export const hetznerGate: ServedGate<HetznerGateTypes, GateServices> = {
       action: first,
       now,
     })
+  },
+  teardown: {
+    created: hetznerTeardownCreate,
+    target: hetznerTeardownTarget,
+    cap: (policy, { action }) => hetznerGrantCapFor(policy, action),
   },
   pages: hetznerApprovalPages,
   policyPages: hetznerPolicyPages,

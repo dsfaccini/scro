@@ -25,8 +25,10 @@ on:
       - gate/packages/core/src/**
       - gate/apps/web/src/server.ts
       - gate/apps/web/src/routes/v1/authorize.ts
+      - gate/apps/web/src/routes/v1/create-outcome.ts
       - gate/apps/web/src/server/authorize/authorize.ts
       - gate/apps/web/src/server/authorize/flow.ts
+      - gate/apps/web/src/server/teardown/**
       - gate/apps/web/src/server/gates.ts
       - gate/apps/web/src/server/approvals/**
       - gate/apps/web/src/server/notify/**
@@ -150,6 +152,7 @@ on:
       - proxy/internal/proxy/inject.go
       - proxy/internal/proxy/proxy.go
       - proxy/internal/proxy/terminated.go
+      - proxy/internal/proxy/created.go
       - proxy/internal/proxy/bodybudget.go
       - proxy/internal/proxy/guard.go
       - proxy/internal/proxy/recheck.go

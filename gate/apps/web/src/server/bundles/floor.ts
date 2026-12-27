@@ -26,6 +26,7 @@ import {
   maxBundleMemberScopeBytes,
   strictestMode,
   toBundleLoophole,
+  teardownWidth,
 } from "@scro/core"
 import { AwsGrantScope, AwsPolicy, awsFactsRules } from "@scro/core/aws"
 import { CloudflareGrantScope, CloudflarePolicy, cloudflareFactsRules } from "@scro/core/cloudflare"
@@ -454,6 +455,9 @@ export const validateTemplateMember = (input: {
         return fail("locked", `${served.module.id} ${action} is locked and can never be granted.`)
       }
       const cleanScope = stripActivationFields(input.scope)
+      if (optString(cleanScope, "width") === teardownWidth) {
+        return fail("teardown_excluded", "A teardown grant deletes what one approved create makes, so a bundle cannot hold it.")
+      }
       // Validate Hetzner v1 restriction before cap/schema.
       if (served.module.id === "hetzner" && optString(cleanScope, "width") === "namePrefix") {
         return fail("hetzner_prefix_excluded", "Hetzner namePrefix grants are excluded from grant bundles in v1; use width \"server\".")
@@ -654,6 +658,9 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
       return failFloor("locked", `${member.gate} ${member.action} is locked.`)
     }
     const cleanScope = stripActivationFields(member.scope)
+    if (optString(cleanScope, "width") === teardownWidth) {
+      return failFloor("teardown_excluded", "A teardown grant deletes what one approved create makes, so a bundle cannot hold it.")
+    }
     if (served.module.id === "hetzner" && optString(cleanScope, "width") === "namePrefix") {
       return failFloor("hetzner_prefix_excluded", "Hetzner namePrefix grants are excluded from grant bundles in v1.")
     }

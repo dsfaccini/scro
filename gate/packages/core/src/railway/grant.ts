@@ -13,19 +13,24 @@
  *   project, environment, service and resource, such as every variable
  *   write on one service. Offered only for an action on one service or one
  *   resource, every target named.
+ * - `teardown`: only the delete of the one service or environment the approved create makes.
+ *   This module never covers a request with it: the gate process does, by the
+ *   id it tracked (`../teardown.ts`).
  *
  * An action whose lookup failed gets no grant. One that shows a target by
  * id alone (`railwayUnshownTargets`) gets `exact` only, on the targets as
  * the approval showed them.
  */
 import { Result, Schema } from "effect"
-import { coveringGrantsWith, fitsCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
+import { coveringGrantsWith, fitsCap, type GrantCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
+import type { Mode } from "../mode"
+import { teardownCap, type TeardownCreate, teardownScopeIssue, type TeardownTarget, teardownUnmadeId, teardownWidth } from "../teardown"
 import type { RailwayCallAction } from "./lookup"
-import { RailwayActionNameSchema, type RailwayDecision, railwayGrantCapFor, type RailwayPolicy } from "./policy"
+import { RailwayActionNameSchema, type RailwayDecision, evaluateRailway, railwayGrantCapFor, type RailwayPolicy } from "./policy"
 import { type RailwaySignedKey, railwaySignedAction, railwaySignedKeys } from "./recheck"
 
-export const railwayGrantWidths = ["exact", "anyOperation"] as const
+export const railwayGrantWidths = ["exact", "anyOperation", teardownWidth] as const
 export const RailwayGrantWidth = Schema.Literals(railwayGrantWidths)
 export type RailwayGrantWidth = typeof RailwayGrantWidth.Type
 
@@ -49,9 +54,11 @@ export const RailwayGrantScope = Schema.Struct({
   width: RailwayGrantWidth,
   /** The schema coordinate, or `up`, for `exact`. */
   field: Schema.optionalKey(Schema.NonEmptyString),
+  /** For `teardown`: the action that deletes what the approved create made. */
+  deletes: Schema.optionalKey(RailwayActionNameSchema),
   targets: RailwayTargetsSchema,
   limit: GrantLimit,
-})
+}).check(Schema.makeFilter(teardownScopeIssue))
 export type RailwayGrantScope = typeof RailwayGrantScope.Type
 
 export const RailwayGrant = grantSchema(RailwayGrantScope)
@@ -66,17 +73,69 @@ const named = (v: string | undefined): boolean => v !== undefined && v !== "" &&
 export const railwayGrantIssue = (action: RailwayCallAction): string | undefined =>
   action.lookupFailed !== undefined || action.unresolved.length > 0 ? `${action.action} needs a lookup that failed, so it gets no grant` : undefined
 
+const teardownCreates = {
+  "Mutation.serviceCreate": { action: "service.create", kind: "service", noun: "service", deletes: "service.delete", idPath: ["data", "serviceCreate", "id"] },
+  "Mutation.environmentCreate": { action: "environment.write", kind: "environment", noun: "environment", deletes: "environment.delete", idPath: ["data", "environmentCreate", "id"] },
+} as const
+
+/**
+ * A service or environment create, whose one new resource a teardown grant
+ * may delete; `undefined` for any other request, and for one whose answer
+ * may name another resource's id as the created one (`answersCreatedId`).
+ */
+export const railwayTeardownCreate = (action: RailwayCallAction): TeardownCreate<"service.delete" | "environment.delete"> | undefined => {
+  const row = action.field === "Mutation.serviceCreate" || action.field === "Mutation.environmentCreate" ? teardownCreates[action.field] : undefined
+  const { project } = action
+  if (row === undefined || action.action !== row.action || action.answersCreatedId !== true) return undefined
+  if (railwayGrantIssue(action) !== undefined || project === undefined || !named(project)) return undefined
+  return { kind: row.kind, noun: row.noun, deletes: row.deletes, partition: project, idPath: row.idPath }
+}
+
+/** The one service or environment a delete names; `undefined` for any other request. */
+export const railwayTeardownTarget = (action: RailwayCallAction): TeardownTarget | undefined => {
+  const { project } = action
+  if (railwayGrantIssue(action) !== undefined || project === undefined || !named(project)) return undefined
+  const [kind, id] =
+    action.action === "service.delete" && action.field === "Mutation.serviceDelete"
+      ? ["service", action.service]
+      : action.action === "environment.delete" && action.field === "Mutation.environmentDelete"
+        ? ["environment", action.environment]
+        : ["", undefined]
+  return id === undefined || !named(id) ? undefined : { kind, partition: project, id }
+}
+
+/** What the policy decides on the delete of what the create in `action` will make; `deny` for any other request. */
+export const railwayTeardownMode = (policy: RailwayPolicy, agentId: string, action: RailwayCallAction): Mode => {
+  const create = railwayTeardownCreate(action)
+  if (create === undefined) return "deny"
+  const { newService: _newService, answersCreatedId: _answersCreatedId, ...rest } = action
+  const made: RailwayCallAction =
+    create.deletes === "service.delete"
+      ? { ...rest, action: create.deletes, field: "Mutation.serviceDelete", service: teardownUnmadeId, environment: "*" }
+      : { ...rest, action: create.deletes, field: "Mutation.environmentDelete", environment: teardownUnmadeId }
+  return evaluateRailway(policy, { agentId, actions: [made] }).mode
+}
+
+/** The cap in force for a grant of `action` at `width`: a teardown grant takes the delete's. */
+export const railwayWidthCapFor = (policy: Pick<RailwayPolicy, "grantCaps">, action: RailwayCallAction, width: RailwayGrantWidth): GrantCap => {
+  if (width !== teardownWidth) return railwayGrantCapFor(policy, action.action)
+  if (railwayGrantCapFor(policy, action.action) === "none") return "none"
+  const create = railwayTeardownCreate(action)
+  return create === undefined ? "none" : teardownCap(railwayGrantCapFor(policy, create.deletes))
+}
+
 /** The widths offered for `action`: `exact`, and `anyOperation` for an action on one service or resource whose every target is named. */
 export const railwayGrantWidthsFor = (action: RailwayCallAction): ReadonlyArray<RailwayGrantWidth> => {
   if (railwayGrantIssue(action) !== undefined) return []
   const one = action.newService !== true && (named(action.service) || named(action.resource))
-  return action.unknown.length === 0 && one ? ["exact", "anyOperation"] : ["exact"]
+  const teardown: ReadonlyArray<RailwayGrantWidth> = railwayTeardownCreate(action) === undefined ? [] : [teardownWidth]
+  return action.unknown.length === 0 && one ? ["exact", "anyOperation", ...teardown] : ["exact", ...teardown]
 }
 
 const targetsAt = (action: RailwayCallAction, width: RailwayGrantWidth): RailwayTargets => {
   const signed = railwaySignedAction(action).targets
   const out: Partial<Record<RailwaySignedKey, string>> = {}
-  for (const k of width === "exact" ? railwaySignedKeys : anyOperationKeys) {
+  for (const k of width === "anyOperation" ? anyOperationKeys : railwaySignedKeys) {
     const v = signed[k]
     if (v !== undefined && v !== "") out[k] = v
   }
@@ -93,12 +152,14 @@ export const railwayGrantScopeOf = (options: {
 }): RailwayGrantScope | undefined => {
   const { agentId, groupId, action, width, limit } = options
   if (!railwayGrantWidthsFor(action).includes(width)) return undefined
+  const deletes = width === teardownWidth ? railwayTeardownCreate(action)?.deletes : undefined
   return {
     agentId,
     ...(groupId === undefined ? {} : { groupId }),
     action: action.action,
     width,
     ...(width === "exact" ? { field: action.field } : {}),
+    ...(deletes === undefined ? {} : { deletes }),
     targets: targetsAt(action, width),
     limit,
   }
@@ -110,7 +171,7 @@ export const railwayGrantScopeFor = (
   options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: RailwayCallAction; readonly width: RailwayGrantWidth; readonly limit: GrantLimit },
 ): Result.Result<RailwayGrantScope, GrantError> => {
   const { action, limit } = options
-  const cap = railwayGrantCapFor(policy, action.action)
+  const cap = railwayWidthCapFor(policy, action, options.width)
   if (cap === "none") return Result.fail(new GrantError({ reason: "not-grantable", message: `${action.action} cannot be granted` }))
   const issue = railwayGrantIssue(action)
   if (issue !== undefined) return Result.fail(new GrantError({ reason: "not-grantable", message: issue }))
@@ -150,6 +211,7 @@ export const railwayGrantCovers = (
 ): boolean => {
   const { scope } = grant
   const { action } = request
+  if (scope.width === teardownWidth) return false
   return (
     grantStatus(grant, request.now) === "active" &&
     fitsCap(scope.limit, railwayGrantCapFor(policy, scope.action)) &&
@@ -175,6 +237,8 @@ export const railwayGrantContains = (outer: RailwayGrantScope, inner: RailwayGra
   outer.agentId.toLowerCase() === inner.agentId.toLowerCase() &&
   grantGroupContains(outer.groupId, inner.groupId) &&
   outer.action === inner.action &&
+  outer.width !== teardownWidth &&
+  inner.width !== teardownWidth &&
   (outer.width === "anyOperation"
     ? sameTargets(outer.targets, inner.targets, anyOperationKeys)
     : inner.width === "exact" && outer.field === inner.field && sameTargets(outer.targets, inner.targets, railwaySignedKeys))

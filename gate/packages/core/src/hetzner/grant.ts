@@ -12,17 +12,21 @@
  *   excluded, plus paired delete authority enforced strictly by tracked server
  *   IDs in SQLite (`hetzner_grant_servers`). This pure module NEVER authorizes
  *   `server.delete` for a `namePrefix` grant.
+ * - `teardown`: only the delete of the one server the approved create makes.
+ *   This module never covers a request with it: the gate process does, by the
+ *   id it tracked (`../teardown.ts`).
  */
 import { Result, Schema } from "effect"
 import { Sha256Hex } from "../authorize-request"
 import { sameDigest } from "../digest"
 import { coveringGrantsWith, fitsCap, type GrantCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
+import { teardownCap, type TeardownCreate, teardownScopeIssue, type TeardownTarget, teardownWidth } from "../teardown"
 import { hetznerNamePrefixCap } from "./actions"
 import type { HetznerCallAction } from "./classify"
 import { HetznerActionNameSchema, type HetznerDecision, hetznerGrantCapFor, type HetznerPolicy } from "./policy"
 
-export const hetznerGrantWidths = ["server", "namePrefix"] as const
+export const hetznerGrantWidths = ["server", "namePrefix", teardownWidth] as const
 export const HetznerGrantWidth = Schema.Literals(hetznerGrantWidths)
 export type HetznerGrantWidth = typeof HetznerGrantWidth.Type
 
@@ -78,12 +82,28 @@ export const HetznerGrantScope = Schema.Struct({
   locationKind: Schema.optionalKey(HetznerLocationKind),
   /** For `width: "namePrefix"`: HMAC of the canonical create body with only top-level `name` excluded. */
   bodyNoNameHmac: Schema.optionalKey(Sha256Hex),
+  /** For `width: "teardown"`: the action that deletes what the approved create made. */
+  deletes: Schema.optionalKey(HetznerActionNameSchema),
   limit: GrantLimit,
-})
+}).check(Schema.makeFilter(teardownScopeIssue))
 export type HetznerGrantScope = typeof HetznerGrantScope.Type
 
 export const HetznerGrant = grantSchema(HetznerGrantScope)
 export type HetznerGrant = typeof HetznerGrant.Type
+
+/** A server create, whose one new server a teardown grant may delete; `undefined` for any other request. */
+export const hetznerTeardownCreate = (action: HetznerCallAction): TeardownCreate<"server.delete"> | undefined =>
+  action.action !== "server.create" || hetznerGrantIssue(action) !== undefined || action.server === undefined
+    ? undefined
+    : { kind: "server", noun: "server", deletes: "server.delete", partition: "", idPath: ["server", "id"], name: action.server }
+
+/** The one server a delete names, with its live name and creation time; `undefined` for any other request, or when Hetzner tells neither. */
+export const hetznerTeardownTarget = (action: HetznerCallAction): TeardownTarget | undefined => {
+  const { serverId, serverInfo } = action
+  if (action.action !== "server.delete" || hetznerGrantIssue(action) !== undefined) return undefined
+  if (serverId === undefined || serverInfo?.createdAt === undefined) return undefined
+  return { kind: "server", partition: "", id: serverId, name: serverInfo.name, createdAt: serverInfo.createdAt }
+}
 
 /** Effective grant cap for one Hetzner action + width (respecting any policy tightening override). */
 export const hetznerWidthCapFor = (
@@ -91,6 +111,7 @@ export const hetznerWidthCapFor = (
   action: HetznerGrantScope["action"],
   width: HetznerGrantWidth,
 ): GrantCap => {
+  if (width === teardownWidth) return action === "server.create" && hetznerGrantCapFor(policy, action) !== "none" ? teardownCap(hetznerGrantCapFor(policy, "server.delete")) : "none"
   const base = hetznerGrantCapFor(policy, action)
   if (base === "none") return "none"
   if (width !== "namePrefix") return base
@@ -151,9 +172,9 @@ export const hetznerGrantIssue = (action: HetznerCallAction): string | undefined
 export const hetznerGrantWidthsFor = (action: HetznerCallAction): ReadonlyArray<HetznerGrantWidth> => {
   if (hetznerGrantIssue(action) !== undefined) return []
   if (action.action === "server.create" && action.server !== undefined && proposeHetznerPrefix(action.server) !== undefined) {
-    return ["server", "namePrefix"]
+    return ["server", "namePrefix", teardownWidth]
   }
-  return ["server"]
+  return hetznerTeardownCreate(action) === undefined ? ["server"] : ["server", teardownWidth]
 }
 
 export const hetznerGrantScopeOf = (options: {
@@ -196,8 +217,11 @@ export const hetznerGrantScopeOf = (options: {
       limit,
     }
   }
+  const deletes = width === teardownWidth ? hetznerTeardownCreate(action)?.deletes : undefined
+  if (width === teardownWidth && deletes === undefined) return undefined
+  const deletesPart = deletes === undefined ? {} : { deletes }
   if (action.action !== "server.create") return { agentId, ...groupPart, action: action.action, width, server: action.server, limit }
-  return bodyHmac === undefined ? undefined : { agentId, ...groupPart, action: action.action, width, server: action.server, bodyHmac, limit }
+  return bodyHmac === undefined ? undefined : { agentId, ...groupPart, action: action.action, width, server: action.server, bodyHmac, ...deletesPart, limit }
 }
 
 export const hetznerGrantScopeFor = (
@@ -289,6 +313,7 @@ export const hetznerGrantCovers = (
 ): boolean => {
   const { scope } = grant
   const { action } = request
+  if (scope.width === teardownWidth) return false
   if (grantStatus(grant, request.now) !== "active") return false
   if (!fitsCap(scope.limit, hetznerWidthCapFor(policy, scope.action, scope.width))) return false
   if (scope.agentId.toLowerCase() !== request.agentId.toLowerCase()) return false
