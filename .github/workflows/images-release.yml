@@ -7,7 +7,9 @@
 # proxy/scripts/check-release-build.sh on each native proxy binary, pushes that
 # exact verified image, creates the multi-arch manifest list, signs each image
 # by immutable digest with keyless Cosign (OIDC), and attaches GitHub build
-# provenance attestations pushed to GHCR.
+# provenance attestations pushed to GHCR. `deploy-bundle` then packs the files a
+# self-hosted deployment runs from, with both images pinned by digest, and adds
+# scro-deploy-<tag>.tar.gz and its .sha256 to the tag's GitHub release.
 #
 # RC tags publish :X.Y.Z-rc.N, :rc, and :sha-<short> only (disabling :latest
 # and :X.Y). Stable tags fail closed in `verify-rc-gate` unless a matching
@@ -90,6 +92,7 @@ jobs:
           REQUIRED_IMAGE_JOBS = (
               "publish (proxy)",
               "publish (gate)",
+              "deploy-bundle",
           )
           LEGACY_JOB_ALIASES: dict[str, tuple[str, ...]] = {
               "registry (linux-x64)": ("registry (linux-x64, ubuntu-latest)",),
@@ -571,6 +574,10 @@ jobs:
       fail-fast: true
       matrix:
         image: [proxy, gate]
+    # Each leg sets only its own image, so neither overwrites the other's.
+    outputs:
+      proxy_image: ${{ steps.manifest.outputs.proxy_image }}
+      gate_image: ${{ steps.manifest.outputs.gate_image }}
     steps:
       - name: Compute image name
         id: info
@@ -615,8 +622,10 @@ jobs:
       - name: Create and push multi-arch manifest list
         id: manifest
         env:
+          IMAGE: ${{ matrix.image }}
           IMAGE_NAME: ${{ steps.info.outputs.name }}
           TAGS: ${{ steps.meta.outputs.tags }}
+          VERSION: ${{ needs.verify-rc-gate.outputs.version }}
         run: |
           set -euo pipefail
           sources=()
@@ -635,6 +644,7 @@ jobs:
           manifest_digest=$(docker buildx imagetools inspect "$first_tag" --format '{{json .Manifest.Digest}}' | tr -d '"')
           [[ "$manifest_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid manifest digest: $manifest_digest" >&2; exit 1; }
           echo "digest=${manifest_digest}" >> "$GITHUB_OUTPUT"
+          echo "${IMAGE}_image=${IMAGE_NAME}:${VERSION}@${manifest_digest}" >> "$GITHUB_OUTPUT"
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -661,3 +671,51 @@ jobs:
           subject-name: ${{ steps.info.outputs.name }}
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
+
+  # cli-release.yml's github-release job publishes the same release. Whichever
+  # job runs first creates it: this one as a draft, which that job publishes. The
+  # concurrency group both share keeps them from creating it twice.
+  deploy-bundle:
+    needs: [verify-rc-gate, publish]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref_type == 'tag' &&
+      needs.verify-rc-gate.result == 'success' &&
+      needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: github-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: gate/.node-version
+          package-manager-cache: false
+      - name: Build the deploy bundle and verify its checksum
+        env:
+          PROXY_IMAGE: ${{ needs.publish.outputs.proxy_image }}
+          GATE_IMAGE: ${{ needs.publish.outputs.gate_image }}
+        run: |
+          node scripts/build-deploy-bundle.mjs --tag "$GITHUB_REF_NAME" \
+            --proxy-image "$PROXY_IMAGE" --gate-image "$GATE_IMAGE" --out dist/deploy
+          cd dist/deploy
+          sha256sum --check --strict "scro-deploy-$GITHUB_REF_NAME.tar.gz.sha256"
+      - name: Add the bundle to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IS_RC: ${{ needs.verify-rc-gate.outputs.is_rc }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            flags=()
+            if [ "$IS_RC" = 'true' ]; then flags=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "" "${flags[@]}"
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/deploy/* --clobber

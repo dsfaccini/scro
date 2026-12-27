@@ -198,7 +198,7 @@ KIT=$FIXTURE
 SCRO=$FIXTURE/scro
 lock_host_transition() { :; }
 setup_audit() { :; }
-record_images() { :; }
+finish_images() { :; }
 service_needs_recreate() { [[ $1 == proxy ]]; }
 r21_prepare_ingress() { :; }
 r21_reconcile_web_firewall() { :; }
@@ -871,12 +871,22 @@ made=
 for d in /etc/audit /etc/audit/rules.d; do [[ -d $d ]] || made=${made:-$d}; done
 cleanup() {
   [[ ! -x $kit ]] || "$kit" compose down -v --remove-orphans >/dev/null 2>&1 || true
+  [[ -z ${registry:-} ]] || docker rm -f -v "$registry" >/dev/null 2>&1 || true
+  drop_published || true
   docker image rm -f \
     scro-proxy:local scro-proxy:staged scro-proxy:previous \
     scro-gate:local scro-gate:staged scro-gate:previous \
     scro-test-base scro-test-py >/dev/null 2>&1 || true
   rm -rf "$t" "$audit"
   [[ -z $made ]] || rm -rf "$made"
+}
+# drop_published: removes this host's copies of the test registry's images.
+drop_published() {
+  [[ -n ${registry_port:-} ]] || return 0
+  local refs
+  mapfile -t refs < <(docker image ls --digests --format '{{.Repository}}@{{.Digest}}' |
+    grep "^127.0.0.1:$registry_port/scro-" | sort -u)
+  [[ ${#refs[@]} -eq 0 ]] || docker image rm -f "${refs[@]}" >/dev/null
 }
 trap cleanup EXIT
 
@@ -900,7 +910,7 @@ tree() {
   local dir=$1 ver=${2:-v0.9.1}
   mkdir -p "$dir/gate/deploy/host" "$dir/gate/apps/web/src/lib" \
     "$dir/gate/apps/web/src/server/db/migrations" "$dir/proxy/internal/store"
-  cp -R "$deploy/compose.yml" "$deploy/tailnet.yml" "$deploy/Caddyfile" "$deploy/caddy-dns" \
+  cp -R "$deploy/compose.yml" "$deploy/compose.build.yml" "$deploy/tailnet.yml" "$deploy/Caddyfile" "$deploy/caddy-dns" \
     "$deploy/proxy-gate.env.example" "$dir/gate/deploy/"
   sed -i 's/"80:80"/"18080:80"/; s/"443:443/"18443:443/' "$dir/gate/deploy/compose.yml"
   sed "s|/var/lib/scro-host|$t/state|g" "$deploy/host/scro-host" >"$dir/gate/deploy/host/scro-host"
@@ -1111,6 +1121,79 @@ CMD ["python3", "/stub.py"]
 EOF
 }
 
+# publish IMAGE VERSION CONTEXT DOCKERFILE: builds a stand-in image, pushes it to the test registry and
+# drops the local copy. Prints its reference, pinned by digest as a release's is.
+publish() {
+  local ref=127.0.0.1:$registry_port/$1:$2 digest
+  docker build -q -t "$ref" -f "$4" "$3" >/dev/null
+  digest=$(docker push "$ref" | sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p')
+  docker image rm "$ref" >/dev/null
+  [[ -n $digest ]] || fail "no digest for $ref"
+  echo "$ref@$digest"
+}
+
+# bundle DIR VERSION: a deploy bundle's tree at DIR: no source, and stand-in images from the registry.
+bundle() {
+  local dir=$1 ver=$2 proxy gate
+  tree "$dir" "$ver"
+  echo "release $ver" >"$dir/proxy/source"
+  proxy=$(publish scro-proxy "$ver" "$dir/proxy" "$dir/proxy/Dockerfile")
+  gate=$(publish scro-gate "$ver" "$dir/gate" "$dir/gate/apps/web/Dockerfile")
+  rm -rf "$dir/proxy" "$dir/gate/apps" "$dir/gate/deploy/compose.build.yml"
+  sed -i "s|ghcr.io/dsfaccini/scro-proxy:unreleased|$proxy|; s|ghcr.io/dsfaccini/scro-gate:unreleased|$gate|" \
+    "$dir/gate/deploy/compose.yml"
+  printf '{"version": "%s", "gateMigrations": ["0001_init.sql"], "proxyStateVersion": 4}\n' "$ver" \
+    >"$dir/gate/deploy/release.json"
+}
+
+# running SVC: the reference and the image id SVC's container runs.
+running() { docker inspect -f '{{.Config.Image}} {{.Image}}' "$("$kit" compose ps -q "$1")"; }
+
+# pinned SVC: the reference SVC has in the installed compose.yml.
+pinned() { sed -n "s|^ *image: \(127.0.0.1:.*/scro-$1:.*\)|\1|p" "$t/scro/gate/deploy/compose.yml"; }
+
+# swap TREE: puts TREE in place as the --apply of a kit that knows neither published images nor
+# compose.build.yml does, up to its exec of the new kit's --finish.
+swap() {
+  rm -rf "$t/scro.old"
+  cp "$t/scro/gate/deploy/.env" "$1/gate/deploy/.env"
+  mv "$t/scro" "$t/scro.old"
+  mv "$1" "$t/scro"
+  rm -f "$t/scro.old/gate/deploy/.env"
+}
+
+# The host ingress of a bundle comes out of the proxy image.
+ingress_from_image() (
+  local fixture=$1 content
+  mkdir -p "$fixture/bin" "$fixture/image"
+  sed "s|/usr/local/bin/scro-ingress-fence|$fixture/bin/scro-ingress-fence|g" "$kit" >"$fixture/scro-host"
+  # shellcheck source=/dev/null
+  source "$fixture/scro-host"
+  # The sourced kit reads these.
+  # shellcheck disable=SC2034
+  SCRO=$fixture/no-source FENCE_ETC=$fixture
+  # shellcheck disable=SC2317,SC2329
+  service_image() { echo scro-test-ingress; }
+  trap 'docker image rm -f scro-test-ingress >/dev/null 2>&1' EXIT
+  for content in one two; do
+    echo "$content" >"$fixture/image/scro-ingress-fence"
+    printf 'FROM scratch\nCOPY scro-ingress-fence /scro-ingress-fence\nCMD ["/scro-ingress-fence"]\n' \
+      >"$fixture/image/Dockerfile"
+    docker build -q -t scro-test-ingress "$fixture/image" >/dev/null
+    r21_ingress_binary
+    [[ $(cat "$fixture/bin/scro-ingress-fence") == "$content" && $(stat -c %a "$fixture/bin/scro-ingress-fence") == 755 ]] ||
+      fail "the ingress binary is not the proxy image's"
+  done
+  printf 'FROM scratch\nCOPY scro-ingress-fence /other\nCMD ["/other"]\n' >"$fixture/image/Dockerfile"
+  docker build -q -t scro-test-ingress "$fixture/image" >/dev/null
+  if bash -ec 'source "$1"; SCRO=$2 FENCE_ETC=$2; service_image() { echo scro-test-ingress; }; r21_ingress_binary' \
+    _ "$fixture/scro-host" "$fixture" 2>/dev/null; then
+    fail "accepted a proxy image without the ingress binary"
+  fi
+  [[ $(cat "$fixture/bin/scro-ingress-fence") == two ]] || fail "a failed copy replaced the ingress binary"
+  echo "ok: a bundle's host ingress comes out of its proxy image"
+)
+
 # ids: each running container of scro, by service.
 ids() { docker ps --filter label=com.docker.compose.project=scro --format '{{.Label "com.docker.compose.service"}} {{.ID}}' | sort; }
 
@@ -1287,6 +1370,77 @@ rb_after=$(ids)
 rb_status=$("$kit" status 2>&1) || fail "status failed after rollback: $rb_status"
 [[ $rb_status == *"tree: v0.9.1"* ]] || fail "rollback did not restore v0.9.1 tree: $rb_status"
 echo "ok: upgrade --rollback refuses schema upgrades and restores the previous tree and images"
+
+# From a source tree to a deploy bundle and back, with images from a registry.
+registry=$(docker run -d -p 127.0.0.1::5000 registry:3)
+registry_port=$(docker port "$registry" 5000/tcp | sed 's/.*://')
+timeout 30 bash -c "until curl -fsS http://127.0.0.1:$registry_port/v2/ >/dev/null 2>&1; do sleep .1; done" ||
+  fail "the test registry did not start"
+source_ids=$(ids)
+source_proxy=$(running proxy)
+source_gate=$(running gate)
+
+mkdir "$t/missing" "$t/release"
+bundle "$t/missing/scro" v0.9.2
+sed -i -E 's/(scro-gate:v0.9.2@sha256:).{8}/\100000000/' "$t/missing/scro/gate/deploy/compose.yml"
+if out=$(stage "$t/missing/scro"); then fail "staged a bundle whose image the registry lacks: $out"; fi
+[[ $out == *"could not pull the images; nothing changed"* && $(ids) == "$source_ids" ]] ||
+  fail "a failed pull did not leave the deployment alone: $out"
+echo "ok: a bundle whose image cannot be pulled changes nothing"
+
+bundle "$t/release/scro" v0.9.2
+cp -a "$t/release/scro" "$t/release/again"
+out=$(stage "$t/release/scro") || fail "staging a bundle failed: $out"
+[[ $(ids) == "$source_ids" && $out != *"building staged images"* ]] || fail "staging a bundle built or restarted: $out"
+[[ $out == *"plan: proxy restarts (its image changed"* && $out == *"plan: gate restarts (its image changed"* ]] ||
+  fail "a bundle's plan does not name the new images: $out"
+out=$("$kit" upgrade --apply 2>&1) || fail "applying a bundle failed: $out"
+for svc in proxy gate; do
+  [[ $(running "$svc") == "$(pinned "$svc") "* ]] || fail "$svc does not run its pinned image: $(running "$svc")"
+done
+status_out=$("$kit" status 2>&1) || fail "status failed on a bundle: $status_out"
+[[ $status_out == *"tree: v0.9.2 "* && $status_out == *"gate: v0.9.2 (healthy)"* ]] || fail "status on a bundle: $status_out"
+bundle_ids=$(ids)
+out=$(reinstall) || fail "a second install of a bundle failed: $out"
+[[ $(ids) == "$bundle_ids" ]] || fail "a second install of a bundle recreated a container: $out"
+echo "ok: a bundle runs its pinned images, and a second install keeps every container"
+
+release=$t/scro/gate/deploy/release.json
+cp "$release" "$t/release.json"
+sed -i 's/"0001_init.sql"/"0001_init.sql", "0042_known_devices.ts"/' "$release"
+rb_mig=$("$kit" upgrade --rollback 2>&1) && fail "a bundle rolled back across a gate migration: $rb_mig"
+[[ $rb_mig == *"added gate migration(s) (0042_known_devices.ts)"* ]] || fail "unexpected bundle migration refusal: $rb_mig"
+sed 's/"proxyStateVersion": 4/"proxyStateVersion": 5/' "$t/release.json" >"$release"
+rb_sv=$("$kit" upgrade --rollback 2>&1) && fail "a bundle rolled back across a stateVersion: $rb_sv"
+[[ $rb_sv == *"raised proxy stateVersion from 4 to 5"* ]] || fail "unexpected bundle stateVersion refusal: $rb_sv"
+echo '{"version": "v0.9.2"}' >"$release"
+rb_bad=$("$kit" upgrade --rollback 2>&1) && fail "a bundle without its migrations rolled back: $rb_bad"
+cp "$t/release.json" "$release"
+[[ $(ids) == "$bundle_ids" ]] || fail "a refused rollback changed a container"
+rb_out=$("$kit" upgrade --rollback 2>&1) || fail "rollback from a bundle failed: $rb_out"
+[[ $(running proxy) == "$source_proxy" && $(running gate) == "$source_gate" ]] ||
+  fail "rollback from a bundle did not restore the source tree's images: $rb_out"
+echo "ok: rollback from a bundle compares release.json and restores the images built before it"
+
+# An older kit's --apply leaves the images to the new kit's --finish.
+drop_published
+swap "$t/release/again"
+out=$("$kit" upgrade --finish 2>&1) || fail "finishing an older kit's upgrade to a bundle failed: $out"
+[[ $out == *"pulling 127.0.0.1:"* && $(running proxy) == "$(pinned proxy) "* ]] || fail "--finish did not pull the bundle's images: $out"
+rb_out=$("$kit" upgrade --rollback 2>&1) || fail "rollback after an older kit's upgrade failed: $rb_out"
+[[ $(running proxy) == "$source_proxy" && $(running gate) == "$source_gate" ]] || fail "that rollback did not restore the images: $rb_out"
+mkdir "$t/older"
+tree "$t/older/scro" v0.9.3
+echo "older kit" >"$t/older/scro/proxy/source"
+swap "$t/older/scro"
+out=$("$kit" upgrade --finish 2>&1) || fail "finishing an older kit's upgrade to a source tree failed: $out"
+[[ $(running proxy) != "$source_proxy" && $("$kit" status 2>&1) == *"gate: v0.9.3 (healthy)"* ]] ||
+  fail "--finish did not build the source tree's images: $out"
+rb_out=$("$kit" upgrade --rollback 2>&1) || fail "rollback to the older source tree failed: $rb_out"
+[[ $(running proxy) == "$source_proxy" && $(running gate) == "$source_gate" ]] ||
+  fail "that rollback did not restore the source images: $rb_out"
+echo "ok: --finish gets the images an older kit's --apply did not, and rollback still restores the previous ones"
+ingress_from_image "$t/ingress"
 
 (
   # shellcheck source=/dev/null

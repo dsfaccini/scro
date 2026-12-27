@@ -30,7 +30,7 @@ CLI_JOBS = (
     "registry (darwin-arm64)",
     "registry (darwin-x64)",
 )
-IMAGE_JOBS = ("publish (proxy)", "publish (gate)")
+IMAGE_JOBS = ("publish (proxy)", "publish (gate)", "deploy-bundle")
 LEGACY_CLI_JOBS = (
     "npm",
     "pypi",

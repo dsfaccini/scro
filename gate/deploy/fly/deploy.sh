@@ -3,13 +3,14 @@
 # <prefix>-caddy, each with a volume, the proxy and Caddy apps with a dedicated IPv4 and an IPv6.
 # It writes the three Fly configurations, gate/fly.gate.toml, gate/fly.caddy.toml and
 # proxy/fly.proxy.toml, on every run. A run skips the apps, volumes, addresses and seam secret that
-# exist, imports the fetch lists again and deploys every app from this checkout, so running it again
-# with the same values finishes a run that stopped or upgrades scro.
+# exist, imports the fetch lists again and deploys every app, so running it again with the same values
+# finishes a run that stopped or upgrades scro. From a deploy bundle it deploys the release's published
+# images; from a checkout it builds both.
 #
 #   gate/deploy/fly/deploy.sh --prefix you --region fra --gate-host scro.example.com \
 #     --vault-host vault.example.com [--org personal] [-- <more fly deploy flags>]
 #
-# Needs bash, openssl and flyctl, logged in to the organization. Flags after -- go to each fly
+# Needs bash, curl, openssl, jq, flyctl and FLY_API_TOKEN for the organization. Flags after -- go to each fly
 # deploy, such as --buildkit-addr.
 set -euo pipefail
 
@@ -37,12 +38,29 @@ host='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
   { echo "The gate host must differ from the vault host and not be below it." >&2; exit 2; }
 
 gate=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+mkdir -p "$gate/../proxy"
 proxy=$(cd "$gate/../proxy" && pwd)
 g=$prefix-gate p=$prefix-proxy c=$prefix-caddy
 
 # Under scro run, the scoped Fly placeholder goes to curl over stdin.
 [[ -n ${FLY_API_TOKEN:-} ]] || { echo "Fly placeholder required; run through scro" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
+
+# image SERVICE: the release's published image of proxy or gate, by digest.
+image() {
+  jq -er --arg s "$1" '.images[$s] | capture("^(?<name>[^:@]+):[^@]+@(?<digest>sha256:[0-9a-f]{64})$") | .name + "@" + .digest' \
+    "$gate/deploy/release.json"
+}
+gate_build='  dockerfile = "apps/web/Dockerfile"' proxy_build=''
+if [[ -f $gate/deploy/release.json ]]; then
+  if ! gate_image=$(image gate) || ! proxy_image=$(image proxy); then
+    echo "deploy/release.json names no image by digest" >&2
+    exit 1
+  fi
+  gate_build="  image = \"$gate_image\""
+  proxy_build=$'\n[build]\n'"  image = \"$proxy_image\""$'\n'
+fi
+
 fly_get() {
   local url=$1
   set +x
@@ -146,7 +164,7 @@ app = "$g"
 primary_region = "$region"
 
 [build]
-  dockerfile = "apps/web/Dockerfile"
+$gate_build
 
 [env]
   SCRO_GATE_ORIGIN = "https://$gate_host"
@@ -164,7 +182,7 @@ EOF
 cat >"$proxy/fly.proxy.toml" <<EOF
 app = "$p"
 primary_region = "$region"
-
+$proxy_build
 [env]
   SCRO_PROXY_VAULT_ORIGIN = "https://$vault_host"
   SCRO_PROXY_PROXY_HOSTS = "$p.fly.dev"
@@ -238,5 +256,6 @@ scro is deployed. Point these records at the Caddy app (at Cloudflare, DNS only)
 $records
 Caddy gets both certificates once they resolve. Then read the proxy process's setup code:
   fly logs -a $p --no-tail | grep setup_code
-and go on with "Set up the proxy process and the gate process" in gate/docs/deploy/fly.md.
+and go on with "Set up the proxy process and the gate process" in
+https://github.com/dsfaccini/scro/blob/main/gate/docs/deploy/fly.md
 EOF

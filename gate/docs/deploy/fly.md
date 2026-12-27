@@ -19,6 +19,8 @@ On 2026-12-10 `gate/deploy/fly/deploy.sh` ran twice from a checkout of
 - Both runs went through scro, which denies Fly's remote builders, so a
   local BuildKit built the two images (`-- --buildkit-addr`). A run without
   it builds on Fly's builder: unverified.
+- Neither run used a deploy bundle: Fly pulling the release's images from
+  `ghcr.io` is unverified.
 
 On 2026-12-07 the same configurations, deployed by hand with flyctl 0.5.26
 and both hosts in a Cloudflare zone, were checked further:
@@ -86,14 +88,30 @@ you-gate        ──private network─▶ you-proxy :8082   /v1/fetch
 
 ## 1. Run the deploy script
 
-Clone scro at the release and run the script from it, with flyctl logged
-in to the organization (`fly auth login`). Replace `you`, `fra` and both
-hosts throughout:
+Download the release's deploy bundle and check its SHA-256. The bundle holds
+the deployment files, and names the release's two images by digest:
 
 ```sh
-SCRO_VERSION=v0.12.1
-git clone --branch "$SCRO_VERSION" https://github.com/dsfaccini/scro ~/scro
-~/scro/gate/deploy/fly/deploy.sh --prefix you --region fra \
+SCRO_VERSION=v0.14.0
+BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
+URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
+curl -fL --remote-name-all "$URL" "$URL.sha256"
+shasum -a 256 -c "$BUNDLE.sha256" || rm -f "$BUNDLE"
+```
+
+v0.14.0 is the first release with a deploy bundle; for an older one, follow
+this guide at its tag. After `OK`, unpack it into a directory of its own and
+run the script from there. It needs `bash`, `curl`, `openssl`, `jq` and
+flyctl, and a Fly token for the organization in `FLY_API_TOKEN`: under
+`scro run` that is scro's placeholder, as in both runs above, and a token you
+set yourself is unverified. Replace `you`, `fra` and both hosts throughout:
+
+```sh
+SCRO_VERSION=v0.14.0
+SCRO_DIR="$HOME/scro-$SCRO_VERSION"
+mkdir "$SCRO_DIR"
+tar -xzf "scro-deploy-$SCRO_VERSION.tar.gz" -C "$SCRO_DIR" --strip-components=1
+"$SCRO_DIR/gate/deploy/fly/deploy.sh" --prefix you --region fra \
   --gate-host scro.example.com --vault-host vault.example.com
 ```
 
@@ -107,12 +125,14 @@ the organization; without it the script uses your personal one. The script:
   gate reads through the proxy process;
 - writes `gate/fly.gate.toml`, `gate/fly.caddy.toml` and
   `proxy/fly.proxy.toml` on every run, over any edit, and deploys the three
-  apps from this checkout, one Machine each;
+  apps, one Machine each: the gate and proxy images are the bundle's, and
+  Caddy's is Docker Hub's;
 - prints the DNS records for step 2.
 
 It skips the apps, volumes, addresses and seam secret that exist, so run it
 again with the same values when a run stops partway. Flags after `--` go to
-each `fly deploy`, such as `--buildkit-addr` to build with your own BuildKit.
+each `fly deploy`. Run from a scro checkout, the script builds both images
+instead, on Fly's builder or on your own BuildKit (`-- --buildkit-addr`).
 Set any other variable, such as one from `proxy/docs/deploy.md`,
 "Environment", as a Fly secret (`fly secrets set --stage -a you-proxy
 NAME=value`), then run the script again: it sets no secret but the seam
@@ -190,19 +210,30 @@ Unverified on a live app.
   upgrade announced it" after your own deploy too.
 - Lost every passkey: there is no recovery code. Start over ("Start over"
   below).
-- Upgrade: set `SCRO_VERSION` to the new release's tag, check it out, and
+- Upgrade: set `SCRO_VERSION` to the new release's tag, download, check and
+  unpack its deploy bundle, and
   run the script again with the values of the first run: the prefix, the
   region, both hosts, and `--org` when the apps are not in your personal
   organization. It writes the three configurations again, imports the fetch
-  lists and deploys every app from that one checkout. Apps deployed by hand
+  lists and deploys every app from that one release. Apps deployed by hand
   upgrade the same way when they are named `<prefix>-gate`, `<prefix>-proxy`
   and `<prefix>-caddy`; the script overwrites their configuration files:
 
   ```sh
-  SCRO_VERSION=v0.12.1
-  git -C ~/scro fetch --tags
-  git -C ~/scro checkout "$SCRO_VERSION"
-  ~/scro/gate/deploy/fly/deploy.sh --prefix you --region fra \
+  SCRO_VERSION=v0.14.0
+  BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
+  URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
+  curl -fL --remote-name-all "$URL" "$URL.sha256"
+  shasum -a 256 -c "$BUNDLE.sha256" || rm -f "$BUNDLE"
+  ```
+
+  After `OK`, in the same shell:
+
+  ```sh
+  SCRO_DIR="$HOME/scro-$SCRO_VERSION"
+  mkdir "$SCRO_DIR"
+  tar -xzf "$BUNDLE" -C "$SCRO_DIR" --strip-components=1
+  "$SCRO_DIR/gate/deploy/fly/deploy.sh" --prefix you --region fra \
     --gate-host scro.example.com --vault-host vault.example.com
   ```
 
@@ -246,24 +277,27 @@ used"), [`volumes list`](https://docs.fly.io/flyctl/volumes-list),
 ([volumes overview](https://docs.fly.io/volumes/overview)).
 
 The commands below deploy one app with the configuration step 1 wrote into
-the checkout, so the other apps keep running.
+`SCRO_DIR`, so the other apps keep running. Set `SCRO_VERSION` to the release
+you run.
 
 ### The proxy volume
 
 ```sh
-fly machine list -a you-proxy       # the Machine's id
+fly machine list -a you-proxy       # shows the Machine id
 fly volumes list -a you-proxy       # the id of proxy_data
 ```
 
 Set `MACHINE_ID` and `VOLUME_ID` to the two ids they printed:
 
 ```sh
+SCRO_VERSION=v0.14.0
+SCRO_DIR="$HOME/scro-$SCRO_VERSION"
 MACHINE_ID=148e21ea7d4589
 VOLUME_ID=vol_4y5p6v8w2r1q3x7z
 fly machine destroy "$MACHINE_ID" -a you-proxy --force
 fly volumes destroy "$VOLUME_ID" -a you-proxy
 fly volumes create proxy_data -a you-proxy -r fra -s 1
-(cd ~/scro/proxy && fly deploy -c fly.proxy.toml --ha=false --no-public-ips)
+(cd "$SCRO_DIR/proxy" && fly deploy -c fly.proxy.toml --ha=false --no-public-ips)
 ```
 
 Then read the setup code (step 3 here), and go on with step 3 of "Lost
@@ -273,19 +307,21 @@ with the setup line of its new token.
 ### The gate volume
 
 ```sh
-fly machine list -a you-gate        # the Machine's id
+fly machine list -a you-gate        # shows the Machine id
 fly volumes list -a you-gate        # the id of gate_data
 ```
 
 Set `MACHINE_ID` and `VOLUME_ID` to the two ids they printed:
 
 ```sh
+SCRO_VERSION=v0.14.0
+SCRO_DIR="$HOME/scro-$SCRO_VERSION"
 MACHINE_ID=148e21ea7d4589
 VOLUME_ID=vol_4y5p6v8w2r1q3x7z
 fly machine destroy "$MACHINE_ID" -a you-gate --force
 fly volumes destroy "$VOLUME_ID" -a you-gate
 fly volumes create gate_data -a you-gate -r fra -s 1
-(cd ~/scro/gate && fly deploy -c fly.gate.toml --ha=false --no-public-ips)
+(cd "$SCRO_DIR/gate" && fly deploy -c fly.gate.toml --ha=false --no-public-ips)
 ```
 
 ### Both volumes

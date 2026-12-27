@@ -40,9 +40,10 @@ lines ran by hand, with the same stub in place of `tailscale up`. Then step 5
 with `set-admin-key`, the custody transfer (`README.md`, "Who runs what") and
 step 6.
 
-All three runs predate step 5's clone of the release and the
-`scro setup env --connect` that step 6 uses: they copied a commit of their
-day and ran that day's setup command.
+All three runs predate step 5's deploy bundle and the
+`scro setup env --connect` that step 6 uses: they copied the source of a
+commit of their day, built its images on the VM and ran that day's setup
+command.
 
 </details>
 
@@ -52,7 +53,8 @@ the next unlock, so the cloud account is part of what you protect.
 
 ## 1. The tailnet (unverified)
 
-- Merge `deploy/host/tailnet-policy.hujson` into the tailnet policy at
+- Merge
+  [`deploy/host/tailnet-policy.hujson`](../../deploy/host/tailnet-policy.hujson) into the tailnet policy at
   https://console.tailscale.com/admin/acls. In `hosts`, set `approver-phone`
   and `admin-machine` to their tailnet IP addresses
   (https://console.tailscale.com/admin/machines lists them). Remove any
@@ -89,7 +91,9 @@ In the provider's console:
   and 6543 and UDP 123 left the peers on a relay until it was cleared. `tailscale ping <vm>` answering `via <ip>:41641` is a direct path;
   `scro-host check` shows the same.
 - Ubuntu 24.04, 2 vCPU and 4 GB, x86 or Arm, the firewall attached.
-- User data: `deploy/host/cloud-init.tailnet.yaml` with the admin key, the
+- User data:
+  [`deploy/host/cloud-init.tailnet.yaml`](../../deploy/host/cloud-init.tailnet.yaml)
+  with the admin key, the
   auth key and the VM's name filled in. It creates the admin user
   `scroadmin`, installs Tailscale and joins the tailnet as `tag:scro` with
   subnet SNAT off.
@@ -146,31 +150,35 @@ two names in a zone of their own.
 
 ## 5. Install
 
-On your machine, clone scro at the release:
+On your machine, download the release's deploy bundle and check its SHA-256
+(`vm.md`, step 3, says what it holds):
 
 ```sh
-SCRO_VERSION=v0.12.1
-git clone --branch "$SCRO_VERSION" https://github.com/dsfaccini/scro ~/scro
+SCRO_VERSION=v0.14.0
+BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
+URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
+curl -fL --remote-name-all "$URL" "$URL.sha256"
+shasum -a 256 -c "$BUNDLE.sha256" || rm -f "$BUNDLE"
 ```
 
-Then copy the tag's tree to `/opt/scro` on the VM over the tailnet and run
-the kit. Set `VM_IP` to the VM's tailnet IPv4, and `GATE_HOST` and `VAULT_HOST`
+After `OK`, in the same directory, copy the bundle's tree to `/opt/scro` on
+the VM over the tailnet and run the kit. Set `VM_IP` to the VM's tailnet IPv4, and `GATE_HOST` and `VAULT_HOST`
 to the names from step 4:
 
 ```sh
-SCRO_VERSION=v0.12.1
+SCRO_VERSION=v0.14.0
 VM_IP=100.101.102.103
 GATE_HOST=scro.example.com
 VAULT_HOST=vault.example.com
 H="scroadmin@$VM_IP"
-git -C ~/scro --no-replace-objects archive --prefix=scro/ "$SCRO_VERSION" | ssh "$H" sudo tar -x -C /opt
+gzip -dc "scro-deploy-$SCRO_VERSION.tar.gz" | ssh "$H" sudo tar -x -C /opt
 ssh -t "$H" sudo /opt/scro/gate/deploy/host/scro-host install --network tailnet \
   --gate-host "$GATE_HOST" --vault-host "$VAULT_HOST"
 ssh -t "$H" sudo scro-host set-dns-token
 ssh "$H" sudo scro-host check
 ```
 
-On a VM made without the kit's user data, copy the tag's tree and run
+On a VM made without the kit's user data, copy the bundle's tree and run
 `set-admin-key` as root first, with the last block of `vm.md`, step 3, and
 `VM_IP` set to the tailnet address.
 
@@ -178,9 +186,10 @@ On a VM made without the kit's user data, copy the tag's tree and run
 `SCRO_HOST_TAILNET_TAG` in `deploy/.env` names, hardens the VM
 (`README.md`, "What install hardens"), installs Docker, writes `deploy/.env`
 with a fresh seam secret and every address of the VM in
-`SCRO_PROXY_SELF_ADDRS`, builds the images and starts the gate process and
-the proxy process. `set-dns-token` reads the zones once with the token,
-stores it in `deploy/.env` and starts Caddy, which gets both certificates by
+`SCRO_PROXY_SELF_ADDRS`, pulls the two images from `ghcr.io` and starts the
+gate process and the proxy process. `set-dns-token` reads the zones once with
+the token, stores it in `deploy/.env`, builds Caddy with the DNS module on
+the VM (`deploy/caddy-dns/`) and starts it. Caddy gets both certificates by
 DNS-01. Watch with `sudo journalctl -fu caddy`. Without a terminal
 it reads the token from stdin.
 
@@ -256,17 +265,25 @@ If an agent set up the VM as root, run the custody transfer now (`README.md`,
   warns "The proxy process restarted, and no upgrade announced it. Find out
   why before you unlock." That includes your own `rotate`, `compose up`, a
   Docker upgrade and a reboot, so know which of those you ran.
-- **Upgrade:** fetch the release tags into `~/scro`, set `SCRO_VERSION` to
-  the new release's tag and `VM_IP` as in step 5, and pipe the tag's archive
-  into `upgrade`. Read the diff and whether it restarts the proxy process,
-  then apply it when you can tap (`vm.md`, "Operate").
+- **Upgrade:** set `SCRO_VERSION` to the new release's tag and `VM_IP` as in
+  step 5, then download and check that release's deploy bundle:
 
   ```sh
-  SCRO_VERSION=v0.12.1
+  SCRO_VERSION=v0.14.0
   VM_IP=100.101.102.103
   H="scroadmin@$VM_IP"
-  git -C ~/scro fetch --tags
-  git -C ~/scro --no-replace-objects archive --prefix=scro/ "$SCRO_VERSION" | ssh "$H" sudo scro-host upgrade
+  BUNDLE="scro-deploy-$SCRO_VERSION.tar.gz"
+  URL="https://github.com/dsfaccini/scro/releases/download/$SCRO_VERSION/$BUNDLE"
+  curl -fL --remote-name-all "$URL" "$URL.sha256"
+  shasum -a 256 -c "$BUNDLE.sha256" || rm -f "$BUNDLE"
+  ```
+
+  After `OK`, in the same shell, pipe it into `upgrade` and read the diff.
+  Then apply it when you can tap: an upgrade to another release restarts the
+  proxy process, which locks the vault (`vm.md`, "Operate"):
+
+  ```sh
+  gzip -dc "$BUNDLE" | ssh "$H" sudo scro-host upgrade
   ssh -t "$H" sudo scro-host upgrade --apply
   ```
 

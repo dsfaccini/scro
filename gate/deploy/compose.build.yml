@@ -1,0 +1,16 @@
+# Layered on compose.yml to build both images from this checkout in place of
+# pulling a release's. The deploy bundle leaves this file out, so host/scro-host
+# adds it exactly when the tree is a source tree.
+#
+#   docker compose -f deploy/compose.yml -f deploy/compose.build.yml up -d --build
+services:
+  proxy:
+    build:
+      context: ${SCRO_PROXY_DIR:-../../proxy}
+    image: scro-proxy:${SCRO_IMAGE_TAG:-local}
+
+  gate:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    image: scro-gate:${SCRO_IMAGE_TAG:-local}
