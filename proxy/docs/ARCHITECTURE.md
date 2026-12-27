@@ -2812,8 +2812,9 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   `folder` by the folder rule; a non-empty `id` and a `label` by the label
   rule (both set_label kinds); a non-empty `id` and `source_cidrs`, at least
   one canonical prefix; a non-empty `id` and `alerts_s` by the alerts rule
-  (C179); a non-empty `id`, at least one allow rule, a deny list and at
-  least one injection, unchecked against the allowlist rules (C205). The
+  (C179); a non-empty `id`, an `allow` list and an optional `ask` list with
+  at least one allow or ask rule between them, a deny list and at least one
+  injection, unchecked against the allowlist rules (C205). The
   vault page shows it as "Credential rules changed · {id} · now {n}
   allow rules, {n} deny rules, {n} injections"; a non-empty `id` and `env` by
   the D150 rule, sorted and unique, where a name C204 refuses in an action
