@@ -3,7 +3,8 @@ import { type NoticeKind, noticeKinds } from "../lib/approval-api"
 import { errorMessage } from "../lib/client"
 import { muteHere, pushSupported, subscribedHere, subscribeHere, unsubscribeHere } from "../lib/push"
 import { Icon } from "./icons"
-import { Button, ErrorBanner, Loading, Modal } from "./ui"
+import { Loading } from "./Loader"
+import { Button, ErrorBanner, Modal } from "./ui"
 
 /** Whether this device gets notifications; `unknown` until the browser's subscription is read. */
 type Push = "unknown" | "on" | "off" | "unsupported"

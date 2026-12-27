@@ -24,7 +24,8 @@ import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFail
 import { Icon } from "./icons"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 import { ChangesAndSign, SignerName } from "./ReviewAndSign"
-import { Banner, Button, Card, ErrorBanner, Field, Hint, Loading, ModeBadge, OutcomeBanner } from "./ui"
+import { Loading } from "./Loader"
+import { Banner, Button, Card, ErrorBanner, Field, Hint, ModeBadge, OutcomeBanner } from "./ui"
 
 const stripLeadingMode = (text: string, mode: Mode): string =>
   text.startsWith(`${mode} `) ? text.slice(mode.length + 1) : text

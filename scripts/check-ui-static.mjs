@@ -8,6 +8,11 @@ import { fileURLToPath } from "node:url"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
+/** The loader's CSS is one block, the same in both stylesheets (C-brand-loaders). */
+export function loaderBlock(text) {
+  return text.match(/\/\* Loader: begin\b[\s\S]*?\/\* Loader: end \*\//)?.[0] ?? null
+}
+
 /**
  * Check a single browser test source file for flake-prone Playwright patterns:
  * - `no-raw-playwright-route`: raw `.route(`, `.unroute(`, or `.unrouteAll(`
@@ -348,6 +353,16 @@ function checkTextScale(rel, waivers) {
   }
 }
 
+function checkLoaderParity() {
+  const gate = read("gate/apps/web/src/styles.css")
+  const vault = read("proxy/internal/admin/assets/style.css")
+  const [a, b] = [loaderBlock(gate.text), loaderBlock(vault.text)]
+  if (a === null || a !== b) {
+    const line = b === null ? 1 : vault.text.slice(0, vault.text.indexOf(b)).split("\n").length
+    fail(vault.full, line, "loader-parity", `the block from "Loader: begin" to "Loader: end" differs from the one in ${path.relative(repoRoot, gate.full)}; copy one over the other`)
+  }
+}
+
 /** A `var(--name)` without a fallback names a property the stylesheet defines, or `setByScript` lists. */
 function checkKnownVars(rel, setByScript = []) {
   const { full, text } = read(rel)
@@ -423,6 +438,8 @@ const sharedZ = {
   view: "--z-view",
   skip: "--z-skip",
 }
+
+checkLoaderParity()
 
 if (surface === "all" || surface === "gate") {
   checkCss("gate/apps/web/src/styles.css", { checkRawColorsAfterBase: true })

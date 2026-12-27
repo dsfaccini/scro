@@ -52,10 +52,12 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     `Hint` (an explanation behind an info button, C130; `nextHint` is its
     state machine; the explanation is a popover that `placeHint` puts beside
     the button, so no parent narrows or cuts it), `Modal` (the browser's `<dialog>` with `showModal`),
-    `Step`, `EmptyState`, `Loading`, `Ago`. A `Page`'s `about` and a
+    `Step`, `EmptyState`, `Ago`. A `Page`'s `about` and a
     `Card`'s `about` put their explanation in a `Hint` beside the title;
     `lede` and `description` are for a line the person needs to act.
-    `icons.tsx`: the line icons.
+    `icons.tsx`: the line icons. `Loader.tsx`: `Loading`, a wait's words with
+    the brand's loader (C-brand-loaders); `page` puts the loader in the middle
+    of a view that has nothing else to show yet.
   - `Page` (skip link, header, main) frames every page. The header (C228):
     signed in, `Menu`'s burger; the brand, the word scro with no mark
     (C506); `scroVersion` and the copyright in small type, on a phone two

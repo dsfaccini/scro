@@ -2,7 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 import { AfterDecisionSetting } from "../components/AfterDecisionSetting"
 import { Page } from "../components/Page"
-import { Card, ErrorBanner, Field, Loading } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { Card, ErrorBanner, Field } from "../components/ui"
 import type { AfterDecision } from "../lib/approval-api"
 import { errorMessage } from "../lib/client"
 import { reads } from "../lib/reads"
@@ -63,7 +64,7 @@ function NowSettings() {
   const queries = useQueryClient()
   const settings = useQuery(reads.settings)
   useReads(onReturn, () => settings.refetch())
-  if (settings.data === undefined) return settings.error === null ? <Loading /> : <ErrorBanner>{errorMessage(settings.error)}</ErrorBanner>
+  if (settings.data === undefined) return settings.error === null ? <Loading page /> : <ErrorBanner>{errorMessage(settings.error)}</ErrorBanner>
   return (
     <AfterDecisionSetting
       value={settings.data.afterDecision}

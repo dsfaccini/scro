@@ -20,7 +20,8 @@ import { LoopholeWarnings } from "./LoopholeWarnings"
 import { PayloadVisibilityCard, type PayloadVisibilityOption } from "./PayloadVisibilityCard"
 import { DraftBarFailure, type DraftFailure, draftFailure } from "./DraftBarFailure"
 import { ChangesAndSign, SignerName } from "./ReviewAndSign"
-import { Banner, Button, Card, ErrorBanner, Field, Hint, Loading, ModeBadge, OutcomeBanner } from "./ui"
+import { Loading } from "./Loader"
+import { Banner, Button, Card, ErrorBanner, Field, Hint, ModeBadge, OutcomeBanner } from "./ui"
 
 /** Strips the duplicate leading mode verb when rendering beside `<ModeBadge>`. */
 const stripLeadingMode = (text: string, mode: Mode): string =>

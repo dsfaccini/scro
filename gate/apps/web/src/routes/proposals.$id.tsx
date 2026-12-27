@@ -10,7 +10,8 @@ import { RejectProposal } from "../components/RejectProposal"
 import { ReviewAndSign } from "../components/ReviewAndSign"
 import { GateProposalView } from "../components/GateProposalView"
 import { ProposalEdits } from "../components/ProposalEdits"
-import { Banner, Button, Card, ErrorBanner, Loading, OutcomeBanner } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { Banner, Button, Card, ErrorBanner, OutcomeBanner } from "../components/ui"
 import { GateProposalDetail, Ok, ProposalDetail, ProposalEditsReview, type ProposalSummary } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
 import { reads } from "../lib/reads"
@@ -171,7 +172,7 @@ function ProposalFlow({ id }: { readonly id: string }) {
   }
 
   if (detail === null) {
-    return <Page title="Proposal">{shownError ? <ErrorBanner>{shownError}</ErrorBanner> : <Loading />}</Page>
+    return <Page title="Proposal">{shownError ? <ErrorBanner>{shownError}</ErrorBanner> : <Loading page />}</Page>
   }
 
   const { proposal, version, conflicts } = detail

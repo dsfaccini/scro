@@ -6,6 +6,7 @@ import type { GateReview } from "../lib/api"
 import { awsRuleLoopholes } from "../lib/aws-policy-view"
 import { actionLoophole, actionLoopholeWith, gateChangeLines, gateRuleWarnings, ruleLoopholesWith } from "../lib/policy-view"
 import { AgentText } from "./AgentText"
+import { Loading, pickLoader } from "./Loader"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 import { NotificationKinds } from "./Notifications"
 import { BackupPasskey, backupPasskeyDue, unlocksAllSync } from "./BackupPasskey"
@@ -21,6 +22,16 @@ import { VaultLockNotice } from "./VaultLock"
 const acme = defaultPolicy(["acme"])
 
 describe("components", () => {
+  it("C-brand-loaders: a wait says its words, keeps the loader's box from the first paint and hides it from a screen reader", () => {
+    for (const html of [renderToStaticMarkup(<Loading />), renderToStaticMarkup(<Loading page />)]) {
+      assert.include(html, 'role="status"')
+      assert.include(html, '<span class="loader" aria-hidden="true"></span><span>Loading…</span>')
+      // The server cannot know the browser's pick, so it draws none.
+      assert.notInclude(html, "data-kind")
+    }
+    assert.deepStrictEqual([0, 0.32, 0.34, 0.66, 0.67, 0.999].map(pickLoader), ["turn", "turn", "trace", "trace", "relay", "relay"])
+  })
+
   it("the notifications dialog lists the kinds before they are on, and offers a switch per kind once they are", () => {
     const off = renderToStaticMarkup(<NotificationKinds on={false} muted={[]} busy={false} onChange={() => undefined} />)
     assert.notInclude(off, "checkbox")

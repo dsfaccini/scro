@@ -4,7 +4,8 @@ import type { ReactNode } from "react"
 import { BackupPasskey, backupPasskeyDue, unlocksAllSync } from "../components/BackupPasskey"
 import { Icon, type IconName } from "../components/icons"
 import { Page } from "../components/Page"
-import { Badge, Banner, Card, ErrorBanner, Loading } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { Badge, Banner, Card, ErrorBanner } from "../components/ui"
 import { VaultLockBanner } from "../components/VaultLock"
 import type { PasskeyList, PolicyInForce, ProposalList } from "../lib/api"
 import type { WorkflowScanReply } from "../lib/activity-api"
@@ -107,7 +108,7 @@ function Index() {
   if (status === null || (status.signedIn && overview === null)) {
     return (
       <Page nav={status?.signedIn ?? false} title="scro">
-        {error ? <ErrorBanner>{error}</ErrorBanner> : <Loading />}
+        {error ? <ErrorBanner>{error}</ErrorBanner> : <Loading page />}
       </Page>
     )
   }

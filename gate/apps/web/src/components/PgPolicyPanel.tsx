@@ -5,7 +5,8 @@ import { type ReactNode, useState } from "react"
 import { DraftCreated, policyInForceOf } from "../lib/api"
 import { errorMessage, getJson, postJson } from "../lib/client"
 import { CopyPolicyButton } from "./CopyPolicyButton"
-import { Button, Card, ErrorBanner, Hint, Loading } from "./ui"
+import { Loading } from "./Loader"
+import { Button, Card, ErrorBanner, Hint } from "./ui"
 
 const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
 

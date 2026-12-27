@@ -188,14 +188,6 @@ export function OutcomeBanner({
   )
 }
 
-export function Loading({ children = "Loading…" }: { readonly children?: ReactNode }) {
-  return (
-    <p className="muted" role="status">
-      {children}
-    </p>
-  )
-}
-
 /** Label and value pairs: stacked on a phone, two columns on a laptop. */
 export function FactList({ children }: { readonly children: ReactNode }) {
   return <dl className="facts">{children}</dl>

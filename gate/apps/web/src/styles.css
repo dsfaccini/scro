@@ -4449,3 +4449,134 @@ html:has(.ask) {
   flex-shrink: 0;
   accent-color: var(--accent);
 }
+
+/* Loader: begin. The same block in both stylesheets (C-brand-loaders, checked by check-ui-static.mjs). */
+.wait { display: inline-flex; align-items: center; gap: var(--space-2); }
+.wait-page { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-4); min-height: 12rem; text-align: center; }
+.done-line { display: flex; align-items: flex-start; gap: var(--space-2); }
+.done-line > .loader { margin-block: 0; }
+.banner .loader { color: inherit; }
+/* The negative margin keeps a line of text its height, so nothing below it moves. */
+.loader { flex: none; display: block; width: 20px; height: 20px; margin-block: -4px; color: var(--accent); }
+.wait-page > .loader { width: 44px; height: 44px; margin-block: 0; }
+.loader svg { display: block; width: 100%; height: 100%; }
+.loader-bracket { fill: currentColor; stroke: currentColor; stroke-width: 20; stroke-linejoin: round; stroke-linecap: round; }
+.loader-dot { fill: currentColor; }
+.loader-ring { fill: none; stroke: currentColor; stroke-width: 10; opacity: 0; }
+/* An animated node carries no SVG transform of its own: the animation would replace it. */
+.loader-mark, .loader-b1, .loader-b2, .loader-dot, .loader-ring { transform-origin: 0 0; }
+@media (prefers-reduced-motion: no-preference) {
+  /* A wait that ends at once shows its words alone. */
+  .loader[data-state="working"] { animation: loader-in 200ms ease-out 250ms both; }
+
+  .loader[data-kind="turn"][data-state="working"] .loader-mark { animation: loader-turn 2.6s cubic-bezier(0.38, 0.04, 0.22, 1) infinite; }
+  .loader[data-kind="turn"][data-state="working"] .loader-dot { animation: loader-turn-dot 2.6s ease-out infinite; }
+  .loader[data-kind="turn"][data-state="done"] .loader-mark { animation: loader-turn-done 720ms cubic-bezier(0.22, 1, 0.36, 1); }
+  .loader[data-kind="turn"][data-state="done"] .loader-dot { animation: loader-turn-done-dot 720ms cubic-bezier(0.22, 1, 0.36, 1); }
+  .loader[data-kind="turn"][data-state="done"] .loader-ring { animation: loader-ring 720ms ease-out 220ms; }
+
+  .loader[data-kind="trace"] .loader-bracket { stroke-dasharray: 100; }
+  .loader[data-kind="trace"][data-state="working"] .loader-bracket { animation: loader-trace 2.3s cubic-bezier(0.45, 0.05, 0.25, 1) infinite; }
+  .loader[data-kind="trace"][data-state="working"] .loader-b2 .loader-bracket { animation-delay: -140ms; }
+  .loader[data-kind="trace"][data-state="working"] .loader-dot { animation: loader-trace-dot 2.3s ease-in-out infinite; }
+  .loader[data-kind="trace"][data-state="done"] .loader-bracket { animation: loader-trace-done 850ms cubic-bezier(0.25, 0.9, 0.3, 1); }
+  .loader[data-kind="trace"][data-state="done"] .loader-mark { animation: loader-trace-done-mark 850ms ease-out; }
+  .loader[data-kind="trace"][data-state="done"] .loader-dot { animation: loader-trace-done-dot 850ms ease-out; }
+
+  .loader[data-kind="relay"][data-state="working"] .loader-b1 { animation: loader-relay-b1 1.6s ease-in-out infinite; }
+  .loader[data-kind="relay"][data-state="working"] .loader-dot { animation: loader-relay-dot 1.6s ease-in-out infinite; }
+  .loader[data-kind="relay"][data-state="working"] .loader-b2 { animation: loader-relay-b2 1.6s ease-in-out infinite; }
+  .loader[data-kind="relay"][data-state="done"] .loader-b1 { animation: loader-relay-done-b1 720ms ease-out; }
+  .loader[data-kind="relay"][data-state="done"] .loader-dot { animation: loader-relay-done-dot 720ms ease-out; }
+  .loader[data-kind="relay"][data-state="done"] .loader-b2 { animation: loader-relay-done-b2 720ms ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* A slow change of opacity, no movement; `!important` passes the page's own rule against motion. */
+  .loader[data-state="working"] svg { animation: loader-pulse 2.2s ease-in-out infinite !important; }
+}
+@keyframes loader-in { from { opacity: 0; } }
+@keyframes loader-pulse { 50% { opacity: 0.42; } }
+@keyframes loader-turn {
+  0% { transform: rotate(0deg); }
+  16% { transform: rotate(93deg); }
+  22%, 25% { transform: rotate(90deg); }
+  41% { transform: rotate(183deg); }
+  47%, 50% { transform: rotate(180deg); }
+  66% { transform: rotate(273deg); }
+  72%, 75% { transform: rotate(270deg); }
+  91% { transform: rotate(363deg); }
+  97%, 100% { transform: rotate(360deg); }
+}
+@keyframes loader-turn-dot {
+  0%, 25%, 50%, 75%, 100% { transform: scale(1); }
+  16%, 41%, 66%, 91% { transform: scale(0.86); }
+}
+@keyframes loader-turn-done {
+  0% { transform: rotate(-90deg); }
+  56% { transform: rotate(6deg); }
+  78% { transform: rotate(-2deg); }
+  100% { transform: rotate(0deg); }
+}
+@keyframes loader-turn-done-dot {
+  0% { transform: scale(0.82); }
+  56% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
+@keyframes loader-ring {
+  0% { transform: scale(0.55); opacity: 0; }
+  30% { opacity: 0.45; }
+  100% { transform: scale(1.14); opacity: 0; }
+}
+@keyframes loader-trace {
+  0% { stroke-dashoffset: 100; fill-opacity: 0; }
+  34% { stroke-dashoffset: 0; fill-opacity: 0; }
+  46%, 64% { stroke-dashoffset: 0; fill-opacity: 1; }
+  74% { stroke-dashoffset: 0; fill-opacity: 0; }
+  100% { stroke-dashoffset: -100; fill-opacity: 0; }
+}
+@keyframes loader-trace-dot {
+  0%, 100% { opacity: 0.4; transform: scale(0.84); }
+  48%, 62% { opacity: 1; transform: scale(1); }
+}
+@keyframes loader-trace-done {
+  0% { stroke-dashoffset: 100; fill-opacity: 0; }
+  56% { stroke-dashoffset: 0; fill-opacity: 0; }
+  82%, 100% { stroke-dashoffset: 0; fill-opacity: 1; }
+}
+@keyframes loader-trace-done-mark {
+  0%, 66%, 100% { transform: scale(1); }
+  84% { transform: scale(1.045); }
+}
+@keyframes loader-trace-done-dot {
+  0% { opacity: 0.45; transform: scale(0.82); }
+  66% { opacity: 1; transform: scale(1.12); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes loader-relay-b1 {
+  0%, 48%, 100% { opacity: 0.32; transform: scale(0.97); }
+  20% { opacity: 1; transform: scale(1.03); }
+}
+@keyframes loader-relay-dot {
+  0%, 68%, 100% { opacity: 0.32; transform: scale(0.88); }
+  40% { opacity: 1; transform: scale(1.16); }
+}
+@keyframes loader-relay-b2 {
+  0%, 24%, 90%, 100% { opacity: 0.32; transform: scale(0.97); }
+  62% { opacity: 1; transform: scale(1.03); }
+}
+@keyframes loader-relay-done-b1 {
+  0% { opacity: 0.32; transform: scale(0.97); }
+  28% { opacity: 1; transform: scale(1.04); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes loader-relay-done-dot {
+  0%, 14% { opacity: 0.32; transform: scale(0.88); }
+  48% { opacity: 1; transform: scale(1.18); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes loader-relay-done-b2 {
+  0%, 28% { opacity: 0.32; transform: scale(0.97); }
+  66% { opacity: 1; transform: scale(1.04); }
+  100% { opacity: 1; transform: scale(1); }
+}
+/* Loader: end */

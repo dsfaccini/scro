@@ -6,7 +6,8 @@ import { useState } from "react"
 import { DisplayHint } from "../components/AgentBlock"
 import { AgentText } from "../components/AgentText"
 import { Page } from "../components/Page"
-import { Banner, Button, Card, ErrorBanner, Loading } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { Banner, Button, Card, ErrorBanner } from "../components/ui"
 import { errorMessage, getJson, httpVaultUrl, postJson } from "../lib/client"
 import { formatTime } from "../lib/time"
 
@@ -72,7 +73,7 @@ function AuditExportPage() {
 
   return (
     <Page title="Audit export request">
-      {query.isLoading && <Loading />}
+      {query.isLoading && <Loading page />}
       {query.isError && <ErrorBanner>{errorMessage(query.error)}</ErrorBanner>}
       {query.data !== undefined && (() => {
         const exp = query.data.export
