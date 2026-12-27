@@ -21,7 +21,8 @@ Claude Code specifically, including its browser login and setup token, see
    `scro setup skill` writes the agent skill to `~/.claude/skills/scro/` for
    Claude Code and `~/.agents/skills/scro/` for Codex, opencode, Gemini CLI,
    and pi. Run it again after each CLI upgrade. For harnesses that do not read
-   those paths, `scro skill` prints the skill text.
+   those paths, `scro skill` prints the skill text, and `scro skill REFERENCE`,
+   such as `scro skill aws`, one of its references.
 3. **Connect the machine.** By default, run from an admin terminal:
 
    ```sh

@@ -1,24 +1,122 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { version } from "../cli"
 import { fixture } from "../intake/fixtures"
 import { runCli } from "../run-cli"
-import { skillText } from "./skill"
+import { referenceFiles, skillReferences, skillText } from "./skill-files"
 
 const skillDir = new URL("../../../../skills/scro/", import.meta.url)
 const source = readFileSync(new URL("SKILL.md", skillDir), "utf8")
+const references = readdirSync(new URL("references/", skillDir)).sort()
 const shared = "Codex, opencode, Gemini CLI and pi"
 
 const run = (f: ReturnType<typeof fixture>, env: Readonly<Record<string, string>>, ...args: Array<string>) =>
   runCli({ url: "http://127.0.0.1:9", machine: f.layer(env) }, ...args)
 
+/** Asserts that `dir` holds every file of the skill in the repo and no other. */
+const assertWholeSkill = (dir: string) => {
+  assert.deepStrictEqual(readdirSync(dir).sort(), ["SKILL.md", "references"])
+  assert.strictEqual(readFileSync(join(dir, "SKILL.md"), "utf8"), source)
+  assert.deepStrictEqual(readdirSync(join(dir, "references")).sort(), references)
+  for (const name of references) {
+    assert.strictEqual(readFileSync(join(dir, "references", name), "utf8"), readFileSync(new URL(`references/${name}`, skillDir), "utf8"), name)
+  }
+}
+
 describe("scro setup skill (C244)", () => {
-  it("embeds gate/skills/scro, which holds SKILL.md alone", () => {
-    assert.deepStrictEqual(readdirSync(skillDir), ["SKILL.md"])
+  it("embeds every file of gate/skills/scro (C-skill-references)", () => {
+    assert.deepStrictEqual(readdirSync(skillDir).sort(), ["SKILL.md", "references"])
     assert.strictEqual(skillText, source)
+    assert.deepStrictEqual(Object.keys(referenceFiles).sort(), references.map((name) => `references/${name}`))
+    for (const [path, text] of Object.entries(referenceFiles)) {
+      assert.strictEqual(text, readFileSync(new URL(path, skillDir), "utf8"), path)
+    }
   })
+
+  it.effect("upgrades a single-file install, and removes only the stale .md files of references/", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const dir = join(f.home, ".agents", "skills", "scro")
+      f.write("home/.agents/skills/scro/SKILL.md", "an older skill\n", 0o644)
+      const upgraded = yield* run(f, {}, "setup", "skill")
+      assert.strictEqual(upgraded.code, 0)
+      assert.strictEqual(upgraded.out[0], `Replaced ~/.agents/skills/scro/SKILL.md with the skill of scro v${version}, for ${shared}.`)
+      assertWholeSkill(dir)
+
+      f.write("home/.agents/skills/scro/references/retired.md", "a reference of an older version\n", 0o644)
+      f.write("home/.agents/skills/scro/references/notes.txt", "not the skill's\n", 0o644)
+      f.write("home/.agents/skills/scro/references/aws.md", "an older reference\n", 0o644)
+      rmSync(join(dir, "references", "slack.md"))
+      const doctor = yield* run(f, {}, "doctor")
+      assert.include(doctor.out.join("\n"), `differs from the skill of scro v${version}. Run scro setup skill.`)
+      assert.strictEqual((yield* run(f, {}, "setup", "skill")).code, 0)
+      assert.strictEqual(readFileSync(join(dir, "references", "notes.txt"), "utf8"), "not the skill's\n")
+      rmSync(join(dir, "references", "notes.txt"))
+      assertWholeSkill(dir)
+      assert.include((yield* run(f, {}, "setup", "skill")).out[0], "Nothing changed.")
+    }),
+  )
+
+  it.effect("writes and deletes nothing through a symlinked references directory", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const mine = f.write("notes/mine.md", "my own notes\n", 0o644)
+      mkdirSync(join(f.home, ".agents", "skills", "scro"), { recursive: true })
+      symlinkSync(join(mine, ".."), join(f.home, ".agents", "skills", "scro", "references"))
+      const result = yield* run(f, {}, "setup", "skill")
+      assert.strictEqual(result.code, 1)
+      assert.include(result.err.join("\n"), "~/.agents/skills/scro/references is a symlink, and a write or a delete in it would change files outside the skill directory: nothing written there. Remove it, then run scro setup skill again.")
+      assert.deepStrictEqual(readdirSync(join(mine, "..")), ["mine.md"])
+      assert.isFalse(existsSync(join(f.home, ".agents", "skills", "scro", "SKILL.md")))
+    }),
+  )
+
+  it.effect("writes and deletes nothing through a symlinked skill directory unless it already matches", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const external = join(f.root, "external-skill")
+      f.write("external-skill/SKILL.md", "my own skill\n", 0o644)
+      f.write("external-skill/references/mine.md", "my own notes\n", 0o644)
+      mkdirSync(join(f.home, ".agents", "skills"), { recursive: true })
+      symlinkSync(external, join(f.home, ".agents", "skills", "scro"))
+      const refused = yield* run(f, {}, "setup", "skill")
+      assert.strictEqual(refused.code, 1)
+      assert.include(refused.err.join("\n"), "~/.agents/skills/scro is a symlink, and a write or a delete in it would change files outside the skill directory: nothing written there. Remove it, then run scro setup skill again.")
+      assert.strictEqual(readFileSync(join(external, "SKILL.md"), "utf8"), "my own skill\n")
+      assert.deepStrictEqual(readdirSync(join(external, "references")), ["mine.md"])
+      // A symlinked directory that already holds the exact current skill stays unchanged.
+      rmSync(external, { recursive: true })
+      cpSync(skillDir, external, { recursive: true })
+      const ok = yield* run(f, {}, "setup", "skill")
+      assert.strictEqual(ok.code, 0)
+      assert.strictEqual(ok.out[0], `~/.agents/skills/scro/SKILL.md, for ${shared}, holds the skill of scro v${version} already. Nothing changed.`)
+      assert.isTrue(lstatSync(join(f.home, ".agents", "skills", "scro")).isSymbolicLink())
+    }),
+  )
+
+  it.effect("reports unreadable references/ in doctor and fails setup skill instead of claiming success", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const dir = join(f.home, ".agents", "skills", "scro")
+      const refsDir = join(dir, "references")
+      assert.strictEqual((yield* run(f, {}, "setup", "skill")).code, 0)
+      // Execute-only (0o111) lets readFile read known references while readdir fails with EACCES.
+      chmodSync(refsDir, 0o111)
+      try {
+        const doctor = yield* run(f, {}, "doctor", "--json")
+        assert.deepStrictEqual(JSON.parse(doctor.out.join("\n")).skills, [
+          { path: "~/.agents/skills/scro/SKILL.md", readBy: shared, state: "unreadable", fix: "Run scro setup skill." },
+        ])
+        const setup = yield* run(f, {}, "setup", "skill")
+        assert.strictEqual(setup.code, 1)
+        assert.include(setup.err.join("\n"), "~/.agents/skills/scro/references could not be written.")
+      } finally {
+        chmodSync(refsDir, 0o755)
+      }
+    }),
+  )
 
   it.effect("writes the skill for Claude Code and ~/.agents/skills, prints each file, and a second run changes nothing", () =>
     Effect.gen(function* () {
@@ -91,8 +189,10 @@ describe("scro setup skill (C244)", () => {
       assert.isTrue(lstatSync(join(f.home, ".claude", "skills", "scro", "SKILL.md")).isSymbolicLink())
       assert.strictEqual(readFileSync(linked, "utf8"), "my own skill\n")
       assert.strictEqual(readFileSync(join(f.home, ".agents", "skills", "scro", "SKILL.md"), "utf8"), source)
-      // A symlink to this skill holds it already.
+      // A symlink to this SKILL.md stays, and the references are written beside it.
       writeFileSync(linked, source)
+      assert.strictEqual((yield* run(f, {}, "setup", "skill")).code, 0)
+      assertWholeSkill(join(f.home, ".claude", "skills", "scro"))
       const linkedToThis = yield* run(f, {}, "setup", "skill")
       assert.strictEqual(linkedToThis.code, 0)
       assert.strictEqual(linkedToThis.out[0], `~/.claude/skills/scro/SKILL.md, for Claude Code, holds the skill of scro v${version} already. Nothing changed.`)
@@ -110,8 +210,16 @@ describe("scro skill (C252)", () => {
       assert.strictEqual(`${body}\n`, source.slice(source.indexOf("\n---\n", 4) + 5).trimStart())
       assert.match(body, /^# Working under scro\n/)
       assert.notInclude(body, "description: Load before")
+      for (const [name, text] of Object.entries(skillReferences)) {
+        const reference = yield* run(fixture(), {}, "skill", name)
+        assert.strictEqual(reference.code, 0)
+        assert.strictEqual(`${reference.out.join("\n")}\n`, text)
+      }
+      const unknown = yield* run(fixture(), {}, "skill", "nope")
+      assert.strictEqual(unknown.code, 1)
+      assert.include(unknown.err.join("\n"), "The skill has no reference nope. Its references: aws,")
       const help = yield* run(fixture(), {}, "--help")
-      assert.include(help.out.join("\n"), "scro skill prints what each scro message means")
+      assert.include(help.out.join("\n"), "scro skill prints what to do about scro's messages and which reference to read for each service, and scro skill REFERENCE prints one")
     }),
   )
 })
@@ -134,7 +242,7 @@ describe("scro doctor on the agent skill (C244)", () => {
       assert.isFalse(existsSync(join(f.home, ".claude", "skills")))
       assert.strictEqual(readFileSync(join(f.home, ".agents", "skills", "scro", "SKILL.md"), "utf8"), "an older skill\n")
       assert.strictEqual((yield* run(f, {}, "setup", "skill")).code, 0)
-      writeFileSync(join(f.home, ".codex", "skills", "scro", "SKILL.md"), source)
+      cpSync(skillDir, join(f.home, ".codex", "skills", "scro"), { recursive: true })
       const after = yield* run(f, {}, "doctor", "--json")
       assert.strictEqual(after.code, 0)
       assert.deepStrictEqual(JSON.parse(after.out.join("\n")).skills, [

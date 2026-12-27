@@ -165,23 +165,29 @@ const newBudget = (): ScanBudget => ({ visited: new Set<number>(), rows: 0, byte
 
 /** A payload of `size` bytes: its `local` part, then the overflow pages chained from page `next`. */
 const withOverflow = (db: Db, local: Uint8Array, next: number, size: number): Uint8Array => {
-  if (local.length >= size) return local.subarray(0, size)
-  const out = new Uint8Array(size)
-  out.set(local)
+  if (local.length >= size || next === 0) return local.subarray(0, Math.min(local.length, size))
+  const parts: Array<Uint8Array> = [local]
   let at = local.length
   const seen = new Set<number>()
   const maxHops = Math.ceil(maxPayloadBytes / (db.usable - 4))
   for (let n = next, hops = 0; at < size && n !== 0 && !seen.has(n) && hops < maxHops; hops++) {
     seen.add(n)
     const bytes = db.page(n)
-    if (bytes === undefined || bytes.length < 4) return out.subarray(0, at)
+    if (bytes === undefined || bytes.length < 4) break
     const part = bytes.subarray(4, Math.min(db.usable, bytes.length, 4 + size - at))
-    if (part.length === 0) return out.subarray(0, at)
-    out.set(part, at)
+    if (part.length === 0) break
+    parts.push(part)
     at += part.length
     n = u32(bytes, 0)
   }
-  return out.subarray(0, at)
+  if (parts.length === 1) return local
+  const out = new Uint8Array(at)
+  let offset = 0
+  for (const part of parts) {
+    out.set(part, offset)
+    offset += part.length
+  }
+  return out
 }
 
 /** The payloads of every row of the table b-tree rooted at page `n`, or `undefined` when the file does not read as one. */
@@ -257,13 +263,20 @@ export const tableHasRows = (bytes: Uint8Array, name: string): boolean | undefin
 }
 
 /**
+ * The raw row payloads of table `name`, with what the write-ahead log `wal`
+ * committed over `file`; `undefined` when the file does not read as an SQLite
+ * database with that table.
+ */
+export const tablePayloads = (file: ByteSource, wal: ByteSource | undefined, name: string): ReadonlyArray<Uint8Array> | undefined => {
+  const db = openDb(file, wal)
+  const root = db === undefined ? undefined : rootOf(db, name)
+  return db === undefined || root === undefined ? undefined : rows(db, root)
+}
+
+/**
  * The text columns of each row of table `name`, with what the write-ahead log
  * `wal` committed over `file`; `undefined` when the file does not read as an
  * SQLite database with that table.
  */
-export const tableTexts = (file: ByteSource, wal: ByteSource | undefined, name: string): ReadonlyArray<ReadonlyArray<string>> | undefined => {
-  const db = openDb(file, wal)
-  const root = db === undefined ? undefined : rootOf(db, name)
-  if (db === undefined || root === undefined) return undefined
-  return rows(db, root)?.map((payload) => record(payload).filter((column) => typeof column === "string"))
-}
+export const tableTexts = (file: ByteSource, wal: ByteSource | undefined, name: string): ReadonlyArray<ReadonlyArray<string>> | undefined =>
+  tablePayloads(file, wal, name)?.map((payload) => record(payload).filter((column) => typeof column === "string"))

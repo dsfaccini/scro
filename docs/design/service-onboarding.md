@@ -165,7 +165,7 @@ Service onboarding is done on a machine when all of these hold for each agent OS
 - **During:** the agent on a machine runs `scro doctor`, the logouts,
   `scro import --code` with the person's code, `scro request-key`,
   `scro setup env`, `scro setup aws` and the checks
-  (`gate/skills/scro/SKILL.md`, "Help the person set up scro"). It names
+  (`gate/skills/scro/references/setup.md`). It names
   where each real token is, never its value. It never runs `scro add-key`
   (C283) and never asks for a key in chat (C222).
 - **After:** it uses only placeholders. A real token it finds it reports and
@@ -303,8 +303,8 @@ and secret at hidden prompts: 1 tap (C221).
   several match or the token holds another key under distinct names, the
   access key ID must name the placeholder of a credential that matches the
   request. Ask for a second key with distinct `--env` names and map
-  them to the AWS environment variables inside `scro run` ("Work on AWS"
-  in `gate/skills/scro/SKILL.md").
+  them to the AWS environment variables inside `scro run`
+  (`gate/skills/scro/references/aws.md`).
 - Prefer one region. With several, the setup lines drop `AWS_REGION`
   (`aws-proxy.md` §7).
 
