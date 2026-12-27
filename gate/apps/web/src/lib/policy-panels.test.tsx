@@ -61,7 +61,7 @@ describe("/policy code splitting and layout stability", () => {
     for (const mod of nonGithubCoreModules) {
       assert.isFalse(source.includes(`"${mod}"`), `routes/policy.tsx must not statically import ${mod}`)
     }
-    // Single persistent <Suspense> + GatePanelErrorBoundary wraps both GitHub and lazy gate branches (no 13-bundle hover fan-out).
+    // Single persistent <Suspense> + GatePanelErrorBoundary wraps both GitHub and lazy gate branches (no 14-bundle hover fan-out).
     assert.strictEqual([...source.matchAll(/<Suspense\b/g)].length, 1)
     assert.include(source, "<GatePanelErrorBoundary")
     assert.notInclude(source, "preloadServedGatePanels")
@@ -75,8 +75,8 @@ describe("/policy code splitting and layout stability", () => {
     }
   })
 
-  it("registers all 13 lazy gate panels and deduplicates in-flight dynamic loads", () => {
-    assert.strictEqual(lazyGateIds.length, 13)
+  it("registers all 14 lazy gate panels and deduplicates in-flight dynamic loads", () => {
+    assert.strictEqual(lazyGateIds.length, 14)
     assert.isFalse(isLazyGateId("github"))
     assert.isFalse(isLazyGateId("unknown"))
     for (const id of lazyGateIds) {

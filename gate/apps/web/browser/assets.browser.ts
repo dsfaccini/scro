@@ -109,7 +109,7 @@ describe("caching of the served files", () => {
     assert.isDefined(policyRouteChunk, "expected built /policy route chunk")
     if (policyRouteChunk === undefined) return
 
-    // Walk static ES imports from the /policy route chunk; none of the 13 lazy gate panels may be eagerly pulled in.
+    // Walk static ES imports from the /policy route chunk; none of the 14 lazy gate panels may be eagerly pulled in.
     const staticClosure = new Set<string>()
     const queue: Array<string> = [policyRouteChunk]
     while (queue.length > 0) {
