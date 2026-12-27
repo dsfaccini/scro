@@ -179,12 +179,17 @@ describe("scro --wizard", () => {
       assert.match(gcp.line ?? "", /^scro key add gcp \/\S+\/adc\.json --label work$/, "~ is the home directory, as in a shell")
       const long = yield* keyAdd("typesa\n↑ ", { agents: Array.from({ length: 12 }, (_, n) => `box-${n}`) })
       assert.match(long.shown, /↑ ☐ box-3\n(.*\n){8}❯ ☒ A new machine/, "a long list shows ten at once, and the row the cursor is on")
-      const custom = yield* keyAdd("custom\n\nteam\na.example.com\n\nGET a.example.com/**\n\nbearer\n\nTEAM_KEY\n\n\n")
+      const custom = yield* keyAdd("custom\n\nteam\na.example.com\n\nGET a.example.com/**\n\nbearer\n\nTEAM_KEY\n\n\n\n")
       assert.include(custom.r.out.join(" ").replaceAll("\n", " "), "What agents may call with the key, as METHODS host/path")
       assert.notInclude(custom.r.out.join(" "), "preset's")
       assert.strictEqual(
         custom.line,
         "scro key add custom --label team --host a.example.com --allow 'GET a.example.com/**' --inject bearer --env TEAM_KEY",
+      )
+      const customAsk = yield* keyAdd("custom\n\nteam\na.example.com\n\nGET a.example.com/**\n\nbearer\n\nTEAM_KEY\n\nDELETE a.example.com/**\n\n\n")
+      assert.strictEqual(
+        customAsk.line,
+        "scro key add custom --label team --host a.example.com --allow 'GET a.example.com/**' --inject bearer --env TEAM_KEY --ask 'DELETE a.example.com/**'",
       )
     }).pipe(Effect.scoped),
   )
