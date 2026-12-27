@@ -50,8 +50,6 @@ import {
 } from "@scro/web/test/harness"
 import { GateActionsReply, GatePolicyReply } from "@scro/core"
 import { cloudflareDefaultPolicy, type CloudflareRule } from "@scro/core/cloudflare"
-import { createPolicyDraft } from "@scro/web/src/server/policy/handlers"
-import { signDraft } from "@scro/web/test/harness"
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
 import type { Command } from "effect/cli"
