@@ -74,9 +74,10 @@ changed no route and no custom domain, yet those asked twice.
 
 Since C519, `worker.settings_write` and `worker.route_write` preselect
 `anyOperation` on `worker/{name}` (15 min, 5 uses), matching `worker.deploy`
-and `worker.tail`, so each action asks once per deploy and across reruns
-within the grant window (three taps for the owner's deploy, beside D1
-queries). Combining the actions into one approval per deploy waits on
+(15 min, 20 uses) and `worker.tail`'s `anyOperation` preselection
+(C-cloudflare-worker-deploy-uses), so each action asks once per deploy and
+across reruns within the grant window (three taps for the owner's deploy,
+beside D1 queries). Combining the actions into one approval per deploy waits on
 section 6.
 
 **Why it asks per step.** Each request is its own action, and Wrangler

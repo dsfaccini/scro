@@ -44,9 +44,9 @@ that also creates a store, a queue consumer or a container asks for those too
 
 - For the Worker's own upload, settings and routes, the approval opens with
   a grant picked: any request of that action on that one Worker, for up to
-  15 minutes and 5 uses. Keep it, and the deploy's other requests of that
-  action go through without asking. You can narrow it to this operation on
-  this Worker, or approve once.
+  15 minutes (20 uses for the upload, 5 for settings and routes). Keep it, and
+  the deploy's other requests of that action go through without asking. You can
+  narrow it to this operation on this Worker, or approve once.
 - With a grant picked for the upload or the settings, the vault page, where
   you tap, warns what it reaches: the code can read every secret binding and
   every bound store, and its answers leave Cloudflare without scro.

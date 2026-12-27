@@ -35,7 +35,8 @@ import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, quoteSuppliedText, revealInvisible } from "../intent-schema"
 import { Mode } from "../mode"
 import { boundText, loopholeText } from "../render-model"
-import { type Unshown, unshownFact, unshownMembers, wholeBody } from "../unshown"
+import { shownName } from "../sentence"
+import { type Unshown, truncatedAndUnshownFacts, unshownMembers, wholeBody } from "../unshown"
 import { type CloudflareActionName, cloudflareActions } from "./actions"
 import {
   type CloudflareBinding,
@@ -244,25 +245,207 @@ export const triggeredLoopholes = (actions: ReadonlyArray<CloudflareActionName>)
 
 // ---------------------------------------------------------------- gather and build
 
+/** Maximum characters shown for one untrusted body preview fact. */
+export const maxCloudflarePreviewText = 4096
+const maxPreviewItems = 10
+
+interface BodyPreview {
+  readonly facts: ReadonlyArray<IntentFact>
+  readonly shown: ReadonlyArray<string>
+  readonly extraUnshown: ReadonlyArray<string>
+  readonly truncated: ReadonlyArray<string>
+}
+
+const emptyPreview: BodyPreview = { facts: [], shown: [], extraUnshown: [], truncated: [] }
+
+const d1QueryTemplate = /^\/accounts\/\{account_id\}\/d1\/database\/\{database_id\}\/(query|raw)$/
+const rulesetTemplate = /^\/(?:accounts\/\{account_id\}|zones\/\{zone_id\})\/rulesets(?:\/phases\/\{ruleset_phase\}\/entrypoint|\/\{ruleset_id\})?$/
+const rulesetRuleTemplate = /^\/(?:accounts\/\{account_id\}|zones\/\{zone_id\})\/rulesets\/\{ruleset_id\}\/rules(?:\/\{rule_id\})?$/
+const gatewayRuleTemplate = /^\/accounts\/\{account_id\}\/gateway\/rules(?:\/\{rule_id\})?$/
+const accessAppTemplate = /^\/(?:accounts\/\{account_id\}|zones\/\{zone_id\})\/access\/apps(?:\/\{app_id\})?$/
+const kvBulkTemplate = /^\/accounts\/\{account_id\}\/storage\/kv\/namespaces\/\{namespace_id\}\/bulk(\/get|\/delete)?$/
+
+const rulesetRulePreviewFields: ReadonlySet<string> = new Set(["action", "expression", "description", "enabled"])
+
+const previewString = (
+  value: Readonly<Record<string, JsonValue>>,
+  field: string,
+  key: string,
+  label: string,
+  options: { readonly code: boolean; readonly nonEmpty?: boolean },
+  out: { facts: Array<IntentFact>; shown: Array<string>; truncated: Array<string> },
+): void => {
+  const raw = value[field]
+  if (typeof raw !== "string") return
+  if (options.nonEmpty === true && raw === "") return
+  out.shown.push(field)
+  if (raw.length > maxCloudflarePreviewText) out.truncated.push(field)
+  out.facts.push({ key, label, value: boundText(raw, maxCloudflarePreviewText), code: options.code })
+}
+
+const previewBoolean = (
+  value: Readonly<Record<string, JsonValue>>,
+  field: string,
+  key: string,
+  label: string,
+  out: { facts: Array<IntentFact>; shown: Array<string> },
+): void => {
+  const raw = value[field]
+  if (typeof raw !== "boolean") return
+  out.shown.push(field)
+  out.facts.push({ key, label, value: String(raw), code: false })
+}
+
+const previewStringList = (
+  value: Readonly<Record<string, JsonValue>>,
+  field: string,
+  key: string,
+  label: string,
+  out: { facts: Array<IntentFact>; shown: Array<string>; truncated: Array<string> },
+): void => {
+  const raw = value[field]
+  if (!Array.isArray(raw) || !raw.every((item): item is string => typeof item === "string")) return
+  out.shown.push(field)
+  const text = raw.length === 0 ? "(none)" : raw.join(", ")
+  if (text.length > maxCloudflarePreviewText) out.truncated.push(field)
+  out.facts.push({ key, label, value: boundText(text, maxCloudflarePreviewText), code: false })
+}
+
+const formatRulesetRule = (item: JsonValue, index: number): { readonly line: string; readonly unshown: ReadonlyArray<string> } => {
+  if (!isJsonObject(item)) return { line: `${index + 1}. (non-object rule)`, unshown: [`rules[${index + 1}]`] }
+  const extra: Array<string> = []
+  for (const field of Object.keys(item).sort()) {
+    if (!rulesetRulePreviewFields.has(field)) {
+      extra.push(`rules[${index + 1}].${field}`)
+      continue
+    }
+    const v = item[field]
+    const valid = field === "enabled" ? typeof v === "boolean" : typeof v === "string"
+    if (!valid) extra.push(`rules[${index + 1}].${field}`)
+  }
+  const action = typeof item["action"] === "string" && item["action"] !== "" ? item["action"] : "(no action)"
+  const disabled = item["enabled"] === false ? " [disabled]" : ""
+  const desc = typeof item["description"] === "string" && item["description"] !== "" ? ` — ${item["description"]}` : ""
+  const expr = typeof item["expression"] === "string" && item["expression"] !== "" ? `: ${item["expression"]}` : ""
+  return { line: `${index + 1}. ${action}${disabled}${desc}${expr}`, unshown: extra }
+}
+
+const previewBody = (call: AuthorizeRequest): BodyPreview => {
+  const read = caught(() => readRequest(call))
+  if (Result.isFailure(read)) return emptyPreview
+  const { body, match } = read.success
+  if (body._tag !== "Json" || !isJsonObject(body.value)) return emptyPreview
+  const value = body.value
+  const { method, template } = match.operation
+  if (method === "GET" || method === "DELETE") return emptyPreview
+  const facts: Array<IntentFact> = []
+  const shown: Array<string> = []
+  const extraUnshown: Array<string> = []
+  const truncated: Array<string> = []
+  const out = { facts, shown, extraUnshown, truncated }
+
+  if (d1QueryTemplate.test(template)) {
+    previewString(value, "sql", "cloudflare:preview:sql", "SQL", { code: true }, out)
+    const batch = value["batch"]
+    if (Array.isArray(batch)) {
+      const lines: Array<string> = []
+      let allSimple = true
+      for (const [i, item] of batch.entries()) {
+        if (!isJsonObject(item) || typeof item["sql"] !== "string" || Object.keys(item).some((k) => k !== "sql")) {
+          allSimple = false
+        }
+        if (i < maxPreviewItems && isJsonObject(item) && typeof item["sql"] === "string") {
+          lines.push(`${i + 1}. ${item["sql"]}`)
+        }
+      }
+      if (batch.length > maxPreviewItems) lines.push(`(+${batch.length - maxPreviewItems} more)`)
+      if (lines.length > 0) {
+        const text = lines.join("\n")
+        if (allSimple) out.shown.push("batch")
+        if (batch.length > maxPreviewItems || text.length > maxCloudflarePreviewText) out.truncated.push("batch")
+        out.facts.push({ key: "cloudflare:preview:batch", label: "SQL batch", value: boundText(text, maxCloudflarePreviewText), code: true })
+      }
+    }
+    return out
+  }
+
+  if (rulesetTemplate.test(template)) {
+    previewString(value, "name", "cloudflare:preview:name", "Ruleset name", { code: false, nonEmpty: true }, out)
+    previewString(value, "description", "cloudflare:preview:description", "Description", { code: false, nonEmpty: true }, out)
+    const rules = value["rules"]
+    if (Array.isArray(rules)) {
+      out.shown.push("rules")
+      if (rules.length === 0) {
+        out.facts.push({ key: "cloudflare:preview:rules", label: "Rules", value: "None (0 rules)", code: false })
+      } else {
+        const lines: Array<string> = []
+        for (const [i, item] of rules.entries()) {
+          const formatted = formatRulesetRule(item, i)
+          out.extraUnshown.push(...formatted.unshown)
+          if (i < maxPreviewItems) lines.push(formatted.line)
+        }
+        if (rules.length > maxPreviewItems) lines.push(`(+${rules.length - maxPreviewItems} more)`)
+        const text = lines.join("\n")
+        if (rules.length > maxPreviewItems || text.length > maxCloudflarePreviewText) out.truncated.push("rules")
+        out.facts.push({ key: "cloudflare:preview:rules", label: "Rules", value: boundText(text, maxCloudflarePreviewText), code: true })
+      }
+    }
+    return out
+  }
+
+  if (rulesetRuleTemplate.test(template)) {
+    previewString(value, "action", "cloudflare:preview:action", "Rule action", { code: true }, out)
+    previewBoolean(value, "enabled", "cloudflare:preview:enabled", "Enabled", out)
+    previewString(value, "description", "cloudflare:preview:description", "Description", { code: false, nonEmpty: true }, out)
+    previewString(value, "expression", "cloudflare:preview:expression", "Expression", { code: true }, out)
+    return out
+  }
+
+  if (gatewayRuleTemplate.test(template)) {
+    previewString(value, "name", "cloudflare:preview:name", "Rule name", { code: false }, out)
+    previewString(value, "action", "cloudflare:preview:action", "Rule action", { code: true }, out)
+    previewBoolean(value, "enabled", "cloudflare:preview:enabled", "Enabled", out)
+    previewStringList(value, "filters", "cloudflare:preview:filters", "Filters", out)
+    previewString(value, "traffic", "cloudflare:preview:traffic", "Traffic expression", { code: true }, out)
+    previewString(value, "identity", "cloudflare:preview:identity", "Identity expression", { code: true, nonEmpty: true }, out)
+    previewString(value, "device_posture", "cloudflare:preview:device-posture", "Device posture expression", { code: true, nonEmpty: true }, out)
+    previewString(value, "description", "cloudflare:preview:description", "Description", { code: false, nonEmpty: true }, out)
+    return out
+  }
+
+  if (accessAppTemplate.test(template)) {
+    previewString(value, "name", "cloudflare:preview:name", "App name", { code: false }, out)
+    previewString(value, "domain", "cloudflare:preview:domain", "App domain", { code: true }, out)
+    previewString(value, "type", "cloudflare:preview:type", "App type", { code: true }, out)
+    return out
+  }
+
+  return emptyPreview
+}
+
 /** The facts a Cloudflare approval signs, from the call classified again and what the lookups read. */
 export const cloudflareFacts = (
   classification: CloudflareClassification,
   actions: ReadonlyArray<CloudflareCallAction>,
-  previewLimit: number = bodyPreviewLimitOf("cloudflare"),
-): ReadonlyArray<IntentFact> => [
-  { key: "cloudflare:operation", label: "Cloudflare operation", value: classification.operationId, code: true },
-  ...[...classification.findings.map((finding) => findingText(finding, previewLimit)), ...actions.flatMap((a) => keptFindings(a.kept ?? []))].map(
-    ({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: boundText(text, 4096), code: false }),
-  ),
-  ...triggeredLoopholes(actions.map((a) => a.action)).flatMap((action): ReadonlyArray<IntentFact> => {
-    const loophole = cloudflareActions[action].loophole
-    return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-  }),
-]
+  call?: AuthorizeRequest,
+): ReadonlyArray<IntentFact> => {
+  const previewLimit = call === undefined ? bodyPreviewLimitOf("cloudflare") : effectiveBodyPreviewLimit(call)
+  return [
+    { key: "cloudflare:operation", label: "Cloudflare operation", value: classification.operationId, code: true },
+    ...(call === undefined ? [] : previewBody(call).facts),
+    ...[...classification.findings.map((finding) => findingText(finding, previewLimit)), ...actions.flatMap((a) => keptFindings(a.kept ?? []))].map(
+      ({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: boundText(text, 4096), code: false }),
+    ),
+    ...triggeredLoopholes(actions.map((a) => a.action)).flatMap((action): ReadonlyArray<IntentFact> => {
+      const loophole = cloudflareActions[action].loophole
+      return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
+    }),
+  ]
+}
 
 const recordFields = ["name", "type", "content", "proxied"]
 
-const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassification): Unshown => {
+const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassification, preview: BodyPreview): Unshown => {
   const read = caught(() => readRequest(call))
   if (Result.isFailure(read)) return wholeBody
   const { body, match } = read.success
@@ -271,7 +454,28 @@ const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassific
     const form = caught(() => readForm(body))
     return Result.isFailure(form) || form.success.cut ? wholeBody : [...new Set(form.success.parts.map((part) => part.name))].sort()
   }
-  if (body._tag !== "Json" || !isJsonObject(body.value)) return wholeBody
+  if (body._tag !== "Json") return wholeBody
+  if (kvBulkTemplate.test(match.operation.template)) {
+    if (match.operation.template.endsWith("/bulk/get")) {
+      if (!isJsonObject(body.value)) return wholeBody
+      const keys = body.value["keys"]
+      const overflow = Array.isArray(keys) && keys.length > 10 ? [`keys[11..${keys.length}]`] : []
+      return [...overflow, ...unshownMembers(body.value, Array.isArray(keys) ? ["keys"] : [])].sort()
+    }
+    if (!Array.isArray(body.value)) return wholeBody
+    const overflow = body.value.length > 10 ? [`keys[11..${body.value.length}]`] : []
+    if (match.operation.method === "PUT") {
+      const fields = new Set<string>()
+      for (const item of body.value) {
+        if (!isJsonObject(item)) return wholeBody
+        for (const k of Object.keys(item)) if (k !== "key") fields.add(k)
+      }
+      return [...overflow, ...fields].sort()
+    }
+    if (!body.value.every((item) => typeof item === "string")) return wholeBody
+    return overflow
+  }
+  if (!isJsonObject(body.value)) return wholeBody
   const value = body.value
   const dns = match.operation.template.startsWith("/zones/{zone_id}/dns_records")
   if (!dns) {
@@ -290,7 +494,7 @@ const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassific
     if (match.operation.template === "/accounts/{account_id}/workflows/{workflow_name}" && typeof value["script_name"] === "string" && resource === `worker/${value["script_name"]}`) {
       return unshownMembers(value, ["script_name"])
     }
-    return unshownMembers(value, [])
+    return [...unshownMembers(value, preview.shown), ...preview.extraUnshown].sort()
   }
   if (match.operation.template.endsWith("/batch") || match.operation.template.endsWith("/scan/review")) {
     return Object.entries(value).flatMap(([name, list]) => {
@@ -312,10 +516,11 @@ export const gatherCloudflareIntent = (call: AuthorizeRequest, decision: Cloudfl
       return { facts: [], agentText: [], unreviewable: [`scro: could not classify the request again: ${classified.failure.message}`] }
     }
     const asked = decision.actions.filter((d) => d.mode === "ask")
+    const preview = previewBody(call)
     return {
       facts: [
-        ...cloudflareFacts(classified.success, decision.actions.map((d) => d.action), effectiveBodyPreviewLimit(call)),
-        ...unshownFact(unshownBody(call, classified.success)),
+        ...cloudflareFacts(classified.success, decision.actions.map((d) => d.action), call),
+        ...truncatedAndUnshownFacts(unshownBody(call, classified.success, preview), preview.truncated, maxCloudflarePreviewText),
       ],
       agentText: [],
       // A lookup that failed leaves the approval without what the request changes (§8.4).
@@ -448,15 +653,27 @@ export const cloudflareActionWhere = (action: {
   readonly account?: string | undefined
   readonly zone?: string | undefined
   readonly resource?: string | undefined
+  readonly object?: string | undefined
+  readonly key?: string | undefined
   readonly unknown?: ReadonlyArray<string> | undefined
 }): string => {
   const resource = action.resource === undefined || action.resource === "" ? undefined : cloudflareResourceText(action.resource)
   const unverifiedZone = action.zone !== undefined && action.unknown?.includes("zone") === true
+  const item =
+    action.object !== undefined && action.object !== ""
+      ? `object ${shownName(action.object)}`
+      : action.key !== undefined && action.key !== ""
+        ? `key ${shownName(action.key)}`
+        : undefined
+  const qualifiers = [
+    ...(item === undefined ? [] : [item]),
+    ...(action.zone === undefined ? [] : [unverifiedZone ? `${action.zone}, unverified` : action.zone]),
+  ]
   const where =
     resource !== undefined
-      ? action.zone === undefined
+      ? qualifiers.length === 0
         ? resource
-        : `${resource} (${unverifiedZone ? `${action.zone}, unverified` : action.zone})`
+        : `${resource} (${qualifiers.join(", ")})`
       : action.zone !== undefined
         ? unverifiedZone
           ? `unverified zone ${action.zone}`

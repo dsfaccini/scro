@@ -134,10 +134,17 @@ const oneOf = (collection: string): string =>
  */
 export const gcpOperationWords = (methodId: string): string => {
   const parts = methodId.split(".")
-  const verb = operationWords(parts.at(-1) ?? methodId)
+  const last = parts.at(-1) ?? methodId
+  const verb = operationWords(last)
   const collection = parts.length > 2 ? parts.at(-2) : undefined
   if (collection === undefined) return verb
-  return verb.includes(" ") ? `${verb} of ${oneOf(collection)}` : `${verb} ${oneOf(collection)}`
+  if (collection === "chat" && last === "completions") return "Chat completions"
+  if (collection === "openapi") return `OpenAPI ${verb.toLowerCase()}`
+  const effectiveCollection = collection.toLowerCase() === last.toLowerCase() && parts.length > 3 ? parts.at(-3) : collection
+  if (effectiveCollection === undefined) return verb
+  const thing = oneOf(effectiveCollection)
+  if (verb.toLowerCase() === thing || verb.toLowerCase().endsWith(` ${thing}`)) return verb
+  return verb.includes(" ") ? `${verb} of ${thing}` : `${verb} ${thing}`
 }
 
 const approval = (intent: GcpIntent): ReadonlyArray<ViewSection> => {

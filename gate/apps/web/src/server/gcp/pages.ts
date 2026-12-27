@@ -4,11 +4,13 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside GitHub's and AWS's.
  */
-import { anyOperation, approvalSchemas, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, modelSentence, operationSentence, resolveScopeAxis, type ScopeAxis, type Sentence, titleWords } from "@scro/core"
+import { anyOperation, approvalSchemas, choice, type EntityChip, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, modelSentence, operationSentence, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, titleWords } from "@scro/core"
 import {
+  type GcpActionName,
   gcpActions,
   applyGcpEdits,
   checkedGcpGrant,
+  effectiveGcpMatchers,
   gcpAgentProposalIssue,
   gcpApprovalContext,
   gcpAskedAction,
@@ -29,7 +31,10 @@ import {
   type GcpIntent,
   gcpIntentSummary,
   gcpLetsThrough,
+  type GcpLocationMatch,
+  type GcpModelMatch,
   gcpNoGrantReason,
+  type GcpOperationMatch,
   GcpPolicy,
   gcpPolicyDiff,
   gcpPolicyEnds,
@@ -39,6 +44,8 @@ import {
   gcpRuleReach,
   gcpScopeAxesForAction,
   gcpStopAskingDrafts,
+  gcpTargetLabels,
+  type GcpTargets,
   isVertexComposableAction,
   parseGcpIntent,
   vertexInvokeGrantSentence,
@@ -132,13 +139,15 @@ const gcpRuntimeAxes = (policy: GcpPolicy, intent: GcpIntent, action: NonNullabl
         ? []
         : [resolveScopeAxis(spec, { options: [{ id: "exact", label: action.targets.endpoint, active: true }] })]
     }
-    if (spec.id === "location") {
+    if (spec.id === "region") {
       if (action.targets.location === undefined) return []
       return [
         resolveScopeAxis(spec, {
           options: [
             { id: "exact", label: action.targets.location, active: true },
-            { id: "any", label: "Any location", active: false },
+            ...(offered.has("exactAnyLocation") || offered.has("anyModelAnyLocation")
+              ? [{ id: "any", label: "Any location", active: false }]
+              : []),
           ],
         }),
       ]
@@ -158,34 +167,102 @@ const gcpRuntimeAxes = (policy: GcpPolicy, intent: GcpIntent, action: NonNullabl
   })
 }
 
-/** Scro-verified structured target chips for GCP approvals derived from `gcpScopeAxesForAction` (D29). */
-export const gcpTargetChips = (intent: GcpIntent) => {
+const targetChip = (tone: EntityChip["tone"], label: string, text: string | undefined): ReadonlyArray<EntityChip> =>
+  text === undefined || text === "" || text === "(none)" || text === "(unknown)" ? [] : [{ tone, label, text }]
+
+/** Scro-verified structured target chips for GCP approvals (D29). */
+export const gcpTargetChips = (intent: GcpIntent): ReadonlyArray<EntityChip> => {
   const action = gcpAskedAction(intent)
   if (action === undefined) return []
   const axes = gcpScopeAxesForAction(action.action, { hasModel: action.targets.model !== undefined })
-  if (axes.length === 0) return []
-  return entityChipsFromAxes(axes, {
-    model: action.targets.model,
-    endpoint: action.targets.endpoint,
-    location: action.targets.location,
-    bucket: action.targets.bucket,
-    operation: vertexMethodShort(action.method),
+  if (axes.length > 0) {
+    const base = entityChipsFromAxes(axes, {
+      model: action.targets.model,
+      endpoint: action.targets.endpoint,
+      location: action.targets.location,
+      bucket: action.targets.bucket,
+      operation: vertexMethodShort(action.method),
+    })
+    const covered = new Set(axes.map((a) => a.targetSlot))
+    const opIdx = base.findIndex((c) => c.tone === "c")
+    const beforeOp = opIdx < 0 ? base : base.slice(0, opIdx)
+    const fromOp = opIdx < 0 ? [] : base.slice(opIdx)
+    const extras: ReadonlyArray<EntityChip> = [
+      ...(covered.has("object") ? [] : targetChip("b", gcpTargetLabels.object, action.targets.object)),
+      ...(covered.has("serviceAccount") ? [] : targetChip("plain", gcpTargetLabels.serviceAccount, action.targets.serviceAccount)),
+      ...(covered.has("project") ? [] : targetChip("plain", gcpTargetLabels.project, action.targets.project)),
+    ]
+    return [...beforeOp, ...extras, ...fromOp]
+  }
+  const primaryA: ReadonlyArray<EntityChip> = [
+    ...targetChip("a", gcpTargetLabels.serviceAccount, action.targets.serviceAccount),
+    ...targetChip("a", gcpTargetLabels.bucket, action.targets.bucket),
+    ...targetChip("a", gcpTargetLabels.model, action.targets.model),
+    ...targetChip("a", gcpTargetLabels.endpoint, action.targets.endpoint),
+  ]
+  const primaryB: ReadonlyArray<EntityChip> = [
+    ...targetChip("b", gcpTargetLabels.object, action.targets.object),
+    ...targetChip("b", gcpTargetLabels.location, action.targets.location),
+  ]
+  const projectTone: EntityChip["tone"] = primaryA.length === 0 ? "a" : primaryB.length === 0 ? "b" : "plain"
+  const projectChip = targetChip(projectTone, gcpTargetLabels.project, action.targets.project)
+  return [
+    ...primaryA,
+    ...(primaryA.length === 0 ? projectChip : []),
+    ...primaryB,
+    ...(primaryA.length === 0 ? [] : projectChip),
+    ...targetChip("c", "Operation", vertexMethodShort(action.method)),
+  ]
+}
+
+const vertexOperationWords = (title: string): string =>
+  titleWords(title.replace(/(?: of)? (?:deployed model|model|endpoint)$/i, ""))
+
+/** The approval sentence of a Vertex AI request or grant: the method, the model and the location, each on its own. */
+const buildVertexSentence = (
+  intent: GcpIntent,
+  options: {
+    readonly action: GcpActionName
+    readonly targets: GcpTargets
+    readonly resource: string | undefined
+    readonly modelMatch: GcpModelMatch
+    readonly locationMatch: GcpLocationMatch
+    readonly operationMatch: GcpOperationMatch
+  },
+): Sentence => {
+  const asked = gcpAskedAction(intent)
+  const model = asked?.targets.model ?? options.targets.model
+  const endpoint = asked?.targets.endpoint ?? options.targets.endpoint
+  const location = asked?.targets.location ?? options.targets.location
+  const project = options.targets.project ?? asked?.targets.project
+  const title = gcpPresenter.approval(intent)[0]?.title
+  return modelSentence({
+    ...(options.operationMatch === "anyAction" || title === undefined
+      ? anyOperation(options.action, gcpReachWords[options.action])
+      : { operation: vertexOperationWords(title) }),
+    model:
+      options.modelMatch === "any"
+        ? "any model"
+        : (model ?? (endpoint === undefined ? gcpResourceText(options.resource, false) : `endpoint ${endpoint}`)),
+    place:
+      options.locationMatch === "any"
+        ? "in any location"
+        : location === undefined
+          ? "in this location"
+          : `in ${location}`,
+    ...(project === undefined ? {} : { rest: ` of project ${project}` }),
   })
 }
 
-/** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
-/** The approval sentence of a Vertex AI request or grant: the method, the model and the location, each on its own. */
 const vertexSentence = (intent: GcpIntent, scope: GcpGrantScope): Sentence => {
-  const asked = gcpAskedAction(intent)
-  const { model, endpoint, location, project } = scope.targets
-  const named = asked?.targets.model ?? model
-  const where = asked?.targets.location ?? location
-  const title = gcpPresenter.approval(intent)[0]?.title
-  return modelSentence({
-    ...(scope.operationMatch === "anyAction" || title === undefined ? anyOperation(scope.action, gcpReachWords[scope.action]) : { operation: titleWords(title) }),
-    model: scope.modelMatch === "any" ? "any model" : (named ?? (endpoint === undefined ? gcpResourceText(scope.resource, false) : `endpoint ${endpoint}`)),
-    place: scope.locationMatch === "any" ? "in any location" : where === undefined ? "in this location" : `in ${where}`,
-    ...(project === undefined ? {} : { rest: ` of project ${project}` }),
+  const m = effectiveGcpMatchers(scope)
+  return buildVertexSentence(intent, {
+    action: scope.action,
+    targets: scope.targets,
+    resource: scope.resource,
+    modelMatch: m.modelMatch,
+    locationMatch: m.locationMatch,
+    operationMatch: m.operationMatch,
   })
 }
 
@@ -197,12 +274,33 @@ const operationIn = (intent: GcpIntent) => {
 
 /** The approval sentence of the request: its operation on its target. */
 const requestSentence = (intent: GcpIntent) => {
-  const operation = operationIn(intent)
   const action = gcpAskedAction(intent)
-  if (operation === undefined || action === undefined) return undefined
-  if (!isVertexComposableAction(action.action)) return operationSentence(operation)
-  const scope = gcpGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width: "exact" })
-  return scope === undefined ? undefined : vertexSentence(intent, scope)
+  if (action === undefined) return undefined
+  if (isVertexComposableAction(action.action)) {
+    return buildVertexSentence(intent, {
+      action: action.action,
+      targets: action.targets,
+      resource: action.resource,
+      modelMatch: "exact",
+      locationMatch: "exact",
+      operationMatch: "exact",
+    })
+  }
+  const title = gcpPresenter.approval(intent)[0]?.title
+  if (
+    title !== undefined &&
+    action.resource === undefined &&
+    action.targets.bucket !== undefined &&
+    action.targets.object === undefined &&
+    action.unknown.includes("object")
+  ) {
+    const verb = titleWords(title)
+    return / object$/i.test(verb)
+      ? sentence`${choice("operation", verb.replace(/ object$/i, ""))} ${choice("target", `unnamed object in bucket ${action.targets.bucket}`)}`
+      : sentence`${choice("operation", verb)} on ${choice("target", `unnamed object in bucket ${action.targets.bucket}`)}`
+  }
+  const operation = operationIn(intent)
+  return operation === undefined ? undefined : operationSentence(operation)
 }
 
 const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
@@ -234,18 +332,32 @@ const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
     scopeAxes: gcpRuntimeAxes(policy, intent, action),
     drafts: gcpStopAskingDrafts(policy, intent).map((draft) => ({
       reach: draft.reach,
-      chip: draft.reach === "project" ? "whole project" : gcpRuleChip(draft.rule),
+      chip: draft.reach === "project" && !isVertexComposableAction(draft.rule.action) ? "whole project" : gcpRuleChip(draft.rule),
       may: gcpRuleReach(draft.rule),
       ...(isVertexComposableAction(draft.rule.action) && draft.rule.resource === undefined && draft.rule.when?.endpoint === undefined
         ? {
             parts: modelSentence({
               ...anyOperation(action.action, gcpReachWords[action.action]),
-              model: draft.rule.when?.model ?? "any model",
+              model:
+                draft.rule.when?.model === undefined
+                  ? "any model or endpoint"
+                  : draft.rule.when.model === "*"
+                    ? "any model"
+                    : draft.rule.when.model,
               place: draft.rule.location === undefined ? "in any location" : `in ${draft.rule.location}`,
               ...(draft.rule.project === undefined ? {} : { rest: ` of project ${draft.rule.project}` }),
             }),
           }
-        : {}),
+        : isVertexComposableAction(draft.rule.action) && draft.rule.when?.endpoint !== undefined
+          ? {
+              parts: modelSentence({
+                ...anyOperation(action.action, gcpReachWords[action.action]),
+                model: `endpoint ${draft.rule.when.endpoint}`,
+                place: draft.rule.location === undefined ? "in any location" : `in ${draft.rule.location}`,
+                ...(draft.rule.project === undefined ? {} : { rest: ` of project ${draft.rule.project}` }),
+              }),
+            }
+          : {}),
       anyOf: draft.anyOf,
       highImpact: gcpAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
     })),

@@ -826,7 +826,7 @@ the floor denies says so.
 | `r2.lifecycle_write` | ask | 1 h, 5 | `lifecycle` `PUT`; finding: a rule that deletes objects | bucket |
 | `r2.public_write` | ask, H | none | `domains/managed` (the `r2.dev` URL), `domains/custom`, `custom_domains`: anyone can read the bucket | bucket |
 | `queue.write` | ask | 1 h, 100 | Queue create, update and delete, consumers; `messages`, `messages/batch`, `ack`, `purge` | queue |
-| `worker.deploy` | ask, H | 15 min, 5 | Script `PUT`, `content` `PUT`, `deployments` `POST`, `versions` `POST`, the Workers v2 versions and deployments, the legacy environment `content` and `settings`, the Workers for Platforms dispatch script `PUT`, `content`, `secrets` and `settings`; container registry credentials (§7.2); container applications `POST` and `PATCH` and their rollouts (C389); `workflows/{workflow_name}` and `triggers/{script_name}` `PUT` (R§9) | worker; bindings |
+| `worker.deploy` | ask, H | 15 min, 20 | Script `PUT`, `content` `PUT`, `deployments` `POST`, `versions` `POST`, the Workers v2 versions and deployments, the legacy environment `content` and `settings`, the Workers for Platforms dispatch script `PUT`, `content`, `secrets` and `settings`; container registry credentials (§7.2); container applications `POST` and `PATCH` and their rollouts (C389); `workflows/{workflow_name}` and `triggers/{script_name}` `PUT` (R§9) | worker; bindings |
 | `worker.preview` | ask | 1 h, 200 | The `dev --remote` previews (§8.2): each save uploads a preview that runs with the Worker's bindings | worker |
 | `worker.settings_write` | ask, H | 15 min, 5 | `settings`, `script-settings` `PATCH` (bindings, tail consumers, Logpush, observability), `schedules` `PUT`, `subdomain` `POST` and `DELETE`, `tags`, `usage-model`: a settings `PATCH` can give live code a new secret or store (verified, R§11 d) | worker |
 | `secret.write` | ask | 1 h, 20 | Worker `secrets` `PUT`, `secrets-bulk` `PATCH`, `secrets/{secret_name}` `DELETE`; Secrets Store secret writes; AI Search tokens, Workers Builds tokens and vulnerability scanner credentials, each a credential the request carries for the product to use | worker, store |
@@ -957,9 +957,9 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   past 64 KiB keeps `body_sha256`, which a rerun never matches: the form
   boundary is random per run (inference).
 - **So a deploy's approval page opens with a grant picked** on that one
-  Worker at the row's cap (15 min, 5 uses), at the width `anyOperation`; the
+  Worker at the row's cap (15 min, 20 uses), at the width `anyOperation`; the
   vault page shows what the page stored, so a link the agent writes approves
-  once (C287, C386). A late approval then lets the rerun through,
+  once (C287, C386, C-cloudflare-worker-deploy-uses). A late approval then lets the rerun through,
   and the other steps of one `wrangler deploy`, the triggers and the
   Workflows `PUT`, pass under the same grant where they share its action.
   A Worker with containers adds steps on other resources, each opening with
