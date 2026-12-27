@@ -118,7 +118,7 @@ export const mcpPolicyRules: PolicyRules<McpCallAction, McpRule, McpPolicy, McpT
   meta,
   otherAction: "mcp.list",
   scopeRank: (rule) => Math.max(rank(rule.tool), rank(rule.uri), rank(rule.prompt), rank(rule.credential)),
-  conditionRanks: (rule) => [rank(rule.when?.agent), rule.when?.schemaSha256 === undefined ? -1 : 1000],
+  conditionRanks: (rule) => [rule.when?.schemaSha256 === undefined ? -1 : 1000],
   matchRule,
 }
 
@@ -522,7 +522,7 @@ const mcpShadows = makeShadowChecker(
     { field: "uri", read: (r) => r.uri, rankIndex: 1 },
     { field: "prompt", read: (r) => r.prompt, rankIndex: 1 },
     agentDimension<McpRule>(),
-    { field: "when.schemaSha256", read: (r) => r.when?.schemaSha256, rankIndex: 4, starCoversUndefined: false },
+    { field: "when.schemaSha256", read: (r) => r.when?.schemaSha256, rankIndex: 3, starCoversUndefined: false },
   ],
   mcpRuleText,
 )

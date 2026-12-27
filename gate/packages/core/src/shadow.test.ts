@@ -240,6 +240,48 @@ describe("incomparable stricter-rule shadow detection (#158)", () => {
     assert.include(w.ruleText, "U+200B")
   })
 
+  it("detects when.agent: * shadowing on Hetzner and MCP without duplicate agent rank suppression", () => {
+    const hetznerWarnings = hetznerShadowWarnings({
+      rules: [
+        { action: "server.create", server: "web-staging", mode: "allow" },
+        { action: "server.create", server: "*", when: { agent: "*" }, mode: "deny" },
+      ],
+      grantCaps: [],
+    })
+    assert.lengthOf(hetznerWarnings, 1)
+    assert.deepStrictEqual(hetznerWarnings[0]?.addFields, [{ field: "when.agent", value: "*" }])
+    assert.deepStrictEqual(
+      hetznerShadowWarnings({
+        rules: [
+          { action: "server.create", server: "web-staging", when: { agent: "*" }, mode: "allow" },
+          { action: "server.create", server: "*", when: { agent: "*" }, mode: "deny" },
+        ],
+        grantCaps: [],
+      }),
+      [],
+    )
+
+    const mcpWarnings = mcpShadowWarnings({
+      rules: [
+        { action: "mcp.tool_call", tool: "search_docs", mode: "allow" },
+        { action: "mcp.tool_call", tool: "*", when: { agent: "*" }, mode: "deny" },
+      ],
+      grantCaps: [],
+    })
+    assert.lengthOf(mcpWarnings, 1)
+    assert.deepStrictEqual(mcpWarnings[0]?.addFields, [{ field: "when.agent", value: "*" }])
+    assert.deepStrictEqual(
+      mcpShadowWarnings({
+        rules: [
+          { action: "mcp.tool_call", tool: "search_docs", when: { agent: "*" }, mode: "allow" },
+          { action: "mcp.tool_call", tool: "*", when: { agent: "*" }, mode: "deny" },
+        ],
+        grantCaps: [],
+      }),
+      [],
+    )
+  })
+
   it("emits zero shadow warnings on every gate's default policy", () => {
     assert.deepStrictEqual(cloudflareShadowWarnings(cloudflareDefaultPolicy), [])
     assert.deepStrictEqual(flyShadowWarnings(flyDefaultPolicy), [])

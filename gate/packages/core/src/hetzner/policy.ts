@@ -105,7 +105,7 @@ export const hetznerPolicyRules: PolicyRules<HetznerCallAction, HetznerRule, Het
   meta,
   otherAction: "api.call",
   scopeRank: (rule) => rank(rule.server),
-  conditionRanks: (rule) => [rank(rule.when?.agent)],
+  conditionRanks: () => [],
   matchRule,
 }
 

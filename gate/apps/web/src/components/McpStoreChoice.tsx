@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { gateChangeLines, gateRuleWarnings } from "../lib/policy-view"
+import { gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
@@ -163,6 +163,7 @@ export function McpStoreChoice({ credentialId }: { readonly credentialId: string
             ruleWarnings={gateRuleWarnings(reviewing.review.review)}
             shadowWarnings={reviewing.review.review.shadowWarnings ?? []}
             shadowedRules={reviewing.review.review.shadowedRules ?? []}
+            empty={gateEmptyMessage("MCP", reviewing.review.base, reviewing.review.review)}
             busy={busy}
             opening={opening}
             signLabel="Sign on the vault page"
