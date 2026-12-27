@@ -22,6 +22,7 @@ import (
 type KeyRequests interface {
 	Ask(preset, secretPage string, env []string, s keybox.Sender) (keybox.Request, bool, error)
 	AskNames(id, preset string, env []string, s keybox.Sender) (keybox.Request, bool, error)
+	AskRules(id, preset string, prop keybox.RulesProposal, s keybox.Sender) (keybox.Request, bool, error)
 	AskCredentials(credentials, release []string, s keybox.Sender) (keybox.Request, bool, error)
 	Request(id []byte) (keybox.Request, error)
 	RequestFor(id []byte, tokenID string) (keybox.Request, error)
@@ -176,6 +177,18 @@ func (p *Proxy) serveRelease(body []byte, tok store.Token, sender keybox.Sender,
 // when another credential the token uses holds one of them. With credential
 // in place of preset, it is a names request: new placeholder names for
 // a credential the token uses, answered once the credential has them.
+type rulesAskBody struct {
+	Replace     bool              `json:"replace,omitempty"`
+	Allow       []allowlist.Rule  `json:"allow,omitempty"`
+	Ask         []allowlist.Rule  `json:"ask,omitempty"`
+	Deny        []allowlist.Rule  `json:"deny,omitempty"`
+	RemoveAllow []allowlist.Rule  `json:"remove_allow,omitempty"`
+	RemoveAsk   []allowlist.Rule  `json:"remove_ask,omitempty"`
+	RemoveDeny  []allowlist.Rule  `json:"remove_deny,omitempty"`
+	Hosts       []string          `json:"hosts,omitempty"`
+	Inject      []store.Injection `json:"inject,omitempty"`
+}
+
 func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender keybox.Sender,
 	answer func(int, any) bool, refuse func(intakeRefusal, string) bool, fail func(error) bool) bool {
 	switch path {
@@ -187,9 +200,16 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 			Credential  string          `json:"credential,omitempty"`
 			Credentials []string        `json:"credentials,omitempty"`
 			Release     []string        `json:"release,omitempty"`
+			Rules       *rulesAskBody   `json:"rules,omitempty"`
 		}
 		if err := intake.DecodeStrict(body, &in); err != nil {
 			return refuse(keysBadBody, "")
+		}
+		if in.Rules != nil {
+			if in.Credential == "" || in.Preset != "" || in.SecretPage != nil || len(in.Env) > 0 || len(in.Credentials) > 0 || len(in.Release) > 0 {
+				return refuse(keysBadBody, "a rules request names a credential and rules, and no preset, env, credentials or release")
+			}
+			return p.askRules(in.Credential, *in.Rules, tok, sender, answer, refuse, fail)
 		}
 		if len(in.Credentials) > 0 || len(in.Release) > 0 {
 			if in.Preset != "" || in.SecretPage != nil || len(in.Env) > 0 || in.Credential != "" {
@@ -250,6 +270,26 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 		if err != nil {
 			return fail(err)
 		}
+		if r.IsRules() {
+			v := requestResultView{State: "asked", Env: []string{}, ExpiresAt: r.ExpiresAt}
+			creds := p.cfg.Credentials.Credentials()
+			if r.State == keybox.Decided {
+				m := r.DecidedMatched
+				v.State, v.CredentialID, v.Matched = "answered", r.RulesOf, &m
+				if ci := slices.IndexFunc(creds, func(c store.Credential) bool { return c.ID == r.RulesOf }); ci >= 0 {
+					v.Env = nonNil(creds[ci].Env)
+				}
+			} else if tok.MayUse(r.RulesOf) {
+				if ci := slices.IndexFunc(creds, func(c store.Credential) bool { return c.ID == r.RulesOf }); ci >= 0 {
+					c := creds[ci]
+					if r.Rules.RulesMatch(c.Allow, c.Ask, c.Deny, c.Inject) {
+						m := true
+						v.State, v.CredentialID, v.Env, v.Matched = "answered", c.ID, nonNil(c.Env), &m
+					}
+				}
+			}
+			return answer(http.StatusOK, v)
+		}
 		if r.IsChange() {
 			v := requestResultView{State: "asked", Env: []string{}, ExpiresAt: r.ExpiresAt, AgentID: tok.CanonicalAgentID()}
 			var list []string
@@ -299,7 +339,7 @@ func (p *Proxy) asked(r keybox.Request, created bool) (int, askedView) {
 		url = p.cfg.VaultOrigin + "/#request=" + base64.RawURLEncoding.EncodeToString(r.ID)
 	}
 	title := ""
-	if r.NamesOf == "" && !r.IsChange() {
+	if r.NamesOf == "" && !r.IsChange() && !r.IsRules() {
 		if preset, ok := presets.Named(r.Preset); ok {
 			title = preset.Title
 		}
@@ -403,6 +443,277 @@ func (p *Proxy) askNames(id string, env []string, tok store.Token, sender keybox
 		}
 	}
 	r, created, err := p.cfg.Keys.AskNames(c.ID, presets.PresetOf(c), env, sender)
+	if err != nil {
+		return fail(err)
+	}
+	return answer(p.asked(r, created))
+}
+
+const (
+	maxRulesProposalList  = 128
+	maxRulesProposalHosts = 16
+)
+
+func isCustomInjectScheme(s store.Scheme) bool {
+	switch s {
+	case store.SchemeBearer, store.SchemeToken, store.SchemeKey, store.SchemeBasic, store.SchemeHeader:
+		return true
+	}
+	return false
+}
+
+func dedupeProposalRules(in []allowlist.Rule) []allowlist.Rule {
+	out := make([]allowlist.Rule, 0, len(in))
+	for _, r := range in {
+		if !slices.ContainsFunc(out, func(existing allowlist.Rule) bool { return keybox.SameRule(existing, r) }) {
+			out = append(out, allowlist.Rule{Host: r.Host, Methods: slices.Clone(r.Methods), Path: r.Path})
+		}
+	}
+	return out
+}
+
+func applyRuleDiff(current, add, remove []allowlist.Rule, removeLabel, credID string) ([]allowlist.Rule, string) {
+	out := make([]allowlist.Rule, 0, len(current)+len(add))
+	for _, r := range current {
+		out = append(out, allowlist.Rule{Host: r.Host, Methods: slices.Clone(r.Methods), Path: r.Path})
+	}
+	for _, rem := range remove {
+		i := slices.IndexFunc(out, func(existing allowlist.Rule) bool { return keybox.SameRule(existing, rem) })
+		if i < 0 {
+			return nil, removeLabel + " rule " + allowlist.FormatRule(rem) + " is not on " + credID
+		}
+		out = slices.Delete(out, i, i+1)
+	}
+	for _, r := range add {
+		if !slices.ContainsFunc(out, func(existing allowlist.Rule) bool { return keybox.SameRule(existing, r) }) {
+			out = append(out, allowlist.Rule{Host: r.Host, Methods: slices.Clone(r.Methods), Path: r.Path})
+		}
+	}
+	return out, ""
+}
+
+// askRules serves a rules proposal request (`scro key rules propose`):
+// validates the proposed allow/ask/deny rules, removals, and optional custom
+// credential host/injection widening against the stored credential and
+// credential.set_rules invariants before opening a request the vault page
+// opens prefilled in Edit rules.
+func (p *Proxy) askRules(id string, in rulesAskBody, tok store.Token, sender keybox.Sender,
+	answer func(int, any) bool, refuse func(intakeRefusal, string) bool, fail func(error) bool) bool {
+	bad := func(msg string) bool {
+		return refuse(intakeRefusal{http.StatusBadRequest, "bad_request", msg}, "")
+	}
+	if in.Replace {
+		if len(in.RemoveAllow)+len(in.RemoveAsk)+len(in.RemoveDeny) > 0 {
+			return bad("--replace replaces all rules and cannot be combined with --remove-allow, --remove-ask or --remove-deny")
+		}
+		if len(in.Allow) == 0 && len(in.Ask) == 0 {
+			return bad("--replace needs at least one --allow or --ask rule")
+		}
+	} else if len(in.Allow)+len(in.Ask)+len(in.Deny)+len(in.RemoveAllow)+len(in.RemoveAsk)+len(in.RemoveDeny)+len(in.Hosts)+len(in.Inject) == 0 {
+		return bad("propose at least one rule, removal, host or injection change")
+	}
+	for label, list := range map[string][]allowlist.Rule{
+		"allow":        in.Allow,
+		"ask":          in.Ask,
+		"deny":         in.Deny,
+		"remove_allow": in.RemoveAllow,
+		"remove_ask":   in.RemoveAsk,
+		"remove_deny":  in.RemoveDeny,
+	} {
+		if len(list) > maxRulesProposalList {
+			return bad(label + " names at most 128 rules")
+		}
+		if err := allowlist.ValidateRules(list); err != nil {
+			return bad(label + ": " + err.Error())
+		}
+	}
+	if len(in.Hosts) > maxRulesProposalHosts {
+		return bad("hosts names at most 16 hosts")
+	}
+	if len(in.Inject) > maxRulesProposalHosts {
+		return bad("inject names at most 16 injections")
+	}
+	creds := p.cfg.Credentials.Credentials()
+	tokCreds := presets.TokenCredentials(tok, creds)
+	i := slices.IndexFunc(tokCreds, func(c store.Credential) bool { return c.ID == id })
+	if i < 0 {
+		return refuse(intakeRefusal{http.StatusNotFound, "unknown_credential", "this token uses no credential with this id; name one it uses, such as the id in a placeholder of the env file"}, "")
+	}
+	c := tokCreds[i]
+	isCustom := c.Gate == "" && presets.PresetOf(c) == presets.Custom
+	if !isCustom && (len(in.Hosts) > 0 || len(in.Inject) > 0) {
+		return bad("widening hosts or changing injections is supported only for custom credentials")
+	}
+	requestedHosts := map[string]string{}
+	for _, host := range in.Hosts {
+		if host != strings.ToLower(host) {
+			return bad("host " + safeName(host) + " must be lowercase")
+		}
+		canon, err := allowlist.CanonicalHost(host)
+		if err != nil {
+			return bad("host " + safeName(host) + ": " + err.Error())
+		}
+		requestedHosts[canon] = host
+	}
+	injectByHost := map[string]store.Injection{}
+	for idx, inj := range in.Inject {
+		if inj.Host != strings.ToLower(inj.Host) {
+			return bad("inject host must be lowercase")
+		}
+		canon, err := allowlist.CanonicalHost(inj.Host)
+		if err != nil {
+			return bad("inject host: " + err.Error())
+		}
+		if !isCustomInjectScheme(inj.Scheme) {
+			return bad("inject supports bearer, token, key, basic or header only")
+		}
+		if _, dup := injectByHost[canon]; dup {
+			return bad("inject names host " + safeName(inj.Host) + " more than once")
+		}
+		injectByHost[canon] = in.Inject[idx]
+	}
+	existingHosts := map[string]string{}
+	for _, r := range slices.Concat(c.Allow, c.Ask) {
+		if canon, err := allowlist.CanonicalHost(r.Host); err == nil {
+			existingHosts[canon] = r.Host
+		}
+	}
+	for _, inj := range c.Inject {
+		if canon, err := allowlist.CanonicalHost(inj.Host); err == nil {
+			if _, ok := existingHosts[canon]; !ok {
+				existingHosts[canon] = inj.Host
+			}
+		}
+	}
+	var nextAllow, nextAsk, nextDeny []allowlist.Rule
+	if in.Replace {
+		nextAllow = dedupeProposalRules(in.Allow)
+		nextAsk = dedupeProposalRules(in.Ask)
+		nextDeny = dedupeProposalRules(in.Deny)
+	} else {
+		var problem string
+		if nextAllow, problem = applyRuleDiff(c.Allow, in.Allow, in.RemoveAllow, "remove_allow", c.ID); problem != "" {
+			return bad(problem)
+		}
+		if nextAsk, problem = applyRuleDiff(c.Ask, in.Ask, in.RemoveAsk, "remove_ask", c.ID); problem != "" {
+			return bad(problem)
+		}
+		if nextDeny, problem = applyRuleDiff(c.Deny, in.Deny, in.RemoveDeny, "remove_deny", c.ID); problem != "" {
+			return bad(problem)
+		}
+	}
+	if nextDeny == nil {
+		nextDeny = []allowlist.Rule{}
+	}
+	coveredHosts := map[string]string{}
+	coveredOrder := make([]string, 0)
+	for _, r := range slices.Concat(nextAllow, nextAsk) {
+		canon, err := allowlist.CanonicalHost(r.Host)
+		if err != nil {
+			return bad(err.Error())
+		}
+		if _, ok := existingHosts[canon]; !ok {
+			if _, widened := requestedHosts[canon]; !widened {
+				if isCustom {
+					return bad("host " + r.Host + " is not on " + c.ID + "; pass --host " + r.Host + " to widen a custom credential to a new host")
+				}
+				return bad("host " + r.Host + " is not a host of " + c.ID)
+			}
+		}
+		if _, seen := coveredHosts[canon]; !seen {
+			if display, ok := requestedHosts[canon]; ok {
+				coveredHosts[canon] = display
+			} else {
+				coveredHosts[canon] = r.Host
+			}
+			coveredOrder = append(coveredOrder, canon)
+		}
+	}
+	for _, r := range nextDeny {
+		canon, err := allowlist.CanonicalHost(r.Host)
+		if err != nil {
+			return bad(err.Error())
+		}
+		if _, ok := existingHosts[canon]; !ok {
+			if _, widened := requestedHosts[canon]; !widened {
+				if isCustom {
+					return bad("deny host " + r.Host + " is not on " + c.ID + "; pass --host " + r.Host + " to widen a custom credential to a new host")
+				}
+				return bad("deny host " + r.Host + " is not a host of " + c.ID)
+			}
+		}
+	}
+	for canon, host := range requestedHosts {
+		if _, ok := coveredHosts[canon]; !ok {
+			return bad("host " + host + " needs at least one --allow or --ask rule")
+		}
+	}
+	for canon, inj := range injectByHost {
+		if _, ok := coveredHosts[canon]; !ok {
+			return bad("inject host " + inj.Host + " is not named in any allow or ask rule")
+		}
+	}
+	// Build nextInject: start from existing injections, apply explicit
+	// custom overrides, drop hosts no longer in allow/ask, and infer the
+	// shared custom scheme for new --host entries when unambiguous.
+	existingInject := map[string]store.Injection{}
+	var sharedScheme store.Scheme
+	var sharedName string
+	sharedOK := len(c.Inject) > 0
+	for idx, inj := range c.Inject {
+		if canon, err := allowlist.CanonicalHost(inj.Host); err == nil {
+			existingInject[canon] = inj
+		}
+		if !isCustomInjectScheme(inj.Scheme) {
+			sharedOK = false
+		} else if idx == 0 {
+			sharedScheme, sharedName = inj.Scheme, inj.Name
+		} else if inj.Scheme != sharedScheme || inj.Name != sharedName {
+			sharedOK = false
+		}
+	}
+	nextInject := make([]store.Injection, 0, len(coveredOrder))
+	for _, canon := range coveredOrder {
+		if inj, ok := injectByHost[canon]; ok {
+			nextInject = append(nextInject, inj)
+		} else if inj, ok := existingInject[canon]; ok {
+			nextInject = append(nextInject, inj)
+		} else if sharedOK {
+			nextInject = append(nextInject, store.Injection{Host: coveredHosts[canon], Scheme: sharedScheme, Name: sharedName})
+		} else {
+			display := coveredHosts[canon]
+			return bad("host " + display + " needs --inject (e.g. --inject \"" + display + " bearer\") because " + c.ID + " uses more than one injection scheme")
+		}
+	}
+	if err := p.cfg.Keys.CheckSetRules(c, nextAllow, nextAsk, nextDeny, nextInject); err != nil {
+		return bad(err.Error())
+	}
+	if keybox.RulesEqual(c.Allow, nextAllow) && keybox.RulesEqual(c.Ask, nextAsk) && keybox.RulesEqual(c.Deny, nextDeny) && keybox.InjectionsEqual(c.Inject, nextInject) {
+		return refuse(intakeRefusal{http.StatusConflict, "has_rules", "the credential " + c.ID + " already has these rules"}, "")
+	}
+	var addedHosts []string
+	for _, canon := range coveredOrder {
+		if _, existed := existingHosts[canon]; !existed {
+			addedHosts = append(addedHosts, coveredHosts[canon])
+		}
+	}
+	slices.Sort(addedHosts)
+	prop := keybox.RulesProposal{
+		Replace:       in.Replace,
+		Allow:         nextAllow,
+		Ask:           nextAsk,
+		Deny:          nextDeny,
+		Inject:        nextInject,
+		AddedHosts:    addedHosts,
+		BaseUpdatedAt: c.UpdatedAt,
+		AddAllow:      dedupeProposalRules(in.Allow),
+		AddAsk:        dedupeProposalRules(in.Ask),
+		AddDeny:       dedupeProposalRules(in.Deny),
+		RemoveAllow:   dedupeProposalRules(in.RemoveAllow),
+		RemoveAsk:     dedupeProposalRules(in.RemoveAsk),
+		RemoveDeny:    dedupeProposalRules(in.RemoveDeny),
+	}
+	r, created, err := p.cfg.Keys.AskRules(c.ID, presets.PresetOf(c), prop, sender)
 	if err != nil {
 		return fail(err)
 	}

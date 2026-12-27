@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -18,10 +19,27 @@ type KeyRequests interface {
 	Request(id []byte) (keybox.Request, error)
 	CheckRequest(id []byte, tokenID string) error
 	DecideRequest(id []byte, tokenID string, credentials []string) error
+	DecideRulesRequests(credID string, allow, ask, deny []allowlist.Rule, inject []store.Injection)
 }
 
 func noCredentialRequest() error {
 	return &apiError{http.StatusNotFound, "not_found", "this request is closed: it was not answered within an hour, the vault locked, or the proxy process restarted"}
+}
+
+type rulesProposalView struct {
+	Replace       bool              `json:"replace"`
+	Allow         []allowlist.Rule  `json:"allow"`
+	Ask           []allowlist.Rule  `json:"ask"`
+	Deny          []allowlist.Rule  `json:"deny"`
+	Inject        []store.Injection `json:"inject"`
+	AddedHosts    []string          `json:"added_hosts"`
+	BaseUpdatedAt *time.Time        `json:"base_updated_at,omitempty"`
+	AddAllow      []allowlist.Rule  `json:"add_allow"`
+	AddAsk        []allowlist.Rule  `json:"add_ask"`
+	AddDeny       []allowlist.Rule  `json:"add_deny"`
+	RemoveAllow   []allowlist.Rule  `json:"remove_allow"`
+	RemoveAsk     []allowlist.Rule  `json:"remove_ask"`
+	RemoveDeny    []allowlist.Rule  `json:"remove_deny"`
 }
 
 // credentialRequestView is a credential request as the vault page reads it. Answered
@@ -51,6 +69,10 @@ type credentialRequestView struct {
 	// NamesOf is the credential whose placeholder names a names request
 	// asks to change to Env; "" for a request for a key.
 	NamesOf string `json:"names_of"`
+	// RulesOf is the credential whose rules a rules request asks to change
+	// to RulesProposal; "" for any other request kind.
+	RulesOf       string             `json:"rules_of,omitempty"`
+	RulesProposal *rulesProposalView `json:"rules_proposal,omitempty"`
 }
 
 // changeRequestMatched reports whether tok holds every credential r asks to
@@ -80,6 +102,40 @@ func viewCredentialRequest(r keybox.Request, st store.State) credentialRequestVi
 		Decided: r.State == keybox.Decided, NamesOf: r.NamesOf,
 		AgentID: r.Sender.AgentID, TokenID: r.Sender.TokenID, TokenLabel: r.Sender.TokenLabel, AgentAddr: r.Sender.AgentAddr,
 		AskedAt: r.AskedAt, ExpiresAt: r.ExpiresAt,
+	}
+	if r.IsRules() {
+		v.RulesOf = r.RulesOf
+		var baseUpdatedAt *time.Time
+		if !r.Rules.BaseUpdatedAt.IsZero() {
+			t := r.Rules.BaseUpdatedAt.UTC()
+			baseUpdatedAt = &t
+		}
+		v.RulesProposal = &rulesProposalView{
+			Replace:       r.Rules.Replace,
+			Allow:         nonNilRules(r.Rules.Allow),
+			Ask:           nonNilRules(r.Rules.Ask),
+			Deny:          nonNilRules(r.Rules.Deny),
+			Inject:        nonNilInjections(r.Rules.Inject),
+			AddedHosts:    nonNilStrings(r.Rules.AddedHosts),
+			BaseUpdatedAt: baseUpdatedAt,
+			AddAllow:      nonNilRules(r.Rules.AddAllow),
+			AddAsk:        nonNilRules(r.Rules.AddAsk),
+			AddDeny:       nonNilRules(r.Rules.AddDeny),
+			RemoveAllow:   nonNilRules(r.Rules.RemoveAllow),
+			RemoveAsk:     nonNilRules(r.Rules.RemoveAsk),
+			RemoveDeny:    nonNilRules(r.Rules.RemoveDeny),
+		}
+		if r.State == keybox.Decided {
+			v.Answered, v.CredentialID = true, r.RulesOf
+		} else if i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == r.Sender.TokenID }); i >= 0 && st.Tokens[i].MayUse(r.RulesOf) {
+			if ci := slices.IndexFunc(st.Credentials, func(c store.Credential) bool { return c.ID == r.RulesOf }); ci >= 0 {
+				c := st.Credentials[ci]
+				if r.Rules.RulesMatch(c.Allow, c.Ask, c.Deny, c.Inject) {
+					v.Answered, v.CredentialID = true, c.ID
+				}
+			}
+		}
+		return v
 	}
 	if r.IsChange() {
 		if r.State == keybox.Decided {

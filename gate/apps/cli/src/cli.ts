@@ -64,6 +64,7 @@ import { releaseKey } from "./keys/release-key"
 import { KeyInput } from "./keys/key-input"
 import { maxRequestWaitMillis, requestCredentials, requestKey } from "./keys/request-key"
 import { requestNames } from "./keys/request-names"
+import { proposeKeyRules, validateRulesProposalInput } from "./keys/propose-rules"
 import { setupEnvInProcess } from "./keys/setup-env"
 import { connectFromPrompt, setupDoneLines } from "./keys/setup-proxy"
 import { type Injection, parseInjection, parseRule } from "./keys/wire"
@@ -2379,6 +2380,117 @@ const makeRequestNamesCommand = <const Name extends string>(name: Name, argvPref
 const keyNamesCommand = makeRequestNamesCommand("names", ["key", "names"])
 const requestNamesCommand = makeRequestNamesCommand("request-names", ["request-names"]).pipe(Command.unlisted)
 
+const keyRulesProposeCommand = Command.make(
+  "propose",
+  {
+    credential: Argument.String("credential-id").pipe(
+      Argument.withDescription(
+        "The stored credential whose rules to change, one this machine's token uses, such as custom-k3n9x2ab",
+      ),
+    ),
+    allow: Flag.String("allow").pipe(
+      Flag.withDescription("Allow rule to add (or full allow list with --replace), as METHODS host/path, e.g. \"GET api.example.com/v1/**\". Repeat for several."),
+      Flag.atLeast(0),
+    ),
+    ask: Flag.String("ask").pipe(
+      Flag.withDescription("Ask rule to add (or full ask list with --replace), as METHODS host/path. Repeat for several."),
+      Flag.atLeast(0),
+    ),
+    deny: Flag.String("deny").pipe(
+      Flag.withDescription("Deny rule to add (or full deny list with --replace), as METHODS host/path. Repeat for several."),
+      Flag.atLeast(0),
+    ),
+    removeAllow: Flag.String("remove-allow").pipe(
+      Flag.withDescription("Existing allow rule to remove, as METHODS host/path. Cannot be combined with --replace. Repeat for several."),
+      Flag.atLeast(0),
+    ),
+    removeAsk: Flag.String("remove-ask").pipe(
+      Flag.withDescription("Existing ask rule to remove, as METHODS host/path. Cannot be combined with --replace. Repeat for several."),
+      Flag.atLeast(0),
+    ),
+    removeDeny: Flag.String("remove-deny").pipe(
+      Flag.withDescription("Existing deny rule to remove, as METHODS host/path. Cannot be combined with --replace. Repeat for several."),
+      Flag.atLeast(0),
+    ),
+    replace: Flag.Boolean("replace").pipe(
+      Flag.withDescription("Replace the credential's entire allow, ask and deny rule sets instead of applying an additive diff."),
+      Flag.withDefault(false),
+    ),
+    host: Flag.String("host").pipe(
+      Flag.withDescription("For custom credentials: widen the credential to an additional host, such as api2.example.com. Repeat for several."),
+      Flag.atLeast(0),
+    ),
+    inject: Flag.String("inject").pipe(
+      Flag.withDescription("For custom credentials: how the secret is sent on a host, as \"host scheme [name]\" or \"scheme [name]\" for every --host. Repeat for several."),
+      Flag.atLeast(0),
+    ),
+    timeout: Flag.String("timeout").pipe(
+      Flag.withDescription("How long to wait: 90s, 5m (default 100s, at most 1h). The default stays under common 2 min command limits."),
+      Flag.withDefault("100s"),
+    ),
+  },
+  ({ credential, allow, ask, deny, removeAllow, removeAsk, removeDeny, replace, host, inject, timeout }) =>
+    reported(
+      exited(
+        Effect.gen(function* () {
+          const timeoutMillis = yield* parseDuration(timeout)
+          if (timeoutMillis > maxRequestWaitMillis) return yield* new UsageError({ message: "--timeout is at most 1h: a request stays open 1 h" })
+          const validated = yield* validateRulesProposalInput({
+            credential,
+            replace,
+            allow,
+            ask,
+            deny,
+            removeAllow,
+            removeAsk,
+            removeDeny,
+            hosts: host,
+            inject,
+          })
+          const flagArgs = [
+            ...(replace ? ["--replace"] : []),
+            ...host.flatMap((v) => ["--host", v]),
+            ...allow.flatMap((v) => ["--allow", v]),
+            ...ask.flatMap((v) => ["--ask", v]),
+            ...deny.flatMap((v) => ["--deny", v]),
+            ...removeAllow.flatMap((v) => ["--remove-allow", v]),
+            ...removeAsk.flatMap((v) => ["--remove-ask", v]),
+            ...removeDeny.flatMap((v) => ["--remove-deny", v]),
+            ...inject.flatMap((v) => ["--inject", v]),
+          ]
+          const rerun = ["scro", "key", "rules", "propose", credential, ...flagArgs].map(shellArg).join(" ")
+          return yield* withEnvFileLoaded(
+            ["key", "rules", "propose", credential, ...flagArgs, "--timeout", timeout],
+            proposeKeyRules(validated, timeoutMillis, rerun),
+          )
+        }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "Propose allow, ask or deny rule changes (and optional custom credential --host widening) for a credential this machine uses; prints the vault page's link that opens Edit rules prefilled with the proposed diff, and waits until applied. Exit 0 once applied, 2 not yet (run it again to keep waiting), 1 error.",
+  ),
+  Command.withExamples([
+    {
+      command: "scro key rules propose custom-k3n9x2ab --allow 'POST api.example.com/v1/items'",
+      description: "Propose adding an allow rule to a custom credential",
+    },
+    {
+      command: "scro key rules propose custom-k3n9x2ab --host api2.example.com --allow 'GET api2.example.com/v2/**'",
+      description: "Propose widening a custom credential to a second host",
+    },
+    {
+      command: "scro key rules propose custom-k3n9x2ab --replace --allow 'GET api.example.com/v1/**' --ask 'POST api.example.com/v1/jobs'",
+      description: "Propose replacing a credential's full rule set",
+    },
+  ]),
+)
+
+const keyRulesCommand = Command.make("rules").pipe(
+  Command.withDescription("Propose credential route-rule changes (allow, ask, deny, and custom credential host widening) for review on the vault page."),
+  Command.withSubcommands([keyRulesProposeCommand]),
+)
+
 const keyListCommand = Command.make("list", {}, () =>
   reported(Effect.flatMap(listKeys, (reply) => output(reply, formatKeyList, formatKeyListTable))),
 ).pipe(
@@ -2393,7 +2505,7 @@ const keyPresetsCommand = Command.make("presets", {}, () =>
 
 const keyCommand = Command.make("key").pipe(
   Command.withDescription(
-    "Manage vaulted credentials: list lists this token's keys, presets lists the presets add takes, add sends a new key, replace rotates a stored key in place, request asks the person for a key or stored credential ids, names asks to change placeholder names, release takes keys off this token, import moves local keys into the vault.",
+    "Manage vaulted credentials: list lists this token's keys, presets lists the presets add takes, add sends a new key, replace rotates a stored key in place, request asks the person for a key or stored credential ids, names asks to change placeholder names, rules proposes route-rule changes, release takes keys off this token, import moves local keys into the vault.",
   ),
   Command.withSubcommands([
     keyListCommand,
@@ -2402,6 +2514,7 @@ const keyCommand = Command.make("key").pipe(
     keyReplaceCommand,
     keyRequestCommand,
     keyNamesCommand,
+    keyRulesCommand,
     keyReleaseCommand,
     keyImportCommand,
   ]),

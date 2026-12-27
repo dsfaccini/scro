@@ -86,6 +86,11 @@ describe("key notices, from one poll", () => {
       title: "buildbox asks to rename its DeepSeek key's names",
       body: "Review the names on the vault page.",
     })
+    const rulesReq: KeyNotice = { kind: "credential_request", id: "R4".padEnd(22, "A"), preset: "custom", title: "custom", agent_id: "buildbox", token_label: "", expires_at: "2026-11-26T13:14:00Z", rules: true }
+    assert.deepStrictEqual(keyNoticeText(rulesReq), {
+      title: "buildbox asks to change its custom key's rules",
+      body: "Review the rules on the vault page.",
+    })
     const change: KeyNotice = { kind: "credential_request", id: "R3".padEnd(22, "A"), add: 3, remove: 2, agent_id: "buildbox", token_label: "Mac", expires_at: "2026-11-26T13:14:00Z" }
     assert.deepStrictEqual(keyNoticeText(change), {
       title: "Mac asks to change its credentials",

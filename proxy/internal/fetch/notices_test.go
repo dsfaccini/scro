@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -64,6 +65,28 @@ func TestNoticesRead(t *testing.T) {
 		{ID: bytes.Repeat([]byte{3}, 16), Preset: "typesafe", Sender: keybox.Sender{AgentID: "ci", TokenID: "CCECAwQFBgc"}, ExpiresAt: expires},
 		// A names request, open until the credential has its names.
 		{ID: bytes.Repeat([]byte{5}, 16), Preset: "typesafe", NamesOf: "typesafe-k3n9x2ab", Env: []string{"TS_KEY"}, Sender: keybox.Sender{AgentID: "ci", TokenID: "CCECAwQFBgc"}, ExpiresAt: expires},
+		// A rules request, open until credential.set_rules commits or rules match.
+		{
+			ID:      bytes.Repeat([]byte{6}, 16),
+			Preset:  "typesafe",
+			RulesOf: "typesafe-k3n9x2ab",
+			Rules: &keybox.RulesProposal{
+				Allow:  append(ts.Allow, allowlist.Rule{Host: "api.typesafe.example", Methods: []string{"POST"}, Path: "/v1/jobs"}),
+				Deny:   ts.Deny,
+				Inject: ts.Inject,
+			},
+			Sender:    keybox.Sender{AgentID: "ci", TokenID: "CCECAwQFBgc"},
+			ExpiresAt: expires,
+		},
+		// Answered rules request: rules already match the stored credential.
+		{
+			ID:        bytes.Repeat([]byte{7}, 16),
+			Preset:    "typesafe",
+			RulesOf:   "typesafe-k3n9x2ab",
+			Rules:     &keybox.RulesProposal{Allow: ts.Allow, Deny: ts.Deny, Inject: ts.Inject},
+			Sender:    keybox.Sender{AgentID: "ci", TokenID: "CCECAwQFBgc"},
+			ExpiresAt: expires,
+		},
 	}
 	hs.vaultState.set(VaultState{Vault: "locked", Since: t0, LockedBy: "start"})
 	if w := read(http.MethodGet, seamSecret); w.Code != http.StatusServiceUnavailable || w.Body.String() != `{"error":"vault locked"}`+"\n" {
@@ -74,7 +97,8 @@ func TestNoticesRead(t *testing.T) {
 	want := `{"notices":[` +
 		`{"kind":"credential_offer","id":"AQEBAQEBAQEBAQEBAQEBAQ","preset":"typesafe","title":"TypeSafe","agent_id":"zeppelin-claude","token_label":"Mac","code":"4821 9930","expires_at":"2026-11-26T12:14:00Z"},` +
 		`{"kind":"credential_request","id":"AgICAgICAgICAgICAgICAg","preset":"typesafe","title":"TypeSafe","agent_id":"buildbox","token_label":"","expires_at":"2026-11-26T13:14:00Z"},` +
-		`{"kind":"credential_request","id":"BQUFBQUFBQUFBQUFBQUFBQ","preset":"typesafe","title":"TypeSafe","agent_id":"ci","token_label":"","expires_at":"2026-11-26T12:14:00Z","names":true}]}` + "\n"
+		`{"kind":"credential_request","id":"BQUFBQUFBQUFBQUFBQUFBQ","preset":"typesafe","title":"TypeSafe","agent_id":"ci","token_label":"","expires_at":"2026-11-26T12:14:00Z","names":true},` +
+		`{"kind":"credential_request","id":"BgYGBgYGBgYGBgYGBgYGBg","preset":"typesafe","title":"TypeSafe","agent_id":"ci","token_label":"","expires_at":"2026-11-26T12:14:00Z","rules":true}]}` + "\n"
 	if w.Code != http.StatusOK || w.Body.String() != want {
 		t.Fatalf("read = %d\n got %s\nwant %s", w.Code, w.Body.String(), want)
 	}
