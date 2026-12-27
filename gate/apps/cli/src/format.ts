@@ -192,6 +192,9 @@ export const formatPolicy = (reply: PolicyReply): ReadonlyArray<string> => {
       ...reply.loopholes
         .filter((l) => l.rule === i)
         .map(({ action, loophole }) => `     loophole warning, ${e(action)}: ${e(loopholeText(loophole))}`),
+      ...(reply.shadowWarnings ?? [])
+        .filter((w) => w.rule === i)
+        .map((w) => `     shadow warning: ${e(w.message)}`),
     ]),
   ]
 }
@@ -213,6 +216,9 @@ export const formatGatePolicy = (reply: GatePolicyReply): ReadonlyArray<string> 
       ...reply.loopholes
         .filter((l) => l.rule === i)
         .map(({ action, loophole }) => `     loophole warning, ${e(action)}: ${e(loopholeText(loophole))}`),
+      ...(reply.shadowWarnings ?? [])
+        .filter((w) => w.rule === i)
+        .map((w) => `     shadow warning: ${e(w.message)}`),
     ]),
   ]
 }
@@ -283,6 +289,7 @@ export const formatProposalCreated = (created: ProposalCreated): ReadonlyArray<s
   `proposal ${e(created.id)} is open. Nothing changes until the person signs it at`,
   `  ${e(created.url)}`,
   ...created.noEffect.map((line) => `warning: ${e(line)}`),
+  ...(created.shadowWarnings ?? []).map((w) => `warning: rule ${w.rule + 1} (${e(w.ruleText)}): ${e(w.message)}`),
 ]
 
 export const formatUnfreezeRequested = (asked: UnfreezeRequested): ReadonlyArray<string> => [e(asked.message)]

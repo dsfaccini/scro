@@ -3218,6 +3218,7 @@ details.fold[open] > summary {
   border-radius: var(--radius-sm);
   background: var(--ask-soft);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .rule-note .icon {

@@ -414,7 +414,7 @@ const policyShowCommand = Command.make("show", { gate: gateFlag }, ({ gate }) =>
   ),
 ).pipe(
   Command.withDescription(
-    "Show a gate's policy in force, GitHub's without --gate, read-only, with the loophole warnings the person sees beside its rules: what a rule lets leak outside scro, and a narrower alternative you can propose",
+    "Show a gate's policy in force, GitHub's without --gate, read-only, with the loophole warnings and shadow warnings beside its rules",
   ),
 )
 

@@ -34,6 +34,8 @@ import {
   hetznerEditGuide,
   hetznerEditsWithoutEffect,
   hetznerEditText,
+  hetznerShadowedAddedRules,
+  hetznerShadowWarnings,
   hetznerGateId,
   type HetznerGateTypes,
   hetznerGrantContains,
@@ -399,6 +401,8 @@ export const hetznerPolicyPages: PolicyPages<HetznerGateTypes> = {
   lowerDesiredPolicy: (base, desired) => lowerRuleAndGrantCapPolicy(base, desired),
   editText: hetznerEditText,
   ruleLoopholes: (rule) => ruleLoopholesWith(hetznerPolicyRules, rule),
+  shadowWarnings: hetznerShadowWarnings,
+  shadowedAddedRules: hetznerShadowedAddedRules,
   changeNamesGate: true,
   firstBaseline: () => hetznerDefaultPolicy,
   comparer: () => ({

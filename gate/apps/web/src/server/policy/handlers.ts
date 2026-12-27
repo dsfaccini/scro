@@ -4,7 +4,7 @@
  * without one it is GitHub's, as before there were two gates. Nothing here
  * changes the policy in force: a draft waits for the vault page.
  */
-import type { GateTypes } from "@scro/core"
+import { classifyEmptyDiff, type GateTypes } from "@scro/core"
 import { Effect, Option, Schema } from "effect"
 import { PolicyDraftRequest, PolicyReviewRequest } from "../../lib/api"
 import type { ServedGate } from "../authorize/served-gate"
@@ -105,6 +105,39 @@ export const getPolicy = (request: Request) =>
     ),
   )
 
+const EmptyableReview = Schema.Struct({
+  tooLarge: Schema.Boolean,
+  lines: Schema.Array(Schema.Unknown),
+})
+
+/**
+ * Adds incomparable shadow warnings (`#158`) and, for empty non-GitHub diffs,
+ * the reason nothing changed (`#159`) plus any other shadowed added rules.
+ */
+export const enrichReview = <T extends GateTypes, R>(
+  gate: ServedGate<T, R>,
+  baseline: T["policy"],
+  next: T["policy"],
+  json: object,
+) => {
+  const shadowWarnings = gate.policyPages.shadowWarnings?.(next) ?? []
+  const decoded = Schema.decodeUnknownOption(EmptyableReview)(json)
+  if (Option.isSome(decoded) && !decoded.value.tooLarge && decoded.value.lines.length === 0) {
+    const shadowedAdded = gate.policyPages.shadowedAddedRules?.(baseline, next) ?? []
+    const { emptyReason, shadowedRules } = classifyEmptyDiff({ baseline, next, shadowWarnings, shadowedAdded })
+    return {
+      ...json,
+      ...(shadowWarnings.length === 0 ? {} : { shadowWarnings }),
+      emptyReason,
+      ...(shadowedRules.length === 0 ? {} : { shadowedRules }),
+    }
+  }
+  return {
+    ...json,
+    ...(shadowWarnings.length === 0 ? {} : { shadowWarnings }),
+  }
+}
+
 const review = <T extends GateTypes>(gate: ServedGate<T, GateServices>, body: typeof PolicyReviewRequest.Type) =>
   Effect.gen(function* () {
     const policy = yield* decodePolicy(gate, body.policy)
@@ -112,8 +145,9 @@ const review = <T extends GateTypes>(gate: ServedGate<T, GateServices>, body: ty
     if (inForce.version !== body.base) return yield* stalePolicy
     const baseline = reviewBaseline(gate, inForce, policy, false)
     const { json } = gate.policyPages.comparer().review(baseline.policy, policy)
+    const enriched = enrichReview(gate, baseline.policy, policy, json)
     const standingDenies = yield* standingDeniesAgainst(gate, policy)
-    return Response.json({ ...json, ...(baseline.beyondDefaults ? { beyondDefaults: true } : {}), standingDenies })
+    return Response.json({ ...enriched, ...(baseline.beyondDefaults ? { beyondDefaults: true } : {}), standingDenies })
   })
 
 /**

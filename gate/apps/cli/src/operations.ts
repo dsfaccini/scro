@@ -285,6 +285,7 @@ const PolicyShowEnvelope = Schema.Struct({
   signedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   policy: Schema.Unknown,
   loopholes: Schema.optionalKey(Schema.Unknown),
+  shadowWarnings: Schema.optionalKey(Schema.Unknown),
 })
 
 const PolicySubmitEnvelope = Schema.Struct({
@@ -298,6 +299,7 @@ const PolicyOnlyEnvelope = Schema.Struct({
   signedAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   policy: Schema.Unknown,
   loopholes: Schema.optionalKey(Schema.Unknown),
+  shadowWarnings: Schema.optionalKey(Schema.Unknown),
 })
 
 /**

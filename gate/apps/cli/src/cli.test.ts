@@ -42,7 +42,10 @@ import {
   testLayer,
   worldLayer,
 } from "@scro/web/test/harness"
-import { GateActionsReply } from "@scro/core"
+import { GateActionsReply, GatePolicyReply } from "@scro/core"
+import { cloudflareDefaultPolicy, type CloudflareRule } from "@scro/core/cloudflare"
+import { createPolicyDraft } from "@scro/web/src/server/policy/handlers"
+import { signDraft } from "@scro/web/test/harness"
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
 import type { Command } from "effect/cli"
@@ -552,6 +555,70 @@ describe("scro", () => {
       const dummyEdits = tempFile("e.json", JSON.stringify([{ _tag: "AddOwner", owner: "acme" }]))
       assert.strictEqual((yield* run(url, "policy", "propose", dummyEdits, "--json-file", policyFile, "--reason", "both")).code, 1)
       assert.strictEqual((yield* run(url, "policy", "propose", "--reason", "neither")).code, 1)
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+
+  it.effect("#158: policy show and propose print incomparable shadow warnings and round-trip --json-file with shadowWarnings", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* setUpPhone
+      const account = "0123456789abcdef0123456789abcdef"
+      const denyRule: CloudflareRule = { action: "read", mode: "deny", account: "*", resource: "*", when: { agent: "laptop-claude" } }
+      const losingAllow: CloudflareRule = { action: "read", mode: "allow", account, when: { agent: "laptop-claude" } }
+      const v1 = { ...cloudflareDefaultPolicy, rules: [...cloudflareDefaultPolicy.rules, denyRule] }
+      const d1 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "cloudflare", base: null, policy: v1 })
+      assert.strictEqual(d1.status, 200)
+      assert.strictEqual((yield* signDraft(phone, d1, true)).status, 200)
+
+      const url = yield* serveAgentApi("laptop-claude")
+
+      // Proposing the losing allow prints a shadow warning naming the deny rule and "resource": "*".
+      const editsFile = tempFile("cf-losing.json", JSON.stringify([{ _tag: "AddRule", rule: losingAllow }]))
+      const proposed = yield* run(url, "policy", "propose", "--gate", "cloudflare", editsFile, "--reason", "Read my account")
+      assert.strictEqual(proposed.code, 0, proposed.err.join("\n"))
+      const proposedOut = proposed.out.join("\n")
+      assert.include(proposedOut, "Never takes effect")
+      assert.include(proposedOut, '"resource": "*"')
+
+      // Sign a version holding the losing allow, then confirm `scro policy show --gate cloudflare` prints the warning
+      // and its `--json` output round-trips back into `scro policy propose --json-file` without rejecting `shadowWarnings`.
+      const v2 = { ...v1, rules: [...v1.rules, losingAllow] }
+      const d2 = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "cloudflare", base: 1, policy: v2 })
+      assert.strictEqual(d2.status, 200)
+      assert.strictEqual((yield* signDraft(phone, d2, false)).status, 200)
+
+      const shownText = yield* run(url, "policy", "show", "--gate", "cloudflare")
+      assert.strictEqual(shownText.code, 0, shownText.err.join("\n"))
+      assert.include(shownText.out.join("\n"), "shadow warning: Never takes effect")
+      assert.include(shownText.out.join("\n"), '"resource": "*"')
+
+      const shownJson = yield* run(url, "policy", "show", "--gate", "cloudflare", "--json")
+      assert.strictEqual(shownJson.code, 0, shownJson.err.join("\n"))
+      const decoded = yield* json(GatePolicyReply)(shownJson)
+      assert.lengthOf(decoded.shadowWarnings ?? [], 1)
+
+      const fixedEnv = {
+        ...decoded,
+        policy: {
+          ...v1,
+          rules: [...v1.rules, { ...losingAllow, resource: "*" }],
+        },
+      }
+      const fixedFile = tempFile("cf-fixed.json", JSON.stringify(fixedEnv))
+      const fixedRes = yield* run(
+        url,
+        "policy",
+        "propose",
+        "--gate",
+        "cloudflare",
+        "--json-file",
+        fixedFile,
+        "--reason",
+        "Add resource wildcard so allow wins",
+        "--json",
+      )
+      assert.strictEqual(fixedRes.code, 0, fixedRes.err.join("\n"))
+      const fixedCreated = yield* json(ProposalCreated)(fixedRes)
+      assert.isUndefined(fixedCreated.shadowWarnings)
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   )
 

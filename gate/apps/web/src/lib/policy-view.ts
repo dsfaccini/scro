@@ -369,6 +369,27 @@ export const gateChangeLines = (review: GateReview): ReadonlyArray<ChangeLine> =
 export const gateRuleWarnings = (review: GateReview): ReadonlyArray<ActionLoophole> =>
   review.ruleWarnings.map(({ change, loophole }) => ({ action: change, loophole }))
 
+/**
+ * Why a non-GitHub policy review has no effective change against its baseline
+ * (`#159`): distinguishes a draft that already matches the policy in force from
+ * one whose new/edited rules are shadowed by existing rules or only reorder/repeat
+ * rules already in force.
+ */
+export const gateEmptyMessage = (name: string, version: number | null, review: GateReview): string => {
+  switch (review.emptyReason) {
+    case "matches_in_force":
+      return version === null
+        ? `No change in effect: matches the ${name} defaults already in force. Sign to record version 1.`
+        : `No change in effect: matches policy version ${version} already in force.`
+    case "shadowed":
+      return "No change in effect: new or edited rules never take effect because existing rules shadow them."
+    case "redundant":
+      return "No change in effect: every added or edited rule repeats modes already in force or only changes rule order."
+    default:
+      return "No change in effect: every request gets the same answer as before."
+  }
+}
+
 /** Every change in a diff as one line, loosening changes first. */
 export const changeLines = (diff: PolicyDiff): ReadonlyArray<ChangeLine> => {
   const lines: Array<ChangeLine> = [

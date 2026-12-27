@@ -10,6 +10,7 @@ import {
   type GateTypes,
   type ProposalEvent,
   proposalTransition,
+  type ShadowWarning,
   stripInvisible,
 } from "@scro/core"
 import { maxProposalReasonLength } from "@scro/core/github"
@@ -23,7 +24,7 @@ import { everyGate, Gates, type GateServices } from "../gate-registry"
 import { ApiError, respond } from "../http"
 import { protectedRead, readAuthenticatedJson, readLocalMeta } from "../sessions"
 import { refuseHeldDraft, standingDeniesAgainst } from "../approvals/standing-denies"
-import { storeDraft } from "./handlers"
+import { enrichReview, storeDraft } from "./handlers"
 import type { StoredProposalOf } from "./proposal-store"
 import { closedProposal, staleProposal } from "./sign"
 
@@ -63,6 +64,23 @@ const refusalForIssue = (issue: AgentProposalIssueOf, editCount: number): string
     return `scro refused the proposal: ${issue.change}. A proposal with a high-impact change may carry only that one edit; propose it on its own.`
   }
   return undefined
+}
+
+const shadowKey = (w: ShadowWarning): string =>
+  `${w.ruleText}\u0000${w.shadowedByText}\u0000${w.addFields.map((f) => `${f.field}=${f.value}`).join(",")}`
+
+/** Incomparable shadow warnings introduced by `next` that were not already present on `inForce`. */
+const newShadowWarnings = <T extends GateTypes, R>(
+  gate: ServedGate<T, R>,
+  inForce: T["policy"],
+  next: T["policy"],
+): ReadonlyArray<ShadowWarning> => {
+  const fn = gate.policyPages.shadowWarnings
+  if (fn === undefined) return []
+  const after = fn(next)
+  if (after.length === 0) return []
+  const before = new Set(fn(inForce).map(shadowKey))
+  return after.filter((w) => !before.has(shadowKey(w)))
 }
 
 /**
@@ -134,6 +152,7 @@ export const createProposal = <T extends GateTypes, R>(
       id: created.id,
       base: created.base,
       noEffect: comparer.noEffect(created.inForce, created.policy, change),
+      shadowWarnings: newShadowWarnings(gate, created.inForce, created.policy),
     }
   })
 
@@ -229,6 +248,7 @@ export const createProposalFromPolicy = <T extends GateTypes, R>(
       base: created.base,
       edits: change,
       noEffect: comparer.noEffect(created.inForce, created.policy, change),
+      shadowWarnings: newShadowWarnings(gate, created.inForce, created.policy),
     }
   })
 
@@ -495,7 +515,7 @@ const reviewOf = <T extends GateTypes, R>(
     return edit === undefined ? [] : [edit]
   })
   return {
-    review: comparer.review(inForce, policy).json,
+    review: enrichReview(gate, inForce, policy, comparer.review(inForce, policy).json),
     noEffect: comparer.noEffect(inForce, policy, edits).flatMap((i) => {
       const index = chosen[i]
       return index === undefined ? [] : [index]

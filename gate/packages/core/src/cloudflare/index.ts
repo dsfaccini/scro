@@ -134,7 +134,17 @@ export {
   cloudflarePreselectedWidth,
   cloudflarePresenter,
 } from "./present"
-export { applyCloudflareEdits, cloudflareEditsWithoutEffect, cloudflareEditGuide, cloudflareEditText, CloudflarePolicyEdit, CloudflareProposalChange, cloudflareRuleText } from "./proposal"
+export {
+  applyCloudflareEdits,
+  cloudflareEditGuide,
+  cloudflareEditsWithoutEffect,
+  cloudflareEditText,
+  CloudflarePolicyEdit,
+  CloudflareProposalChange,
+  cloudflareRuleText,
+  cloudflareShadowedAddedRules,
+  cloudflareShadowWarnings,
+} from "./proposal"
 export { cloudflareDeclaredHeaders, cloudflareHost } from "./read"
 export {
   cloudflareAiModelScopeAxes,

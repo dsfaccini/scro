@@ -4,7 +4,7 @@ import { Result, Schema } from "effect"
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { type ActionLoophole, capText, filterMatches, gateChangeLines, gateRuleWarnings } from "../lib/policy-view"
+import { type ActionLoophole, capText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
@@ -342,6 +342,10 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
             lines={gateChangeLines(reviewing.review.review)}
             loosens={reviewing.review.review.loosens}
             ruleWarnings={gateRuleWarnings(reviewing.review.review)}
+            shadowWarnings={reviewing.review.review.shadowWarnings ?? []}
+            shadowedRules={reviewing.review.review.shadowedRules ?? []}
+            empty={gateEmptyMessage(name, inForce.version, reviewing.review.review)}
+            allowPrimarySignWhenEmpty={inForce.version === null && reviewing.review.review.emptyReason === "matches_in_force"}
             busy={busy}
             opening={opening}
             signLabel="Sign on the vault page"

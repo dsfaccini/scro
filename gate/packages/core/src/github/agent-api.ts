@@ -10,6 +10,7 @@ import { ActionName, ConditionKey, GrantCap } from "./actions"
 import { ExpireReason } from "../approval"
 import { Sha256Hex } from "../authorize-request"
 import { RuleLoophole } from "../gate-agent-api"
+import { ShadowWarning } from "../shadow"
 import { RepoName, Targets } from "./classified-action"
 import { Mode } from "../mode"
 import { Policy } from "./policy"
@@ -140,12 +141,13 @@ export type ActionsReply = typeof ActionsReply.Type
 
 export { RuleLoophole }
 
-/** `GET /v1/agent/policy`: the policy in force and its rules' loophole warnings. */
+/** `GET /v1/agent/policy`: the policy in force and its rules' loophole and shadow warnings. */
 export const PolicyReply = Schema.Struct({
   version: PolicyVersion,
   signedAt: Schema.NullOr(Schema.Number),
   policy: Policy,
   loopholes: Schema.Array(RuleLoophole),
+  shadowWarnings: Schema.optionalKey(Schema.Array(ShadowWarning)),
 })
 export type PolicyReply = typeof PolicyReply.Type
 
@@ -242,6 +244,7 @@ export const ProposalCreated = Schema.Struct({
   base: PolicyVersion,
   url: Schema.String,
   noEffect: Schema.Array(Schema.String),
+  shadowWarnings: Schema.optionalKey(Schema.Array(ShadowWarning)),
 })
 export type ProposalCreated = typeof ProposalCreated.Type
 
