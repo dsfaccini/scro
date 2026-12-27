@@ -552,7 +552,9 @@ export function WaitingSection({
               {grouped && group.agentId !== null && (
                 <h3 className="now-agent-name row">
                   <Icon name="agent" />
-                  {agent(group.agentId)}
+                  <code className="machine-chip" translate="no">
+                    {revealInvisible(group.agentId)}
+                  </code>
                 </h3>
               )}
               <ul className="list">{group.items.map(row)}</ul>

@@ -94,6 +94,12 @@
   --ent-t-bg: #ebeef3;
   --ent-t-fg: #2f3744;
   --ent-t-border: #667080;
+  /* Machine identity pill on Now (distinct from red deny, amber ask, and violet untrusted agent text). */
+  --machine-bg: #fbeaf2;
+  --machine-fg: #9c2260;
+  --machine-border: #cc4c8b;
+  --tip-bg: #161b22;
+  --tip-fg: #f0f3f7;
   --disabled-bg: #eef0f3;
   --disabled-fg: #535d6c;
   --disabled-border: #767f8c;
@@ -163,6 +169,12 @@
     --ent-t-bg: #222833;
     --ent-t-fg: #cfd6e2;
     --ent-t-border: #7c8694;
+    /* Machine identity pill on Now (distinct from red deny, amber ask, and violet untrusted agent text). */
+    --machine-bg: #361729;
+    --machine-fg: #f49ec9;
+    --machine-border: #d46ba0;
+    --tip-bg: #eef2f7;
+    --tip-fg: #0d1015;
     --disabled-bg: #1a1f27;
     --disabled-fg: #9aa5b5;
     --disabled-border: #7c8694;
@@ -1919,12 +1931,14 @@ tbody tr:last-child > * {
 }
 
 @media (hover: hover) {
-  a.list-row:hover .list-title {
+  a.list-row:hover .list-title:not(.queue-title),
+  a.list-row:hover .queue-action {
     text-decoration: underline;
   }
 }
 
-a.list-row:active .list-title {
+a.list-row:active .list-title:not(.queue-title),
+a.list-row:active .queue-action {
   text-decoration: underline;
 }
 
@@ -4394,6 +4408,105 @@ html:has(.ask) {
 .entity-chips-compact .entity-chip {
   padding: 0 7px;
   line-height: 1.35;
+}
+
+.queue-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.queue-sep {
+  color: var(--muted);
+  user-select: none;
+}
+
+.queue-action {
+  overflow-wrap: anywhere;
+}
+
+.gate-badge:first-child + .queue-action {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.machine-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--machine-bg);
+  color: var(--machine-fg);
+  border: 1px solid color-mix(in srgb, var(--machine-border) 48%, transparent);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.gate-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  flex: none;
+  color: var(--text);
+}
+
+.gate-svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  display: block;
+}
+
+.gate-svg-line {
+  color: var(--muted);
+}
+
+@media (hover: hover) {
+  .gate-badge::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 6px);
+    transform: translateX(-50%) translateY(2px);
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--tip-bg);
+    color: var(--tip-fg);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition:
+      opacity 120ms ease,
+      transform 120ms ease;
+    box-shadow: var(--shadow-pop);
+    z-index: var(--z-popover);
+  }
+
+  .gate-badge:first-child::after {
+    left: 0;
+    transform: translateY(2px);
+  }
+
+  .gate-badge:hover::after {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .gate-badge:first-child:hover::after {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .facts dd .credential-link {
