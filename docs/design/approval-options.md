@@ -320,7 +320,8 @@ The vault page repeats the sentence from the signed values:
 ```
 
 With a grant, the sentence ends "until 18:40 up to 20 times", the button reads
-"Allow until 18:40 with passkey", and the person can change the time there. The
+"Allow until 18:40 with passkey", and the person can change the time and (when
+the choice's use cap exceeds 1) use count there (C-vault-choice-caps-and-uses). The
 page offers no other width and no approve once (C287): the lines under the
 sentence name that grant alone. After the tap the page shows the outcome and
 "Back to scro", which leads to `/approvals/<id>/next` (C217).

@@ -182,7 +182,8 @@ The page, before the tap:
    call's `signing`. Any mismatch refuses the tap. The review names the machine
    from the matching record.
 2. Offers the offer's `chosen` grant when the offer holds its width and its
-   minutes fit the cap, else approves once; it offers no other width, since
+   minutes (and optional `uses`) fit the active choice's effective cap
+   (`choice.cap ?? offer.cap`), else approves once; it offers no other width, since
    the gate's lines under the sentence name that grant alone (gate C287,
    C-loophole-warnings-policy-only). When `grant.group` is present, the person may
    keep the chosen audience (`"group"` or `"machine"`, defaulting to `"group"`
@@ -190,8 +191,13 @@ The page, before the tap:
    to the signed grant scope so the grant covers only that session group. The
    target, actions, duration and use limit appear before the tap. The time
    in the sentence is a `<select>` of 15 min, 1 h, 4 h, 8 h and 24 h under the
-   cap, the cap itself and the chosen minutes, which the approval page may have
-   typed, with "another time…" to type one; its uses are the cap's (approval-options §6.3). The button names the pick:
+   active choice's minute cap, that cap itself and the chosen minutes, which the approval page may have
+   typed, with "another time…" to type one when the cap exceeds the largest quick
+   preset at or below it. The use count in the sentence
+   preselects `chosen.uses` (falling back to `#approval=…&uses=N` clamped to
+   the choice's use cap, else the choice's use cap) and, when the choice's use
+   cap exceeds 1, is an inline `<select>` up to that cap, with "another count…"
+   to type a whole number when the listed steps leave numbers under that cap. The button names the pick:
    "Allow until 18:40 with passkey", with the day when the end is not today.
 3. Builds the grant: `null` to approve once; otherwise the chosen choice's
    `scope`, parsed, with `limit: {minutes, uses}` added (and `groupId` added
@@ -546,10 +552,11 @@ A model has exactly the members of its ceremony.
 - **Item**: `{"ref": <pointer>, "label": <text ≤ 200>, "style": <style>}`.
 - **Context line**: `{"label": <text ≤ 200>, "text": <text ≤ 500>, "tone": <tone>}`.
 - **Tone**: `"info"`, `"warning"` or `"danger"`.
-- **Grant offer**: `{"action": <text ≤ 200>, "cap": {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}, "choices": [<choice>, …], "chosen": {"width": <key>, "minutes": <safe integer ≥ 1>, "audience"?: "group" | "machine"} | null, "group"?: {"id": <group or run id>, "label": <text ≤ 200>}}`, 1 to 8 choices.
+- **Grant offer**: `{"action": <text ≤ 200>, "cap": {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}, "choices": [<choice>, …], "chosen": {"width": <key>, "minutes": <safe integer ≥ 1>, "uses"?: <safe integer ≥ 1>, "audience"?: "group" | "machine"} | null, "group"?: {"id": <group or run id>, "label": <text ≤ 200>}}`, 1 to 8 choices.
   `chosen` is the choice the person picked on the gate's approval page, a
-  width of the offer with minutes within the cap (and optional `audience`;
-  `"group"` is valid only when `group` is present, while `"machine"` is
+  width of the offer with minutes (and optional `uses`) within that choice's
+  effective cap (`choice.cap ?? offer.cap`), and optional `audience`
+  (`"group"` is valid only when `group` is present, while `"machine"` is
   accepted with or without `group`), which the page preselects; `null` for
   approve once. The gate stores it from the signed-in session only, so a link
   an agent writes carries none (C192). `group` is offered when the approval's
@@ -557,9 +564,11 @@ A model has exactly the members of its ceremony.
   (`fw:<token_id>:g_<group>` or `fw:<token_id>:g_<group>/m_<member>`, whose
   `id` is `fw:<token_id>:g_<group>`) or a cloud-job run
   (`jwt:<trust_id>:<key>`, whose `id` is that run id).
-- **Choice**: `{"width": <key>, "label": <text ≤ 200>, "tone": <tone>, "scope": <signed text ≤ 4 KiB>, "view": [<item>, …]}`,
+- **Choice**: `{"width": <key>, "label": <text ≤ 200>, "tone": <tone>, "scope": <signed text ≤ 4 KiB>, "view": [<item>, …], "cap"?: {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}}`,
   1 to 64 items. `width` matches `^[A-Za-z][A-Za-z0-9]{0,31}$` and is
-  distinct within the offer; the gate module names its widths.
+  distinct within the offer; the gate module names its widths. When `cap` is
+  present, its `minutes` and `uses` must each be at most the offer's `cap`,
+  and the choice's effective cap is `choice.cap ?? offer.cap`.
 - **Policy summary**: `{"loosens": <boolean>, "too_large": <boolean>,
   "baseline": "in_force" | "adopted_defaults", "loosening": [<text ≤ 500>, …],
   "loosening_omitted": <safe integer ≥ 0>, "tightening_count": <safe integer ≥ 0>}`,
@@ -618,9 +627,13 @@ refuses it.
   and its `action` equals the offer's `action`. Each choice's `scope` has no
   `limit` member, its `agentId` equals the intent's `/agentId`, its `action`
   equals the offer's `action`, and if it carries `groupId`, that string must
-  equal `groupOf(/instanceId)`. When `grant.group` is present, `grant.group.id`
-  must equal `groupOf(/instanceId)`; `chosen.audience === "group"` is valid
-  only when `grant.group` is present.
+  equal `groupOf(/instanceId)`. When a choice carries `cap`, `choice.cap.minutes`
+  is at most `offer.cap.minutes` and `choice.cap.uses` is at most
+  `offer.cap.uses`. When `chosen` is non-null, `chosen.minutes` is at most the
+  chosen choice's effective cap `minutes` (`choice.cap ?? offer.cap`), and
+  optional `chosen.uses` is at most its effective cap `uses`. When
+  `grant.group` is present, `grant.group.id` must equal `groupOf(/instanceId)`;
+  `chosen.audience === "group"` is valid only when `grant.group` is present.
 - **Reserved titles:** no section title or choice label, trimmed and
   lower-cased, equals `also signed` or `from the gate, not signed`: those are
   the page's own boxes.

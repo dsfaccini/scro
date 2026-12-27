@@ -71,12 +71,69 @@ test("reveal shows invisible characters", () => {
   assert.equal(rm.reveal("main‮​\tx\ny\u0007"), "main⟨U+202E⟩⟨U+200B⟩\tx\ny⟨U+0007⟩");
 });
 
-test("the grant limit stays within the cap", () => {
+test("the grant limit stays within the cap (including per-width choice.cap)", () => {
   const model = valid("approval-grant");
   const v = rm.validateModel(model);
   for (const limit of [{ minutes: 0, uses: 1 }, { minutes: 61, uses: 1 }, { minutes: 1, uses: 21 }, { minutes: 1.5, uses: 1 }, { minutes: "5", uses: 1 }]) {
     assert.throws(() => rm.grantText(model, v.choices[0], limit), RangeError);
   }
+  const widthModel = valid("approval-grant-width-cap");
+  const wv = rm.validateModel(widthModel);
+  const exact = wv.choices.find((c) => c.width === "exact");
+  const anyWorkflow = wv.choices.find((c) => c.width === "anyWorkflow");
+  assert.deepEqual(rm.choiceCap(widthModel, exact), { minutes: 60, uses: 20 });
+  assert.deepEqual(rm.choiceCap(widthModel, anyWorkflow), { minutes: 1440, uses: 20 });
+  assert.throws(() => rm.grantText(widthModel, exact, { minutes: 61, uses: 5 }), RangeError);
+  assert.throws(() => rm.grantText(widthModel, exact, { minutes: 60, uses: 21 }), RangeError);
+  assert.doesNotThrow(() => rm.grantText(widthModel, exact, { minutes: 60, uses: 5 }));
+  assert.doesNotThrow(() => rm.grantText(widthModel, anyWorkflow, { minutes: 1440, uses: 20 }));
+});
+
+function loadGrantHelpers() {
+  const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const chosenMatch = /function chosenGrant\(c\)\s*\{[\s\S]*?\n\}/.exec(appSource);
+  const stepsMatch = /const GRANT_USE_STEPS = \[[^\]]+\];/.exec(appSource);
+  const countsMatch = /function grantUseCounts\([\s\S]*?\n\}/.exec(appSource);
+  assert.ok(chosenMatch && stepsMatch && countsMatch, "chosenGrant and grantUseCounts must exist in app.js");
+  return new Function("rm", `${chosenMatch[0]}\n${stepsMatch[0]}\n${countsMatch[0]}\nreturn { chosenGrant, grantUseCounts };`)(rm);
+}
+
+test("Vault chosenGrant enforces per-width cap and preserves chosen.uses without &uses= fragment", () => {
+  const { chosenGrant, grantUseCounts } = loadGrantHelpers();
+  const widthModel = valid("approval-grant-width-cap");
+  const v = rm.validateModel(widthModel);
+
+  // Preserves chosen.uses (5) even when handoff has no &uses= fragment.
+  const withoutFragment = chosenGrant({ model: widthModel, v, handoff: { kind: "approval" } });
+  assert.equal(withoutFragment.choice.width, "exact");
+  assert.equal(withoutFragment.minutes, 60);
+  assert.equal(withoutFragment.uses, 5);
+
+  // Prefers Gate-signed chosen.uses (5) over a tampered URL fragment (&uses=19).
+  const withTamperedFragment = chosenGrant({ model: widthModel, v, handoff: { kind: "approval", uses: 19 } });
+  assert.equal(withTamperedFragment.uses, 5);
+
+  // When chosen.uses is absent, falls back to &uses= clamped to choice.cap.uses, else choice.cap.uses.
+  const noChosenUses = structuredClone(widthModel);
+  delete noChosenUses.grant.chosen.uses;
+  noChosenUses.grant.choices.find((c) => c.width === "exact").cap = { minutes: 60, uses: 10 };
+  const nv = rm.validateModel(noChosenUses);
+  assert.equal(chosenGrant({ model: noChosenUses, v: nv, handoff: { kind: "approval", uses: 20 } }).uses, 10);
+  assert.equal(chosenGrant({ model: noChosenUses, v: nv, handoff: { kind: "approval" } }).uses, 10);
+
+  // Rejects chosen.minutes over choice.cap.minutes even when <= offer.cap.minutes.
+  const overChoiceMinutes = structuredClone(widthModel);
+  overChoiceMinutes.grant.chosen = { width: "exact", minutes: 240 };
+  assert.equal(chosenGrant({ model: overChoiceMinutes, v, handoff: { kind: "approval" } }), null);
+
+  // Rejects chosen.uses over choice.cap.uses.
+  const overChoiceUses = structuredClone(widthModel);
+  overChoiceUses.grant.chosen = { width: "exact", minutes: 60, uses: 21 };
+  assert.equal(chosenGrant({ model: overChoiceUses, v, handoff: { kind: "approval" } }), null);
+
+  // grantUseCounts builds sorted unique steps up to cap including a custom chosen count.
+  assert.deepEqual(grantUseCounts(20, 7), [1, 5, 7, 10, 20]);
+  assert.deepEqual(grantUseCounts(1, 1), [1]);
 });
 
 test("hand-offs", () => {

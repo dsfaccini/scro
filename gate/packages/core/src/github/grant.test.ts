@@ -499,6 +499,29 @@ describe("spar-10 §1a: a dispatch grant pins the ref and the commit it points t
       noGrantReason(policy, dispatch(shaA)),
       "a workflow.dispatch grant pins this commit, so it could only let this same change through again, which approving once does",
     )
+    // #221: actions with grantCap: "none" return an explicit noGrantReason.
+    const noneActions: ReadonlyArray<Pick<ClassifiedAction, "action" | "targets">> = [
+      { action: "variable.write", targets: { repo: "acme/web", variable: "FOO" } },
+      { action: "secret.write", targets: { repo: "acme/web", secret: "BAR" } },
+      { action: "deployment.create", targets: { repo: "acme/web", environment: "prod" } },
+      { action: "environment.approve", targets: { repo: "acme/web", environment: "prod" } },
+      { action: "workflow.manage", targets: { repo: "acme/web", workflow: "ci.yml" } },
+      { action: "repo.create", targets: { owner: "acme" } },
+      { action: "gist.write", targets: {} },
+    ]
+    for (const action of noneActions) {
+      assert.strictEqual(
+        noGrantReason(policy, action),
+        `${action.action} gets no grant: each request needs its own approval`,
+        action.action,
+      )
+    }
+    // Policy override setting grantCap: "none" also returns an explicit noGrantReason.
+    const cappedPolicy: Policy = { ...policy, grantCaps: [{ action: "label.add", cap: "none" }] }
+    assert.strictEqual(
+      noGrantReason(cappedPolicy, labelAdd("needs-design")),
+      "label.add gets no grant: each request needs its own approval",
+    )
   })
 })
 

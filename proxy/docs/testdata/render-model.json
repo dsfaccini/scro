@@ -3999,6 +3999,621 @@
       ]
     },
     {
+      "name": "approval-grant-width-cap",
+      "note": "A PR workflow rerun whose offer holds per-width caps (1 h on exact, 24 h on anyWorkflow) and a chosen custom use limit (5 uses).",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": "github",
+        "ceremony": "approval",
+        "request_id": "req_r8Zr2mT5vX0bN7cK1dF4gA",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"workflow.rerun\",\"mode\":\"ask\",\"targets\":{\"event\":\"pull_request_target\",\"pr\":12,\"ref\":\"feat/x\",\"repo\":\"octo/hello\",\"runId\":42,\"tagRun\":false,\"workflow\":\"ci.yml\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://api.github.com/repos/octo/hello/actions/runs/42/rerun\",\"url\":\"https://api.github.com/repos/octo/hello/actions/runs/42/rerun\"},\"version\":3}",
+          "nonce": "wcjP1t3k6_L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5o"
+        },
+        "view": [
+          {
+            "title": "Rerun a workflow run or its jobs",
+            "items": [
+              {
+                "ref": "/actions/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/request/method",
+                "label": "Method",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/mode",
+                "label": "Mode",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/repo",
+                "label": "Repository",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/pr",
+                "label": "Pull request",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/ref",
+                "label": "Ref",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/workflow",
+                "label": "Workflow",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/runId",
+                "label": "Workflow run id",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/event",
+                "label": "Run triggered by",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/tagRun",
+                "label": "Run on a tag",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "ref": "/agentId",
+                "label": "Machine name",
+                "style": "code"
+              },
+              {
+                "ref": "/request/sentUrl",
+                "label": "URL as sent",
+                "style": "code"
+              },
+              {
+                "ref": "/request/url",
+                "label": "URL scro classified",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyHmac",
+                "label": "Body HMAC",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyTruncated",
+                "label": "Body cut at 1 MiB",
+                "style": "plain"
+              },
+              {
+                "ref": "/credential/id",
+                "label": "GitHub token",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/owner",
+                "label": "Token owner",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [],
+        "grant": {
+          "action": "workflow.rerun",
+          "cap": {
+            "minutes": 1440,
+            "uses": 20
+          },
+          "choices": [
+            {
+              "width": "exact",
+              "label": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "info",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"event\":\"pull_request_target\",\"pr\":12,\"ref\":\"feat/x\",\"tagRun\":false,\"workflow\":\"ci.yml\"},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/pr",
+                  "label": "Pull request",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/ref",
+                  "label": "Ref",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/workflow",
+                  "label": "Workflow",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/event",
+                  "label": "Run triggered by",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            },
+            {
+              "width": "anyWorkflow",
+              "label": "Rerun any workflow on #12 of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "warning",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"anyWorkflow\":true,\"repo\":\"octo/hello\",\"targets\":{\"pr\":12,\"tagRun\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/anyWorkflow",
+                  "label": "Any workflow",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/pr",
+                  "label": "Pull request",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "anyRef",
+              "label": "Rerun ci.yml started by pull_request_target on any branch of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "warning",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"anyRef\":true,\"repo\":\"octo/hello\",\"targets\":{\"event\":\"pull_request_target\",\"tagRun\":false,\"workflow\":\"ci.yml\"},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/anyRef",
+                  "label": "Any branch",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/workflow",
+                  "label": "Workflow",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/event",
+                  "label": "Run triggered by",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            },
+            {
+              "width": "wholeRepo",
+              "label": "Rerun any workflow in octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "danger",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"tagRun\":false},\"wholeRepo\":true}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            }
+          ],
+          "chosen": {
+            "width": "exact",
+            "minutes": 60,
+            "uses": 5
+          }
+        }
+      },
+      "grant_choice": {
+        "width": "exact",
+        "limit": {
+          "minutes": 60,
+          "uses": 5
+        }
+      },
+      "grant": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":60,\"uses\":5},\"repo\":\"octo/hello\",\"targets\":{\"event\":\"pull_request_target\",\"pr\":12,\"ref\":\"feat/x\",\"tagRun\":false,\"workflow\":\"ci.yml\"},\"wholeRepo\":false}",
+      "challenge": "DN6Rp3oYSYYrvwgKoPpMA4JBHERPQXqA1QILL4oFuJA",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "Rerun a workflow run or its jobs",
+          "label": "Action",
+          "ref": "/actions/0/action",
+          "style": "code",
+          "value": "workflow.rerun"
+        },
+        {
+          "doc": "change",
+          "section": "Rerun a workflow run or its jobs",
+          "label": "Method",
+          "ref": "/request/method",
+          "style": "code",
+          "value": "POST"
+        },
+        {
+          "doc": "change",
+          "section": "Rerun a workflow run or its jobs",
+          "label": "Mode",
+          "ref": "/actions/0/mode",
+          "style": "code",
+          "value": "ask"
+        },
+        {
+          "doc": "change",
+          "section": "Rerun a workflow run or its jobs",
+          "label": "Repository",
+          "ref": "/actions/0/targets/repo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "change",
+          "section": "Rerun a workflow run or its jobs",
+          "label": "Pull request",
+          "ref": "/actions/0/targets/pr",
+          "style": "plain",
+          "value": "12"
+        },
+        {
+          "doc": "change",
+          "section": "Rerun a workflow run or its jobs",
+          "label": "Ref",
+          "ref": "/actions/0/targets/ref",
+          "style": "code",
+          "value": "feat/x"
+        },
+        {
+          "doc": "change",
+          "section": "Rerun a workflow run or its jobs",
+          "label": "Workflow",
+          "ref": "/actions/0/targets/workflow",
+          "style": "code",
+          "value": "ci.yml"
+        },
+        {
+          "doc": "change",
+          "section": "Rerun a workflow run or its jobs",
+          "label": "Workflow run id",
+          "ref": "/actions/0/targets/runId",
+          "style": "plain",
+          "value": "42"
+        },
+        {
+          "doc": "change",
+          "section": "Rerun a workflow run or its jobs",
+          "label": "Run triggered by",
+          "ref": "/actions/0/targets/event",
+          "style": "code",
+          "value": "pull_request_target"
+        },
+        {
+          "doc": "change",
+          "section": "Rerun a workflow run or its jobs",
+          "label": "Run on a tag",
+          "ref": "/actions/0/targets/tagRun",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "URL as sent",
+          "ref": "/request/sentUrl",
+          "style": "code",
+          "value": "https://api.github.com/repos/octo/hello/actions/runs/42/rerun"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "URL scro classified",
+          "ref": "/request/url",
+          "style": "code",
+          "value": "https://api.github.com/repos/octo/hello/actions/runs/42/rerun"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Body HMAC",
+          "ref": "/request/bodyHmac",
+          "style": "code",
+          "value": "7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Body cut at 1 MiB",
+          "ref": "/request/bodyTruncated",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "GitHub token",
+          "ref": "/credential/id",
+          "style": "code",
+          "value": "github-octo"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Token owner",
+          "ref": "/credential/owner",
+          "style": "code",
+          "value": "octo"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/agentText",
+          "ref": "/agentText",
+          "style": "code",
+          "value": "[]"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts",
+          "ref": "/facts",
+          "style": "code",
+          "value": "[]"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/version",
+          "ref": "/version",
+          "style": "code",
+          "value": "3"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Action",
+          "ref": "/action",
+          "style": "code",
+          "value": "workflow.rerun"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Repository",
+          "ref": "/repo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Any target in the repo",
+          "ref": "/wholeRepo",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Pull request",
+          "ref": "/targets/pr",
+          "style": "plain",
+          "value": "12"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Ref",
+          "ref": "/targets/ref",
+          "style": "code",
+          "value": "feat/x"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Workflow",
+          "ref": "/targets/workflow",
+          "style": "code",
+          "value": "ci.yml"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Run triggered by",
+          "ref": "/targets/event",
+          "style": "code",
+          "value": "pull_request_target"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Covers reruns of runs on a tag",
+          "ref": "/targets/tagRun",
+          "style": "plain",
+          "value": "false"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Minutes",
+          "ref": "/limit/minutes",
+          "style": "plain",
+          "value": "60"
+        },
+        {
+          "doc": "grant",
+          "section": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+          "label": "Uses",
+          "ref": "/limit/uses",
+          "style": "plain",
+          "value": "5"
+        }
+      ]
+    },
+    {
       "name": "approval-grant-declined",
       "note": "A model that offers a grant; the person approves once, so the page signs null.",
       "verdict": "valid",
@@ -14031,6 +14646,1072 @@
           "chosen": {
             "width": "anyPr",
             "minutes": 1441
+          }
+        }
+      }
+    },
+    {
+      "name": "grant-choice-cap-over-offer",
+      "note": "A grant choice carries a per-width cap wider than the offer's cap.",
+      "verdict": "invalid",
+      "reason": "grant",
+      "model": {
+        "v": 1,
+        "gate": "github",
+        "ceremony": "approval",
+        "request_id": "req_r8Zr2mT5vX0bN7cK1dF4gA",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"workflow.rerun\",\"mode\":\"ask\",\"targets\":{\"event\":\"pull_request_target\",\"pr\":12,\"ref\":\"feat/x\",\"repo\":\"octo/hello\",\"runId\":42,\"tagRun\":false,\"workflow\":\"ci.yml\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://api.github.com/repos/octo/hello/actions/runs/42/rerun\",\"url\":\"https://api.github.com/repos/octo/hello/actions/runs/42/rerun\"},\"version\":3}",
+          "nonce": "wcjP1t3k6_L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5o"
+        },
+        "view": [
+          {
+            "title": "Rerun a workflow run or its jobs",
+            "items": [
+              {
+                "ref": "/actions/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/request/method",
+                "label": "Method",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/mode",
+                "label": "Mode",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/repo",
+                "label": "Repository",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/pr",
+                "label": "Pull request",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/ref",
+                "label": "Ref",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/workflow",
+                "label": "Workflow",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/runId",
+                "label": "Workflow run id",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/event",
+                "label": "Run triggered by",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/tagRun",
+                "label": "Run on a tag",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "ref": "/agentId",
+                "label": "Machine name",
+                "style": "code"
+              },
+              {
+                "ref": "/request/sentUrl",
+                "label": "URL as sent",
+                "style": "code"
+              },
+              {
+                "ref": "/request/url",
+                "label": "URL scro classified",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyHmac",
+                "label": "Body HMAC",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyTruncated",
+                "label": "Body cut at 1 MiB",
+                "style": "plain"
+              },
+              {
+                "ref": "/credential/id",
+                "label": "GitHub token",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/owner",
+                "label": "Token owner",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [],
+        "grant": {
+          "action": "workflow.rerun",
+          "cap": {
+            "minutes": 1440,
+            "uses": 20
+          },
+          "choices": [
+            {
+              "width": "exact",
+              "label": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "info",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"event\":\"pull_request_target\",\"pr\":12,\"ref\":\"feat/x\",\"tagRun\":false,\"workflow\":\"ci.yml\"},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/pr",
+                  "label": "Pull request",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/ref",
+                  "label": "Ref",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/workflow",
+                  "label": "Workflow",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/event",
+                  "label": "Run triggered by",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 1441,
+                "uses": 20
+              }
+            },
+            {
+              "width": "anyWorkflow",
+              "label": "Rerun any workflow on #12 of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "warning",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"anyWorkflow\":true,\"repo\":\"octo/hello\",\"targets\":{\"pr\":12,\"tagRun\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/anyWorkflow",
+                  "label": "Any workflow",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/pr",
+                  "label": "Pull request",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "anyRef",
+              "label": "Rerun ci.yml started by pull_request_target on any branch of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "warning",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"anyRef\":true,\"repo\":\"octo/hello\",\"targets\":{\"event\":\"pull_request_target\",\"tagRun\":false,\"workflow\":\"ci.yml\"},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/anyRef",
+                  "label": "Any branch",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/workflow",
+                  "label": "Workflow",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/event",
+                  "label": "Run triggered by",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            },
+            {
+              "width": "wholeRepo",
+              "label": "Rerun any workflow in octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "danger",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"tagRun\":false},\"wholeRepo\":true}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            }
+          ],
+          "chosen": null
+        }
+      }
+    },
+    {
+      "name": "grant-chosen-over-choice-cap",
+      "note": "The chosen minutes fit the offer's cap (24 h) but exceed the chosen width's per-width cap (1 h).",
+      "verdict": "invalid",
+      "reason": "grant",
+      "model": {
+        "v": 1,
+        "gate": "github",
+        "ceremony": "approval",
+        "request_id": "req_r8Zr2mT5vX0bN7cK1dF4gA",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"workflow.rerun\",\"mode\":\"ask\",\"targets\":{\"event\":\"pull_request_target\",\"pr\":12,\"ref\":\"feat/x\",\"repo\":\"octo/hello\",\"runId\":42,\"tagRun\":false,\"workflow\":\"ci.yml\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://api.github.com/repos/octo/hello/actions/runs/42/rerun\",\"url\":\"https://api.github.com/repos/octo/hello/actions/runs/42/rerun\"},\"version\":3}",
+          "nonce": "wcjP1t3k6_L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5o"
+        },
+        "view": [
+          {
+            "title": "Rerun a workflow run or its jobs",
+            "items": [
+              {
+                "ref": "/actions/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/request/method",
+                "label": "Method",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/mode",
+                "label": "Mode",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/repo",
+                "label": "Repository",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/pr",
+                "label": "Pull request",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/ref",
+                "label": "Ref",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/workflow",
+                "label": "Workflow",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/runId",
+                "label": "Workflow run id",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/event",
+                "label": "Run triggered by",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/tagRun",
+                "label": "Run on a tag",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "ref": "/agentId",
+                "label": "Machine name",
+                "style": "code"
+              },
+              {
+                "ref": "/request/sentUrl",
+                "label": "URL as sent",
+                "style": "code"
+              },
+              {
+                "ref": "/request/url",
+                "label": "URL scro classified",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyHmac",
+                "label": "Body HMAC",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyTruncated",
+                "label": "Body cut at 1 MiB",
+                "style": "plain"
+              },
+              {
+                "ref": "/credential/id",
+                "label": "GitHub token",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/owner",
+                "label": "Token owner",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [],
+        "grant": {
+          "action": "workflow.rerun",
+          "cap": {
+            "minutes": 1440,
+            "uses": 20
+          },
+          "choices": [
+            {
+              "width": "exact",
+              "label": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "info",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"event\":\"pull_request_target\",\"pr\":12,\"ref\":\"feat/x\",\"tagRun\":false,\"workflow\":\"ci.yml\"},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/pr",
+                  "label": "Pull request",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/ref",
+                  "label": "Ref",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/workflow",
+                  "label": "Workflow",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/event",
+                  "label": "Run triggered by",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            },
+            {
+              "width": "anyWorkflow",
+              "label": "Rerun any workflow on #12 of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "warning",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"anyWorkflow\":true,\"repo\":\"octo/hello\",\"targets\":{\"pr\":12,\"tagRun\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/anyWorkflow",
+                  "label": "Any workflow",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/pr",
+                  "label": "Pull request",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "anyRef",
+              "label": "Rerun ci.yml started by pull_request_target on any branch of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "warning",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"anyRef\":true,\"repo\":\"octo/hello\",\"targets\":{\"event\":\"pull_request_target\",\"tagRun\":false,\"workflow\":\"ci.yml\"},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/anyRef",
+                  "label": "Any branch",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/workflow",
+                  "label": "Workflow",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/event",
+                  "label": "Run triggered by",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            },
+            {
+              "width": "wholeRepo",
+              "label": "Rerun any workflow in octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "danger",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"tagRun\":false},\"wholeRepo\":true}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            }
+          ],
+          "chosen": {
+            "width": "exact",
+            "minutes": 240
+          }
+        }
+      }
+    },
+    {
+      "name": "grant-chosen-uses-over-cap",
+      "note": "The chosen uses exceed the chosen width's cap.",
+      "verdict": "invalid",
+      "reason": "grant",
+      "model": {
+        "v": 1,
+        "gate": "github",
+        "ceremony": "approval",
+        "request_id": "req_r8Zr2mT5vX0bN7cK1dF4gA",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"workflow.rerun\",\"mode\":\"ask\",\"targets\":{\"event\":\"pull_request_target\",\"pr\":12,\"ref\":\"feat/x\",\"repo\":\"octo/hello\",\"runId\":42,\"tagRun\":false,\"workflow\":\"ci.yml\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://api.github.com/repos/octo/hello/actions/runs/42/rerun\",\"url\":\"https://api.github.com/repos/octo/hello/actions/runs/42/rerun\"},\"version\":3}",
+          "nonce": "wcjP1t3k6_L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5o"
+        },
+        "view": [
+          {
+            "title": "Rerun a workflow run or its jobs",
+            "items": [
+              {
+                "ref": "/actions/0/action",
+                "label": "Action",
+                "style": "code"
+              },
+              {
+                "ref": "/request/method",
+                "label": "Method",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/mode",
+                "label": "Mode",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/repo",
+                "label": "Repository",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/pr",
+                "label": "Pull request",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/ref",
+                "label": "Ref",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/workflow",
+                "label": "Workflow",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/runId",
+                "label": "Workflow run id",
+                "style": "plain"
+              },
+              {
+                "ref": "/actions/0/targets/event",
+                "label": "Run triggered by",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/tagRun",
+                "label": "Run on a tag",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "ref": "/agentId",
+                "label": "Machine name",
+                "style": "code"
+              },
+              {
+                "ref": "/request/sentUrl",
+                "label": "URL as sent",
+                "style": "code"
+              },
+              {
+                "ref": "/request/url",
+                "label": "URL scro classified",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyHmac",
+                "label": "Body HMAC",
+                "style": "code"
+              },
+              {
+                "ref": "/request/bodyTruncated",
+                "label": "Body cut at 1 MiB",
+                "style": "plain"
+              },
+              {
+                "ref": "/credential/id",
+                "label": "GitHub token",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/owner",
+                "label": "Token owner",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [],
+        "grant": {
+          "action": "workflow.rerun",
+          "cap": {
+            "minutes": 1440,
+            "uses": 20
+          },
+          "choices": [
+            {
+              "width": "exact",
+              "label": "Rerun ci.yml started by pull_request_target on #12 of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "info",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"event\":\"pull_request_target\",\"pr\":12,\"ref\":\"feat/x\",\"tagRun\":false,\"workflow\":\"ci.yml\"},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/pr",
+                  "label": "Pull request",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/ref",
+                  "label": "Ref",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/workflow",
+                  "label": "Workflow",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/event",
+                  "label": "Run triggered by",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            },
+            {
+              "width": "anyWorkflow",
+              "label": "Rerun any workflow on #12 of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "warning",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"anyWorkflow\":true,\"repo\":\"octo/hello\",\"targets\":{\"pr\":12,\"tagRun\":false},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/anyWorkflow",
+                  "label": "Any workflow",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/pr",
+                  "label": "Pull request",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "anyRef",
+              "label": "Rerun ci.yml started by pull_request_target on any branch of octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "warning",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"anyRef\":true,\"repo\":\"octo/hello\",\"targets\":{\"event\":\"pull_request_target\",\"tagRun\":false,\"workflow\":\"ci.yml\"},\"wholeRepo\":false}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/anyRef",
+                  "label": "Any branch",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/workflow",
+                  "label": "Workflow",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/event",
+                  "label": "Run triggered by",
+                  "style": "code"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            },
+            {
+              "width": "wholeRepo",
+              "label": "Rerun any workflow in octo/hello. Still asks: reruns of runs on a tag",
+              "tone": "danger",
+              "scope": "{\"action\":\"workflow.rerun\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"tagRun\":false},\"wholeRepo\":true}",
+              "view": [
+                {
+                  "ref": "/action",
+                  "label": "Action",
+                  "style": "code"
+                },
+                {
+                  "ref": "/agentId",
+                  "label": "Machine name",
+                  "style": "code"
+                },
+                {
+                  "ref": "/repo",
+                  "label": "Repository",
+                  "style": "code"
+                },
+                {
+                  "ref": "/wholeRepo",
+                  "label": "Any target in the repo",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/targets/tagRun",
+                  "label": "Covers reruns of runs on a tag",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/minutes",
+                  "label": "Minutes",
+                  "style": "plain"
+                },
+                {
+                  "ref": "/limit/uses",
+                  "label": "Uses",
+                  "style": "plain"
+                }
+              ],
+              "cap": {
+                "minutes": 60,
+                "uses": 20
+              }
+            }
+          ],
+          "chosen": {
+            "width": "exact",
+            "minutes": 60,
+            "uses": 21
           }
         }
       }

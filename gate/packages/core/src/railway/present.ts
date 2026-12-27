@@ -216,6 +216,8 @@ export const railwayGrantOffer = (policy: RailwayPolicy, intent: RailwayIntent):
 }
 
 export const railwayNoGrantReason = (policy: RailwayPolicy, intent: RailwayIntent): string | undefined => {
+  const asked = intent.actions.filter((a) => a.mode === "ask")
+  if (asked.length > 1) return `the request needs approval for ${asked.length} actions, and a grant covers one`
   const action = railwayAskedAction(intent)
   if (action === undefined) return undefined
   if (railwayGrantCapFor(policy, action.action) === "none") return `${action.action} gets no grant: each request needs its own approval`

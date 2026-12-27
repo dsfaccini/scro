@@ -76,6 +76,7 @@ export type CloudflareActionMeta = ActionMeta<CloudflareConditionKey>
 
 const limit = (minutes: number, uses: number): GrantLimit => ({ minutes, uses })
 const quarter5 = limit(15, 5)
+const quarter20 = limit(15, 20)
 const hour5 = limit(60, 5)
 const hour20 = limit(60, 20)
 const hour100 = limit(60, 100)
@@ -180,7 +181,7 @@ export const cloudflareActions: Readonly<Record<CloudflareActionName, Cloudflare
     "Serve the objects through a Worker that checks each request.",
   ),
   "queue.write": withCapReason(ask("Create, change or delete a queue or its consumers, or send, acknowledge or purge messages", hour100), "Queue writes can drop or trigger processing of messages, so grants stay capped at 1 h and 100 uses."),
-  "worker.deploy": withCapReason(loophole(ask("Deploy Worker code: a script, version, deployment, trigger or Workflow", quarter5, ["secretBindings"]), codeRisk, codeNarrower), "Deployed Worker code runs with every bound secret outside scro, so grants stay capped at 15 min and 5 uses."),
+  "worker.deploy": withCapReason(loophole(ask("Deploy Worker code: a script, version, deployment, trigger or Workflow", quarter20, ["secretBindings"]), codeRisk, codeNarrower), "Deployed Worker code runs with every bound secret outside scro, so grants stay capped at 15 min and 20 uses."),
   "worker.preview": withCapReason(ask("Upload a wrangler dev --remote preview, which runs with the Worker's bindings", limit(60, 200)), "Remote previews run with Worker bindings for active iteration, capped at 1 h and 200 uses."),
   "worker.settings_write": withCapReason(loophole(
     ask("Change a Worker's settings: bindings, tail consumers, Logpush, schedules, workers.dev", quarter5, ["secretBindings"]),

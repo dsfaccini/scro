@@ -128,7 +128,7 @@
         <p>While the vault is unlocked, the proxy process attaches credentials to the requests their allowlists allow. Pick the shortest window that covers your work.</p>
         <p>Extending moves the window's end without a lock: the vault key stays in the proxy process. Locking, or the window's end, drops the vault key from the proxy process at once; agents then get <code>vault_locked</code> until you unlock again.</p>
         <p>The proxy process asks a gate before it attaches a credential that carries it.</p>
-        <p>Dashed values came from the agent — scro did not check them.</p>
+        <p>Dashed values came from the agent — scro verified the action and targets, not their content.</p>
       </div></details>
     </div>
     <div class="sub" data-sub="vault">
