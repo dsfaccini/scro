@@ -13,6 +13,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result, Schema } from "effect"
 import type { AuthorizeRequest } from "../authorize-request"
 import { utf8 } from "../digest"
+import { globSampleChars } from "../pattern"
 import { unshownFact, unshownKey, unshownLimit, unshownNameLength, unshownProblem } from "../unshown"
 import {
   buildHetznerIntent,
@@ -22,8 +23,11 @@ import {
   evaluateHetzner,
   gatherHetznerIntent,
   hasDuplicateJsonKeys,
+  hetznerAgentProposalIssue,
   hetznerApprovalContext,
   hetznerDefaultPolicy,
+  hetznerDiffLoosens,
+  hetznerEditsWithoutEffect,
   HetznerGrant,
   hetznerGrantContains,
   hetznerGrantCovers,
@@ -32,8 +36,11 @@ import {
   hetznerIntentSummary,
   HetznerLookupFailed,
   hetznerNameMatchesPrefix,
+  hetznerPolicyChangePresentation,
+  hetznerPolicyDiff,
   hetznerPresenter,
   type HetznerPolicy,
+  type HetznerRule,
   hetznerRecheckDifference,
   HetznerResolver,
   hetznerStopAskingDrafts,
@@ -635,5 +642,127 @@ describe("Hetzner Cloud gate core", () => {
         assert.isTrue(Result.isFailure(res))
       }),
     )
+  })
+
+  describe("policy diff pattern sampling and work cap", () => {
+    it("detects broad allow loosening alongside when.agent _* ask", () => {
+      const proposed: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [
+          ...hetznerDefaultPolicy.rules,
+          { action: "server.delete", when: { agent: "_*" }, mode: "ask" },
+          { action: "server.delete", server: "*", mode: "allow" },
+        ],
+      }
+      const diff = hetznerPolicyDiff(hetznerDefaultPolicy, proposed)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(hetznerDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some((m) => m.action === "server.delete" && m.agent === "(other)" && m.before === "ask" && m.after === "allow" && m.loosens),
+      )
+      const issue = hetznerAgentProposalIssue(hetznerDefaultPolicy, proposed)
+      assert.isDefined(issue)
+      assert.strictEqual(issue?._tag, "HighImpact")
+      if (issue?._tag === "HighImpact") {
+        assert.strictEqual(issue.kind, "allow")
+      }
+      assert.deepStrictEqual(
+        hetznerEditsWithoutEffect(hetznerDefaultPolicy, [
+          { _tag: "AddRule", rule: { action: "server.delete", when: { agent: "_*" }, mode: "ask" } },
+          { _tag: "AddRule", rule: { action: "server.delete", server: "*", mode: "allow" } },
+        ]),
+        [0],
+      )
+    })
+
+    it("distinguishes overlapping and nested server prefixes", () => {
+      const baseline: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [
+          ...hetznerDefaultPolicy.rules,
+          { action: "server.delete", server: "ci-a*", mode: "ask" },
+          { action: "server.delete", server: "ci-ab*", mode: "deny" },
+          { action: "server.delete", server: "ci-~*", mode: "ask" },
+        ],
+      }
+      const proposed: HetznerPolicy = {
+        ...baseline,
+        rules: [...baseline.rules, { action: "server.delete", server: "ci-*", mode: "allow" }],
+      }
+      const diff = hetznerPolicyDiff(baseline, proposed)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(hetznerDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some((m) => m.action === "server.delete" && m.server === "ci-*" && m.before === "ask" && m.after === "allow" && m.loosens),
+      )
+      assert.isFalse(diff.modes.some((m) => m.server === "ci-a*" || m.server === "ci-ab*" || m.server === "ci-~*"))
+      assert.strictEqual(hetznerAgentProposalIssue(baseline, proposed)?._tag, "HighImpact")
+    })
+
+    it("case-folds when.agent during sampling", () => {
+      const baseline: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [
+          ...hetznerDefaultPolicy.rules,
+          { action: "server.delete", when: { agent: "ci-a*" }, mode: "ask" },
+          { action: "server.delete", when: { agent: "Ci-~*" }, mode: "ask" },
+        ],
+      }
+      const proposed: HetznerPolicy = {
+        ...baseline,
+        rules: [...baseline.rules, { action: "server.delete", when: { agent: "CI-*" }, mode: "allow" }],
+      }
+      const diff = hetznerPolicyDiff(baseline, proposed)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(hetznerDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some((m) => m.action === "server.delete" && m.agent === "ci-*" && m.before === "ask" && m.after === "allow" && m.loosens),
+      )
+      assert.strictEqual(hetznerAgentProposalIssue(baseline, proposed)?._tag, "HighImpact")
+
+      // Case-only rewrite of an equivalent agent rule produces no effective mode change.
+      const lowerBaseline: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, { action: "server.delete", when: { agent: "CI-*" }, mode: "allow" }],
+      }
+      const upperAfter: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, { action: "server.delete", when: { agent: "ci-*" }, mode: "allow" }],
+      }
+      const sameDiff = hetznerPolicyDiff(lowerBaseline, upperAfter)
+      assert.isFalse(sameDiff.tooLargeToCompare)
+      assert.deepStrictEqual(sameDiff.modes, [])
+    })
+
+    it("fails closed with tooLargeToCompare when work budget or alphabet is exhausted", () => {
+      const proposed: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, { action: "server.delete", server: "ci-*", mode: "allow" }],
+      }
+      const capped = hetznerPolicyDiff(hetznerDefaultPolicy, proposed, 1)
+      assert.isTrue(capped.tooLargeToCompare)
+      assert.deepStrictEqual(capped.modes, [])
+      assert.isTrue(hetznerDiffLoosens(capped))
+      assert.deepStrictEqual(hetznerAgentProposalIssue(hetznerDefaultPolicy, proposed, 1), { _tag: "TooLarge" })
+
+      const pres = hetznerPolicyChangePresentation(hetznerDefaultPolicy, proposed, 1)
+      assert.isTrue(pres.summary.too_large)
+      assert.isTrue(pres.summary.loosens)
+      assert.isAbove(pres.loopholes.length, 0)
+
+      // Exhausting every distinguishing character under ci-* also fails closed.
+      const exhausted: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [
+          ...hetznerDefaultPolicy.rules,
+          { action: "server.delete", server: "ci-*", mode: "allow" },
+          ...globSampleChars.map((c): HetznerRule => ({ action: "server.delete", server: `ci-${c}*`, mode: "ask" })),
+        ],
+      }
+      const alphaDiff = hetznerPolicyDiff(hetznerDefaultPolicy, exhausted)
+      assert.isTrue(alphaDiff.tooLargeToCompare)
+      assert.isTrue(hetznerDiffLoosens(alphaDiff))
+      assert.deepStrictEqual(hetznerAgentProposalIssue(hetznerDefaultPolicy, exhausted), { _tag: "TooLarge" })
+    })
   })
 })

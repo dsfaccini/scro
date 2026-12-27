@@ -7,15 +7,23 @@ import {
   bodyPreviewLimitOf,
 } from "../authorize-request"
 import { utf8 } from "../digest"
+import { globSampleChars } from "../pattern"
 import {
   buildMcpIntent,
   classifyMcp,
   evaluateMcp,
   gatherMcpIntent,
   hasMcpSchemaDrift,
+  mcpAgentProposalIssue,
   mcpAllowAllPolicy,
   mcpDefaultPolicy,
+  mcpDiffLoosens,
+  mcpEditsWithoutEffect,
   mcpGrantOffer,
+  type McpPolicy,
+  type McpRule,
+  mcpPolicyChangePresentation,
+  mcpPolicyDiff,
   mcpRecheckDifference,
   mcpRetryRequest,
   mcpSchemaDriftFinding,
@@ -393,4 +401,127 @@ describe("mcp core", () => {
       assert.strictEqual(mcpRecheckDifference(intentV1.actions, clsV2.actions), mcpSchemaDriftFinding)
     }),
   )
+
+  describe("policy diff pattern sampling and work cap", () => {
+    it("detects broad allow loosening alongside when.agent _* ask", () => {
+      const proposed: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [
+          ...mcpDefaultPolicy.rules,
+          { action: "mcp.tool_call", when: { agent: "_*" }, mode: "ask" },
+          { action: "mcp.tool_call", credential: "*", mode: "allow" },
+        ],
+      }
+      const diff = mcpPolicyDiff(mcpDefaultPolicy, proposed)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(mcpDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some((m) => m.action === "mcp.tool_call" && m.agent === "(other)" && m.before === "ask" && m.after === "allow" && m.loosens),
+      )
+      const issue = mcpAgentProposalIssue(mcpDefaultPolicy, proposed)
+      assert.isDefined(issue)
+      assert.strictEqual(issue?._tag, "HighImpact")
+      if (issue?._tag === "HighImpact") {
+        assert.strictEqual(issue.kind, "allow")
+      }
+      assert.deepStrictEqual(
+        mcpEditsWithoutEffect(mcpDefaultPolicy, [
+          { _tag: "AddRule", rule: { action: "mcp.tool_call", when: { agent: "_*" }, mode: "ask" } },
+          { _tag: "AddRule", rule: { action: "mcp.tool_call", credential: "*", mode: "allow" } },
+        ]),
+        [0],
+      )
+    })
+
+    it("distinguishes overlapping and nested tool prefixes", () => {
+      const baseline: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [
+          ...mcpDefaultPolicy.rules,
+          { action: "mcp.tool_call", tool: "ci-a*", mode: "ask" },
+          { action: "mcp.tool_call", tool: "ci-ab*", mode: "deny" },
+          { action: "mcp.tool_call", tool: "ci-sample*", mode: "ask" },
+          { action: "mcp.tool_call", tool: "ci-~*", mode: "ask" },
+        ],
+      }
+      const proposed: McpPolicy = {
+        ...baseline,
+        rules: [...baseline.rules, { action: "mcp.tool_call", tool: "ci-*", mode: "allow" }],
+      }
+      const diff = mcpPolicyDiff(baseline, proposed)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(mcpDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some((m) => m.action === "mcp.tool_call" && m.target === "ci-*" && m.before === "ask" && m.after === "allow" && m.loosens),
+      )
+      assert.isFalse(
+        diff.modes.some((m) => m.target === "ci-a*" || m.target === "ci-ab*" || m.target === "ci-sample*" || m.target === "ci-~*"),
+      )
+      assert.strictEqual(mcpAgentProposalIssue(baseline, proposed)?._tag, "HighImpact")
+    })
+
+    it("case-folds when.agent during sampling", () => {
+      const baseline: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [
+          ...mcpDefaultPolicy.rules,
+          { action: "mcp.tool_call", when: { agent: "ci-a*" }, mode: "ask" },
+          { action: "mcp.tool_call", when: { agent: "Ci-~*" }, mode: "ask" },
+        ],
+      }
+      const proposed: McpPolicy = {
+        ...baseline,
+        rules: [...baseline.rules, { action: "mcp.tool_call", when: { agent: "CI-*" }, mode: "allow" }],
+      }
+      const diff = mcpPolicyDiff(baseline, proposed)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(mcpDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some((m) => m.action === "mcp.tool_call" && m.agent === "ci-*" && m.before === "ask" && m.after === "allow" && m.loosens),
+      )
+      assert.strictEqual(mcpAgentProposalIssue(baseline, proposed)?._tag, "HighImpact")
+
+      const upperBaseline: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, { action: "mcp.tool_call", when: { agent: "CI-*" }, mode: "allow" }],
+      }
+      const lowerAfter: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, { action: "mcp.tool_call", when: { agent: "ci-*" }, mode: "allow" }],
+      }
+      const sameDiff = mcpPolicyDiff(upperBaseline, lowerAfter)
+      assert.isFalse(sameDiff.tooLargeToCompare)
+      assert.deepStrictEqual(sameDiff.modes, [])
+    })
+
+    it("fails closed with tooLargeToCompare when work budget or alphabet is exhausted", () => {
+      const proposed: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, { action: "mcp.tool_call", tool: "ci-*", mode: "allow" }],
+      }
+      const capped = mcpPolicyDiff(mcpDefaultPolicy, proposed, 1)
+      assert.isTrue(capped.tooLargeToCompare)
+      assert.deepStrictEqual(capped.modes, [])
+      assert.isTrue(mcpDiffLoosens(capped))
+      assert.deepStrictEqual(mcpAgentProposalIssue(mcpDefaultPolicy, proposed, 1), { _tag: "TooLarge" })
+
+      const pres = mcpPolicyChangePresentation(mcpDefaultPolicy, proposed, 1)
+      assert.isTrue(pres.summary.too_large)
+      assert.isTrue(pres.summary.loosens)
+      assert.isAbove(pres.loopholes.length, 0)
+
+      const exhausted: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [
+          ...mcpDefaultPolicy.rules,
+          { action: "mcp.tool_call", tool: "ci-*", mode: "allow" },
+          ...globSampleChars.map((c): McpRule => ({ action: "mcp.tool_call", tool: `ci-${c}*`, mode: "ask" })),
+        ],
+      }
+      const alphaDiff = mcpPolicyDiff(mcpDefaultPolicy, exhausted)
+      assert.isTrue(alphaDiff.tooLargeToCompare)
+      assert.isTrue(mcpDiffLoosens(alphaDiff))
+      assert.deepStrictEqual(mcpAgentProposalIssue(mcpDefaultPolicy, exhausted), { _tag: "TooLarge" })
+    })
+  })
 })

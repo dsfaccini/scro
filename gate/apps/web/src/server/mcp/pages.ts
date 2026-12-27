@@ -209,7 +209,7 @@ export const mcpPolicyPages: PolicyPages<McpGateTypes> = {
     review: (baseline, next) => {
       const diff = mcpPolicyDiff(baseline, next)
       const loosens = mcpDiffLoosens(diff)
-      return { loosens, json: { loosens, tooLarge: false, lines: mcpChangeLines(diff), ruleWarnings: mcpRuleWarnings(baseline, next, diff) } }
+      return { loosens, json: { loosens, tooLarge: diff.tooLargeToCompare, lines: mcpChangeLines(diff), ruleWarnings: mcpRuleWarnings(baseline, next, diff) } }
     },
     agentIssue: (baseline, next) => mcpAgentProposalIssue(baseline, next),
     noEffect: (baseline, _next, edits) => mcpEditsWithoutEffect(baseline, edits),
