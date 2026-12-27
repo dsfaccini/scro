@@ -7,6 +7,17 @@ scro is at 0.x: a release may change commands, settings or behavior, and its
 notes say what changed and how to upgrade. A renamed command keeps its old name
 as a hidden alias.
 
+## v0.13.3 — 2026-12-27
+
+### Highlights
+
+- **Concurrent authorize reliability (#288):** Avoids spurious `503 start-over-uncertain` refusals when overlapping `/v1/authorize` requests reach the gate for the same unlocked vault, using a per-database post-commit start-over witness with cross-channel invalidation and bounded confirm re-reads while keeping rollback, lock, block, fence, and unauthorized-transition checks fail-closed.
+- **Policy-diff sampling & work bounds (#290):** Shares glob pattern sampling across the Hetzner Cloud (`hetzner`) and MCP (`mcp`) gates with case-folded agent sampling, nested-prefix handling, and fail-closed evaluation work caps so multi-rule policy reviews accurately surface loosenings and high-impact edits.
+
+### Upgrade
+
+`scro-host upgrade --apply` upgrades the host containers (no new SQLite migrations; no CLI upgrade required for this patch). Unlock the vault once after upgrading.
+
 ## v0.13.2 — 2026-12-25
 
 ### Highlights
