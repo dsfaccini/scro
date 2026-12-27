@@ -217,6 +217,26 @@ export interface SyntheticAttestationAuthority {
     readonly uiTlsSpkiSha256?: string
     readonly maaForDifferentReport?: boolean
   }) => string
+  readonly buildAzureSidecarFixture: (options?: {
+    readonly endorsementsFormat?: "thim-json" | "pem"
+  }) => {
+    readonly ccePolicyBase64: string
+    readonly combinedResponse: (runtimeDataBase64: string) => {
+      readonly evidence: string
+      readonly endorsements: string
+      readonly endorsed_tcb: string
+      readonly uvm_endorsements: string
+      readonly reportBytes: Buffer
+    }
+    readonly maaResponse: (reportBytes: Buffer) => { readonly token: string }
+  }
+}
+
+const derToPem = (der: Buffer): string => {
+  const b64 = der.toString("base64")
+  const lines: Array<string> = []
+  for (let i = 0; i < b64.length; i += 64) lines.push(b64.slice(i, i + 64))
+  return `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----\n`
 }
 
 export const createSyntheticAuthority = (): SyntheticAttestationAuthority => {
@@ -371,6 +391,53 @@ export const createSyntheticAuthority = (): SyntheticAttestationAuthority => {
           maaToken: signMaaToken(maaKey.privateKey, maaReport),
           ccePolicy: ccePolicy.toString("base64"),
         })
+      },
+      buildAzureSidecarFixture: (options) => {
+        const format = options?.endorsementsFormat ?? "thim-json"
+        const vcekPem = derToPem(azureLeafDer)
+        const askPem = derToPem(azureIntermediate.der)
+        const arkPem = derToPem(azureRoot.der)
+        const endorsements =
+          format === "pem"
+            ? Buffer.from(`${vcekPem}${askPem}${arkPem}`, "utf8").toString("base64")
+            : Buffer.from(
+                JSON.stringify({
+                  vcekCert: vcekPem,
+                  certificateChain: `${askPem}${arkPem}`,
+                  tcbm: "0000000000000000",
+                  cacheControl: "86400",
+                }),
+                "utf8",
+              ).toString("base64")
+        return {
+          ccePolicyBase64: ccePolicy.toString("base64"),
+          combinedResponse: (runtimeDataBase64) => {
+            const runtimeData = Buffer.from(runtimeDataBase64, "base64")
+            const reportBytes = signReport(
+              {
+                provider: "azure",
+                runtimeData,
+                measurement: azureMeasurement,
+                hostData: azureHostData,
+                chipId: azureChipId,
+                tcb: azureTcb,
+                build: 0x31,
+                reportId: 0x3b,
+              },
+              azureKey.privateKey,
+            )
+            return {
+              evidence: reportBytes.toString("base64"),
+              endorsements,
+              endorsed_tcb: "0000000000000000",
+              uvm_endorsements: Buffer.from("synthetic-uvm-endorsement").toString("base64"),
+              reportBytes,
+            }
+          },
+          maaResponse: (reportBytes) => ({
+            token: signMaaToken(maaKey.privateKey, reportBytes),
+          }),
+        }
       },
     }
   } finally {

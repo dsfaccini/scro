@@ -428,3 +428,61 @@ func verifyBundleNonce(t *testing.T, rec *httptest.ResponseRecorder, wantNonce s
 		t.Errorf("REPORT_DATA digest mismatch for %q", wantNonce)
 	}
 }
+
+func TestAttestationEndpointAzureProvider(t *testing.T) {
+	e := newEnv(t)
+	stub := &stubAttestation{
+		bundle: attestation.Bundle{
+			Version:     1,
+			Provider:    "azure",
+			Report:      "cmVwb3J0",
+			Nonce:       "az-nonce-1",
+			RuntimeData: "eyJub25jZSI6ImF6LW5vbmNlLTEifQ==",
+			Certificates: attestation.Certificates{
+				Leaf:         "dmNlaw==",
+				Intermediate: "YXNr",
+				Root:         "YXJr",
+			},
+			MAAToken:  "aGVhZGVy.Y2xhaW1z.c2ln",
+			CCEPolicy: "cG9saWN5",
+		},
+	}
+	h := newAttestationHandler(t, e, stub, netip.Addr{})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/attestation?nonce=az-nonce-1", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("azure happy path got %d cache=%q body=%s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
+	}
+	var got attestation.Bundle
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if stub.nonce != "az-nonce-1" || got != stub.bundle {
+		t.Fatalf("got bundle=%+v nonce=%q, want %+v", got, stub.nonce, stub.bundle)
+	}
+	// Verify AWS bundles still omit azure-only fields.
+	awsStub := &stubAttestation{
+		bundle: attestation.Bundle{
+			Version:     1,
+			Provider:    "aws",
+			Report:      "cmVwb3J0",
+			Nonce:       "aws-nonce-1",
+			RuntimeData: "eyJub25jZSI6ImF3cy1ub25jZS0xIn0=",
+			Certificates: attestation.Certificates{
+				Leaf:         "dmxraw==",
+				Intermediate: "YXN2aw==",
+				Root:         "YXJr",
+			},
+		},
+	}
+	awsHandler := newAttestationHandler(t, e, awsStub, netip.Addr{})
+	awsRec := httptest.NewRecorder()
+	awsHandler.ServeHTTP(awsRec, httptest.NewRequest(http.MethodGet, "/v1/attestation?nonce=aws-nonce-1", nil))
+	if awsRec.Code != http.StatusOK {
+		t.Fatalf("aws happy path got %d body=%s", awsRec.Code, awsRec.Body.String())
+	}
+	if strings.Contains(awsRec.Body.String(), "maaToken") || strings.Contains(awsRec.Body.String(), "ccePolicy") {
+		t.Fatalf("aws bundle must omit azure-only fields: %s", awsRec.Body.String())
+	}
+}

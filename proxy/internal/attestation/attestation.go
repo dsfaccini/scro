@@ -56,7 +56,8 @@ type Certificates struct {
 	Root         string `json:"root"`
 }
 
-// Bundle matches the version 1 AWS attestation bundle schema consumed by scro attest.
+// Bundle matches the version 1 attestation bundle schema consumed by scro attest.
+// MAAToken and CCEPolicy are populated only when Provider is "azure".
 type Bundle struct {
 	Version      int          `json:"version"`
 	Provider     string       `json:"provider"`
@@ -64,6 +65,8 @@ type Bundle struct {
 	Certificates Certificates `json:"certificates"`
 	Nonce        string       `json:"nonce"`
 	RuntimeData  string       `json:"runtimeData"`
+	MAAToken     string       `json:"maaToken,omitempty"`
+	CCEPolicy    string       `json:"ccePolicy,omitempty"`
 }
 
 type runtimeDataPayload struct {
@@ -229,6 +232,61 @@ func ParseCertTable(buf []byte) (leaf, intermediate, root []byte, err error) {
 	return leaf, intermediate, root, nil
 }
 
+func buildRuntimeDataBytes(nonce string, proxyCADigest func() string, bindings HostedBindings, requireAll bool) ([]byte, error) {
+	rd := runtimeDataPayload{Nonce: nonce}
+	if proxyCADigest != nil {
+		if digest := proxyCADigest(); digest != "" {
+			if !isLowerHex64(digest) {
+				return nil, fmt.Errorf("%w: invalid proxy_ca_sha256 digest", ErrUnavailable)
+			}
+			rd.ProxyCASHA256 = digest
+		}
+	}
+	if bindings.SettingsSHA256 != "" {
+		if !isLowerHex64(bindings.SettingsSHA256) {
+			return nil, fmt.Errorf("%w: invalid settings_sha256 digest", ErrUnavailable)
+		}
+		rd.SettingsSHA256 = bindings.SettingsSHA256
+	}
+	if bindings.VaultTLSSPKI != nil {
+		digest, err := bindings.VaultTLSSPKI()
+		if err != nil {
+			return nil, fmt.Errorf("%w: read vault TLS leaf certificate: %v", ErrUnavailable, err)
+		}
+		if !isLowerHex64(digest) {
+			return nil, fmt.Errorf("%w: invalid vault_tls_spki_sha256 digest", ErrUnavailable)
+		}
+		rd.VaultTLSSPKISHA256 = digest
+	}
+	if bindings.UITLSSPKI != nil {
+		digest, err := bindings.UITLSSPKI()
+		if err != nil {
+			return nil, fmt.Errorf("%w: read UI TLS leaf certificate: %v", ErrUnavailable, err)
+		}
+		if !isLowerHex64(digest) {
+			return nil, fmt.Errorf("%w: invalid ui_tls_spki_sha256 digest", ErrUnavailable)
+		}
+		rd.UITLSSPKISHA256 = digest
+	}
+	if requireAll {
+		for _, pair := range []struct{ name, val string }{
+			{"proxy_ca_sha256", rd.ProxyCASHA256},
+			{"settings_sha256", rd.SettingsSHA256},
+			{"vault_tls_spki_sha256", rd.VaultTLSSPKISHA256},
+			{"ui_tls_spki_sha256", rd.UITLSSPKISHA256},
+		} {
+			if pair.val == "" {
+				return nil, fmt.Errorf("%w: missing required hosted binding %s", ErrUnavailable, pair.name)
+			}
+		}
+	}
+	runtimeBytes, err := json.Marshal(rd)
+	if err != nil {
+		return nil, fmt.Errorf("encode runtime data: %w", err)
+	}
+	return runtimeBytes, nil
+}
+
 // BuildBundle obtains a fresh SEV-SNP extended report binding nonce and the
 // live proxy CA, hosted settings, and TLS leaf SPKI digests via SHA-256 in the
 // first 32 bytes of REPORT_DATA (remaining 32 bytes zero-padded).
@@ -243,56 +301,9 @@ func (s *Service) BuildBundle(nonce string) (Bundle, error) {
 	}
 	defer s.mu.Unlock()
 
-	rd := runtimeDataPayload{Nonce: nonce}
-	if s.proxyCADigest != nil {
-		if digest := s.proxyCADigest(); digest != "" {
-			if !isLowerHex64(digest) {
-				return Bundle{}, fmt.Errorf("%w: invalid proxy_ca_sha256 digest", ErrUnavailable)
-			}
-			rd.ProxyCASHA256 = digest
-		}
-	}
-	if s.bindings.SettingsSHA256 != "" {
-		if !isLowerHex64(s.bindings.SettingsSHA256) {
-			return Bundle{}, fmt.Errorf("%w: invalid settings_sha256 digest", ErrUnavailable)
-		}
-		rd.SettingsSHA256 = s.bindings.SettingsSHA256
-	}
-	if s.bindings.VaultTLSSPKI != nil {
-		digest, err := s.bindings.VaultTLSSPKI()
-		if err != nil {
-			return Bundle{}, fmt.Errorf("%w: read vault TLS leaf certificate: %v", ErrUnavailable, err)
-		}
-		if !isLowerHex64(digest) {
-			return Bundle{}, fmt.Errorf("%w: invalid vault_tls_spki_sha256 digest", ErrUnavailable)
-		}
-		rd.VaultTLSSPKISHA256 = digest
-	}
-	if s.bindings.UITLSSPKI != nil {
-		digest, err := s.bindings.UITLSSPKI()
-		if err != nil {
-			return Bundle{}, fmt.Errorf("%w: read UI TLS leaf certificate: %v", ErrUnavailable, err)
-		}
-		if !isLowerHex64(digest) {
-			return Bundle{}, fmt.Errorf("%w: invalid ui_tls_spki_sha256 digest", ErrUnavailable)
-		}
-		rd.UITLSSPKISHA256 = digest
-	}
-	if s.bindings.Required {
-		for _, pair := range []struct{ name, val string }{
-			{"proxy_ca_sha256", rd.ProxyCASHA256},
-			{"settings_sha256", rd.SettingsSHA256},
-			{"vault_tls_spki_sha256", rd.VaultTLSSPKISHA256},
-			{"ui_tls_spki_sha256", rd.UITLSSPKISHA256},
-		} {
-			if pair.val == "" {
-				return Bundle{}, fmt.Errorf("%w: missing required hosted binding %s", ErrUnavailable, pair.name)
-			}
-		}
-	}
-	runtimeBytes, err := json.Marshal(rd)
+	runtimeBytes, err := buildRuntimeDataBytes(nonce, s.proxyCADigest, s.bindings, s.bindings.Required)
 	if err != nil {
-		return Bundle{}, fmt.Errorf("encode runtime data: %w", err)
+		return Bundle{}, err
 	}
 	var userData [UserDataSize]byte
 	digest := sha256.Sum256(runtimeBytes)
