@@ -411,13 +411,14 @@ func (p *Proxy) serveAgentMcpAuthorize(ctx context.Context, bw *bufio.Writer, re
 		return writeErr(http.StatusBadRequest, "serverName must be 1..128 bytes")
 	}
 	rawBytes := []byte(in.RawJsonRpcBody)
-	if len(rawBytes) > gate.BodyPreviewLimit {
+	mcpLimit := p.previewLimit(mcp.Gate)
+	if len(rawBytes) > mcpLimit {
 		errResp, _ := json.Marshal(jsonRPCErrorReply{
 			JSONRPC: "2.0",
 			ID:      extractJSONRPCID(rawBytes),
 			Error: jsonRPCErrorBody{
 				Code:    -32600,
-				Message: "scro: stdio MCP JSON-RPC frame exceeds 64 KiB limit",
+				Message: "scro: stdio MCP JSON-RPC frame exceeds " + gate.FormatPreviewLimit(mcpLimit) + " limit",
 			},
 		})
 		return writeReply(http.StatusOK, agentMcpAuthReply{

@@ -211,7 +211,129 @@ func TestPreviewLimitPerGate(t *testing.T) {
 		if err != nil || len(preview) != tc.preview || got.BodyTruncated != tc.truncated || got.BodySHA256 != BodySHA256(r.Body) {
 			t.Errorf("%s %d: preview %d truncated %v, want %d %v", tc.gate, tc.size, len(preview), got.BodyTruncated, tc.preview, tc.truncated)
 		}
+		if got.BodyPreviewLimit != 0 {
+			t.Errorf("%s %d: default cap sent body_preview_limit=%d, want omitted", tc.gate, tc.size, got.BodyPreviewLimit)
+		}
 	}
+}
+
+func TestBodyPreviewLimitVectors(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/testdata/body_preview_limits.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		DefaultBytes          int            `json:"default_bytes"`
+		MinBytes              int            `json:"min_bytes"`
+		MaxBytes              int            `json:"max_bytes"`
+		EnvelopeOverheadBytes int            `json:"envelope_overhead_bytes"`
+		GateDefaults          map[string]int `json:"gate_defaults"`
+		Cases                 []struct {
+			Name            string         `json:"name"`
+			DefaultOverride int            `json:"default_override"`
+			PerGate         map[string]int `json:"per_gate"`
+			Gate            string         `json:"gate"`
+			Want            int            `json:"want"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.DefaultBytes != BodyPreviewLimit || doc.MinBytes != MinBodyPreviewLimit || doc.MaxBytes != MaxBodyPreviewLimit {
+		t.Fatalf("constants drift: vectors=(%d,%d,%d) go=(%d,%d,%d)", doc.DefaultBytes, doc.MinBytes, doc.MaxBytes, BodyPreviewLimit, MinBodyPreviewLimit, MaxBodyPreviewLimit)
+	}
+	for id, want := range doc.GateDefaults {
+		if got := PreviewLimit(id); got != want {
+			t.Errorf("PreviewLimit(%q) = %d, want %d", id, got, want)
+		}
+	}
+	for _, tc := range doc.Cases {
+		pl := PreviewLimits{Default: tc.DefaultOverride, PerGate: tc.PerGate}
+		if err := pl.Validate(); err != nil {
+			t.Errorf("%s: Validate failed: %v", tc.Name, err)
+		}
+		if got := pl.Limit(tc.Gate); got != tc.Want {
+			t.Errorf("%s: Limit(%q) = %d, want %d", tc.Name, tc.Gate, got, tc.Want)
+		}
+	}
+}
+
+func TestConfigurablePreviewLimitAuthorize(t *testing.T) {
+	srv, calls := fakeGateProcess(t, allowWithHash)
+	c := New(testGateProcess(t, srv.URL), time.Minute, nil, nil)
+	if err := c.SetPreviewLimits(PreviewLimits{
+		Default: 256 << 10,
+		PerGate: map[string]int{
+			"llm":    2 << 20,
+			"github": 64 << 10,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Out-of-bounds limits are rejected and keep existing limits intact.
+	if err := c.SetPreviewLimits(PreviewLimits{Default: MinBodyPreviewLimit - 1}); err == nil {
+		t.Fatal("expected error for below-min Default")
+	}
+	if err := c.SetPreviewLimits(PreviewLimits{PerGate: map[string]int{"aws": MaxBodyPreviewLimit + 1}}); err == nil {
+		t.Fatal("expected error for above-max PerGate")
+	}
+
+	for _, tc := range []struct {
+		gate          string
+		size          int
+		wantPreview   int
+		wantTruncated bool
+		wantWireLimit int
+	}{
+		// Non-GitHub gate uses raised 256 KiB global default.
+		{"cloudflare", 128 << 10, 128 << 10, false, 256 << 10},
+		{"cloudflare", 256<<10 + 1, 256 << 10, true, 256 << 10},
+		// Per-gate override lifts llm to 2 MiB.
+		{"llm", 1500 << 10, 1500 << 10, false, 2 << 20},
+		{"llm", 2<<20 + 1, 2 << 20, true, 2 << 20},
+		// Per-gate override lowers github to 64 KiB.
+		{"github", 64<<10 + 5, 64 << 10, true, 64 << 10},
+		// Unoverridden azure preserves its 1 MiB built-in default (omits wire field).
+		{"azure", 512 << 10, 512 << 10, false, 0},
+	} {
+		*calls = nil
+		r := sampleRequest(bytes.Repeat([]byte("a"), tc.size))
+		r.Gate = tc.gate
+		if _, err := c.Authorize(context.Background(), r); err != nil {
+			t.Fatalf("%s %d: %v", tc.gate, tc.size, err)
+		}
+		got := (*calls)[0].body
+		preview, err := base64.RawURLEncoding.DecodeString(got.BodyB64)
+		if err != nil {
+			t.Fatalf("%s %d: decode preview: %v", tc.gate, tc.size, err)
+		}
+		if len(preview) != tc.wantPreview || got.BodyTruncated != tc.wantTruncated || got.BodyPreviewLimit != tc.wantWireLimit || got.BodySHA256 != BodySHA256(r.Body) {
+			t.Errorf("%s %d: got preview=%d truncated=%v wireLimit=%d, want %d %v %d",
+				tc.gate, tc.size, len(preview), got.BodyTruncated, got.BodyPreviewLimit, tc.wantPreview, tc.wantTruncated, tc.wantWireLimit)
+		}
+	}
+
+	// Concurrent reloads with Authorize stay race-free under -race.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			_ = c.SetPreviewLimits(PreviewLimits{Default: (128 + i) << 10})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			r := sampleRequest(bytes.Repeat([]byte("b"), 100<<10))
+			r.Gate = "aws"
+			if _, err := c.Authorize(context.Background(), r); err != nil {
+				t.Errorf("concurrent Authorize: %v", err)
+			}
+		}
+	}()
+	wg.Wait()
 }
 
 // The request record holds every member of the call but the body and the

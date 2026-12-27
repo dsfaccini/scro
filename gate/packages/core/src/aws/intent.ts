@@ -27,7 +27,13 @@
  */
 import { Effect, Result, Schema } from "effect"
 import { Base64 } from "effect/encoding"
-import { type AuthorizeRequest, Signing } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  bodyPreviewLimitOf,
+  effectiveBodyPreviewLimit,
+  formatBodyPreviewLimit,
+  Signing,
+} from "../authorize-request"
 import { utf8 } from "../digest"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson, parseStrictJsonText } from "../github/classify/json"
@@ -191,7 +197,10 @@ export const awsRetryRequest = (call: ReadableCall): RetryRequest | undefined =>
 // ---------------------------------------------------------------- findings and loophole warnings
 
 /** A finding as the approval shows it. */
-export const findingText = (finding: AwsFinding): { readonly label: string; readonly text: string } => {
+export const findingText = (
+  finding: AwsFinding,
+  previewLimit: number = bodyPreviewLimitOf("aws"),
+): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
     case "other-account":
       return { label: "Another account", text: `${finding.where} names account ${finding.account}, not the credential's` }
@@ -211,8 +220,10 @@ export const findingText = (finding: AwsFinding): { readonly label: string; read
       return { label: "Public access block off", text: `the request turns off ${finding.flags.join(", ")}` }
     case "body-may-name-s3-object":
       return { label: "Body may name an S3 object", text: `${finding.where} may name an S3 object, which the model reads with this credential` }
-    case "body-not-read":
-      return { label: "Body not read", text: "the body is longer than the 64 KiB scro reads, so an S3 object it names past the cut is unseen" }
+    case "body-not-read": {
+      const cap = formatBodyPreviewLimit(previewLimit)
+      return { label: "Body not read", text: `the body is longer than the ${cap} scro reads, so an S3 object it names past the cut is unseen` }
+    }
     case "body-not-json":
       return { label: "Body not JSON", text: `${finding.where} is not strict JSON, so scro cannot see whether it names an S3 object` }
     case "bypasses-governance":
@@ -567,7 +578,7 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
         code: true,
       },
       ...allFindings.map((finding, i): IntentFact => {
-        const { label, text } = findingText(finding)
+        const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
         return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
       }),
       ...loopholes.flatMap((action): ReadonlyArray<IntentFact> => {

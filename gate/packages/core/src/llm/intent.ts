@@ -12,7 +12,13 @@
  *   zero credentials.
  */
 import { Effect, Result, Schema } from "effect"
-import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  authorizeRequestBody,
+  bodyPreviewLimitOf,
+  effectiveBodyPreviewLimit,
+  formatBodyPreviewLimit,
+} from "../authorize-request"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { isJsonObject, parseStrictJson } from "../github/classify/json"
 import { canonicalJson } from "../intent"
@@ -68,13 +74,18 @@ export const llmRetryRequest = (call: Pick<AuthorizeRequest, "headers">): RetryR
   body: undefined,
 })
 
-export const findingText = (finding: LlmFinding): { readonly label: string; readonly text: string } => {
+export const findingText = (
+  finding: LlmFinding,
+  previewLimit: number = bodyPreviewLimitOf("llm"),
+): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
-    case "body-not-read":
+    case "body-not-read": {
+      const cap = formatBodyPreviewLimit(previewLimit)
       return {
-        label: "Body not read past 64 KiB",
-        text: "The request body exceeded the 64 KiB preview scro reads, so model identity and tool declarations past the cut are unseen.",
+        label: `Body not read past ${cap}`,
+        text: `The request body exceeded the ${cap} preview scro reads, so model identity and tool declarations past the cut are unseen.`,
       }
+    }
     case "body-not-json":
       return {
         label: "Body not JSON",
@@ -109,7 +120,7 @@ export const llmFacts = (
   ]
   const appendFindingsAndLoopholes = (findings: ReadonlyArray<LlmFinding>): ReadonlyArray<IntentFact> => [
     ...findings.map((finding, i): IntentFact => {
-      const { label, text } = findingText(finding)
+      const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
       return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
     }),
     ...[...new Set(classification.actions.map((a) => a.action))].flatMap((action): ReadonlyArray<IntentFact> => {

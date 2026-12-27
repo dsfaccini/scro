@@ -1,0 +1,119 @@
+{
+  "default_bytes": 65536,
+  "min_bytes": 4096,
+  "max_bytes": 4194304,
+  "envelope_overhead_bytes": 1048576,
+  "gate_defaults": {
+    "github": 1048576,
+    "azure": 1048576
+  },
+  "max_call_bytes_for_max_preview": 6640982,
+  "cases": [
+    {
+      "name": "defaults for github",
+      "default_override": 0,
+      "per_gate": {},
+      "gate": "github",
+      "want": 1048576
+    },
+    {
+      "name": "defaults for azure",
+      "default_override": 0,
+      "per_gate": {},
+      "gate": "azure",
+      "want": 1048576
+    },
+    {
+      "name": "defaults for non-github gate",
+      "default_override": 0,
+      "per_gate": {},
+      "gate": "cloudflare",
+      "want": 65536
+    },
+    {
+      "name": "raised global default below 1 MiB lifts other gates",
+      "default_override": 262144,
+      "per_gate": {},
+      "gate": "aws",
+      "want": 262144
+    },
+    {
+      "name": "raised global default below 1 MiB preserves github 1 MiB default",
+      "default_override": 262144,
+      "per_gate": {},
+      "gate": "github",
+      "want": 1048576
+    },
+    {
+      "name": "raised global default below 1 MiB preserves azure 1 MiB default",
+      "default_override": 262144,
+      "per_gate": {},
+      "gate": "azure",
+      "want": 1048576
+    },
+    {
+      "name": "raised global default above 1 MiB lifts github too",
+      "default_override": 2097152,
+      "per_gate": {},
+      "gate": "github",
+      "want": 2097152
+    },
+    {
+      "name": "raised global default above 1 MiB lifts azure too",
+      "default_override": 2097152,
+      "per_gate": {},
+      "gate": "azure",
+      "want": 2097152
+    },
+    {
+      "name": "lowered global default lowers non-github gates",
+      "default_override": 16384,
+      "per_gate": {},
+      "gate": "railway",
+      "want": 16384
+    },
+    {
+      "name": "lowered global default preserves github 1 MiB default",
+      "default_override": 16384,
+      "per_gate": {},
+      "gate": "github",
+      "want": 1048576
+    },
+    {
+      "name": "per-gate override wins over global default for non-github gate",
+      "default_override": 262144,
+      "per_gate": {
+        "llm": 2097152
+      },
+      "gate": "llm",
+      "want": 2097152
+    },
+    {
+      "name": "per-gate override can lower github below 1 MiB",
+      "default_override": 262144,
+      "per_gate": {
+        "github": 65536
+      },
+      "gate": "github",
+      "want": 65536
+    },
+    {
+      "name": "per-gate override can lower azure below 1 MiB",
+      "default_override": 0,
+      "per_gate": {
+        "azure": 131072
+      },
+      "gate": "azure",
+      "want": 131072
+    },
+    {
+      "name": "per-gate override reaches max bound",
+      "default_override": 0,
+      "per_gate": {
+        "cloudflare": 4194304
+      },
+      "gate": "cloudflare",
+      "want": 4194304
+    }
+  ]
+}

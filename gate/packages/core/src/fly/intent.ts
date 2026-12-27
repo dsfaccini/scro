@@ -18,7 +18,12 @@
  * the approval its first run opened.
  */
 import { Effect, Result, Schema } from "effect"
-import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
+import {
+  type AuthorizeRequest,
+  authorizeRequestBody,
+  bodyPreviewLimitOf,
+  effectiveBodyPreviewLimit,
+} from "../authorize-request"
 import type { GatheredIntent, RetryRequest } from "../gate-module"
 import { isJsonObject, parseStrictJson } from "../github/classify/json"
 import { canonicalJson } from "../intent"
@@ -90,9 +95,16 @@ export const triggeredLoopholes = (actions: ReadonlyArray<FlyActionName>): Reado
 // ---------------------------------------------------------------- gather and build
 
 /** The facts a Fly approval signs: the operation, the findings and the loophole warnings. */
-export const flyFacts = (operationId: string, findings: ReadonlyArray<FlyFinding>, actions: ReadonlyArray<FlyCallAction>): ReadonlyArray<IntentFact> => [
+export const flyFacts = (
+  operationId: string,
+  findings: ReadonlyArray<FlyFinding>,
+  actions: ReadonlyArray<FlyCallAction>,
+  previewLimit: number = bodyPreviewLimitOf("fly"),
+): ReadonlyArray<IntentFact> => [
   { key: "fly:operation", label: "Fly.io operation", value: operationId, code: true },
-  ...findings.map(findingText).map(({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: signedFindingText(text), code: false })),
+  ...findings
+    .map((finding) => findingText(finding, previewLimit))
+    .map(({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: signedFindingText(text), code: false })),
   ...triggeredLoopholes(actions.map((a) => a.action)).flatMap((action): ReadonlyArray<IntentFact> => {
     const loophole = flyActions[action].loophole
     return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
@@ -133,7 +145,7 @@ export const gatherFlyIntent = (call: AuthorizeRequest, decision: FlyDecision): 
     const [first] = actions
     return {
       facts: [
-        ...flyFacts(first?.operationId ?? "unclassified", classified.success.findings, actions),
+        ...flyFacts(first?.operationId ?? "unclassified", classified.success.findings, actions, effectiveBodyPreviewLimit(call)),
         ...unshownFact(classified.success.unshown ?? unshownBody(call, first)),
       ],
       agentText: [],

@@ -197,13 +197,14 @@ Where the built shape differs from the plan above:
 ## 5. AWS as the second gate — forwarding confirmed by the broker PM
 
 **What reaches a gate today.** The call carries the URL exactly as sent,
-query included, and the first 64 KiB of the body with its hash, 1 MiB on
-the GitHub gate (C-github-body-preview)
-(`docs/broker-contract.md` §1). So Query-protocol APIs (IAM, STS) already show
+query included, and the body preview with its hash (first 64 KiB by default,
+1 MiB on `github` and `azure`, configurable from 4 KiB to 4 MiB globally or
+per gate; C-github-body-preview, C-configurable-body-preview-cap,
+`docs/broker-contract.md` §1). So Query-protocol APIs (IAM, STS) already show
 their `Action=` to a gate, and so do S3 subresources (`?acl`, `?policy`,
 `?tagging`), which are query keys in the URL. Whether a truncated body denies
 is the gate's call per action. The GitHub gate denies it. S3 object writes
-classify from method, path, query and headers, so a body over 64 KiB must not
+classify from method, path, query and headers, so a body past the preview cap must not
 deny them. The proxy still refuses any single request body over 64 MiB with
 `413` (broker D55).
 

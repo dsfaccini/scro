@@ -40,23 +40,74 @@ export const InstanceId = Schema.String.check(
   Schema.isPattern(/^[\x21-\x7e]{1,256}$/, { message: "expected a printable ASCII instance_id of 1 to 256 bytes" }),
 )
 
-/** The proxy process sends at most this many leading body bytes, on every gate but `github` and `azure`. */
+/** The proxy process sends at most this many leading body bytes by default, on every gate but `github` and `azure`. */
 export const bodyPreviewLimit = 64 * 1024
 
 /**
- * The gate `github`'s preview. It holds GitHub's longest text bodies whole,
+ * The gate `github`'s default preview. It holds GitHub's longest text bodies whole,
  * such as a release's 125,000 characters of notes even with every character
  * JSON-escaped to 6 bytes. The GitHub classifier refuses a cut body, but on
  * git and release asset uploads (`canonicalize`).
  */
 export const githubBodyPreviewLimit = 1024 * 1024
 
-/** The gate `azure`'s preview: it holds a deployment's template whole, whose resources the classifier reads. */
+/** The gate `azure`'s default preview: it holds a deployment's template whole, whose resources the classifier reads. */
 export const azureBodyPreviewLimit = 1024 * 1024
 
-/** How many leading body bytes the proxy process sends a call of `gate`: `PreviewLimit` in `proxy/internal/gate`. */
+/** Smallest configurable request-body preview cap in bytes (4 KiB): `MinBodyPreviewLimit` in `proxy/internal/gate`. */
+export const minBodyPreviewLimit = 4 * 1024
+
+/** Largest configurable request-body preview cap in bytes (4 MiB): `MaxBodyPreviewLimit` in `proxy/internal/gate`. */
+export const maxBodyPreviewLimit = 4 * 1024 * 1024
+
+/** Non-body envelope allowance in bytes on `POST /v1/authorize` (1 MiB). */
+export const authorizeEnvelopeOverheadBytes = 1024 * 1024
+
+/** Maximum HTTP body size in bytes on `POST /v1/authorize` for a preview up to `previewBytes`. */
+export const maxAuthorizeCallBytes = (previewBytes: number): number =>
+  authorizeEnvelopeOverheadBytes + Math.ceil((previewBytes * 4) / 3)
+
+/** Configurable body preview limit overrides, mirroring `PreviewLimits` in `proxy/internal/gate`. */
+export interface BodyPreviewLimitsConfig {
+  readonly defaultOverride?: number | undefined
+  readonly perGate?: Readonly<Record<string, number>> | undefined
+}
+
+/** Built-in default preview cap in bytes for `gate`: `PreviewLimit` in `proxy/internal/gate`. */
 export const bodyPreviewLimitOf = (gate: string): number =>
   gate === "github" ? githubBodyPreviewLimit : gate === "azure" ? azureBodyPreviewLimit : bodyPreviewLimit
+
+/** Effective preview cap in bytes for `gate` given optional proxy-wide and per-gate overrides. */
+export const resolveBodyPreviewLimit = (gate: string, config?: BodyPreviewLimitsConfig): number => {
+  const override = config?.perGate?.[gate]
+  if (override !== undefined && override > 0) return override
+  const base =
+    config?.defaultOverride !== undefined && config.defaultOverride > 0 ? config.defaultOverride : bodyPreviewLimit
+  if (gate === "github") return Math.max(base, githubBodyPreviewLimit)
+  if (gate === "azure") return Math.max(base, azureBodyPreviewLimit)
+  return base
+}
+
+/** Validated `body_preview_limit` wire field: an integer in `[minBodyPreviewLimit, maxBodyPreviewLimit]`. */
+export const BodyPreviewLimit = Schema.Int.check(
+  Schema.makeFilter((value: number) =>
+    value >= minBodyPreviewLimit && value <= maxBodyPreviewLimit
+      ? undefined
+      : `expected body_preview_limit between ${minBodyPreviewLimit} and ${maxBodyPreviewLimit} bytes`,
+  ),
+)
+
+/** Effective request-body preview cap in bytes for an authorize call. */
+export const effectiveBodyPreviewLimit = (
+  call: { readonly gate: string; readonly body_preview_limit?: number | undefined },
+): number => call.body_preview_limit ?? bodyPreviewLimitOf(call.gate)
+
+/** Human-readable preview cap label for refusal messages (`"64 KiB"`, `"1 MiB"`, or `"<N> bytes"`). */
+export const formatBodyPreviewLimit = (bytes: number): string => {
+  if (bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`
+  if (bytes % 1024 === 0) return `${bytes / 1024} KiB`
+  return `${bytes} bytes`
+}
 
 /** One string leaf structurally trimmed out of an oversized MCP `body_b64` preview (`proxy/internal/mcp/preview.go`). */
 export const McpTrimmedField = Schema.Struct({
@@ -202,7 +253,7 @@ export const AuthorizeRequest = Schema.Struct({
   url: Schema.NonEmptyString,
   /** The forwarded headers, lower-case name to value. Never `Authorization`. */
   headers: Schema.Record(Schema.String, Schema.String),
-  /** The body's first `bodyPreviewLimitOf(gate)` bytes, base64url without padding. */
+  /** The body's first `effectiveBodyPreviewLimit(call)` bytes, base64url without padding. */
   body_b64: Base64UrlUnpadded,
   /** Whether the body is longer than `body_b64` carries. */
   body_truncated: Schema.Boolean,
@@ -214,6 +265,12 @@ export const AuthorizeRequest = Schema.Struct({
    * Absent from a proxy process built before the field: `false`.
    */
   body_streamed: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Effective request-body preview cap in bytes when configured away from the
+   * gate's built-in default (`proxy/docs/seam.md` §1). Absent at the default.
+   * Bounded to `[minBodyPreviewLimit, maxBodyPreviewLimit]`. Not covered by `request_hash`.
+   */
+  body_preview_limit: Schema.optionalKey(BodyPreviewLimit),
   /** The sigv4 row of a gate that signs with sigv4; `null` for every other gate. Not covered by `request_hash`. */
   signing: Schema.NullOr(Signing),
   /** The ask rule that matched when `gate` is `"route"`. Absent otherwise. */
@@ -245,10 +302,19 @@ export const AuthorizeRequest = Schema.Struct({
         ? "expected body_sha256"
         : undefined,
   ),
+  Schema.makeFilter((call) => {
+    if (call.body_streamed === true || call.mail !== undefined) return undefined
+    const decoded = Base64Url.decode(call.body_b64)
+    if (Result.isFailure(decoded)) return "expected base64url without padding"
+    const limit = effectiveBodyPreviewLimit(call)
+    return decoded.success.length <= limit
+      ? undefined
+      : `expected body_b64 decoded length to be at most ${limit} bytes`
+  }),
 )
 export type AuthorizeRequest = typeof AuthorizeRequest.Type
 
-/** The body bytes the proxy process sent: the whole body, or its first `bodyPreviewLimitOf(gate)` bytes when truncated. */
+/** The body bytes the proxy process sent: the whole body, or its first `effectiveBodyPreviewLimit(request)` bytes when truncated. */
 export const authorizeRequestBody = (request: Pick<AuthorizeRequest, "body_b64">): Uint8Array =>
   Result.getOrElse(Base64Url.decode(request.body_b64), () => new Uint8Array())
 

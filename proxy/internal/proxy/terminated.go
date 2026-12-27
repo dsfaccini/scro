@@ -1224,8 +1224,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if effectiveGate != "" {
 		if effectiveGate == mcp.Gate {
 			var toolName string
-			if req.Method == http.MethodPost && len(body) > gate.BodyPreviewLimit {
-				prep, err := mcp.PreparePreview(body, gate.BodyPreviewLimit)
+			mcpLimit := p.previewLimit(mcp.Gate)
+			if req.Method == http.MethodPost && len(body) > mcpLimit {
+				prep, err := mcp.PreparePreview(body, mcpLimit)
 				if err != nil {
 					status, respBody := mcp.RefusalBody(http.StatusForbidden, "scro: "+err.Error())
 					p.logRequest(l, "deny", status, "mcp preview refused")

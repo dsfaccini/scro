@@ -23,6 +23,7 @@ on:
       - .gitattributes
       - proxy/docs/testdata/render-model.json
       - proxy/docs/testdata/request_hash.json
+      - proxy/docs/testdata/body_preview_limits.json
       - proxy/docs/testdata/body_hmac.json
       - proxy/docs/testdata/intake.json
       - proxy/docs/testdata/seal_key.json

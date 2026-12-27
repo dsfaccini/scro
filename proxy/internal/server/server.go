@@ -541,6 +541,8 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		TrustedRouters:         cfg.TrustedRouters,
 		GateProcess:            cfg.GateProcess,
 		GateTimeout:            cfg.GateTimeout,
+		BodyPreviewLimit:       cfg.BodyPreviewLimit,
+		Gates:                  cfg.Gates,
 		Requests:               records,
 		Intakes:                intakes,
 		Keys:                   proxyKeys,
@@ -744,6 +746,10 @@ loop:
 			}
 			if err := fetchHandler.ReloadGates(next); err != nil {
 				logger.Error("fetch lists reload failed; keeping previous lists", "file", cfg.GatesFile, "err", err)
+				continue
+			}
+			if err := px.ReloadGates(next); err != nil {
+				logger.Error("gate preview limits reload failed", "file", cfg.GatesFile, "err", err)
 				continue
 			}
 			logger.Info("fetch lists reloaded", "file", cfg.GatesFile)

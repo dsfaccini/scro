@@ -32,10 +32,11 @@ Content-Type: application/json
   "method": "PUT",
   "url": "https://api.github.com/repos/o/r/pulls/12/merge",   // https://{host}{request-target}, exactly as sent upstream
   "headers": { "content-type": "…", "accept": "…" },        // the forwarded set plus the gate's declared headers, lower-case names
-  "body_b64": "…",                  // first 64 KiB of the body, 1 MiB on the gates github (C-github-body-preview) and azure, base64url without padding
+  "body_b64": "…",                  // first 64 KiB of the body by default (1 MiB on github and azure), or up to body_preview_limit when configured, base64url without padding
   "body_truncated": false,
   "body_sha256": "…",               // lower-case hex SHA-256 of the full body; "" when streamed
   "body_streamed": false,           // true only on a stream route: the body is not read yet
+  "body_preview_limit": 262144,     // optional: effective preview cap in bytes (4 KiB to 4 MiB) when configured away from the gate's built-in default
   "signing": null                   // or { "service": "bedrock", "region": "us-east-1", "service_model": "bedrock-runtime" }
 }
 ```
@@ -70,6 +71,19 @@ Content-Type: application/json
   `false`, and recorded in the gate audit
   log as a decision with reason `no-gate` (C13). A gate the gate process runs
   answers for any URL; its classifier denies a host it does not serve.
+- `body_preview_limit` is optional: present when the proxy process configured
+  the gate's request-body preview cap away from its built-in default (`1 MiB`
+  on `github` and `azure`, `64 KiB` on every other gate), via
+  `SCRO_PROXY_BODY_PREVIEW_LIMIT` or `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT`
+  (C-configurable-body-preview-cap). It is an integer in bytes from `4096`
+  (`4 KiB`) to `4194304` (`4 MiB`). When absent, the gate process uses the
+  gate's built-in default. The gate process refuses any call whose
+  `body_preview_limit` is out of range, whose decoded `body_b64` exceeds the
+  effective cap, or whose `body_truncated` is `true` with a decoded length
+  different from the effective cap (except streamed calls, mail previews, and
+  trimmed `mcp` calls), and bounds the HTTP authorize request body to
+  `1 MiB + ceil(4 MiB * 4 / 3)`. It is not part of `request_hash`. Shared
+  contract vectors: `proxy/docs/testdata/body_preview_limits.json`.
 - `signing` is the row of the sigv4 host table for the URL's host
   (`proxy/docs/design/aws-proxy.md` §3): the signing name as `service`, the
   region, and the service model, botocore's service name. Each of
@@ -133,7 +147,7 @@ Content-Type: application/json
   `(credential_id, stamp, toolName)`) and `mcp_trimmed_fields`
   (`[{ path, bytes, sha256 }]`, sorted RFC 6901 pointers, at most 256, when
   Go's `mcp.PreparePreview` structurally trimmed oversized string leaves out
-  of a `POST` body over `64 KiB` while keeping `body_sha256` over the exact
+  of a `POST` body over the gate's preview cap (`64 KiB` by default) while keeping `body_sha256` over the exact
   raw upstream bytes). The gate `cloudflare` declares the names of
   `proxy/docs/testdata/cloudflare_headers.json` (`proxy/internal/cloudflare`
   `DeclaredNames`), which a credential with no gate on `api.cloudflare.com`
@@ -211,8 +225,8 @@ Content-Type: application/json
   form (`aws-proxy.md` §4). The gate never sees such a request.
 - For the AWS gate, `body_b64` carries the Query protocol's form body
   (`Action=…&Version=…`) and the JSON protocols' body, the bytes the agent
-  sent. The proxy process parses neither. A body over 64 KiB arrives with
-  `body_truncated: true`.
+  sent. The proxy process parses neither. A body over the gate's preview cap
+  (`64 KiB` by default) arrives with `body_truncated: true`.
 - `body_streamed` is `true` exactly for a request on a stream route
   (`proxy/internal/streamroute`): a registry blob upload's `PATCH` or `PUT`
   on `registry.fly.io`, `/v2/{app}/blobs/uploads/{upload id}`
@@ -402,9 +416,10 @@ Response, `200 OK` always, at most 1 MiB:
   error object (`{"jsonrpc":"2.0","id":null,"error":{"code":…,"message":"scro: …"}}`)
   on malformed or transport refusals. Every message follows the AWS rules
   above and starts `scro: `. Any other deny fails closed with 503.
-- For the gate `mcp`, `body_b64` stays within the uniform `64 KiB`
-  `BodyPreviewLimit` / `bodyPreviewLimit`. On `POST` bodies larger than
-  `64 KiB` (up to `64 MiB`), the proxy validates the entire body strictly as a
+- For the gate `mcp`, `body_b64` stays within the gate's effective preview cap
+  (`64 KiB` by default, or `SCRO_PROXY_BODY_PREVIEW_LIMIT` /
+  `SCRO_PROXY_GATE_MCP_BODY_PREVIEW_LIMIT` up to `4 MiB`). On `POST` bodies
+  larger than that cap (up to `64 MiB`), the proxy validates the entire body strictly as a
   single JSON-RPC 2.0 object (rejecting batch arrays, duplicate keys at any
   depth, trailing bytes, depth `> 64`, or missing `jsonrpc`/`method` with
   `403`) and structurally trims oversized string leaves outside `/jsonrpc`,
@@ -552,8 +567,8 @@ Authorization: Bearer {seam secret}
   `_FETCH_SUBRESOURCES` instead of `_FETCH_QUERIES`, with `{ID}` the gate id
   in uppercase, e.g. `SCRO_PROXY_GATE_GITHUB_FETCH_PATHS` or
   `SCRO_PROXY_GATE_ROUTE_FETCH_PATHS`. The gate `slack` takes the budget
-  alone, since its lookups are fixed (below). `{ID}` must be a gate some preset names
-  or `route`, or the proxy process does not start. When
+  alone, since its lookups are fixed (below). `{ID}` must be a gate some preset names,
+  `route`, or `llm`, or the proxy process does not start. When
   `SCRO_PROXY_GATES_FILE` is set instead of `SCRO_PROXY_GATE_*` environment
   variables, the proxy process reads those lists from that file at start and
   reloads them on `SIGHUP`, keeping the previous lists if the file does not

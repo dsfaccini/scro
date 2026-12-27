@@ -51,6 +51,7 @@ import {
   type ValueNode,
 } from "graphql"
 import { Result } from "effect"
+import { bodyPreviewLimitOf, formatBodyPreviewLimit } from "../authorize-request"
 import type { ClassifiedCall, Unclassified } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
 import { type CloudflareActionName, cloudflareActions } from "./actions"
@@ -576,6 +577,7 @@ interface Builder {
   readonly base: CloudflareActionName
   readonly match: CloudflareMatch
   readonly request: CloudflareRequest
+  readonly previewLimit: number
   readonly path: PathTargets
   readonly actions: Array<CloudflareAction>
   readonly findings: Array<CloudflareFinding>
@@ -641,7 +643,9 @@ const note = (b: Builder, finding: CloudflareFinding): void => {
  */
 const cutBody = (b: Builder, decides: boolean): boolean => {
   if (b.request.body._tag !== "Cut") return false
-  if (decides || cloudflareActions[b.base].defaultMode === "allow") refuse("body-truncated", "the body runs past the 64 KiB scro reads, and what decides the call may lie there")
+  if (decides || cloudflareActions[b.base].defaultMode === "allow") {
+    refuse("body-truncated", `the body runs past the ${formatBodyPreviewLimit(b.previewLimit)} scro reads, and what decides the call may lie there`)
+  }
   note(b, { kind: "body-not-read" })
   return true
 }
@@ -1622,7 +1626,16 @@ const classify = (call: CloudflareCall): CloudflareClassification => {
   const op = match.operation
   if (isPassRoute(op)) refuse("pass-route", "an upload-token route, which the proxy forwards with the client's own Authorization")
   const { action: base, split } = operationAction(op)
-  const b: Builder = { op, base, match, request, path: pathTargets(match, jurisdictionOf(request.headers)), actions: [], findings: [] }
+  const b: Builder = {
+    op,
+    base,
+    match,
+    request,
+    previewLimit: call.body_preview_limit ?? bodyPreviewLimitOf("cloudflare"),
+    path: pathTargets(match, jurisdictionOf(request.headers)),
+    actions: [],
+    findings: [],
+  }
   primary(b, base, split)
   bodyFindings(b)
   return {
