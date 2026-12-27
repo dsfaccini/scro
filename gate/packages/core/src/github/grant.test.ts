@@ -300,6 +300,11 @@ describe("D121: pinned grants (spar-03 §4)", () => {
       excludedBy(wide, { agentId: "laptop", action: { ...push("release/1", shaB), targets: { ...push("release/1", shaB).targets, sensitive: true } } }),
       [],
     )
+    // A legacy stored wholeRepo push grant (without sensitive) still fails closed against release/*, and a new sensitive: false grant does not contain a legacy feature grant without sensitive.
+    const legacyWide: GrantScope = { agentId: "laptop", action: "git.push", repo: "acme/web", wholeRepo: true, targets: { forced: false }, limit: hour }
+    assert.isFalse(covers(legacyWide, push("release/1", shaB)))
+    const legacyFeature: GrantScope = { agentId: "laptop", action: "git.push", repo: "acme/web", wholeRepo: false, targets: { branch: "feature/a", forced: false }, limit: hour }
+    assert.isFalse(grantContains(wide, legacyFeature))
   })
 
   it("a whole-repo push grant keeps its exclusions, and decodes as a grant scope (C214)", () => {

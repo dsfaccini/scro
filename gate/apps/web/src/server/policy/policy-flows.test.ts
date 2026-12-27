@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { defaultPolicy, evaluateAction, type Policy } from "@scro/core/github"
+import { defaultPolicy, evaluateAction, grantCapFor, Policy } from "@scro/core/github"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
@@ -21,6 +21,7 @@ import { changeLines } from "../../lib/policy-view"
 import { sha256Base64Url } from "../crypto"
 import { createPolicyDraft, getPolicy, reviewPolicy } from "./handlers"
 import { PolicySource } from "./source"
+import { PolicyStore } from "./store"
 
 const acme = defaultPolicy(["acme"])
 const plus = (policy: Policy, ...rules: Policy["rules"]): Policy => ({ ...policy, rules: [...policy.rules, ...rules] })
@@ -366,4 +367,54 @@ describe("policy versions", () => {
       })
     }).pipe(Effect.provide(worldLayer(world)))
   })
+
+  it.effect("reads legacy stored policy_versions with timed grantCaps overrides on tag.push, workflow.dispatch, and status.set without crashing while failing closed to none (C-github-grant-scoping)", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const legacyPolicyJson = JSON.stringify({
+        ...acme,
+        grantCaps: [
+          { action: "pr.merge", cap: { minutes: 30, uses: 10 } },
+          { action: "tag.push", cap: { minutes: 30, uses: 5 } },
+          { action: "workflow.dispatch", cap: { minutes: 15, uses: 3 } },
+          { action: "status.set", cap: { minutes: 45, uses: 20 } },
+        ],
+      })
+      const storedChange = '{"legacy":"change"}'
+      const storedSignature = '{"legacy":"sig"}'
+      yield* sql`INSERT INTO policy_versions ${sql.insert({
+        gate: "github",
+        version: 1,
+        policy: legacyPolicyJson,
+        change: storedChange,
+        signed_by: "cred-1",
+        signature: storedSignature,
+        signer_key: null,
+        created_at: 1_700_000_000_000,
+      })}`
+
+      const store = yield* PolicyStore
+      const current = yield* store.current
+      assert.strictEqual(current.version, 1)
+      assert.strictEqual(current.change, storedChange)
+      assert.strictEqual(current.signature, storedSignature)
+      assert.deepStrictEqual(current.policy.grantCaps, [{ action: "pr.merge", cap: { minutes: 30, uses: 10 } }])
+      assert.strictEqual(grantCapFor(current.policy, "tag.push"), "none")
+      assert.strictEqual(grantCapFor(current.policy, "workflow.dispatch"), "none")
+      assert.strictEqual(grantCapFor(current.policy, "status.set"), "none")
+      assert.deepStrictEqual(grantCapFor(current.policy, "pr.merge"), { minutes: 30, uses: 10 })
+
+      const atV1 = yield* store.atVersion(1)
+      assert.isTrue(Option.isSome(atV1))
+      if (Option.isSome(atV1)) {
+        assert.deepStrictEqual(atV1.value.grantCaps, [{ action: "pr.merge", cap: { minutes: 30, uses: 10 } }])
+      }
+      const since0 = yield* store.sinceVersion(0)
+      assert.strictEqual(since0.length, 1)
+      assert.deepStrictEqual(since0[0]?.policy.grantCaps, [{ action: "pr.merge", cap: { minutes: 30, uses: 10 } }])
+
+      // Strict Policy schema still rejects timed overrides on cap-none actions for new signing and proposals.
+      assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(Schema.fromJsonString(Policy))(legacyPolicyJson)))
+    }).pipe(Effect.provide(testLayer)),
+  )
 })

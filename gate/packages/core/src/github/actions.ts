@@ -6,8 +6,8 @@
  * - `defaultMode` is the mode a fresh policy gives the action. Some actions are
  *   raised to `ask` in context (default branch, `release/*`, gate labels,
  *   unlisted owners); those rules live in the default policy, not here.
- * - `grantCap` is the largest grant an approval may create. `"none"` means every
- *   request needs its own approval. Actions whose `docs/actions.md` grant column
+ * - `grantCap` is the largest grant an approval may create. `"none"` means no
+ *   timed grant can be created. Actions whose `docs/actions.md` grant column
  *   is `—` have cap `"none"`.
  * - `locked` actions are `deny` in every policy (D24: credential or access grant,
  *   plus `repo.delete`). Removals of keys, tokens and access are not: they

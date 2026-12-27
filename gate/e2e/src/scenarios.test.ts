@@ -695,15 +695,17 @@ describe("gh and git through the proxy process and the gate process", () => {
       `git.push in ${repo}: branch release/e2e; still asks: force pushes, pushes that change CI, build or dependency files`,
     )
 
-    // The grant covers a follow-up non-forced, non-sensitive push to the same release branch.
+    // Push the follow-up commit to a feature branch first so GitHub can compare release/e2e...head2 for sensitive paths.
     writeFileSync(join(work, "notes-2.md"), "More release notes\n")
     expect((await stack.agent.git(["-C", work, "add", "notes-2.md"])).code).toBe(0)
     expect((await stack.agent.git(["-C", work, "commit", "--quiet", "-m", "Add more release notes"])).code).toBe(0)
     const head2 = (await stack.agent.git(["-C", work, "rev-parse", "HEAD"])).stdout.trim()
+    const staged = await pushTo("e2e-release-stage")
+    expect(staged.code, staged.stderr).toBe(0)
     const next = await pushTo("release/e2e")
     expect(next.code, next.stderr).toBe(0)
     expect(await revParse(bare, "refs/heads/release/e2e")).toBe(head2)
-    expect(pushes()).toHaveLength(2)
+    expect(pushes()).toHaveLength(3)
     expectVaultedOnly(stack.github.since(mark))
   })
 

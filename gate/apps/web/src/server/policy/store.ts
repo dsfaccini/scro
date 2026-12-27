@@ -1,5 +1,5 @@
 import { canonicalJson } from "@scro/core"
-import { defaultPolicy, Policy } from "@scro/core/github"
+import { ActionName, actions, defaultPolicy, GrantCap, Policy } from "@scro/core/github"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { type Signer, signerRecord } from "../assertion"
@@ -66,7 +66,12 @@ export interface PolicyStoreOf<P> {
  * latest version; before the first, `defaults`. A stored policy that no
  * longer decodes is a defect, so every reader fails closed.
  */
-export const makePolicyStore = <P>(gate: string, policy: Schema.Codec<P, string>, defaults: P) =>
+export const makePolicyStore = <P>(
+  gate: string,
+  policy: Schema.Codec<P, string>,
+  defaults: P,
+  decodeRaw: (raw: string) => string = (raw) => raw,
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
 
@@ -93,7 +98,7 @@ export const makePolicyStore = <P>(gate: string, policy: Schema.Codec<P, string>
             }),
           onSome: (row) =>
             Effect.map(
-              Schema.decodeEffect(policy)(row.policy),
+              Schema.decodeEffect(policy)(decodeRaw(row.policy)),
               (decoded): PolicyInForceOf<P> => ({
                 version: row.version,
                 policy: decoded,
@@ -138,7 +143,7 @@ export const makePolicyStore = <P>(gate: string, policy: Schema.Codec<P, string>
             Effect.flatMap(
               Option.match({
                 onNone: () => Effect.succeed(Option.none<P>()),
-                onSome: (row) => Effect.map(Schema.decodeEffect(policy)(row.policy), Option.some),
+                onSome: (row) => Effect.map(Schema.decodeEffect(policy)(decodeRaw(row.policy)), Option.some),
               }),
             ),
             Effect.orDie,
@@ -159,7 +164,7 @@ export const makePolicyStore = <P>(gate: string, policy: Schema.Codec<P, string>
       afterVersionRows(afterVersion ?? 0).pipe(
         Effect.flatMap(
           Effect.forEach((row) =>
-            Effect.map(Schema.decodeEffect(policy)(row.policy), (decoded) => ({
+            Effect.map(Schema.decodeEffect(policy)(decodeRaw(row.policy)), (decoded) => ({
               version: row.version,
               policy: decoded,
             })),
@@ -172,7 +177,42 @@ export const makePolicyStore = <P>(gate: string, policy: Schema.Codec<P, string>
     return store
   })
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+const isActionName = Schema.is(ActionName)
+const isGrantCap = Schema.is(GrantCap)
+
+const isLegacyNoneCapEntry = (entry: unknown): boolean =>
+  isRecord(entry) &&
+  typeof entry["action"] === "string" &&
+  isActionName(entry["action"]) &&
+  actions[entry["action"]].grantCap === "none" &&
+  isGrantCap(entry["cap"])
+
+/**
+ * Drops legacy `grantCaps` overrides on read for GitHub actions whose built-in
+ * `grantCap` tightened to `"none"` (C-github-grant-scoping), leaving stored
+ * `change` and `signature` untouched while `Policy` stays strict for new
+ * signing and proposals and `grantCapFor` fails closed to `"none"`.
+ */
+const stripLegacyNoneGrantCaps = (raw: string): string => {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return raw
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed["grantCaps"])) return raw
+  const filtered = parsed["grantCaps"].filter((entry: unknown) => !isLegacyNoneCapEntry(entry))
+  if (filtered.length === parsed["grantCaps"].length) return raw
+  return JSON.stringify({ ...parsed, grantCaps: filtered })
+}
+
 /** GitHub's signed policy versions; before the first, core's default policy with no listed owners. */
 export class PolicyStore extends Context.Service<PolicyStore, PolicyStoreOf<Policy>>()("@scro/web/server/policy/store/PolicyStore") {
-  static readonly layer = Layer.effect(PolicyStore, makePolicyStore("github", Schema.fromJsonString(Policy), defaultPolicy([])))
+  static readonly layer = Layer.effect(
+    PolicyStore,
+    makePolicyStore("github", Schema.fromJsonString(Policy), defaultPolicy([]), stripLegacyNoneGrantCaps),
+  )
 }

@@ -186,7 +186,8 @@ const ruleReach = (rule: Rule): string => {
       return `create, edit or delete ${rule.when?.label === undefined ? "any label" : `label ${token(rule.when.label)}`} in ${where}`
     case "workflow.dispatch": {
       const workflow = rule.when?.workflow === undefined ? "any workflow" : `workflow ${revealInvisible(rule.when.workflow)}`
-      return `trigger ${workflow} on ${ref(rule.when?.ref)} of ${where}`
+      const dispatchRef = rule.when?.ref === undefined ? "any ref" : token(rule.when.ref)
+      return `trigger ${workflow} on ${dispatchRef} of ${where}`
     }
     case "workflow.rerun": {
       // The workflow and the event the rule names; a rerun has no branch condition, so it reaches every branch.

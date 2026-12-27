@@ -164,14 +164,14 @@ describe("persona-02 §1: a dispatch's inputs", () => {
     }).pipe(Effect.provide(worldLayer(worldFor()))),
   )
 
-  it.effect("pin a grant: one given for dry_run=true does not let dry_run=false through", () =>
+  it.effect("workflow.dispatch refuses timed grants (grantCap none); approving once does not let another dispatch through", () =>
     Effect.gen(function* () {
       const { browser, phone } = yield* signedIn
       const held = yield* Effect.forkChild(brokerCall(dispatch("main", { dry_run: "true" })))
       const [id = ""] = yield* pendingApprovals(browser)
-      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 3 })).status, 200)
+      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 3 })).status, 409)
+      assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
       assert.strictEqual((yield* Fiber.join(held)).decision, "allow")
-      assert.strictEqual((yield* brokerCall(dispatch("main", { dry_run: "true" }))).decision, "allow")
 
       const other = yield* Effect.forkChild(brokerCall(dispatch("main", { dry_run: "false" })))
       yield* pendingApprovals(browser)
