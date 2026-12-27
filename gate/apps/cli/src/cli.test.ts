@@ -1077,7 +1077,7 @@ describe("scro --json", () => {
         ["policy check", ["pr.merge", "octo/hello#12"], CanAnswer],
         ["policy propose", [edits, "--reason", "Manage labels on octo/hello"], ProposalCreated],
         ["policy proposals", [], AgentProposals],
-        ["policy withdraw", [toWithdraw.id], AgentProposal],
+        ["policy withdraw", ["--", toWithdraw.id], AgentProposal],
         ["bundle list", [], Schema.Struct({ templates: Schema.Array(Schema.Unknown), proposals: Schema.Array(Schema.Unknown), activations: Schema.Array(Schema.Unknown) })],
         ["branch list", [], Schema.Struct({ frozenBranches: Schema.Array(AgentFrozenBranch) })],
         ["branch unfreeze", ["octo/hello#12"], UnfreezeRequested],
@@ -1174,7 +1174,7 @@ describe("scro --json", () => {
       // The attestation JSON test in attest.test.ts supplies a pinned fixture signing key.
       assert.deepStrictEqual([...table.map(([name]) => name), "attest", ...noReply].toSorted(), leafCommands(scro).toSorted())
       for (const [name, args, reply] of table) {
-        const result = yield* runCli({ url, machine: machine.layer() }, ...name.split(" "), ...args, "--json")
+        const result = yield* runCli({ url, machine: machine.layer() }, ...name.split(" "), "--json", ...args)
         const printed = result.out.join("\n")
         assert.isTrue(Result.isSuccess(Schema.decodeUnknownResult(Schema.fromJsonString(reply))(printed)), `${name}: ${printed}`)
       }
