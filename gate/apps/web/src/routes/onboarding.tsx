@@ -7,7 +7,8 @@ import { Adoption, type CheckState, CredentialRows, prefilledId } from "../compo
 import { Page } from "../components/Page"
 import { PolicyView } from "../components/PolicyView"
 import { ReviewAndSign } from "../components/ReviewAndSign"
-import { Banner, Button, ErrorBanner, Field, Hint, Loading, Step } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { Banner, Button, ErrorBanner, Field, Hint, Step } from "../components/ui"
 import { VaultLockBanner } from "../components/VaultLock"
 import { CredentialCheck, type KnownCredentials, PolicyReview } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
@@ -134,7 +135,7 @@ function Onboarding() {
   const loadError = inForce === null && policyRead.error !== null ? errorMessage(policyRead.error) : null
   if (inForce === null) {
     return (
-      <Page tabs={false} title="Set up the policy">{error ?? loadError ? <ErrorBanner>{error ?? loadError}</ErrorBanner> : <Loading />}</Page>
+      <Page tabs={false} title="Set up the policy">{error ?? loadError ? <ErrorBanner>{error ?? loadError}</ErrorBanner> : <Loading page />}</Page>
     )
   }
 

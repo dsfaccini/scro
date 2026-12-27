@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { checkBrowserSource, runCheck } from "./check-ui-static.mjs"
+import { checkBrowserSource, loaderBlock, runCheck } from "./check-ui-static.mjs"
 
 describe("check-ui-static browser guardrails", () => {
   it("rejects raw Playwright .route(), .unroute(), and .unrouteAll() calls outside the route helper", () => {
@@ -69,6 +69,12 @@ describe("check-ui-static browser guardrails", () => {
       issues.map((x) => [x.line, x.rule]),
       [[2, "no-unawaited-hold-authorize"]],
     )
+  })
+
+  it("finds the loader's block to compare, and none where a marker is missing", () => {
+    const block = "/* Loader: begin. */\n.loader { width: 20px; }\n/* Loader: end */"
+    assert.strictEqual(loaderBlock(`a {}\n${block}\nb {}`), block)
+    assert.strictEqual(loaderBlock(".loader { width: 20px; }"), null)
   })
 
   it("passes cleanly across all surfaces on the current repository", () => {

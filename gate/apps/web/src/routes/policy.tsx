@@ -16,7 +16,8 @@ import { Icon } from "../components/icons"
 import { policyChanges, policyMatches, type PolicyTab, PolicyView, policyTabs, RuleNoteView } from "../components/PolicyView"
 import { sectionSearch, SubTabs } from "../components/SubTabs"
 import { ReviewAndSign, SignerName } from "../components/ReviewAndSign"
-import { Banner, Button, Card, ErrorBanner, Hint, Loading, OutcomeBanner } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { Banner, Button, Card, ErrorBanner, Hint, OutcomeBanner } from "../components/ui"
 import { CredentialCheck, type KnownCredentials, PolicyReview } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
 import { addChatopsWordRepo, applyDiscoveryFinding, botCommandFromSearch, botCommandRule, type DraftResult, editDraft } from "../lib/draft"
@@ -187,7 +188,7 @@ function PolicyPage() {
     return (
       <Page width="wide">
         {title}
-        {error ?? loadError ? <ErrorBanner>{error ?? loadError}</ErrorBanner> : <Loading />}
+        {error ?? loadError ? <ErrorBanner>{error ?? loadError}</ErrorBanner> : <Loading page />}
       </Page>
     )
   }
@@ -229,7 +230,7 @@ function PolicyPage() {
   const pendingFallback = (
     <div className="stack policy-panel-pending">
       {gatePick && <div className="policy-bar">{gatePick}</div>}
-      <Loading />
+      <Loading page />
     </div>
   )
 

@@ -9,7 +9,8 @@ import { DecidedText } from "./DecidedLine"
 import { ApprovalDecided, ApprovalDeciding } from "./ApprovalView"
 import { GateApprovalDeciding, isWrittenSection, suppliedText } from "./GateApprovalView"
 import { StandingDenies } from "./StandingDenies"
-import { Banner, Button, ErrorBanner, Loading } from "./ui"
+import { Loading } from "./Loader"
+import { Banner, Button, ErrorBanner } from "./ui"
 
 /** What the person can do on a pending approval. */
 export interface DecidingActions {
@@ -62,7 +63,7 @@ export function ApprovalScreen({
       return (
         <div className="approval stack">
           <h1>Approval</h1>
-          <Loading />
+          <Loading page />
         </div>
       )
     case "Failed":

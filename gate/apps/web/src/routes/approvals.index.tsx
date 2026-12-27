@@ -6,7 +6,8 @@ import { DecidedLine } from "../components/DecidedLine"
 import { LiftStatus, useLift } from "../components/Lift"
 import { AllowedSection, BlockedSection, useViewed, WaitingSection } from "../components/Now"
 import { Page } from "../components/Page"
-import { ErrorBanner, Loading } from "../components/ui"
+import { Loading } from "../components/Loader"
+import { ErrorBanner } from "../components/ui"
 import { ResolveStatus, useResolve } from "../components/Resolve"
 import { sectionSearch, SubTabs } from "../components/SubTabs"
 import { afterSearch } from "../lib/after-decision"
@@ -157,7 +158,7 @@ function Now() {
           <ResolveStatus resolve={resolve.state} onCheck={resolve.check} />
         </div>
         {error && <ErrorBanner>{error}</ErrorBanner>}
-        {!ready && !error && <Loading />}
+        {!ready && !error && <Loading page />}
         {now !== null && waiting !== null && ready && (
           <>
             {tab === "waiting" && (

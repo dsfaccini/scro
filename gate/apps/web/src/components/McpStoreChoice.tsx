@@ -10,7 +10,8 @@ import { onReturn, useReads, useUiFlow } from "../ui-flows/flow"
 import { useHandOff } from "../ui-flows/opening"
 import { policySignFlow, policySignReads, signedPast } from "../ui-flows/policy-sign"
 import { ChangesAndSign } from "./ReviewAndSign"
-import { Banner, Button, Card, ErrorBanner, Fact, FactList, Loading, OutcomeBanner } from "./ui"
+import { Loading } from "./Loader"
+import { Banner, Button, Card, ErrorBanner, Fact, FactList, OutcomeBanner } from "./ui"
 
 const InForce = policyInForceOf(McpPolicy)
 type InForce = typeof InForce.Type

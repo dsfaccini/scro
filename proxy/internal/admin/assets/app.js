@@ -729,6 +729,7 @@ function clearStartupWait() {
   startupRetry.reset();
   openLinkedAfterStartup = false;
   waitAsked = false;
+  delete $("startup-wait").dataset.said;
   hideStartupMessages();
 }
 
@@ -748,7 +749,12 @@ function renderStartupWait() {
   hideStartupMessages();
   if (!$("error").hidden || (dashboardLoaded && !waitAsked)) return;
   const waitBox = $("startup-wait");
-  fill(waitBox, h("p", null, h("strong", null, dashboardLoaded ? "This page is not up to date yet. " : "Finishing startup… "), h("span", { class: "meta" }, "Retrying automatically.")));
+  const said = dashboardLoaded ? "This page is not up to date yet. " : "Finishing startup… ";
+  // Each retry comes here again: a redraw would start the loader's motion over.
+  if (waitBox.dataset.said !== said) {
+    waitBox.dataset.said = said;
+    fill(waitBox, h("p", null, h("span", { class: "wait" }, loader(), h("span", null, h("strong", null, said), h("span", { class: "meta" }, "Retrying automatically.")))));
+  }
   waitBox.hidden = false;
 }
 
@@ -2376,7 +2382,7 @@ async function showCACommandDialog(replaced) {
     if (!ca || !caSha) {
       fill(slot,
         h("p", null, loading
-          ? "Reading and verifying the proxy CA…"
+          ? waitLine("Reading and verifying the proxy CA…")
           : "Could not verify the proxy CA against the active vault fingerprint, so the direct and token forwarder commands are withheld."),
         loading
           ? null
@@ -6765,6 +6771,27 @@ function setupChoice(name, box, start = false) {
 // icon clones one of index.html's icon templates.
 const icon = (id) => $(id).content.firstElementChild.cloneNode(true);
 
+// loader draws the brand's mark for a wait: one of three animations, picked at
+// random (C-brand-loaders). run, the data of a flow, keeps its pick, so the
+// finish is the one its wait began. state "done" plays the finish, and only a
+// view the vault's confirmed answer opened may show it. It plays once: a redraw
+// of that view shows the mark at rest.
+const LOADERS = ["turn", "trace", "relay"];
+const pickLoader = () => LOADERS[Math.floor(Math.random() * LOADERS.length)];
+function loader(run = null, state = "working") {
+  const mark = icon("loader");
+  if (run) run.loader ??= pickLoader();
+  mark.dataset.kind = run ? run.loader : pickLoader();
+  mark.dataset.state = state === "done" && run?.finished ? "rest" : state;
+  if (run && state === "done") run.finished = true;
+  return mark;
+}
+
+// waitLine is a wait's words with a loader beside them. pageWait is the wait of
+// a view with nothing else to show yet: the loader in the middle, over the words.
+const waitLine = (words, run) => h("span", { class: "wait" }, loader(run), h("span", null, words));
+const pageWait = (words, run) => h("p", { class: "hint wait-page", role: "status" }, loader(run), h("span", null, words));
+
 // iconButton is a button that shows an icon, named by label and tip.
 const iconButton = (id, label, tip, onclick, attrs = {}) => h("button", { type: "button", class: "icon-button", "aria-label": label, "data-tip": tip, onclick, ...attrs }, icon(id));
 
@@ -6885,7 +6912,7 @@ function caSection(agentId = null) {
     if (!ca || !caSha) {
       fill(slot,
         h("p", null, loading
-          ? "Reading and verifying the proxy CA…"
+          ? waitLine("Reading and verifying the proxy CA…")
           : "Could not verify the proxy CA against the active vault fingerprint, so the direct and token forwarder commands are withheld."),
         loading
           ? null
@@ -6980,7 +7007,7 @@ function showMinted(res, host, where, ids, kept = null) {
     otherWays.hidden = missing;
     copy.disabled = !caLoaded || missing;
     fill(shown, missing
-      ? (caLoaded ? "Could not verify the proxy CA; retry reading the proxy CA to copy the setup line." : "Reading and verifying the proxy CA…")
+      ? (caLoaded ? "Could not verify the proxy CA; retry reading the proxy CA to copy the setup line." : waitLine("Reading and verifying the proxy CA…"))
       : marked(line()));
     for (const { everyShell, title, summary, box: slot } of ways) {
       const text = missing ? "" : setupCommand(ca, lines(), res.agent_id, { everyShell });
@@ -9563,7 +9590,7 @@ async function runKeyCheck(k) {
     fill(box, h("p", { class: "hint" }, k.offer && k.offer.mcp_oauth ? "Exchanged with the upstream OAuth server." : "Not checked."));
     return;
   }
-  fill(box, h("p", { class: "hint" }, `Checking key against ${k.offer.title}…`));
+  fill(box, h("p", { class: "hint" }, waitLine(`Checking key against ${k.offer.title}…`)));
   const body = k.offer.sealed
     ? { preset: k.preset.name, id: k.id, sealed: k.offer.sealed, env: keyEnv(k), ...(k.source.requestId ? { request: k.source.requestId } : {}) }
     : { offer: k.offer.offer_id };
@@ -9576,8 +9603,10 @@ async function runKeyCheck(k) {
     ADD_KEY_VIEWS.done(k);
     return;
   }
-  if (ak.state !== "ready") return;
-  if (k.preset.gate === "cloudflare") renderKeyChoice(k);
+  if (ak.state === "ready" && k.preset.gate === "cloudflare") renderKeyChoice(k);
+  // The answer shows in every state that keeps the box, such as at the passkey
+  // prompt: a cancelled prompt runs no new check.
+  if (!box.isConnected) return;
   if (res.status === "ok") fill(box, h("p", { class: "hint ok-text" }, res.summary));
   else if (res.status === "not_checked") fill(box, h("p", { class: "hint" }, res.summary || "Not checked for this service."));
   else fill(box, h("p", { class: "banner warn" }, h("strong", null, "Key check failed. "), res.summary, " You can still store it."));
@@ -9760,7 +9789,7 @@ async function runBatchCheck(k) {
     again.disabled = true;
     again.textContent = "Checking…";
     k.batch.forEach((_, i) => fill($(`batch-${i}-check`), "Checking…"));
-  } else fill(box, h("p", { class: "hint" }, `Checking ${keys}…`));
+  } else fill(box, h("p", { class: "hint" }, waitLine(`Checking ${keys}…`)));
   let entries;
   try {
     ({ entries } = await api("POST", "/v1/check-key", { offer: k.offer.offer_id }));
@@ -9986,7 +10015,7 @@ async function storeKey(k) {
 function showKeyBusy(k, on, note) {
   if (on) for (const button of $("key-main").querySelectorAll(".key-foot button")) button.disabled = true;
   else updateKeyButton(k);
-  $("key-tap-note").textContent = note;
+  fill($("key-tap-note"), note || null);
 }
 
 // isRejectedSealedOffer reports whether a failed key-store run came from an
@@ -10037,9 +10066,9 @@ function openManualKeyEntry(k) {
 // whole, so nothing of the state before stays (R1); the prompt's states only
 // change the foot under the button the person pressed.
 const ADD_KEY_VIEWS = {
-  reading: () => {
+  reading: (k) => {
     $("key-dialog-title").textContent = "Store a key";
-    fill($("key-main"), h("p", { class: "hint" }, "Reading the key…"));
+    fill($("key-main"), pageWait("Reading the key…", k));
   },
   // The read tap first (C302); once read, the run reads again.
   readFirst: (k) => {
@@ -10063,7 +10092,7 @@ const ADD_KEY_VIEWS = {
     }
   },
   prompting: (k) => showKeyBusy(k, true, "Follow your device's passkey prompt."),
-  storing: (k) => showKeyBusy(k, true, "Storing…"),
+  storing: (k) => showKeyBusy(k, true, waitLine("Storing…", k)),
   done: (k) => {
     if (k.batch) {
       $("key-dialog-title").textContent = `Stored ${count(k.batch.length, "credential")}`;
@@ -10078,7 +10107,7 @@ const ADD_KEY_VIEWS = {
     if (k.replaces) {
       const agents = [...new Set((k.res.tokens || []).map((t) => t.agent_id))];
       fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
-        h("p", null, h("strong", null, `Replaced ${id}.`)),
+        h("p", { class: "done-line" }, loader(k, "done"), h("strong", null, `Replaced ${id}.`)),
         h("p", null, agents.length
           ? `Used by ${agents.join(", ")}. Its id, rules and placeholders stayed, so nothing changes on those machines.`
           : "No machine uses it yet."),
@@ -10092,7 +10121,7 @@ const ADD_KEY_VIEWS = {
     const alreadyAllowsNote = alreadyAllows ? cloudflarePolicyStatusText(k.cfPolicy) : null;
     const oauthReturn = safeOAuthReturnHref(k.res && k.res.redirect_url);
     fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
-      h("p", null, h("strong", null, `Stored as ${id}.`)),
+      h("p", { class: "done-line" }, loader(k, "done"), h("strong", null, `Stored as ${id}.`)),
       h("p", null, k.res.tokens.length ? pickUp(k.res.tokens, env) : "No machine uses it yet."),
       alreadyAllowsNote ? h("p", null, alreadyAllowsNote)
         : next ? h("p", null, "Default asks stay in force until you sign the policy on scro (one more passkey tap).") : null,
@@ -10320,7 +10349,7 @@ function showChangeCredsBusy(c, on, note) {
   const btn = $("cc-save");
   const el = $("cc-tap-note");
   if (btn) btn.disabled = on || !c.ch;
-  if (el) el.textContent = note;
+  if (el) fill(el, note || null);
   if (!on) updateChangeCredsFooter(c);
 }
 
@@ -10451,9 +10480,9 @@ function summarizeUsed(ids, requestedAdd) {
 }
 
 const CHANGE_CREDS_VIEWS = {
-  reading: () => {
+  reading: (c) => {
     $("change-creds-title").textContent = "Change credentials";
-    fill($("change-creds-main"), h("p", { class: "hint" }, "Reading the request…"));
+    fill($("change-creds-main"), pageWait("Reading the request…", c));
   },
   readFirst: (c) => {
     const flow = cc;
@@ -10471,11 +10500,12 @@ const CHANGE_CREDS_VIEWS = {
     else if (from === "prompting") showChangeCredsBusy(c, false, changeCredsPrompt(c));
   },
   prompting: (c) => showChangeCredsBusy(c, true, "Follow your device's passkey prompt."),
-  saving: (c) => showChangeCredsBusy(c, true, "Saving…"),
+  saving: (c) => showChangeCredsBusy(c, true, waitLine("Saving…", c)),
   done: (c) => {
     const list = (c.res && c.res.credentials) || [];
     fill($("change-creds-main"), h("div", { id: "cc-done", tabindex: "-1" },
-      h("p", null, `${machineName(c.token)} now uses ${summarizeUsed(list, (c.request && c.request.credentials) || [])}. It picks up the names at its next scro run.`),
+      h("p", { class: "done-line" }, loader(c, "done"),
+        h("span", null, `${machineName(c.token)} now uses ${summarizeUsed(list, (c.request && c.request.credentials) || [])}. It picks up the names at its next scro run.`)),
       h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
     $("cc-done").focus();
   },
@@ -11589,9 +11619,9 @@ const TAP_NOTE = "";
 // prompt's states only change the tap's foot, under the button the person
 // pressed.
 const HANDOFF_VIEWS = {
-  reading: () => {
+  reading: (c) => {
     ceremonyHeading("Vault");
-    fill($("ceremony-main"), h("p", { class: "hint" }, "Loading the vault…"));
+    fill($("ceremony-main"), pageWait("Loading the vault…", c));
   },
   readFirst: renderHandoffSignIn,
   unlockFirst: (c, from) => (from === "unlockFirst" ? showUnlockError(c) : renderUnlockStep(c)),
@@ -11604,7 +11634,7 @@ const HANDOFF_VIEWS = {
     else if (from === "prompting") showTapState(c, false);
   },
   prompting: (c) => showTapState(c, true, "Follow your device's passkey prompt."),
-  finishing: (c) => showTapState(c, true, "Signing…"),
+  finishing: (c) => showTapState(c, true, waitLine("Signing…", c)),
   done: renderHandoffDone,
   failed: renderFailed,
   refused: renderRefused,
@@ -13131,7 +13161,7 @@ function updateTap(c) {
 function showTapState(c, running, note = TAP_NOTE) {
   const b = $("ceremony-approve");
   if (b) b.disabled = running || !tapReady(c);
-  $("ceremony-note").textContent = note;
+  fill($("ceremony-note"), note || null);
   const box = $("ceremony-error");
   box.hidden = running || !c.error;
   if (box.hidden) return;
@@ -13174,7 +13204,7 @@ async function renderAuditExport(c, unlocked, rows) {
   let updating = false;
   const warnBox = h("div", { class: "banner warn", id: "audit-export-warn", role: "status", hidden: true });
   const summaryLine = h("p", { class: "audit-export-summary", id: "audit-export-summary" });
-  const updatingLine = h("p", { class: "hint", role: "status", hidden: true }, "Updating signed scope…");
+  const updatingLine = h("p", { class: "hint", role: "status", hidden: true }, waitLine("Updating signed scope…"));
 
   const isWidened = (scope) => scope.agents === "all" || scope.agents.some((a) => a !== reqAgent);
   const describeScope = (scope) => {
@@ -13478,7 +13508,7 @@ function renderHandoffDone(c) {
         skipStatus)
     : null;
   fill($("ceremony-main"), h("div", { class: "banner ok", role: "status", tabindex: "-1", id: "ceremony-done" },
-    h("p", null, DONE_TEXT[c.handoff.kind](c, c.res)),
+    h("p", { class: "done-line" }, loader(c, "done"), h("span", null, DONE_TEXT[c.handoff.kind](c, c.res))),
     back ? h("a", { class: "button", href: back, rel: "noreferrer", onclick: async (ev) => {
       ev.preventDefault();
       if (savingSkip) await savingSkip;
@@ -16075,7 +16105,7 @@ function renderDeviceEnroll(stateChanged = false) {
   const main = $("device-enroll-main");
   if (state === "checking") {
     title.textContent = "Checking this browser…";
-    fill(main, h("p", { class: "hint" }, "Checking whether this browser is already recognized."));
+    fill(main, pageWait("Checking whether this browser is already recognized."));
     return;
   }
   if (state === "start" || state === "prompting") {
@@ -16673,7 +16703,7 @@ function renderDeviceReview() {
 
   if (state === "loading") {
     title.textContent = "Loading sign-in review…";
-    fill(main, h("p", { class: "hint" }, "Checking the pending sign-in attempt."));
+    fill(main, pageWait("Checking the pending sign-in attempt."));
     return;
   }
   if (state === "reviewing" || state === "mismatch" || state === "confirming") {

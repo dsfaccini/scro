@@ -566,7 +566,48 @@ expect("approval after cancellation and session loss: sign-in resumes the origin
 page.off("request", countApprovalFinish);
 // Item 8: the person taps at the end of the page on a phone; the outcome shows at the top, focused.
 await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-let r = await approve();
+// C-brand-loaders: every loader the tap draws, in order, with the view that holds it.
+await page.evaluate(() => {
+  window.loadersSeen = [];
+  new MutationObserver((changes) => {
+    for (const change of changes) for (const node of change.addedNodes) {
+      if (!(node instanceof Element)) continue;
+      for (const el of [node, ...node.querySelectorAll(".loader")]) {
+        if (el.matches(".loader")) window.loadersSeen.push({ in: el.closest("[id]")?.id ?? null, state: el.dataset.state, kind: el.dataset.kind });
+      }
+    }
+  }).observe(document.getElementById("ceremony"), { childList: true, subtree: true });
+});
+let releaseFinish;
+const finishReleased = new Promise((resolve) => { releaseFinish = resolve; });
+await setRoute("**/v1/relay/approval.finish", async (route) => {
+  await finishReleased;
+  await route.continue();
+});
+await page.click("#ceremony-approve");
+await page.waitForSelector("#ceremony-note .loader[data-state=working]");
+expect("C-brand-loaders: while it signs, the line under the button is the one wait on screen",
+  await page.evaluate(() => getComputedStyle(document.getElementById("busy-note")).visibility === "hidden"));
+checks.signingLine = await page.evaluate(() => {
+  const note = document.getElementById("ceremony-note");
+  return { height: note.getBoundingClientRect().height, line: parseFloat(getComputedStyle(note).lineHeight) };
+});
+expect("C-brand-loaders: the loader keeps its line of text its height", checks.signingLine.height <= checks.signingLine.line + 1, checks.signingLine);
+if (keepShots) for (const colorScheme of ["light", "dark"]) {
+  await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+  await page.screenshot({ path: `${out}/approval-once-signing-phone-${colorScheme}.png`, fullPage: true });
+}
+releaseFinish();
+await page.waitForSelector("#ceremony-done, #ceremony-error:not([hidden])", { timeout: 30000 });
+await clearTargetRoute(page, "**/v1/relay/approval.finish");
+await page.waitForTimeout(300);
+let r = { done: await text("#ceremony-done"), error: await visible("#ceremony-error") ? await text("#ceremony-error") : null };
+checks.loadersSeen = await page.evaluate(() => window.loadersSeen);
+expect("C-brand-loaders: the tap shows a working loader while it signs, and the vault's answer finishes the same one",
+  checks.loadersSeen.length === 2 && checks.loadersSeen[0].state === "working"
+    && checks.loadersSeen[1].in === "ceremony-done" && checks.loadersSeen[1].state === "done"
+    && checks.loadersSeen[0].kind === checks.loadersSeen[1].kind && ["turn", "trace", "relay"].includes(checks.loadersSeen[0].kind),
+  checks.loadersSeen);
 checks.onceDoneAt = await page.evaluate(() => ({ y: Math.round(scrollY), focus: document.activeElement && document.activeElement.id }));
 await page.setViewportSize({ width: 1280, height: 900 });
 expect("approval once: done", /Approved\./.test(r.done.join()) && !r.error, r);
@@ -6859,6 +6900,42 @@ await page.click('#nav a[href="#vault"]');
   const stagedMsg = "gate upstream absent or failed R21 staged admission";
   const waitPage = await context.newPage();
   try {
+    // C-brand-loaders: a hand-off that still reads shows its wait, whose motion under reduced motion is a pulse alone.
+    let releaseReads;
+    const readsReleased = new Promise((resolve) => { releaseReads = resolve; });
+    await setTargetRoute(waitPage, "**/v1/**", async (route) => {
+      await readsReleased;
+      await route.continue();
+    });
+    await waitPage.setViewportSize({ width: 390, height: 844 });
+    await waitPage.goto("https://broker.test/#approval=apr_once000000000000");
+    await waitPage.waitForSelector("#ceremony-main .wait-page .loader");
+    for (const reducedMotion of ["reduce", "no-preference"]) {
+      await waitPage.emulateMedia({ reducedMotion });
+      const motion = await waitPage.evaluate(() => {
+        const el = document.querySelector("#ceremony-main .loader");
+        return { kind: el.dataset.kind, hidden: el.getAttribute("aria-hidden"), names: el.getAnimations({ subtree: true }).map((a) => a.animationName) };
+      });
+      expect(`C-brand-loaders: the hand-off's wait moves as its kind says, ${reducedMotion}`,
+        motion.hidden === "true" && (reducedMotion === "reduce" ? motion.names.join() === "loader-pulse" : motion.names.some((n) => n.startsWith(`loader-${motion.kind}`))),
+        motion);
+      if (keepShots) for (const colorScheme of ["light", "dark"]) {
+        await waitPage.emulateMedia({ colorScheme, reducedMotion });
+        await waitPage.evaluate(() => Promise.all(document.querySelector("#ceremony-main .loader").getAnimations().map((a) => a.finished)).then(() => undefined));
+        await waitPage.screenshot({ path: `${out}/ceremony-reading-phone-${colorScheme}-${reducedMotion}.png` });
+      }
+    }
+    await waitPage.setViewportSize({ width: 1280, height: 900 });
+    const centers = await waitPage.evaluate(() => [".loader", ""].map((s) => {
+      const box = document.querySelector(`#ceremony-main ${s}`).getBoundingClientRect();
+      return Math.round(box.left + box.width / 2);
+    }));
+    expect("C-brand-loaders: on a desktop the loader stands in the middle of its view", Math.abs(centers[0] - centers[1]) <= 1, centers);
+    if (keepShots) await waitPage.screenshot({ path: `${out}/ceremony-reading-desktop.png` });
+    await waitPage.setViewportSize({ width: 390, height: 844 });
+    releaseReads();
+    await clearTargetRoute(waitPage, "**/v1/**");
+    await waitPage.goto("about:blank");
     let attempts = 0;
     await setTargetRoute(waitPage, "**/v1/passkey-offers", (route) => {
       attempts += 1;
@@ -6872,7 +6949,11 @@ await page.click('#nav a[href="#vault"]');
       return route.continue();
     });
     await waitPage.goto("https://broker.test/#vault");
-    await waitPage.waitForSelector("#startup-wait:not([hidden])", { timeout: 10000 });
+    await waitPage.waitForSelector("#startup-wait:not([hidden]) .loader", { timeout: 10000 });
+    if (keepShots) {
+      await waitPage.evaluate(() => Promise.all(document.querySelector("#startup-wait .loader").getAnimations().map((a) => a.finished)).then(() => undefined));
+      await waitPage.screenshot({ path: `${out}/startup-wait.png` });
+    }
     const waitInfo = await waitPage.evaluate(() => {
       const el = document.querySelector("#startup-wait");
       const err = document.querySelector("#error");

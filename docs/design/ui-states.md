@@ -445,15 +445,15 @@ stateDiagram-v2
 
 | State | Shows | Today |
 |---|---|---|
-| reading | "Loading the vault…" | show only the generic vault status while reading the hand-off |
+| reading | "Loading the vault…" with the loader (C-brand-loaders) | show only the generic vault status while reading the hand-off |
 | readFirst | "Sign in to the vault" and **Sign in with passkey** | explain the 30-day vault read and the separate approval tap. Cancellation leaves sign-in available. An expired sign-in removes the old review and protected status banners from the page. A successful read tap fetches the review again for the same hand-off fragment and reads fresh vault status |
 | unlockFirst | "First, unlock the vault", the window, "Unlock for 1 d", then "you approve on this page: two passkey taps in all" | as designed (C178) |
 | ready | first screen: the signing sentence (C-sentence-approval-form); "Everything here matches the proxy's own record." (in red, with the count, and open when a check fails); the verb's button. Below, one fold, "Everything the passkey signs" (D1) | built (C180, C192): the grant's reach in the sentence, its time a word to change there, and its end on the button; the offer's `chosen` preselected; Approve within 844 px of the approval-once vector, the gate's warning lines on the first screen and its whole box in the fold; after a tap refused because the agent changed the request, "The agent changed this request meanwhile, so nothing was approved. Check it, then approve again." at the top, focused (R6); an approval group lists each member's lines and fold in turn before one button, "Approve all N with passkey" (C487), and after such a refusal says "The agent changed one of these requests meanwhile, so nothing was approved. Check them, then approve again." |
 | prompting | the button disabled, "Follow your device's passkey prompt." | `busy` |
 | ready after a cancel | under the button: "The passkey prompt was cancelled. Nothing was signed." and **Try again** | built (C180), the verb's button the way to try again; a tap only a passkey that unlocks may make (a policy version, Unfreeze) says no such passkey answered and names the ones that unlock |
-| finishing | "Signing…" | `busy` |
+| finishing | "Signing…" with the loader (C-brand-loaders) | `busy` |
 | failed | under the button: the refusal and **Start again** | built (C180), the code under Details |
-| done | in place of everything: the outcome and **Back to scro** to the return path; no backup-passkey ask, which the gate's home page makes (C185) | built (C180, C185); an approval's goes to `/approvals/<id>/next` (C217), an approval group's to its first member's (C487) |
+| done | in place of everything: the outcome, with the finish of the loader that `finishing` showed, and **Back to scro** to the return path; no backup-passkey ask, which the gate's home page makes (C185) | built (C180, C185); an approval's goes to `/approvals/<id>/next` (C217), an approval group's to its first member's (C487) |
 | refused | one sentence, "scro restarted after this request, so it cannot be approved. It ends within a minute, and the agent's next try asks again.", and **Deny on scro** (the approval's page) and **Back to scro** (F4) | built (C180), with what does not match; Back to scro goes to `/approvals`; the restart sentence since the restart check (C442) |
 | goingBack | "Going back to scro…" and the link, while `location.replace` runs | built (C180) |
 
