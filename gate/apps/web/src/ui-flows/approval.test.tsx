@@ -514,5 +514,80 @@ describe("the approval page's screens (ui-states §5.3, R5, R6)", () => {
     })
     assert.isUndefined(stillPending)
     assert.isTrue(pendingExhausted instanceof Error && pendingExhausted.message === "approval still pending")
+
+    // 5. Stops without further retries or onExhausted once shouldContinue() becomes false.
+    let stoppedInitialCalls = 0
+    let stoppedRetryCalls = 0
+    let stoppedDelayCalls = 0
+    let stoppedExhausted = 0
+    const alreadyStopped = await readCommittedDecision({
+      readInitial: async () => {
+        stoppedInitialCalls += 1
+        return { status: "pending" }
+      },
+      readRetry: async () => {
+        stoppedRetryCalls += 1
+        return { status: "denied" }
+      },
+      shouldContinue: () => false,
+      onExhausted: () => {
+        stoppedExhausted += 1
+      },
+      delay: async () => {
+        stoppedDelayCalls += 1
+      },
+    })
+    assert.isUndefined(alreadyStopped)
+    assert.strictEqual(stoppedInitialCalls, 0)
+    assert.strictEqual(stoppedRetryCalls, 0)
+    assert.strictEqual(stoppedDelayCalls, 0)
+    assert.strictEqual(stoppedExhausted, 0)
+
+    let activeOnError = true
+    let errDelayCalls = 0
+    let errStoppedRetries = 0
+    let errStoppedExhausted = 0
+    const stoppedAfterError = await readCommittedDecision({
+      readInitial: async () => {
+        activeOnError = false
+        throw new Error("aborted during navigation")
+      },
+      readRetry: async () => {
+        errStoppedRetries += 1
+        return { status: "denied" }
+      },
+      shouldContinue: () => activeOnError,
+      onExhausted: () => {
+        errStoppedExhausted += 1
+      },
+      delay: async () => {
+        errDelayCalls += 1
+      },
+    })
+    assert.isUndefined(stoppedAfterError)
+    assert.strictEqual(errDelayCalls, 0)
+    assert.strictEqual(errStoppedRetries, 0)
+    assert.strictEqual(errStoppedExhausted, 0)
+
+    let activeDuringDelay = true
+    let delayStoppedRetries = 0
+    let delayStoppedExhausted = 0
+    const stoppedDuringDelay = await readCommittedDecision({
+      readInitial: async () => ({ status: "pending" }),
+      readRetry: async () => {
+        delayStoppedRetries += 1
+        return { status: "denied" }
+      },
+      shouldContinue: () => activeDuringDelay,
+      onExhausted: () => {
+        delayStoppedExhausted += 1
+      },
+      delay: async () => {
+        activeDuringDelay = false
+      },
+    })
+    assert.isUndefined(stoppedDuringDelay)
+    assert.strictEqual(delayStoppedRetries, 0)
+    assert.strictEqual(delayStoppedExhausted, 0)
   })
 })

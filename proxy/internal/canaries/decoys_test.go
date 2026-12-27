@@ -33,9 +33,6 @@ func TestDecoySamplersMatchRealGrammarAndLifecycle(t *testing.T) {
 		if !strings.HasPrefix(tok, "scro_") || len(tok) != wantProxyTokenLen {
 			t.Fatalf("proxy token decoy failed real prefix/length grammar: %q (len=%d)", tok, len(tok))
 		}
-		if strings.HasPrefix(tok, "scro_c_") && len(tok) == wantProxyTokenLen+len("c_") {
-			t.Fatalf("proxy token decoy must not carry scro_c_ prefix: %s", tok)
-		}
 		if !strings.HasPrefix(tok, "scro_c_") {
 			nonCanaryPrefixed = true
 		}

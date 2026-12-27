@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { DenyChoice } from "./ApprovalDecision"
 import { ApprovalScreen, readableApproval } from "./ApprovalScreen"
 import { DecidedLine } from "./DecidedLine"
@@ -86,6 +86,14 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
   const [desktop, setDesktop] = useState(false)
   const [endGrantError, setEndGrantError] = useState<string | null>(null)
   const navigate = useNavigate()
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   useEffect(() => setDesktop(desktopClassHere()), [])
 
@@ -254,19 +262,24 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
    * `Decided` instead of `MovingOn`) or stalls on a stale pre-deny read.
    */
   const denyBy = (call: () => Promise<unknown>) => {
+    const stillDenying = () => mounted.current && peek()._tag === "Denying"
     send({ _tag: "Deny" })
     call().then(
       () => {
+        if (!stillDenying()) return
         void readCommittedDecision({
           readInitial: refreshAfterPending,
           readRetry: refresh,
+          shouldContinue: stillDenying,
           onExhausted: (cause) => {
+            if (!stillDenying()) return
             send({ _tag: "DenyFailed", message: errorMessage(cause) })
             check()
           },
         })
       },
       (cause: unknown) => {
+        if (!stillDenying()) return
         send({ _tag: "DenyFailed", message: errorMessage(cause) })
         check()
       },

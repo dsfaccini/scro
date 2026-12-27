@@ -112,7 +112,7 @@ async function setRoute(url, handler) {
       abort: (code) => {
         if (settled) return Promise.resolve();
         settled = true;
-        settlePromise = safeAbort(route, code);
+        settlePromise = entry.active ? safeAbort(route, code) : safeFallback(route);
         return settlePromise;
       },
     };
