@@ -492,7 +492,7 @@ describe("spar-10 §1a: a dispatch grant pins the ref and the commit it points t
       { action: "deployment.create", targets: { repo: "acme/web", environment: "prod" } },
       { action: "environment.approve", targets: { repo: "acme/web", environment: "prod" } },
       { action: "workflow.manage", targets: { repo: "acme/web", workflow: "ci.yml" } },
-      { action: "repo.create", targets: { owner: "acme" } },
+      { action: "repo.fork", targets: { owner: "acme" } },
       { action: "gist.write", targets: {} },
     ]
     for (const action of noneActions) {
@@ -502,6 +502,10 @@ describe("spar-10 §1a: a dispatch grant pins the ref and the commit it points t
         action.action,
       )
     }
+    assert.strictEqual(
+      noGrantReason(policy, { action: "repo.create", targets: { owner: "acme" } }),
+      "creating one repository cannot be repeated as a single-request grant; approve each creation or use a scoped grant bundle",
+    )
     // Policy override setting grantCap: "none" also returns an explicit noGrantReason.
     const cappedPolicy: Policy = { ...policy, grantCaps: [{ action: "label.add", cap: "none" }] }
     assert.strictEqual(
