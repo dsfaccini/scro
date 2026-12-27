@@ -202,7 +202,7 @@ const requestSentence = (intent: SlackIntent): Sentence | undefined => {
   if (action.action === "message.post" && hasPlace) {
     const place = chipPlace(intent)
     if (action.targets.method === "chat.postMessage" && action.targets.thread !== undefined) {
-      return sentence`${choice("does", "reply")} in ${choice("place", threadPlace(place, dm))}`
+      return sentence`${choice("does", "post this message")} in ${choice("place", threadPlace(place, dm))}`
     }
     const { verb, prep } = postVerbOf(action.targets.method, dm)
     return sentence`${choice("does", verb)}${{ kind: "word", text: ` ${prep} ` }}${choice("place", place)}`
