@@ -28,6 +28,7 @@ describe("health", () => {
       version: scroVersion,
       r21_device_auth_v1: true,
       choice_cap_v1: true,
+      capabilities: ["choice_cap_v1", "teardown_v1"],
       boot_id: gateBootId,
       vault_id: null,
       mode: "uninitialized",

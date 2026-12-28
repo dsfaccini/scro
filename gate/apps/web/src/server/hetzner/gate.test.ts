@@ -306,7 +306,11 @@ describe("the Hetzner Cloud gate", () => {
       assert.include(detail.options?.stopAsking?.reaches[0]?.sentence ?? "", "create Hetzner server bltest-vm with any request body")
       assert.include(detail.options?.stopAsking?.reaches[1]?.sentence ?? "", "create Hetzner servers named bltest-* with any request body")
 
-      const begun = yield* begin("approval.begin", { approval_id: id, supports_choice_cap: true })
+      const begun = yield* begin("approval.begin", {
+        approval_id: id,
+        supports_choice_cap: true,
+        client_capabilities: ["choice_cap_v1", "teardown_v1"],
+      })
       if (begun._tag !== "Success") return assert.fail("approval.begin refused")
       assert.deepStrictEqual(begun.success.model.grant?.choices.map((c) => c.width), ["server", "teardown"])
       const bodyHmac = intentBodyHmac(begun.success.model.signed.change)

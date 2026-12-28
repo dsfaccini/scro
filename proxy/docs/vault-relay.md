@@ -153,7 +153,7 @@ nothing, but for an `approvals.finish` that stops partway (section 3).
 
 ### Approval, once or with a grant
 
-**`approval.begin`** `{"approval_id": "apr_…", "supports_choice_cap"?: boolean}` →
+**`approval.begin`** `{"approval_id": "apr_…", "supports_choice_cap"?: boolean, "client_capabilities"?: string[]}` →
 `200 {"ceremony_id": "…", "model": <render model, ceremony "approval">}`.
 
 The gate checks that the approval exists (`404`), is pending (`409
@@ -163,16 +163,26 @@ intent text it serves and the approval's fingerprint. The
 model carries the canonical intent as `signed.change`, the nonce, the
 approval's latest `request_id`, and the grant offer: the choices the policy
 in force allows for the one `ask` action (`offeredGrantWidths`,
-`grantCapFor`), or `null` when it allows none. When `supports_choice_cap` is
-not `true`, the gate omits `anyResource` and `teardown` choices, every per-choice `cap`
-member, and `chosen.uses` (so strict legacy parsers keep working; `approval.finish` still
-enforces tighter server-side width caps such as `ai.invoke` `anyModel`),
-drops a stored pick of either to `chosen: null` (or `grant: null` if no
-other choice remains), and prepends an unsigned `info` context line
-explaining the approve-once fallback so it is never truncated out. Clients
-discover acceptance of `supports_choice_cap` from `choice_cap_v1: true` on
-`GET /api/health`; the vault page sends `supports_choice_cap: true` and
-retries once without it on `400 bad_request` during rolling upgrades.
+`grantCapFor`), or `null` when it allows none. `client_capabilities` accepts
+at most 32 strings matching `^[a-z0-9_]{1,64}$`; unknown capability names are
+ignored for forward compatibility, while malformed or oversized arrays are
+rejected with `400 bad_request`. Legacy `supports_choice_cap: true` maps
+strictly to `choice_cap_v1` (never `teardown_v1`). When `choice_cap_v1` is
+absent, the gate omits `anyResource`, every per-choice `cap` member, and
+`chosen.uses`, and lowers `offer.cap` to the elementwise minimum of kept
+choices' effective caps (`choice.cap ?? offer.cap`) so legacy clients cannot
+build a grant that widens any choice past its server-side cap (`approval.finish`
+still enforces tighter server-side width caps unconditionally). When
+`teardown_v1` is absent, the gate omits `teardown`. A stored pick whose width
+was omitted (or whose limits exceed the lowered legacy `offer.cap`) drops to
+`chosen: null` (or `grant: null` if no other choice remains), and when a
+stored pick's width was omitted, the gate prepends an unsigned `info` context
+line explaining the approve-once fallback so it is never truncated out. Clients discover supported capabilities
+from `capabilities: ["choice_cap_v1", "teardown_v1"]` (and legacy
+`choice_cap_v1: true`) on `GET /api/health`; the vault page sends
+`supports_choice_cap: true` and `client_capabilities: ["choice_cap_v1",
+"teardown_v1"]`, falling back on `400 bad_request` to `supports_choice_cap:
+true` alone and then to the bare body during rolling upgrades.
 
 The page, before the tap:
 

@@ -25,14 +25,18 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/config"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
+	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
@@ -2341,5 +2345,256 @@ func TestCarried(t *testing.T) {
 		if got, ok := carried(tc.header, tc.inj); got != tc.want || ok != tc.ok {
 			t.Errorf("carried(%v, %s) = %q, %v, want %q, %v", tc.header, tc.inj.Scheme, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+// TestUnlistedGoogleConnectLimitAndHostGuard proves that unlisted *.googleapis.com
+// CONNECTs for a GCP-enabled token share the per-caller blind-tunnel rate limit
+// and enforce Config.CheckTunnelHost before TLS termination and DNS resolution,
+// while listed GCP API hosts remain exempt.
+func TestUnlistedGoogleConnectLimitAndHostGuard(t *testing.T) {
+	t.Parallel()
+	const (
+		blockedHost = "blocked-unlisted.googleapis.com"
+		listedHost  = gcpStorage
+		burst       = 2
+	)
+	res := &countingResolver{addr: netip.MustParseAddr("199.36.153.8")}
+	var hostCheckCalls atomic.Int64
+	h := newHarness(t, func(cfg *Config) {
+		cfg.Resolver = res
+		cfg.Dial = pipeDial
+		cfg.TunnelRatePerMin = 60
+		cfg.TunnelBurst = burst
+		cfg.CheckTunnelHost = func(hostName, _ string) error {
+			hostCheckCalls.Add(1)
+			if hostName == blockedHost {
+				return errors.New("unlisted google host is not allowed")
+			}
+			return nil
+		}
+	})
+	h.state.mu.Lock()
+	h.state.creds = append(h.state.creds, store.Credential{
+		ID:          "gcp-limit",
+		Gate:        gcp.Gate,
+		Group:       gcp.Gate,
+		Placeholder: gcpPlaceholder,
+		Allow: []allowlist.Rule{
+			{Host: listedHost, Methods: []string{"*"}, Path: "/**"},
+			{Host: gcpToken, Methods: []string{"POST"}, Path: "/token"},
+		},
+		Inject: []store.Injection{
+			{Host: listedHost, Scheme: store.SchemeGoogleOAuth},
+			{Host: gcpToken, Scheme: store.SchemeGoogleOAuth},
+		},
+	})
+	tok := h.state.tokens[h.tokenID]
+	tok.Credentials = append(tok.Credentials, "gcp-limit")
+	h.state.tokens[h.tokenID] = tok
+	h.state.mu.Unlock()
+	auth := basicAuth(agentID, h.token)
+
+	// 1. Pre-TLS CheckTunnelHost refuses blocked unlisted *.googleapis.com with 403 and zero DNS.
+	c, r := h.connect(blockedHost+":443", auth)
+	body, _ := io.ReadAll(r.Body)
+	c.Close()
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("blocked unlisted google CONNECT = %d, want 403", r.StatusCode)
+	}
+	if !strings.HasPrefix(string(body), "scro:") {
+		t.Fatalf("blocked unlisted google body = %q, want scro: prefix", string(body))
+	}
+	if got := res.calls.Load(); got != 0 {
+		t.Fatalf("blocked unlisted google emitted %d DNS queries, want 0", got)
+	}
+	if got := hostCheckCalls.Load(); got != 1 {
+		t.Fatalf("CheckTunnelHost calls = %d, want 1", got)
+	}
+
+	// 2. Remaining burst (burst - 1) unlisted *.googleapis.com CONNECTs succeed.
+	for i := range burst - 1 {
+		c, r := h.connect(fmt.Sprintf("unlisted-%d.googleapis.com:443", i), auth)
+		c.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("unlisted google CONNECT %d = %d, want 200", i, r.StatusCode)
+		}
+	}
+
+	// 3. Past burst, unlisted *.googleapis.com returns 429 + Retry-After with zero DNS and before CheckTunnelHost.
+	dnsBefore := res.calls.Load()
+	checksBefore := hostCheckCalls.Load()
+	c, r = h.connect("flood-unlisted.googleapis.com:443", auth)
+	body, _ = io.ReadAll(r.Body)
+	c.Close()
+	if r.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("flood unlisted google CONNECT = %d, want 429", r.StatusCode)
+	}
+	if got := strings.TrimSpace(string(body)); got != tunnelRateLimitRefusal {
+		t.Fatalf("429 body = %q, want %q", got, tunnelRateLimitRefusal)
+	}
+	if ra, err := strconv.Atoi(r.Header.Get("Retry-After")); err != nil || ra < 1 {
+		t.Fatalf("Retry-After = %q (err=%v), want positive integer", r.Header.Get("Retry-After"), err)
+	}
+	if got := res.calls.Load(); got != dnsBefore {
+		t.Fatalf("rate-limited unlisted google emitted %d DNS queries, want 0", got-dnsBefore)
+	}
+	if got := hostCheckCalls.Load(); got != checksBefore {
+		t.Fatalf("rate-limited unlisted google called CheckTunnelHost %d times, want 0", got-checksBefore)
+	}
+
+	// 4. Listed GCP API hosts remain exempt from tunnelLimits and CheckTunnelHost.
+	for i := range 5 {
+		c, r := h.connect(listedHost+":443", auth)
+		c.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("listed GCP CONNECT %d = %d, want 200", i, r.StatusCode)
+		}
+	}
+	if got := hostCheckCalls.Load(); got != checksBefore {
+		t.Fatalf("listed GCP CONNECT called CheckTunnelHost %d times, want 0", got-checksBefore)
+	}
+}
+
+// TestConnectTunnelLimitRouteMatrix verifies every session route/flag combination
+// that can invoke dialTunnel enforces tunnelLimits.allow before DNS or dial on
+// every branch (routeTunnel, unnamedVault, unlistedGoogle, routeMCPEnroll).
+func TestConnectTunnelLimitRouteMatrix(t *testing.T) {
+	t.Parallel()
+	const (
+		namedVault   = "named-matrix.vault.azure.net"
+		unnamedVault = "random-matrix.vault.azure.net"
+		mcpEnroll    = "mcp-matrix.enroll.example"
+	)
+	cases := []struct {
+		name          string
+		target        string
+		wantRoute     route
+		wantUnnamed   bool
+		wantUnlisted  bool
+		wantHostCheck bool
+		setup         func(h *harness)
+	}{
+		{
+			name:          "routeTunnel",
+			target:        "plain-matrix.example:443",
+			wantRoute:     routeTunnel,
+			wantHostCheck: true,
+		},
+		{
+			name:          "unnamedVault",
+			target:        unnamedVault + ":443",
+			wantRoute:     routeCredentialed,
+			wantUnnamed:   true,
+			wantHostCheck: true,
+		},
+		{
+			name:          "unlistedGoogle",
+			target:        "unlisted-matrix.googleapis.com:443",
+			wantRoute:     routeCredentialed,
+			wantUnlisted:  true,
+			wantHostCheck: true,
+		},
+		{
+			name:      "routeMCPEnroll",
+			target:    mcpEnroll + ":443",
+			wantRoute: routeMCPEnroll,
+			setup: func(h *harness) {
+				if _, _, err := h.proxy.oauth.Intents.Add(h.tokenID, mcpEnroll+":443"); err != nil {
+					t.Fatalf("oauth.Intents.Add: %v", err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res := &countingResolver{addr: netip.MustParseAddr("93.184.216.34")}
+			var dialCalls atomic.Int64
+			var hostCheckCalls atomic.Int64
+			h := newHarness(t, func(cfg *Config) {
+				cfg.Resolver = res
+				cfg.TunnelRatePerMin = 60
+				cfg.TunnelBurst = 1
+				cfg.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					dialCalls.Add(1)
+					return pipeDial(ctx, network, addr)
+				}
+				cfg.CheckTunnelHost = func(hostName, _ string) error {
+					hostCheckCalls.Add(1)
+					return nil
+				}
+			})
+			h.state.mu.Lock()
+			h.state.creds = append(h.state.creds,
+				store.Credential{
+					ID:     "azure-matrix",
+					Gate:   azure.Gate,
+					Allow:  []allowlist.Rule{{Host: namedVault, Methods: []string{"*"}, Path: "/**"}},
+					Inject: []store.Injection{{Host: namedVault, Scheme: store.SchemeAzureOAuth}},
+				},
+				store.Credential{
+					ID:          "gcp-matrix",
+					Gate:        gcp.Gate,
+					Group:       gcp.Gate,
+					Placeholder: gcpPlaceholder,
+					Allow:       []allowlist.Rule{{Host: gcpStorage, Methods: []string{"*"}, Path: "/**"}},
+					Inject:      []store.Injection{{Host: gcpStorage, Scheme: store.SchemeGoogleOAuth}},
+				},
+			)
+			tok := h.state.tokens[h.tokenID]
+			tok.Credentials = append(tok.Credentials, "azure-matrix", "gcp-matrix")
+			h.state.tokens[h.tokenID] = tok
+			h.state.mu.Unlock()
+			if tc.setup != nil {
+				tc.setup(h)
+			}
+
+			// Confirm the target maps to the exact expected session route/flags.
+			sess, err := h.proxy.newSession(tc.target, tok)
+			if err != nil {
+				t.Fatalf("newSession(%s): %v", tc.target, err)
+			}
+			if sess.route != tc.wantRoute || sess.unnamedVault != tc.wantUnnamed || sess.unlistedGoogle != tc.wantUnlisted {
+				t.Fatalf("session(%s) = (route=%v unnamed=%v unlisted=%v), want (%v %v %v)",
+					tc.target, sess.route, sess.unnamedVault, sess.unlistedGoogle,
+					tc.wantRoute, tc.wantUnnamed, tc.wantUnlisted)
+			}
+
+			auth := basicAuth(agentID, h.token)
+			// 1. First CONNECT consumes the single burst token (burst=1).
+			c, r := h.connect(tc.target, auth)
+			c.Close()
+			if r.StatusCode != http.StatusOK {
+				t.Fatalf("first CONNECT(%s) = %d, want 200", tc.target, r.StatusCode)
+			}
+			if tc.wantHostCheck && hostCheckCalls.Load() < 1 {
+				t.Fatalf("first CONNECT(%s) did not invoke CheckTunnelHost", tc.target)
+			}
+
+			// 2. Second CONNECT on the same route MUST hit tunnelLimits and return
+			// 429 + Retry-After with zero additional DNS lookups, dial calls, or host checks.
+			dnsBefore := res.calls.Load()
+			dialBefore := dialCalls.Load()
+			checksBefore := hostCheckCalls.Load()
+			c, r = h.connect(tc.target, auth)
+			c.Close()
+			if r.StatusCode != http.StatusTooManyRequests {
+				t.Fatalf("second CONNECT(%s) = %d, want 429", tc.target, r.StatusCode)
+			}
+			if ra, err := strconv.Atoi(r.Header.Get("Retry-After")); err != nil || ra < 1 {
+				t.Fatalf("second CONNECT(%s) Retry-After = %q (err=%v), want positive integer", tc.target, r.Header.Get("Retry-After"), err)
+			}
+			if got := res.calls.Load(); got != dnsBefore {
+				t.Fatalf("rate-limited CONNECT(%s) emitted %d DNS queries, want 0", tc.target, got-dnsBefore)
+			}
+			if got := dialCalls.Load(); got != dialBefore {
+				t.Fatalf("rate-limited CONNECT(%s) called Dial %d times, want 0", tc.target, got-dialBefore)
+			}
+			if got := hostCheckCalls.Load(); got != checksBefore {
+				t.Fatalf("rate-limited CONNECT(%s) called CheckTunnelHost %d times, want 0", tc.target, got-checksBefore)
+			}
+		})
 	}
 }

@@ -823,12 +823,13 @@ export const approve = (
   authenticator: SoftwareAuthenticator,
   approvalId: string,
   grant?: { readonly minutes: number; readonly uses: number; readonly wholeRepo?: boolean; readonly width?: string },
-  options?: { readonly supportsChoiceCap?: boolean },
+  options?: { readonly supportsChoiceCap?: boolean; readonly clientCapabilities?: ReadonlyArray<string> },
 ) =>
   Effect.gen(function* () {
     const begun = yield* begin("approval.begin", {
       approval_id: approvalId,
       ...(options?.supportsChoiceCap === true ? { supports_choice_cap: true } : {}),
+      ...(options?.clientCapabilities !== undefined ? { client_capabilities: options.clientCapabilities } : {}),
     })
     if (Result.isFailure(begun)) return begun.failure
     const { model, ceremony_id } = begun.success

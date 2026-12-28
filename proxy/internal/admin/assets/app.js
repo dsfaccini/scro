@@ -11926,10 +11926,22 @@ async function beginHandoff(flow) {
     let rawBegin;
     if (ho0.ceremony === "approval") {
       try {
-        rawBegin = await relayCall(ho0.begin, { ...ho0.body, supports_choice_cap: true });
+        rawBegin = await relayCall(ho0.begin, {
+          ...ho0.body,
+          supports_choice_cap: true,
+          client_capabilities: ["choice_cap_v1", "teardown_v1"],
+        });
       } catch (err) {
         if (err instanceof Refusal && err.code === "bad_request") {
-          rawBegin = await relayCall(ho0.begin, ho0.body);
+          try {
+            rawBegin = await relayCall(ho0.begin, { ...ho0.body, supports_choice_cap: true });
+          } catch (err2) {
+            if (err2 instanceof Refusal && err2.code === "bad_request") {
+              rawBegin = await relayCall(ho0.begin, ho0.body);
+            } else {
+              throw err2;
+            }
+          }
         } else {
           throw err;
         }

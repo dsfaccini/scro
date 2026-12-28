@@ -12,6 +12,16 @@ export interface GateHealthSnapshot {
   readonly fenceWitnessHash?: string
 }
 
+export const clientCapabilities = {
+  choiceCapV1: "choice_cap_v1",
+  teardownV1: "teardown_v1",
+} as const
+
+export const advertisedClientCapabilities: ReadonlyArray<string> = [
+  clientCapabilities.choiceCapV1,
+  clientCapabilities.teardownV1,
+]
+
 const b64u = (buf: Uint8Array): string => Buffer.from(buf).toString("base64url")
 const isHex64 = (s: string): boolean => /^[0-9a-f]{64}$/.test(s)
 
@@ -425,6 +435,7 @@ export const health = (ctx?: { readonly request?: Request }): Response => {
     version: scroVersion,
     r21_device_auth_v1: true,
     choice_cap_v1: true,
+    capabilities: advertisedClientCapabilities,
     boot_id: gateBootId,
     vault_id: state.vaultId,
     mode: state.mode,

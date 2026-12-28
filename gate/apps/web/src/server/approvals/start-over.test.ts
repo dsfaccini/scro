@@ -43,6 +43,7 @@ import {
   type ConfirmedAuthorizeAuthority,
   isStartOver,
   reconcileRetainedStagedInFence,
+  sameAuthorityForConcurrentWitness,
   syncStartOverForAuthorize,
   syncVaultStartOver,
 } from "./start-over"
@@ -1166,4 +1167,61 @@ describe("start-over detection", () => {
       }).pipe(Effect.provideService(SqlClient.SqlClient, proxiedSql))
     }).pipe(Effect.provide(layer())),
   )
+
+  it("sameAuthorityForConcurrentWitness enforces monotonicity and block coverage on unversioned/legacy snapshots", () => {
+    const blkA = {
+      agent_id: "laptop-claude",
+      instance_id: "inst-1",
+      started_at: "2026-12-20T12:00:00Z",
+      ends_at: "2026-12-20T13:00:00Z",
+    }
+    const blkARenewed = { ...blkA, ends_at: "2026-12-20T14:00:00Z" }
+    const blkAShortened = { ...blkA, ends_at: "2026-12-20T12:30:00Z" }
+    const blkB = {
+      agent_id: "other-agent",
+      instance_id: "",
+      started_at: "2026-12-20T12:00:00Z",
+      ends_at: "2026-12-20T13:00:00Z",
+    }
+    const base: VaultState = {
+      vault: "unlocked",
+      since: "2026-12-20T12:00:00Z",
+      window_ends_at: "2026-12-20T18:00:00Z",
+      locked_by: null,
+      vault_id: vaultA,
+      state_seq: 10,
+      audit_records: 20,
+      blocks: [blkA],
+    }
+
+    // Equal or monotonic unversioned snapshots with covered blocks pass.
+    assert.isTrue(sameAuthorityForConcurrentWitness(base, { ...base }))
+    assert.isTrue(
+      sameAuthorityForConcurrentWitness(base, {
+        ...base,
+        state_seq: 11,
+        audit_records: 21,
+        blocks: [blkARenewed, blkB],
+      }),
+    )
+
+    // Out-of-order state_seq or audit_records fail closed.
+    assert.isFalse(sameAuthorityForConcurrentWitness(base, { ...base, state_seq: 9 }))
+    assert.isFalse(sameAuthorityForConcurrentWitness(base, { ...base, audit_records: 19 }))
+
+    // Dropped, shortened, or omitted blocks fail closed when blocks_rev is undefined.
+    assert.isFalse(sameAuthorityForConcurrentWitness(base, { ...base, blocks: [] }))
+    assert.isFalse(sameAuthorityForConcurrentWitness(base, { ...base, blocks: [blkB] }))
+    assert.isFalse(sameAuthorityForConcurrentWitness(base, { ...base, blocks: [blkAShortened] }))
+    const { blocks: _omittedBlocks, ...withoutBlocks } = base
+    assert.isFalse(sameAuthorityForConcurrentWitness(base, withoutBlocks))
+
+    // Versioned vs unversioned mismatch fails closed, and versioned snapshots still enforce state_seq/audit_records.
+    assert.isFalse(sameAuthorityForConcurrentWitness(base, { ...base, blocks_rev: "1" }))
+    const versioned: VaultState = { ...base, blocks_rev: "5" }
+    assert.isTrue(sameAuthorityForConcurrentWitness(versioned, { ...versioned, blocks_rev: "6", state_seq: 11, audit_records: 21 }))
+    assert.isFalse(sameAuthorityForConcurrentWitness(versioned, { ...versioned, blocks_rev: "4" }))
+    assert.isFalse(sameAuthorityForConcurrentWitness(versioned, { ...versioned, blocks_rev: "6", state_seq: 9 }))
+    assert.isFalse(sameAuthorityForConcurrentWitness(versioned, { ...versioned, blocks_rev: "6", audit_records: 19 }))
+  })
 })
