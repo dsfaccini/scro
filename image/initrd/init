@@ -11,7 +11,8 @@ mkdir -p /run /tmp /newroot
 say() { echo "scro-init: $*" > /dev/console 2>/dev/null || true; }
 fail() { say "FATAL: $*"; while true; do sleep 3600; done; }
 
-for m in af_packet virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena sev-guest squashfs dm-mod dm-verity dm-crypt xts aesni_intel sha256_generic ext4; do
+# Load AES/GHASH/GCM crypto modules before sev-guest so crypto_alloc_aead("gcm(aes)") succeeds at probe time.
+for m in af_packet virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena squashfs dm-mod dm-verity dm-crypt xts aesni_intel ghash_generic ghash_clmulni_intel gcm sev-guest sha256_generic ext4; do
   modprobe "$m" 2>/dev/null || true
 done
 

@@ -515,3 +515,53 @@ func TestScroInitBootReportGatingAndNoSync(t *testing.T) {
 		}
 	})
 }
+
+func TestInitrdSevGuestCryptoModules(t *testing.T) {
+	buildRaw, err := os.ReadFile(filepath.Join("..", "..", "build.sh"))
+	if err != nil {
+		t.Fatalf("read image/build.sh: %v", err)
+	}
+	initRaw, err := os.ReadFile(filepath.Join("..", "..", "initrd", "init"))
+	if err != nil {
+		t.Fatalf("read image/initrd/init: %v", err)
+	}
+	buildScript := string(buildRaw)
+	initScript := string(initRaw)
+
+	required := []string{"aesni_intel", "ghash_generic", "ghash_clmulni_intel", "gcm", "sev-guest"}
+	for _, mod := range required {
+		if !strings.Contains(buildScript, mod) {
+			t.Errorf("image/build.sh missing initrd kernel module %q", mod)
+		}
+	}
+
+	var initModLine string
+	for _, line := range strings.Split(initScript, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "for m in ") && strings.Contains(line, "sev-guest") {
+			initModLine = line
+			break
+		}
+	}
+	if initModLine == "" {
+		t.Fatalf("image/initrd/init missing module-load loop containing sev-guest")
+	}
+	fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(initModLine), "for m in "), "; do"))
+	pos := make(map[string]int, len(fields))
+	for i, f := range fields {
+		pos[f] = i
+	}
+	sevIdx, ok := pos["sev-guest"]
+	if !ok {
+		t.Fatalf("sev-guest not found in initrd module list: %v", fields)
+	}
+	for _, prereq := range []string{"aesni_intel", "ghash_generic", "ghash_clmulni_intel", "gcm"} {
+		idx, ok := pos[prereq]
+		if !ok {
+			t.Errorf("initrd/init missing crypto prerequisite %q before sev-guest", prereq)
+			continue
+		}
+		if idx >= sevIdx {
+			t.Errorf("initrd/init loads %q at index %d, must precede sev-guest at index %d", prereq, idx, sevIdx)
+		}
+	}
+}

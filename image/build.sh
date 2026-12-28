@@ -119,8 +119,10 @@ copy_mod() {
   install -D -m 0644 "$path" "$INITRD/lib/modules/$KVER/$rel"
   for d in $(modinfo -k "$KVER" -F depends "$m" 2>/dev/null | tr ',' ' '); do copy_mod "$d"; done
 }
-for m in virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena sev-guest net_failover failover af_packet squashfs \
-  dm-mod dm-verity dm-crypt xts aesni_intel sha256_generic ext4 crc32c_generic; do
+# sev-guest calls crypto_alloc_aead("gcm(aes)") at probe time without declaring module depends,
+# so package gcm and its ghash backends explicitly alongside aesni_intel.
+for m in virtio_pci virtio_net virtio_blk virtio_scsi nvme e1000 e1000e ena net_failover failover af_packet squashfs \
+  dm-mod dm-verity dm-crypt xts aesni_intel ghash_generic ghash_clmulni_intel gcm sev-guest sha256_generic ext4 crc32c_generic; do
   copy_mod "$m"
 done
 cp "/lib/modules/$KVER"/modules.{order,builtin,builtin.modinfo} "$INITRD/lib/modules/$KVER/" 2>/dev/null || true
