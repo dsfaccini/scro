@@ -515,6 +515,7 @@ const workspaceOptions = (policy: WorkspacePolicy, intent: WorkspaceIntent) => {
     agentId: intent.agentId,
     action: action.action,
     offer: workspaceGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: workspaceActions[action.action].capReason,
     width: (width) => {
       if (!isWorkspaceGrantWidth(width)) return undefined

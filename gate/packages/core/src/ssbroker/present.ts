@@ -2,7 +2,7 @@
 import { Result, Schema } from "effect"
 import { utf8 } from "../digest"
 import type { GatePresenter } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { boundText, type ContextLine, contextLine, type GrantOffer, offerWithChoiceCaps, renderBounds, type ViewItem } from "../render-model"
 import { letsThroughWith, policyEndsWith, type RuleDraft, ruleDraftsWith } from "../stop-asking"
@@ -12,7 +12,7 @@ import type { SsbrokerGateTypes } from "./index"
 import { isSsbrokerFinding, ssbrokerAskedAction, ssbrokerFactValue, type SsbrokerIntent, ssbrokerIntentActions, ssbrokerRequestFactKeys, ssbrokerTimeText } from "./intent"
 import { evaluateSsbroker, ssbrokerGrantCapFor, SsbrokerPolicy, ssbrokerPolicyChangePresentation, ssbrokerPolicyRules, type SsbrokerRule } from "./policy"
 
-const grantView = (scope: SsbrokerGrantScope): { readonly label: string; readonly tone: "warning"; readonly items: ReadonlyArray<ViewItem> } => {
+const grantView = (intent: object, scope: SsbrokerGrantScope): { readonly label: string; readonly tone: "warning"; readonly items: ReadonlyArray<ViewItem> } => {
   const enroll = scope.action === "broker.machine.enroll"
   return {
     label: boundText(
@@ -33,7 +33,7 @@ const grantView = (scope: SsbrokerGrantScope): { readonly label: string; readonl
           ]
         : []),
       { label: "Broker", ref: "/broker", style: "code" },
-      { label: "Machine name", ref: "/agentId", style: "code" },
+      { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
       { label: "Width", ref: "/width", style: "code" },
       { label: "Minutes", ref: "/limit/minutes", style: "plain" },
       { label: "Uses", ref: "/limit/uses", style: "plain" },
@@ -57,7 +57,7 @@ export const ssbrokerPresenter: GatePresenter<SsbrokerGateTypes> = {
       {
         title: "Request",
         items: [
-          { label: "Machine name", ref: "/agentId", style: "code" },
+          { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
           { label: "Credential", ref: "/credential/id", style: "code" },
           { label: "Method", ref: "/request/method", style: "code" },
           ...(query ? [] : [url]),
@@ -66,7 +66,7 @@ export const ssbrokerPresenter: GatePresenter<SsbrokerGateTypes> = {
       },
     ]
   },
-  grant: (_intent, _width, scope) => grantView(scope),
+  grant: (intent, _width, scope) => grantView(intent, scope),
   policyChange: ssbrokerPolicyChangePresentation,
   changes: {},
 }
@@ -81,7 +81,7 @@ export const ssbrokerGrantOffer = (policy: SsbrokerPolicy, intent: SsbrokerInten
   const { limit: _limit, ...withoutLimit } = scope
   const text = canonicalJson(withoutLimit)
   if (Result.isFailure(text) || utf8(text.success).length > renderBounds.grantScope) return null
-  const shown = grantView(scope)
+  const shown = grantView(intent, scope)
   if (shown.items.length > renderBounds.choiceItems) return null
   return offerWithChoiceCaps({
     action: action.action,

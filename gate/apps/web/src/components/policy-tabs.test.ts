@@ -15,6 +15,7 @@ describe("C241: the policy page's tabs while searching and editing", () => {
     const base = defaultPolicy(["octo"])
     assert.deepStrictEqual([...policyChanges(base, base)], [])
     assert.deepStrictEqual([...policyChanges(base, { ...base, owners: ["octo", "acme"] })], ["owners"])
+    assert.deepStrictEqual([...policyChanges(base, { ...base, grantDurations: [30] })], ["caps"])
     assert.deepStrictEqual([...policyChanges(base, { ...base, gateLabels: [...base.gateLabels, "deploy-*"], rules: [] })].sort(), ["actions", "labels"])
   })
 })

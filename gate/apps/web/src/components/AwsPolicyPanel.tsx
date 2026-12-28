@@ -6,7 +6,7 @@ import { type ReactNode, useCallback, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { awsRuleLoopholes } from "../lib/aws-policy-view"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { capText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
+import { capText, durationsText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
@@ -298,7 +298,8 @@ export function AwsPolicyPanel({ gatePick, vaultUrl = null }: { readonly gatePic
             </Card>
           )}
           {(!searching || filteredCaps.length > 0) && (
-            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap.">
+            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap. grantDurations in the policy's JSON sets the times an approval offers, in minutes.">
+              {policy.grantDurations !== undefined && <p className="small">Times offered: {durationsText(policy.grantDurations)}</p>}
               {filteredCaps.length === 0 ? (
                 <p className="muted">Built-in caps.</p>
               ) : (

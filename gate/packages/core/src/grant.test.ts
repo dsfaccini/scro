@@ -1,12 +1,14 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Result } from "effect"
 import {
+  agentIdLabel,
   grantAudienceLabel,
   grantGroupContains,
   grantGroupMatches,
   grantOfferGroup,
   groupBlockTarget,
   groupOf,
+  isCloudJobInstance,
   isGroupBlockSelector,
 } from "./grant"
 import { defaultPolicy, evaluate, grantContains, grantCovers, grantScopeOf, type Grant } from "./github"
@@ -65,6 +67,14 @@ describe("groupOf and forwarder/JWT namespace separation", () => {
       label: "This session group",
     })
     assert.isUndefined(grantOfferGroup(undefined))
+  })
+
+  it("calls agentId a cloud job only for a verified cloud job instance (C-cloud-job-label)", () => {
+    assert.strictEqual(agentIdLabel({ instanceId: "jwt:ci:repo:octo/hello:run:42" }), "Cloud job")
+    for (const intent of [{}, { instanceId: undefined }, { instanceId: "fw:AAECAwQFBgc:g_group1" }, { instanceId: "jwt:" }, { instanceId: "jwt:ci" }, { instanceId: "jwt:ci:" }, { instanceId: "jwt::run" }]) {
+      assert.strictEqual(agentIdLabel(intent), "Machine name", JSON.stringify(intent))
+    }
+    assert.isFalse(isCloudJobInstance(null))
   })
 
   it("isolates GitHub group grants across sibling groups while sharing within one group", () => {

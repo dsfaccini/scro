@@ -12,7 +12,7 @@ import {
   targetLabel,
   targetLabels,
 } from "@scro/core/github"
-import { policyRedactedContext, policyRedactedKey, truncatedContext, truncatedKey, unshownContext, unshownKey } from "@scro/core"
+import { agentIdLabel, policyRedactedContext, policyRedactedKey, truncatedContext, truncatedKey, unshownContext, unshownKey } from "@scro/core"
 import { mergeSameChanges, sharedPath } from "../lib/change-words"
 import { factSource, factSourceLabels, type FactSource } from "../lib/github-fact-source"
 import { formatTime } from "../lib/time"
@@ -598,7 +598,7 @@ export function IntentActions({ intent, vaultUrl = null }: { readonly intent: In
               </FactList>
             ))}
             <FactList>
-              <Fact label="Machine name">
+              <Fact label={agentIdLabel(intent)}>
                 <code>{revealInvisible(intent.agentId)}</code>
               </Fact>
               <Fact label="Method and URL">

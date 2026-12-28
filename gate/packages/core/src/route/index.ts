@@ -19,7 +19,7 @@ import { type AuthorizeRequest, authorizeRequestBody, type DenyShape } from "../
 import { plainPath, readPath } from "../aws/read/url"
 import type { CredentialChoiceOf, DeniedRequest, GateModule, GatePresenter, GateTypes, GatheredIntent, Unclassified } from "../gate-module"
 import type { GrantOf } from "../grant"
-import { GrantCap, GrantLimit } from "../grant"
+import { agentIdLabel, GrantCap, GrantLimit } from "../grant"
 import { type IntentFact, intentActionSchema, intentSchemas, intentVersion, parseIntentWith } from "../intent-schema"
 import { Mode } from "../mode"
 import { type ActionMeta, type DecisionOf, noMatch, type PolicyRules } from "../policy"
@@ -531,7 +531,7 @@ export const routePresenter: GatePresenter<RouteGateTypes> = {
       {
         title: "Request",
         items: [
-          { label: "Machine name", ref: "/agentId", style: "code" },
+          { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
           ...("credential" in intent ? [{ label: "Credential", ref: "/credential/id", style: "code" as const }] : []),
           { label: "Method", ref: "/request/method", style: "code" },
           ...(query ? [] : [url]),

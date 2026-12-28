@@ -1,7 +1,7 @@
 /** The Slack gate's presentation, grant offer and "From now on" drafts. */
 import { Result, Schema } from "effect"
 import type { GatePresenter, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { boundText, type ContextLine, contextLine, type GrantOffer, offerWithChoiceCaps, renderBounds, type ViewItem, type ViewSection } from "../render-model"
@@ -64,7 +64,7 @@ const approvalSections = (intent: SlackIntent): ReadonlyArray<ViewSection> => {
   const url: ViewItem = "sentUrl" in intent.request ? { label: "URL as sent", ref: "/request/sentUrl", style: "code" } : { label: "URL", ref: "/request/url", style: "code" }
   const details: ReadonlyArray<ViewItem> = [
     ...pick((x) => x.detail),
-    { label: "Machine name", ref: "/agentId", style: "code" },
+    { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
     { label: "Credential", ref: "/credential/id", style: "code" },
     { label: "Method", ref: "/request/method", style: "code" },
     url,
@@ -103,7 +103,7 @@ export const slackGrantReach = (scope: SlackGrantScope, place: string | undefine
 
 const item = (label: string, ref: string, style: ViewItem["style"] = "code"): ViewItem => ({ label, ref, style })
 
-const grantView = (scope: SlackGrantScope, place: string | undefined): GrantPresentation => {
+const grantView = (intent: object, scope: SlackGrantScope, place: string | undefined): GrantPresentation => {
   const reach = slackGrantReach(scope, place)
   return {
     label: boundText(`${reach.charAt(0).toUpperCase()}${reach.slice(1)}`, renderBounds.label),
@@ -119,7 +119,7 @@ const grantView = (scope: SlackGrantScope, place: string | undefined): GrantPres
       ...(scope.file === undefined ? [] : [item("File", "/file")]),
       ...(scope.resource === undefined ? [] : [item("Item", "/resource")]),
       ...(scope.broadcast === undefined ? [] : [item("May notify a group", "/broadcast", "plain")]),
-      item("Machine name", "/agentId"),
+      item(agentIdLabel(intent), "/agentId"),
       item("Width", "/width"),
       item("Minutes", "/limit/minutes", "plain"),
       item("Uses", "/limit/uses", "plain"),
@@ -129,7 +129,7 @@ const grantView = (scope: SlackGrantScope, place: string | undefined): GrantPres
 
 export const slackPresenter: GatePresenter<SlackGateTypes> = {
   approval: approvalSections,
-  grant: (intent, _width, scope) => grantView(scope, slackIntentPlace(intent)),
+  grant: (intent, _width, scope) => grantView(intent, scope, slackIntentPlace(intent)),
   policyChange: slackPolicyChangePresentation,
   changes: {},
 }
@@ -147,7 +147,7 @@ export const slackGrantOffer = (policy: SlackPolicy, intent: SlackIntent): Grant
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
-    const shown = grantView(scope, place)
+    const shown = grantView(intent, scope, place)
     return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: limit }]
   })
   return offerWithChoiceCaps({

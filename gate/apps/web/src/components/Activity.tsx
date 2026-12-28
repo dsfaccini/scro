@@ -269,9 +269,9 @@ export function HistoryFilterBar({
       )}
       <div id={drawerId} className="history-filters-drawer" data-open={open}>
         <label className="field">
-          <span className="field-label">Machine</span>
+          <span className="field-label">Machine or cloud job</span>
           <select value={agent} onChange={(event) => onAgent(event.target.value)}>
-            <option value="">Every machine</option>
+            <option value="">Every machine and cloud job</option>
             {agentOptions.map((a) => (
               <option key={a} value={a}>
                 {revealInvisible(a)}

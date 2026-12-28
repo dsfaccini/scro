@@ -9,7 +9,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import {
   approvalTitle,
@@ -185,7 +185,7 @@ const approval = (intent: LlmIntent): ReadonlyArray<ViewSection> => {
     {
       title: "Request",
       items: [
-        code("/agentId", "Machine name"),
+        code("/agentId", agentIdLabel(intent)),
         ...(intent.request.userAgent === undefined ? [] : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
         code("/request/method", "HTTP method"),
         code("/request/sentUrl", "URL as sent"),
@@ -205,14 +205,14 @@ const widthLabel = ({ action, width, targets }: LlmGrantScope): string =>
       : "This operation on this model only"
     : sentenceLabel(modelSentence({ ...anyOperation(action, llmReachWords[action]), model: width === "anyModel" ? "any model" : (targets.model ?? "any model"), rest: ` via ${targets.provider}` }))
 
-const grant = (_intent: LlmIntent, width: string, scope: LlmGrantScope): GrantPresentation => {
+const grant = (intent: LlmIntent, width: string, scope: LlmGrantScope): GrantPresentation => {
   const targets = Object.keys(scope.targets).toSorted()
   return {
     label: widthLabel(scope),
     tone: width === "exact" ? "info" : "warning",
     items: [
       code("/action", "Action"),
-      code("/agentId", "Machine name"),
+      code("/agentId", agentIdLabel(intent)),
       code("/width", "Width"),
       ...(scope.operationId === undefined ? [] : [code("/operationId", "Operation")]),
       ...targets.map((k) => code(`/targets/${k}`, k)),

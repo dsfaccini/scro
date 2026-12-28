@@ -13,7 +13,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { unshownContext, unshownItem } from "../unshown"
 import {
@@ -152,7 +152,7 @@ const approval = (intent: FlyIntent): ReadonlyArray<ViewSection> => {
     {
       title: "Request",
       items: [
-        code("/agentId", "Machine name"),
+        code("/agentId", agentIdLabel(intent)),
         ...(intent.request.userAgent === undefined ? [] : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
         code("/request/method", "HTTP method"),
         code("/request/sentUrl", "URL as sent"),
@@ -192,14 +192,14 @@ const widthLabel = ({ action, width, targets }: FlyGrantScope): string => {
 }
 
 /** One grant choice at `width`. */
-const grant = (_intent: FlyIntent, width: string, scope: FlyGrantScope): GrantPresentation => {
+const grant = (intent: FlyIntent, width: string, scope: FlyGrantScope): GrantPresentation => {
   const targets = Object.keys(scope.targets).toSorted()
   return {
     label: widthLabel(scope),
     tone: width === "exact" ? "info" : "warning",
     items: [
       code("/action", "Action"),
-      code("/agentId", "Machine name"),
+      code("/agentId", agentIdLabel(intent)),
       code("/width", "Width"),
       ...(scope.operationId === undefined ? [] : [code("/operationId", "Fly.io operation")]),
       ...(scope.deletes === undefined ? [] : [code("/deletes", "Deletes what the create made, by")]),

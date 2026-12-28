@@ -10,7 +10,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { policyRedactedContext, policyRedactedItem, truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
 import {
@@ -175,7 +175,7 @@ const approval = (intent: GcpIntent): ReadonlyArray<ViewSection> => {
     {
       title: "Request",
       items: [
-        { ref: "/agentId", label: "Machine name", style: "code" },
+        { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
         ...(intent.request.userAgent === undefined
           ? []
           : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
@@ -237,7 +237,7 @@ const grant = (intent: GcpIntent, width: string, scope: GcpGrantScope): GrantPre
       ...(scope.operationMatch === undefined ? [] : [{ ref: "/operationMatch", label: "Operation match", style: "code" } satisfies ViewItem]),
       ...(scope.modelMatch === undefined ? [] : [{ ref: "/modelMatch", label: "Model match", style: "code" } satisfies ViewItem]),
       ...(scope.locationMatch === undefined ? [] : [{ ref: "/locationMatch", label: "Location match", style: "code" } satisfies ViewItem]),
-      { ref: "/agentId", label: "Machine name", style: "code" },
+      { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
       { ref: "/width", label: "Width", style: "code" },
       ...targetItems("/targets", scope.targets, ""),
       ...(scope.resource === "" ? [] : [{ ref: "/resource", label: "Resource", style: "code" } satisfies ViewItem]),

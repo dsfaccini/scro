@@ -212,7 +212,7 @@ export const timeChoices = (
   const { forAWhile, stopAsking } = options
   const width = widthFor(detail, pick)
   const cap = forAWhile === null || width === undefined ? 0 : widthCapOf(forAWhile, width).minutes
-  const presets = cap === 0 ? [] : timeRowPresets(cap)
+  const presets = cap === 0 ? [] : timeRowPresets(cap, forAWhile?.grantDurations)
   const minutes = pick._tag === "ForAWhile" ? pick.minutes : null
   const teardown = width?.teardown === true
   const teardownChoices =

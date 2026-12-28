@@ -23,7 +23,8 @@ approval page.
   approval page's sentence to a time, up to the grant cap of 24 hours and 250
   uses. **another time…** takes a time you type. The sentence then says what
   the grant covers and when it ends, such as "until 18:40", with the day when
-  it ends after today.
+  it ends after today. To list other times there, set **Times offered** under
+  **Grant caps** on the policy page.
 - A push that changes a sensitive path, such as a workflow file, always asks.
   No grant covers a force push.
 - When the 90 seconds run out first, the push fails with

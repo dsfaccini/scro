@@ -19,6 +19,7 @@ import { CredentialId } from "../credential"
 import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import type { CredentialChoiceOf, PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { agentDimension, makeShadowChecker } from "../shadow"
@@ -98,6 +99,8 @@ export const SlackGrantCapOverride = Schema.Struct({ action: SlackActionNameSche
 export const SlackPolicy = Schema.Struct({
   rules: Schema.Array(SlackRule),
   grantCaps: Schema.Array(SlackGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type SlackPolicy = typeof SlackPolicy.Type
 
@@ -615,7 +618,7 @@ export const applySlackEdits = (policy: SlackPolicy, edits: ReadonlyArray<SlackP
       }
     }
   }
-  return Result.mapError(Schema.decodeUnknownResult(SlackPolicy)({ rules, grantCaps }), (error) => new EditConflict({ edit: null, message: error.message }))
+  return Result.mapError(Schema.decodeUnknownResult(SlackPolicy)({ ...policy, rules, grantCaps }), (error) => new EditConflict({ edit: null, message: error.message }))
 }
 
 export const slackEditText = (edit: SlackPolicyEdit): string => {

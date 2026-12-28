@@ -22,6 +22,7 @@
 import { Schema } from "effect"
 import { CredentialId } from "../credential"
 import { GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { Mode } from "../mode"
 import { Glob, globMatches, globRank } from "../pattern"
 import {
@@ -78,6 +79,8 @@ export const RailwayPolicy = Schema.Struct({
   rules: Schema.Array(RailwayRule),
   /** Per-action grant caps. An override can only tighten the cap in `railwayActions`. */
   grantCaps: Schema.Array(RailwayGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type RailwayPolicy = typeof RailwayPolicy.Type
 

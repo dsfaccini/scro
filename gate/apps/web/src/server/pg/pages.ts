@@ -123,6 +123,7 @@ export const pgApprovalPages: ApprovalPages<PgGateTypes, GateServices> = {
       agentId: intent.agentId,
       action: first.action,
       offer,
+      grantDurations: policy.grantDurations,
       capReason: pgActions[first.action].capReason,
       width: (width) =>
         width === "operation"

@@ -148,7 +148,7 @@ const widthWords = (policy: McpPolicy, agentId: string, action: McpCallAction, w
     reach: grantReach(scope),
     parts: grantParts(scope),
     cap: widthCap,
-    durations: durationsUnder(widthCap.minutes),
+    durations: durationsUnder(widthCap.minutes, policy.grantDurations),
     uses: widthCap.uses,
   }
 }
@@ -199,6 +199,7 @@ const mcpOptions = (policy: McpPolicy, intent: McpIntent) => {
     agentId: intent.agentId,
     action: action.action,
     offer,
+    grantDurations: policy.grantDurations,
     capReason: mcpActions[action.action].capReason,
     width: (width) => widthWords(policy, intent.agentId, action, width),
     preselected: undefined,

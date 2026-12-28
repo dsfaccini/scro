@@ -27,7 +27,7 @@
  */
 import { Result, Schema } from "effect"
 import { ActionName, ConditionKey } from "./actions"
-import { diffCanonicalRules, diffGrantCaps, sameCanonical } from "../lower-policy"
+import { diffCanonicalRules, diffGrantCaps, grantDurationsUnchanged, sameCanonical } from "../lower-policy"
 import {
   type ApplicableEditsOf,
   applicableEditsWith,
@@ -337,14 +337,15 @@ export const applyEdits = (
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))
   }
-  // Edits never touch owner credential mappings; SetReadCredential updates readCredential only.
-  const { credentials } = policy
+  // Edits never touch owner credential mappings or grant durations; SetReadCredential updates readCredential only.
+  const { credentials, grantDurations } = policy
   const { mergeLabels, readCredential, ...lists } = draft
   return Result.mapError(
     Schema.decodeUnknownResult(Policy)({
       ...lists,
       ...(policy.mergeLabels === undefined && mergeLabels.length === 0 ? {} : { mergeLabels }),
       ...(credentials === undefined ? {} : { credentials }),
+      ...(grantDurations === undefined ? {} : { grantDurations }),
       ...(readCredential === undefined ? {} : { readCredential }),
     }),
     (error) => new EditConflict({ edit: null, message: error.message }),
@@ -408,6 +409,8 @@ export const lowerGitHubDesiredPolicy = (base: Policy, desired: Policy): Result.
   if (base.readCredential !== undefined && desired.readCredential === undefined) {
     return Result.fail("Removing readCredential cannot be represented by policy proposal edits")
   }
+  const durations = grantDurationsUnchanged(base, desired)
+  if (!sameCanonical(durations.base, durations.desired)) return Result.fail(durations.message)
 
   const ruleEdits = diffCanonicalRules(base.rules, desired.rules)
   if (Result.isFailure(ruleEdits)) return Result.fail(ruleEdits.failure)

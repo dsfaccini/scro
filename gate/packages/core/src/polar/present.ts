@@ -1,7 +1,7 @@
 /** The Polar gate's presentation, grant offer and "From now on" drafts. */
 import { Result, Schema } from "effect"
 import type { GatePresenter, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { boundText, type ContextLine, contextLine, type GrantOffer, offerWithChoiceCaps, renderBounds, type ViewItem, type ViewSection } from "../render-model"
@@ -27,7 +27,7 @@ const approvalSections = (intent: PolarIntent): ReadonlyArray<ViewSection> => {
   const url: ViewItem = "sentUrl" in intent.request ? { label: "URL as sent", ref: "/request/sentUrl", style: "code" } : { label: "URL", ref: "/request/url", style: "code" }
   const details: ReadonlyArray<ViewItem> = [
     ...items.filter((x) => x.detail).map((x) => x.item),
-    { label: "Machine name", ref: "/agentId", style: "code" },
+    { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
     { label: "Credential", ref: "/credential/id", style: "code" },
     { label: "Method", ref: "/request/method", style: "code" },
     url,
@@ -81,7 +81,7 @@ export const polarGrantReach = (scope: PolarGrantScope, names: Names = {}): stri
 
 const item = (label: string, ref: string, style: ViewItem["style"] = "code"): ViewItem => ({ label, ref, style })
 
-const grantView = (scope: PolarGrantScope, names: Names): GrantPresentation => {
+const grantView = (intent: object, scope: PolarGrantScope, names: Names): GrantPresentation => {
   const reach = polarGrantReach(scope, names)
   return {
     label: boundText(`${reach.charAt(0).toUpperCase()}${reach.slice(1)}`, renderBounds.label),
@@ -96,7 +96,7 @@ const grantView = (scope: PolarGrantScope, names: Names): GrantPresentation => {
       ...(scope.item === undefined ? [] : [item("Item ID", "/item")]),
       ...(scope.change === undefined ? [] : [item("Only this change", "/change")]),
       item("Credential", "/credential"),
-      item("Machine name", "/agentId"),
+      item(agentIdLabel(intent), "/agentId"),
       item("Width", "/width"),
       item("Minutes", "/limit/minutes", "plain"),
       item("Uses", "/limit/uses", "plain"),
@@ -106,7 +106,7 @@ const grantView = (scope: PolarGrantScope, names: Names): GrantPresentation => {
 
 export const polarPresenter: GatePresenter<PolarGateTypes> = {
   approval: approvalSections,
-  grant: (intent, _width, scope) => grantView(scope, polarIntentNames(intent)),
+  grant: (intent, _width, scope) => grantView(intent, scope, polarIntentNames(intent)),
   policyChange: polarPolicyChangePresentation,
   changes: {},
 }
@@ -123,7 +123,7 @@ export const polarGrantOffer = (policy: PolarPolicy, intent: PolarIntent): Grant
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
-    const shown = grantView(scope, names)
+    const shown = grantView(intent, scope, names)
     return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: limit }]
   })
   return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined) })

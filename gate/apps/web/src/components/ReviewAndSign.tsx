@@ -1,7 +1,7 @@
 import type { ShadowedRule, ShadowWarning } from "@scro/core"
 import { type ReactNode, useState } from "react"
 import type { PolicyReview, StandingDeny } from "../lib/api"
-import { type ActionLoophole, type ChangeLine, changeLines } from "../lib/policy-view"
+import { type ActionLoophole, type ChangeLine, changeLines, grantDurationsLines } from "../lib/policy-view"
 import { Icon } from "./icons"
 import { LoopholeWarnings } from "./LoopholeWarnings"
 import { StandingDenies } from "./StandingDenies"
@@ -28,7 +28,7 @@ export function ReviewAndSign({
 } & SignProps) {
   return (
     <ChangesAndSign
-      lines={changeLines(review.diff)}
+      lines={[...changeLines(review.diff), ...grantDurationsLines(review.grantDurations)]}
       loosens={review.loosens}
       shadowWarnings={shadowWarnings ?? review.shadowWarnings ?? []}
       standingDenies={review.standingDenies}
@@ -156,7 +156,8 @@ export function ChangesAndSign({
   readonly inRed?: ReadonlyArray<string>
 } & SignProps) {
   const loosening = lines.filter((line) => line.loosens)
-  const other = lines.filter((line) => !line.loosens)
+  const other = lines.filter((line) => !line.loosens && line.sameAccess !== true)
+  const same = lines.filter((line) => line.sameAccess === true)
   const [lifted, setLifted] = useState<ReadonlySet<string>>(new Set())
   const [reviewedInRed, setReviewedInRed] = useState(false)
   const held = standingDenies.some((d) => !lifted.has(d.approvalId)) || (inRed.length > 0 && !reviewedInRed)
@@ -196,6 +197,16 @@ export function ChangesAndSign({
           </h3>
           <ul>
             {other.map((line) => (
+              <li key={line.key}>{line.text}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {same.length > 0 && (
+        <div className="diff">
+          <h3 className="diff-title">Changes no access</h3>
+          <ul>
+            {same.map((line) => (
               <li key={line.key}>{line.text}</li>
             ))}
           </ul>

@@ -16,6 +16,7 @@ import {
   revealInvisible,
   targetConditionKeys,
 } from "@scro/core/github"
+import { grantDurationsOf } from "@scro/core"
 import { Result, Schema } from "effect"
 import { type FormEvent, Fragment, type ReactNode, useEffect, useRef, useState } from "react"
 import type { KnownCredentials } from "../lib/api"
@@ -28,6 +29,7 @@ import {
   removeChatopsWordRepo,
   removeRule,
   replaceRule,
+  setGrantDurations,
   setReadCredential,
   setRuleMode,
   unmapCredential,
@@ -43,6 +45,7 @@ import {
   actionModes,
   capText,
   coveredActions,
+  durationsText,
   filterMatches,
   narrowerWords,
   type RuleNote,
@@ -1009,6 +1012,72 @@ function CapEditor({ policy, action, edit }: { readonly policy: Policy; readonly
   )
 }
 
+/** The grant durations the approval page offers, and while editing a field to set them (C-policy-grant-durations). */
+function GrantDurationsField({ policy, edit }: { readonly policy: Policy; readonly edit: Edit | undefined }) {
+  const shown = durationsText(grantDurationsOf(policy))
+  const [text, setText] = useState(shown)
+  const [error, setError] = useState<string | null>(null)
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    setText(shown)
+    setError(null)
+  }, [shown])
+  if (edit === undefined) return <p className="small">Times offered: {shown}</p>
+  const set = (value: string) => {
+    const result = setGrantDurations(policy, value)
+    if (Result.isFailure(result)) {
+      setError(result.failure)
+      focusField(input.current)
+      return
+    }
+    setError(null)
+    setText(durationsText(grantDurationsOf(result.success)))
+    edit(result)
+  }
+  return (
+    <div className="stack stack-sm">
+      <form
+        className="inline-form inline-fields"
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault()
+          set(text)
+        }}
+      >
+        <label className="field inline-field">
+          <span className="field-label small">Times offered</span>
+          <input
+            ref={input}
+            aria-invalid={error !== null || undefined}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value)
+              setError(null)
+            }}
+            placeholder="30 min, 2 h"
+            autoComplete="off"
+            enterKeyHint="done"
+          />
+        </label>
+        <Button type="submit" size="sm">
+          Set
+        </Button>
+        {policy.grantDurations !== undefined && (
+          <Button size="sm" onClick={() => set("")}>
+            Use defaults
+          </Button>
+        )}
+      </form>
+      {error !== null && (
+        <p className="field-error" role="alert">
+          <Icon name="alert" />
+          <span>{error}</span>
+        </p>
+      )}
+    </div>
+  )
+}
+
 function GrantCaps({ policy, edit, filter }: { readonly policy: Policy; readonly edit: Edit | undefined; readonly filter: string }) {
   const grantable = actionNames.filter((name) => actions[name].grantCap !== "none" && filterMatches(filter, name))
   const hasOverrideColumn = edit !== undefined || policy.grantCaps.length > 0
@@ -1415,7 +1484,7 @@ export const policyChanges = (base: Policy, draft: Policy): ReadonlySet<PolicyTa
   }
   if (!same(base.gateLabels, draft.gateLabels) || !same(base.mergeLabels, draft.mergeLabels)) changed.add("labels")
   if (!same(base.chatops, draft.chatops)) changed.add("chatops")
-  if (!same(base.grantCaps, draft.grantCaps)) changed.add("caps")
+  if (!same(base.grantCaps, draft.grantCaps) || !same(base.grantDurations, draft.grantDurations)) changed.add("caps")
   return changed
 }
 
@@ -1859,21 +1928,24 @@ export function PolicyView({
               : {
                   title: "Grant caps",
                   aboutLabel: "About grant caps",
-                  about: "The largest grant an approval may create. This policy can only tighten the built-in cap.",
+                  about: "The largest grant an approval may create. This policy can only tighten the built-in cap. Times offered are the choices an approval lists; a grant's cap still applies.",
                 })}
           >
-            <Fold
-              editing={editing && tab === undefined}
-              filter={filter}
-              summary={`Show the caps${policy.grantCaps.length === 0 ? "" : `, ${policy.grantCaps.length} tightened`}`}
-            >
-              <GrantCaps policy={policy} edit={edit} filter={filter} />
-            </Fold>
+            <div className="stack">
+              {!filtering && <GrantDurationsField policy={policy} edit={edit} />}
+              <Fold
+                editing={editing && tab === undefined}
+                filter={filter}
+                summary={`Show the caps${policy.grantCaps.length === 0 ? "" : `, ${policy.grantCaps.length} tightened`}`}
+              >
+                <GrantCaps policy={policy} edit={edit} filter={filter} />
+              </Fold>
+            </div>
           </Card>
           {named("Grant caps") === undefined && (
             <details className="about-end">
               <summary>About grant caps</summary>
-              <p>The largest grant an approval may create. This policy can only tighten the built-in cap.</p>
+              <p>The largest grant an approval may create. This policy can only tighten the built-in cap. Times offered are the choices an approval lists; a grant's cap still applies.</p>
             </details>
           )}
         </div>

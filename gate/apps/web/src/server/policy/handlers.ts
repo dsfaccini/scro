@@ -4,7 +4,7 @@
  * without one it is GitHub's, as before there were two gates. Nothing here
  * changes the policy in force: a draft waits for the vault page.
  */
-import { classifyEmptyDiff, type GateTypes } from "@scro/core"
+import { classifyEmptyDiff, type GateTypes, grantDurationsChange } from "@scro/core"
 import { Effect, Option, Schema } from "effect"
 import { PolicyDraftRequest, PolicyReviewRequest } from "../../lib/api"
 import type { ServedGate } from "../authorize/served-gate"
@@ -111,18 +111,21 @@ const EmptyableReview = Schema.Struct({
 })
 
 /**
- * Adds incomparable shadow warnings (`#158`) and, for empty non-GitHub diffs,
+ * Adds a change of the grant durations offered, which decides no request and so
+ * is in no gate's diff, incomparable shadow warnings (`#158`) and, for empty non-GitHub diffs,
  * the reason nothing changed (`#159`) plus any other shadowed added rules.
  */
 export const enrichReview = <T extends GateTypes, R>(
   gate: ServedGate<T, R>,
   baseline: T["policy"],
   next: T["policy"],
-  json: object,
+  reviewed: object,
 ) => {
+  const durations = grantDurationsChange(baseline, next)
+  const json = durations === undefined ? reviewed : { ...reviewed, grantDurations: durations }
   const shadowWarnings = gate.policyPages.shadowWarnings?.(next) ?? []
   const decoded = Schema.decodeUnknownOption(EmptyableReview)(json)
-  if (Option.isSome(decoded) && !decoded.value.tooLarge && decoded.value.lines.length === 0) {
+  if (durations === undefined && Option.isSome(decoded) && !decoded.value.tooLarge && decoded.value.lines.length === 0) {
     const shadowedAdded = gate.policyPages.shadowedAddedRules?.(baseline, next) ?? []
     const { emptyReason, shadowedRules } = classifyEmptyDiff({ baseline, next, shadowWarnings, shadowedAdded })
     return {

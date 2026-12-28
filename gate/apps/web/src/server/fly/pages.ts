@@ -177,6 +177,7 @@ const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
     action: action.action,
     phrase: flyReachWords[action.action],
     offer: flyGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: flyActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, operationIn(intent), width),
     preselected: opensOn(action),

@@ -25,7 +25,7 @@ import {
   maxBundleMembers,
 } from "./grant-bundle"
 import { gateIdPattern } from "./gate-module"
-import { GrantAudience, groupOf } from "./grant"
+import { GrantAudience, groupOf, isCloudJobInstance } from "./grant"
 import { utf8 } from "./digest"
 import { parseCanonicalJson } from "./intent"
 import type { Loophole } from "./policy"
@@ -897,7 +897,7 @@ export const bundleActivateView = (change: {
       { ref: "/templateVersion", label: "Template version", style: "plain" },
       { ref: "/templateDigest", label: "Template digest", style: "code" },
       { ref: "/activationId", label: "Activation ID", style: "code" },
-      { ref: "/agentId", label: "Machine", style: "code" },
+      { ref: "/agentId", label: isCloudJobInstance(change.groupId) ? "Cloud job" : "Machine", style: "code" },
       ...(change.groupId === null ? [] : [{ ref: "/groupId", label: "Session group", style: "code" } satisfies ViewItem]),
       { ref: "/description", label: "Description", style: "plain" },
       { ref: "/highImpact", label: "High impact", style: "plain" },
