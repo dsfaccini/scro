@@ -60,10 +60,10 @@ describe("scro attest", () => {
     }),
   )
 
-  it.effect("names a verified Azure bundle's Endorsed tier in text", () =>
+  it.effect("names a verified Azure bundle's Endorsed tier in text when all expected bindings match", () =>
     Effect.gen(function* () {
       useFixtureKey()
-      const { code, out, err } = yield* verify("azure.json")
+      const { code, out, err } = yield* verify("azure.json", ...awsFixtureFlags)
       assert.strictEqual(code, 0, out.join("\n"))
       assert.strictEqual(out[0], "PASS (Endorsed)")
       assert.match(out.join("\n"), /Microsoft/)
@@ -135,9 +135,24 @@ describe("scro attest", () => {
         const nonce = new URL(req.url ?? "/", "https://127.0.0.1").searchParams.get("nonce") ?? ""
         res.writeHead(200, { "content-type": "application/json" })
         if (mode === "azure") {
-          res.end(authority.buildAzureBundle({ nonce, vaultTlsSpkiSha256: vaultSpki }))
+          res.end(
+            authority.buildAzureBundle({
+              nonce,
+              proxyCaSha256: proxyCa.sha256,
+              settingsSha256,
+              vaultTlsSpkiSha256: vaultSpki,
+              uiTlsSpkiSha256: uiServer.spkiSha256,
+            }),
+          )
         } else if (mode === "azure-unbound") {
-          res.end(authority.buildAzureBundle({ nonce }))
+          res.end(
+            authority.buildAzureBundle({
+              nonce,
+              proxyCaSha256: proxyCa.sha256,
+              settingsSha256,
+              uiTlsSpkiSha256: uiServer.spkiSha256,
+            }),
+          )
         } else {
           res.end(
             authority.buildAwsBundle({
@@ -182,6 +197,12 @@ describe("scro attest", () => {
         "attest",
         "--vault",
         vaultServer.url,
+        "--ui",
+        uiServer.url,
+        "--proxy",
+        `127.0.0.1:${proxyListener.port}`,
+        "--settings-sha256",
+        settingsSha256,
         "--manifest",
         manifestPath,
         "--json",
@@ -195,6 +216,12 @@ describe("scro attest", () => {
         "attest",
         "--vault",
         vaultServer.url,
+        "--ui",
+        uiServer.url,
+        "--proxy",
+        `127.0.0.1:${proxyListener.port}`,
+        "--settings-sha256",
+        settingsSha256,
         "--manifest",
         manifestPath,
         "--json",
@@ -246,7 +273,7 @@ describe("scro attest", () => {
   it.effect("reports verified Azure evidence with low Genoa firmware as a warning", () =>
     Effect.gen(function* () {
       useFixtureKey()
-      const { code, out, err } = yield* verify("low-firmware.json", "--json")
+      const { code, out, err } = yield* verify("low-firmware.json", ...awsFixtureFlags, "--json")
       assert.strictEqual(code, 2, out.join("\n"))
       const result = decodeResult(out.join("\n"))
       assert.strictEqual(result.status, "warn")

@@ -12,7 +12,7 @@
  * process; the runner holds no GitHub token.
  */
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -217,6 +217,7 @@ const runCanary = async (configPath: string) => {
   } finally {
     saveSignCount()
     await scro.stop()
+    rmSync(workDir, { recursive: true, force: true })
     if (interruptedBy !== undefined) process.exitCode = exitCode(interruptedBy)
   }
 }

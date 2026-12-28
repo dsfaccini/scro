@@ -32,11 +32,30 @@ export interface ExpectedAttestationBindings {
   deferProxyCaPin?: boolean | undefined
 }
 
+export type AttestationProvider = "aws" | "azure"
+export type RuntimeBindingKey =
+  | "proxy_ca_sha256"
+  | "settings_sha256"
+  | "vault_tls_spki_sha256"
+  | "ui_tls_spki_sha256"
+
+const ALL_RUNTIME_BINDINGS: ReadonlyArray<RuntimeBindingKey> = [
+  "proxy_ca_sha256",
+  "settings_sha256",
+  "vault_tls_spki_sha256",
+  "ui_tls_spki_sha256",
+]
+
+export const REQUIRED_RUNTIME_BINDINGS: Record<AttestationProvider, ReadonlyArray<RuntimeBindingKey>> = {
+  aws: ALL_RUNTIME_BINDINGS,
+  azure: ALL_RUNTIME_BINDINGS,
+}
+
 export const isLowerHex64 = (value: string) => /^[0-9a-f]{64}$/.test(value)
 export const isValidAttestationNonce = (value: string) => /^[A-Za-z0-9._~-]{1,128}$/.test(value)
 
 function verifyRuntimeBindings(
-  provider: "aws" | "azure",
+  provider: AttestationProvider,
   bundleNonce: string,
   runtime: {
     nonce: string
@@ -78,39 +97,37 @@ function verifyRuntimeBindings(
     }
   }
   const expectedVaultSpki = expected?.vaultTlsSpkiSha256 ?? expected?.observedVaultTlsSpkiSha256
-  const fields: ReadonlyArray<{
-    name: string
-    actual: string | undefined
-    want: string | undefined
-    deferred?: boolean
-  }> = [
+  const fieldByKey: Record<
+    RuntimeBindingKey,
     {
-      name: "proxy_ca_sha256",
+      actual: string | undefined
+      want: string | undefined
+      deferred?: boolean
+    }
+  > = {
+    proxy_ca_sha256: {
       actual: runtime.proxy_ca_sha256,
       want: expected?.proxyCaSha256,
       deferred: expected?.deferProxyCaPin === true && expected.proxyCaSha256 === undefined,
     },
-    { name: "settings_sha256", actual: runtime.settings_sha256, want: expected?.settingsSha256 },
-    { name: "vault_tls_spki_sha256", actual: runtime.vault_tls_spki_sha256, want: expectedVaultSpki },
-    { name: "ui_tls_spki_sha256", actual: runtime.ui_tls_spki_sha256, want: expected?.uiTlsSpkiSha256 },
-  ]
-  if (provider === "aws") {
-    for (const field of fields) {
-      requireEvidence(field.actual !== undefined, `SNP runtime data is missing required ${field.name} binding.`)
-    }
-  } else if (expected?.deferProxyCaPin === true) {
-    requireEvidence(
-      runtime.proxy_ca_sha256 !== undefined,
-      "SNP runtime data is missing required proxy_ca_sha256 binding.",
-    )
+    settings_sha256: { actual: runtime.settings_sha256, want: expected?.settingsSha256 },
+    vault_tls_spki_sha256: { actual: runtime.vault_tls_spki_sha256, want: expectedVaultSpki },
+    ui_tls_spki_sha256: { actual: runtime.ui_tls_spki_sha256, want: expected?.uiTlsSpkiSha256 },
   }
-  for (const field of fields) {
-    if (provider === "aws" && field.deferred !== true) {
-      requireEvidence(field.want !== undefined, `AWS attestation verification requires an expected ${field.name} digest.`)
+  const required = REQUIRED_RUNTIME_BINDINGS[provider]
+  const providerLabel = provider === "aws" ? "AWS" : "Azure"
+  for (const name of required) {
+    const field = fieldByKey[name]
+    requireEvidence(field.actual !== undefined, `SNP runtime data is missing required ${name} binding.`)
+    if (field.deferred !== true) {
+      requireEvidence(field.want !== undefined, `${providerLabel} attestation verification requires an expected ${name} digest.`)
     }
+  }
+  for (const name of ALL_RUNTIME_BINDINGS) {
+    const field = fieldByKey[name]
     if (field.want !== undefined) {
-      requireEvidence(isLowerHex64(field.want), `Expected ${field.name} must be a 64-character lowercase hex SHA-256 digest.`)
-      requireEvidence(field.actual === field.want, `SNP runtime data ${field.name} does not match the expected digest.`)
+      requireEvidence(isLowerHex64(field.want), `Expected ${name} must be a 64-character lowercase hex SHA-256 digest.`)
+      requireEvidence(field.actual === field.want, `SNP runtime data ${name} does not match the expected digest.`)
     }
   }
 }

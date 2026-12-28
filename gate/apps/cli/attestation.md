@@ -43,18 +43,14 @@ certificate pins, and provider identity to verify.
 - **Offline (`--bundle`)** makes no network requests. Pass `--challenge` to
   verify the bundle nonce against a challenge you issued; without it, freshness
   is unverified.
-- **AWS (`Attested`)** always requires expected digests for all four bindings
-  (`proxy_ca_sha256`, `settings_sha256`, `vault_tls_spki_sha256`, and
-  `ui_tls_spki_sha256`) and fails closed if any expected value is omitted or
-  mismatches `REPORT_DATA`.
-- **Azure (`Endorsed`)** verifies the AMD VCEK chain, the chip's SNP report,
-  the CCE policy digest, and the signed Microsoft Azure Attestation claims
-  against the same SNP report. In live mode (`--vault`), `vault_tls_spki_sha256`
-  is required in `runtimeData` and must match the live vault TLS leaf SPKI
-  (preventing MITM relay or AWS-to-Azure downgrade). The other hosted digest
-  bindings remain optional on Azure unless pinned with `--*-sha256` flags or
-  probed with `--ui` or `--proxy`; all four remain optional on offline
-  `--bundle` Azure verification unless pinned.
+- **AWS (`Attested`) and Azure (`Endorsed`)** always require expected digests
+  for all four bindings (`proxy_ca_sha256`, `settings_sha256`,
+  `vault_tls_spki_sha256`, and `ui_tls_spki_sha256`) and fail closed if any
+  binding is omitted from `runtimeData`, omitted from expected pins/live probes,
+  or mismatches `REPORT_DATA`.
+- **Azure (`Endorsed`)** additionally verifies the AMD VCEK chain, the chip's
+  SNP report, the CCE policy digest, and the signed Microsoft Azure Attestation
+  claims against the same SNP report.
 
 In both live and offline modes, the local clock determines certificate and
 manifest validity, and online certificate revocation is not checked.
@@ -116,7 +112,7 @@ lowercase hex. Keep signed and hashed bytes intact, including whitespace.
   `report` (the raw 1,184-byte SNP report, version 3 or 5), `certificates` (the DER
   `leaf`, `intermediate` and `root`), `nonce` and `runtimeData` (the
   exact UTF-8 bytes of a JSON object with the matching `nonce`, and no unknown
-  fields). For `aws` bundles, `runtimeData` must also carry lowercase 64-hex
+  fields). For both `aws` and `azure` bundles, `runtimeData` must also carry lowercase 64-hex
   SHA-256 digests for `proxy_ca_sha256` (proxy CA DER), `settings_sha256`
   (canonical JSON of `acme.{ca_url,dns01_url,email}`, `claim_relay_port`
   defaulting `0` to `8443`, `control_plane_ca_pem`, `custody`,
@@ -127,10 +123,7 @@ lowercase hex. Keep signed and hashed bytes intact, including whitespace.
   `tenant_incarnation`, with keys sorted alphabetically at every level and HTML
   escaping disabled),
   `vault_tls_spki_sha256` (vault TLS leaf DER SPKI), and `ui_tls_spki_sha256`
-  (UI TLS leaf DER SPKI). On `azure` bundles, `vault_tls_spki_sha256` is
-  required for live `--vault` verification and all four digest fields remain
-  optional for offline `--bundle` verification unless pinned with `--*-sha256`
-  flags or probed with `--ui` or `--proxy`. Azure also requires
+  (UI TLS leaf DER SPKI). Azure also requires
   `maaToken` (the compact JWS) and `ccePolicy` (the exact policy bytes).
 - The manifest contains `version: 1`, `publicKey` (P-384 SPKI DER),
   `payload` (exact UTF-8 JSON bytes) and `signature` (DER-encoded

@@ -249,11 +249,17 @@ describe("live attestation verification via GET /v1/attestation", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.effect("enforces live vault_tls_spki_sha256 and challenge binding on Azure Endorsed bundles (and rejects unbound or mismatched MAA)", () =>
+  it.effect("enforces all four runtime bindings and challenge binding on Azure Endorsed bundles (and rejects unbound or mismatched MAA)", () =>
     Effect.gen(function* () {
-      const tlsCa = testProxyCA(["IP:127.0.0.1"])
-      const [vaultLeaf] = tlsCa.leaves
-      if (vaultLeaf === undefined) return assert.fail("missing TLS leaf")
+      const tlsCa = testProxyCA(["IP:127.0.0.1", "IP:127.0.0.1"])
+      const [vaultLeaf, uiLeaf] = tlsCa.leaves
+      if (vaultLeaf === undefined || uiLeaf === undefined) return assert.fail("missing TLS leaves")
+      const proxyCa = testProxyCA(["IP:127.0.0.1"])
+      const [proxyLeaf] = proxyCa.leaves
+      if (proxyLeaf === undefined) return assert.fail("missing proxy leaf")
+
+      const proxyListener = yield* serveProxyTLS(proxyLeaf, proxyCa.pem)
+      const uiServer = yield* serveHttpsEndpoint(uiLeaf, tlsCa.pem)
 
       let mode: "azure-ok" | "azure-unbound" | "azure-stale" | "azure-wrong-maa" | "azure-wrong-spki" = "azure-ok"
       let vaultSpki = ""
@@ -261,59 +267,101 @@ describe("live attestation verification via GET /v1/attestation", () => {
         const nonce = nonceFromUrl(req.url)
         res.writeHead(200, { "content-type": "application/json" })
         if (mode === "azure-unbound") {
-          res.end(authority.buildAzureBundle({ nonce }))
+          res.end(
+            authority.buildAzureBundle({
+              nonce,
+              proxyCaSha256: proxyCa.sha256,
+              settingsSha256,
+              uiTlsSpkiSha256: uiServer.spkiSha256,
+            }),
+          )
         } else if (mode === "azure-stale") {
-          res.end(authority.buildAzureBundle({ nonce: "stale-replayed-challenge", vaultTlsSpkiSha256: vaultSpki }))
+          res.end(
+            authority.buildAzureBundle({
+              nonce: "stale-replayed-challenge",
+              proxyCaSha256: proxyCa.sha256,
+              settingsSha256,
+              vaultTlsSpkiSha256: vaultSpki,
+              uiTlsSpkiSha256: uiServer.spkiSha256,
+            }),
+          )
         } else if (mode === "azure-wrong-maa") {
-          res.end(authority.buildAzureBundle({ nonce, vaultTlsSpkiSha256: vaultSpki, maaForDifferentReport: true }))
+          res.end(
+            authority.buildAzureBundle({
+              nonce,
+              proxyCaSha256: proxyCa.sha256,
+              settingsSha256,
+              vaultTlsSpkiSha256: vaultSpki,
+              uiTlsSpkiSha256: uiServer.spkiSha256,
+              maaForDifferentReport: true,
+            }),
+          )
         } else if (mode === "azure-wrong-spki") {
-          res.end(authority.buildAzureBundle({ nonce, vaultTlsSpkiSha256: "cc".repeat(32) }))
+          res.end(
+            authority.buildAzureBundle({
+              nonce,
+              proxyCaSha256: proxyCa.sha256,
+              settingsSha256,
+              vaultTlsSpkiSha256: "cc".repeat(32),
+              uiTlsSpkiSha256: uiServer.spkiSha256,
+            }),
+          )
         } else {
-          res.end(authority.buildAzureBundle({ nonce, vaultTlsSpkiSha256: vaultSpki }))
+          res.end(
+            authority.buildAzureBundle({
+              nonce,
+              proxyCaSha256: proxyCa.sha256,
+              settingsSha256,
+              vaultTlsSpkiSha256: vaultSpki,
+              uiTlsSpkiSha256: uiServer.spkiSha256,
+            }),
+          )
         }
       })
       vaultSpki = vaultServer.spkiSha256
 
       const transport = Layer.succeed(AttestationTransport, makeLiveAttestationTransport({ ca: [tlsCa.pem] }))
+      const fullInput = {
+        vaultUrl: vaultServer.url,
+        uiUrl: uiServer.url,
+        proxyEndpoint: { host: "127.0.0.1", port: proxyListener.port },
+        settingsSha256,
+        manifestJson: authority.manifestJson,
+      }
 
       mode = "azure-ok"
-      const ok = yield* verifyLiveAttestation({
-        vaultUrl: vaultServer.url,
-        manifestJson: authority.manifestJson,
-      }).pipe(Effect.provide(transport))
+      const ok = yield* verifyLiveAttestation(fullInput).pipe(Effect.provide(transport))
       assert.strictEqual(ok.status, "pass", ok.message)
       assert.strictEqual(ok.tier, "Endorsed")
 
-      // Live Azure bundle omitting vault_tls_spki_sha256 fails closed (prevents MITM / downgrade).
-      mode = "azure-unbound"
-      const unbound = yield* verifyLiveAttestation({
+      // Omitting expected bindings on Azure fails closed just like AWS.
+      const missingSettings = yield* verifyLiveAttestation({
         vaultUrl: vaultServer.url,
+        uiUrl: uiServer.url,
+        proxyEndpoint: { host: "127.0.0.1", port: proxyListener.port },
         manifestJson: authority.manifestJson,
       }).pipe(Effect.provide(transport))
+      assert.strictEqual(missingSettings.status, "fail")
+      assert.match(missingSettings.message, /expected settings_sha256/i)
+
+      // Live Azure bundle omitting vault_tls_spki_sha256 fails closed (prevents MITM / downgrade).
+      mode = "azure-unbound"
+      const unbound = yield* verifyLiveAttestation(fullInput).pipe(Effect.provide(transport))
       assert.strictEqual(unbound.status, "fail")
       assert.match(unbound.message, /vault_tls_spki_sha256/i)
 
       mode = "azure-stale"
-      const stale = yield* verifyLiveAttestation({
-        vaultUrl: vaultServer.url,
-        manifestJson: authority.manifestJson,
-      }).pipe(Effect.provide(transport))
+      const stale = yield* verifyLiveAttestation(fullInput).pipe(Effect.provide(transport))
       assert.strictEqual(stale.status, "fail")
       assert.match(stale.message, /expected challenge/i)
 
       mode = "azure-wrong-maa"
-      const wrongMaa = yield* verifyLiveAttestation({
-        vaultUrl: vaultServer.url,
-        manifestJson: authority.manifestJson,
-      }).pipe(Effect.provide(transport))
+      const wrongMaa = yield* verifyLiveAttestation(fullInput).pipe(Effect.provide(transport))
       assert.strictEqual(wrongMaa.status, "fail")
       assert.match(wrongMaa.message, /MAA claims.*SNP report/i)
 
       mode = "azure-wrong-spki"
-      const wrongSpki = yield* verifyLiveAttestation({
-        vaultUrl: vaultServer.url,
-        manifestJson: authority.manifestJson,
-      }).pipe(Effect.provide(transport))
+      const wrongSpki = yield* verifyLiveAttestation(fullInput).pipe(Effect.provide(transport))
       assert.strictEqual(wrongSpki.status, "fail")
       assert.match(wrongSpki.message, /vault_tls_spki_sha256/i)
     }).pipe(Effect.scoped),

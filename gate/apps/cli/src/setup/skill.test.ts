@@ -1,4 +1,4 @@
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
@@ -70,6 +70,80 @@ describe("scro setup skill (C244)", () => {
       assert.include(result.err.join("\n"), "~/.agents/skills/scro/references is a symlink, and a write or a delete in it would change files outside the skill directory: nothing written there. Remove it, then run scro setup skill again.")
       assert.deepStrictEqual(readdirSync(join(mine, "..")), ["mine.md"])
       assert.isFalse(existsSync(join(f.home, ".agents", "skills", "scro", "SKILL.md")))
+    }),
+  )
+
+  it.effect("accepts a canonical sibling symlink without writing through it, and reports it healthy in doctor", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      f.gh(undefined)
+      const claudeSkills = join(f.home, ".claude", "skills")
+      const claudeLink = join(claudeSkills, "scro")
+      const agentsDir = join(f.home, ".agents", "skills", "scro")
+      mkdirSync(claudeSkills, { recursive: true })
+      mkdirSync(join(f.home, ".agents", "skills"), { recursive: true })
+      symlinkSync("../../.agents/skills/scro", claudeLink)
+
+      // Initial install when canonical target is missing.
+      const first = yield* run(f, {}, "setup", "skill")
+      assert.strictEqual(first.code, 0, first.err.join("\n"))
+      assert.deepStrictEqual(first.out, [
+        `~/.claude/skills/scro/SKILL.md, for Claude Code, holds the skill of scro v${version} already. Nothing changed.`,
+        `Wrote ~/.agents/skills/scro/SKILL.md, the skill of scro v${version}, for ${shared}.`,
+      ])
+      assert.isTrue(lstatSync(claudeLink).isSymbolicLink())
+      assert.strictEqual(readlinkSync(claudeLink), "../../.agents/skills/scro")
+      assertWholeSkill(agentsDir)
+
+      // Upgrade when canonical target holds an older skill; sibling symlink stays untouched.
+      writeFileSync(join(agentsDir, "SKILL.md"), "an older skill\n", { mode: 0o644 })
+      const upgraded = yield* run(f, {}, "setup", "skill")
+      assert.strictEqual(upgraded.code, 0, upgraded.err.join("\n"))
+      assert.deepStrictEqual(upgraded.out, [
+        `~/.claude/skills/scro/SKILL.md, for Claude Code, holds the skill of scro v${version} already. Nothing changed.`,
+        `Replaced ~/.agents/skills/scro/SKILL.md with the skill of scro v${version}, for ${shared}.`,
+      ])
+      assert.isTrue(lstatSync(claudeLink).isSymbolicLink())
+      assert.strictEqual(readlinkSync(claudeLink), "../../.agents/skills/scro")
+      assertWholeSkill(agentsDir)
+
+      // Doctor sees both Claude Code (via sibling symlink) and ~/.agents/skills as matching.
+      const doctor = yield* run(f, {}, "doctor", "--json")
+      assert.strictEqual(doctor.code, 0)
+      assert.deepStrictEqual(JSON.parse(doctor.out.join("\n")).skills, [
+        { path: "~/.claude/skills/scro/SKILL.md", readBy: "Claude Code", state: "matches" },
+        { path: "~/.agents/skills/scro/SKILL.md", readBy: shared, state: "matches" },
+      ])
+    }),
+  )
+
+  it.effect("refuses a dangling symlinked skill directory and a sibling symlink whose canonical target failed", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const claudeSkills = join(f.home, ".claude", "skills")
+      const claudeLink = join(claudeSkills, "scro")
+      mkdirSync(claudeSkills, { recursive: true })
+      symlinkSync(join(f.root, "does-not-exist"), claudeLink)
+      const dangling = yield* run(f, {}, "setup", "skill")
+      assert.strictEqual(dangling.code, 1)
+      assert.include(dangling.err.join("\n"), "~/.claude/skills/scro is a symlink, and a write or a delete in it would change files outside the skill directory: nothing written there. Remove it, then run scro setup skill again.")
+      assert.isTrue(lstatSync(claudeLink).isSymbolicLink())
+
+      // Canonical target has a symlinked references/ so it fails; sibling symlink must also be refused.
+      const f2 = fixture()
+      const claudeSkills2 = join(f2.home, ".claude", "skills")
+      const claudeLink2 = join(claudeSkills2, "scro")
+      const agentsDir = join(f2.home, ".agents", "skills", "scro")
+      const outside = f2.write("outside/note.md", "keep\n", 0o644)
+      mkdirSync(claudeSkills2, { recursive: true })
+      mkdirSync(agentsDir, { recursive: true })
+      symlinkSync(join(outside, ".."), join(agentsDir, "references"))
+      symlinkSync("../../.agents/skills/scro", claudeLink2)
+      const targetFailed = yield* run(f2, {}, "setup", "skill")
+      assert.strictEqual(targetFailed.code, 1)
+      assert.include(targetFailed.err.join("\n"), "~/.claude/skills/scro is a symlink, and a write or a delete in it would change files outside the skill directory: nothing written there.")
+      assert.include(targetFailed.err.join("\n"), "~/.agents/skills/scro/references is a symlink")
+      assert.deepStrictEqual(readdirSync(join(outside, "..")), ["note.md"])
     }),
   )
 
