@@ -49,6 +49,21 @@ test("every file of gate/deploy/ is either bundled or left out for a stated reas
   assert.deepEqual(listed, tracked)
 })
 
+test("every deployment runs one Caddy, pinned by the same digest", () => {
+  const digests = [
+    "gate/deploy/compose.yml",
+    "gate/deploy/caddy-dns/Dockerfile",
+    "gate/deploy/railway/caddy.Dockerfile",
+    "gate/deploy/fly/deploy.sh",
+    "image/build-image.sh",
+  ].map((name) => {
+    const pins = [...fs.readFileSync(path.join(root, name), "utf8").matchAll(/\bcaddy(?::[\d.]+)?@(sha256:[0-9a-f]{64})/g)]
+    assert.equal(pins.length, 1, name)
+    return pins[0][1]
+  })
+  assert.equal(new Set(digests).size, 1, digests.join("\n"))
+})
+
 test("the bytes do not depend on the checkout's file times, umask or location", (t) => {
   const copy = copyOfInputs(t)
   for (const name of BUNDLED) {

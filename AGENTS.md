@@ -233,9 +233,13 @@ These rules are for the maintainers' agents. An outside contributor follows
   off so release builds use fresh dependencies.
 - Each folder's workflow runs on a change to its folder or its workflow file:
   `gate-*.yml` for `gate/`, `proxy-*.yml` for `proxy/`, `push-relay-ci.yml`
-  for `push-relay/` and `image-ci.yml` for `image/`. The push relay and image
+  for `push-relay/` and `image-*.yml` for `image/`. The push relay and image
   workflows run on pull requests and pushes to `main`, and skip changes to
   their Markdown files.
+- `image-docker.yml` builds the Dockerfiles under `image/`, only on a change to
+  a file they copy or a step reads, except the module's Go code, which
+  `image-ci.yml` compiles. When a Dockerfile copies another file, or a step
+  reads one, add its path to the workflow's `paths` list in the same commit.
 - `gate-ci.yml` and `proxy-ci.yml` also skip a push that changes only the
   negated paths in their `paths` lists. When a test starts to read a file that
   a negated path covers, make that file trigger the workflow again in the same

@@ -4,8 +4,8 @@ name: proxy Docker
 
 # Runs on a change to a file the image's binary is built from, or to this file:
 # the Go files of ./cmd/scro-proxy and its packages less their tests, the
-# vault page assets that internal/admin embeds, go.mod, the Dockerfile and
-# .dockerignore, and on one to scripts/check-release-build.sh, which a step
+# vault page assets that internal/admin embeds, go.mod, go.sum, the Dockerfile
+# and .dockerignore, and on one to scripts/check-release-build.sh, which a step
 # runs. When the image starts to read another file, or a step reads one, add
 # its path here in the same commit.
 on:
@@ -15,6 +15,7 @@ on:
       - proxy/Dockerfile
       - proxy/.dockerignore
       - proxy/go.mod
+      - proxy/go.sum
       - proxy/cmd/**
       - proxy/internal/**
       - proxy/scripts/check-release-build.sh

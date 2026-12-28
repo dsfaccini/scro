@@ -2,7 +2,9 @@
 # Builds the Azure encfs sidecar image from the pinned upstream tarball and patch.
 #
 # Usage:
-#   image/azure-encfs/build.sh --tag <image:tag> [--platform <linux/amd64|linux/arm64>]
+#   image/azure-encfs/build.sh --tag <image:tag> [--platform linux/amd64]
+#
+# The sidecar reads AMD SEV-SNP reports, so linux/amd64 is the only platform.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -10,7 +12,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 source "$HERE/upstream.conf"
 
 TAG=""
-PLATFORM=""
+PLATFORM=linux/amd64
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag)
@@ -22,26 +24,26 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     *)
-      echo "usage: $0 --tag <image:tag> [--platform <platform>]" >&2
+      echo "usage: $0 --tag <image:tag> [--platform linux/amd64]" >&2
       exit 2
       ;;
   esac
 done
 
 if [ -z "$TAG" ]; then
-  echo "usage: $0 --tag <image:tag> [--platform <platform>]" >&2
+  echo "usage: $0 --tag <image:tag> [--platform linux/amd64]" >&2
   exit 2
 fi
 
 echo "${PATCH_SHA256}  ${HERE}/encfs-v2.16.patch" | sha256sum -c -
 
-platform_args=()
-if [ -n "$PLATFORM" ]; then
-  platform_args=(--platform "$PLATFORM")
+if [ "$PLATFORM" != linux/amd64 ]; then
+  echo "$0: the sidecar builds for linux/amd64 only, not $PLATFORM" >&2
+  exit 2
 fi
 
 exec docker build \
-  ${platform_args[@]+"${platform_args[@]}"} \
+  --platform "$PLATFORM" \
   --build-arg "BUILDER_IMAGE=${BUILDER_IMAGE}" \
   --build-arg "RUNTIME_IMAGE=${RUNTIME_IMAGE}" \
   --build-arg "CSC_TARBALL_URL=${CSC_TARBALL_URL}" \

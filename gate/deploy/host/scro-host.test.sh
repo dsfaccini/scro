@@ -1021,27 +1021,27 @@ def on_sigterm(_sig, _frame):
 signal.signal(signal.SIGHUP, on_sighup)
 signal.signal(signal.SIGTERM, on_sigterm)
 
-# Generate a tiny test CA + leaf for vault.localhost on startup.
+# Generate a tiny test CA + leaf for vault.localhost on startup, in /dev/shm: the root file system is read-only.
 subprocess.check_call(
     ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-     "-nodes", "-keyout", "/tmp/ca.key", "-out", "/tmp/ca.pem", "-days", "1",
+     "-nodes", "-keyout", "/dev/shm/ca.key", "-out", "/dev/shm/ca.pem", "-days", "1",
      "-subj", "/CN=scro-test-ca", "-addext", "basicConstraints=critical,CA:TRUE",
      "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
-with open("/tmp/ext.cnf", "w") as f:
+with open("/dev/shm/ext.cnf", "w") as f:
     f.write("subjectAltName=DNS:vault.localhost\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n")
 subprocess.check_call(
     ["openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-     "-nodes", "-keyout", "/tmp/leaf.key", "-out", "/tmp/leaf.csr", "-subj", "/CN=vault.localhost"],
+     "-nodes", "-keyout", "/dev/shm/leaf.key", "-out", "/dev/shm/leaf.csr", "-subj", "/CN=vault.localhost"],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
 subprocess.check_call(
-    ["openssl", "x509", "-req", "-in", "/tmp/leaf.csr", "-CA", "/tmp/ca.pem", "-CAkey", "/tmp/ca.key",
-     "-CAcreateserial", "-out", "/tmp/leaf.pem", "-days", "1", "-extfile", "/tmp/ext.cnf"],
+    ["openssl", "x509", "-req", "-in", "/dev/shm/leaf.csr", "-CA", "/dev/shm/ca.pem", "-CAkey", "/dev/shm/ca.key",
+     "-CAcreateserial", "-out", "/dev/shm/leaf.pem", "-days", "1", "-extfile", "/dev/shm/ext.cnf"],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
-ca_pem = open("/tmp/ca.pem", "rb").read()
+ca_pem = open("/dev/shm/ca.pem", "rb").read()
 
 class VaultHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
@@ -1076,7 +1076,7 @@ class VaultHandler(http.server.BaseHTTPRequestHandler):
 
 def serve_tls():
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain("/tmp/leaf.pem", "/tmp/leaf.key")
+    ctx.load_cert_chain("/dev/shm/leaf.pem", "/dev/shm/leaf.key")
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", 8080))
