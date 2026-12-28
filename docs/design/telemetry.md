@@ -692,8 +692,8 @@ All decided; none is open.
 ## Before the first release that sends
 
 - A lawyer's reading (§4.9), and the owner's yes.
-- A decision in `decisions/` that replaces C-telemetry-dark-default, and says
-  whether unset stays `off`.
+- A decision in `decisions/` that replaces the dark default
+  (C-telemetry-dark-default) and says whether unset stays `off`.
 - The endpoint (§4.3, §4.5), and its address in `TelemetryEndpoint.layer`.
 - The published counter list, a new docs page, which the telemetry question's
   link opens.
