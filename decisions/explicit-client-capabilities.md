@@ -1,4 +1,4 @@
-- C-explicit-client-capabilities [gate] Negotiate `approval.begin` features through `client_capabilities[]` (ignoring unknown names) and `/api/health` `capabilities`, keep `supports_choice_cap: true` mapped strictly to `choice_cap_v1` (never `teardown_v1`), and lower legacy `offer.cap` to the elementwise minimum of kept choices' effective caps — prevents older clients from receiving unsupported widths or building widened grants that `approval.finish` refuses.
+- C-explicit-client-capabilities [gate] Negotiate `approval.begin` features via `client_capabilities[]` and `/api/health` `capabilities`, keep `supports_choice_cap` mapped only to `choice_cap_v1`, and lower legacy `offer.cap` to the kept choices' elementwise min — keeps older clients from building grants `approval.finish` refuses.
 
 `approval.begin` accepts optional `client_capabilities` (at most 32 strings
 matching `^[a-z0-9_]{1,64}$`; malformed or oversized arrays return `400

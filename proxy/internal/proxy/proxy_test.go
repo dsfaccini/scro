@@ -2467,13 +2467,13 @@ func TestConnectTunnelLimitRouteMatrix(t *testing.T) {
 		mcpEnroll    = "mcp-matrix.enroll.example"
 	)
 	cases := []struct {
-		name           string
-		target         string
-		wantRoute      route
-		wantUnnamed    bool
-		wantUnlisted   bool
-		wantHostCheck  bool
-		setup          func(h *harness)
+		name          string
+		target        string
+		wantRoute     route
+		wantUnnamed   bool
+		wantUnlisted  bool
+		wantHostCheck bool
+		setup         func(h *harness)
 	}{
 		{
 			name:          "routeTunnel",
