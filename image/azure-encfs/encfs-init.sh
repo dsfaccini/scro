@@ -6,7 +6,8 @@
 # It also publishes what scro-proxy (UID/GID 65532) attests to: Caddy's public leaf
 # certificates in <share>/tls-public, and the CCE policy in attest-public beside the
 # mount point, on the volume the containers share.
-# scro-proxy never gets access to <share>/caddy, which holds the TLS private keys.
+# <share>/caddy holds the TLS private keys. It belongs to Caddy's own UID and GID
+# (65533), so scro-proxy cannot read it, and Caddy cannot read what the others own.
 set -euo pipefail
 
 share="${ENCFS_SHARE:-/mnt/remote/share}"
@@ -19,6 +20,7 @@ azmount_bin_real=$(readlink -f "$azmount_bin" 2>/dev/null || printf '%s' "$azmou
 umount_interval="${ENCFS_UMOUNT_INTERVAL:-0.5}"
 umount_attempts=40
 proxy_gid=65532
+caddy_uid=65533
 policy_dir="$(dirname "$mount_dir")/attest-public"
 vault_host="${ENCFS_VAULT_HOST:-}"
 ui_host="${ENCFS_UI_HOST:-}"
@@ -203,7 +205,10 @@ if [ -z "$share_real" ] || [ "$share_real" != "$mount_real" ]; then
   exit 1
 fi
 
-if [ ! -d "$share/tls-public" ]; then
+if [ -L "$share/tls-public" ]; then
+  # The exporter refuses a symlink too, so nothing is published through it.
+  echo "encfs-init: warning: refusing symlink certificate directory $share/tls-public" >&2
+elif [ ! -d "$share/tls-public" ]; then
   mkdir "$share/tls-public"
   chmod 0750 "$share/tls-public"
   chown "0:$proxy_gid" "$share/tls-public"
@@ -216,6 +221,7 @@ if [ ! -f "$share/.scro-init" ]; then
   chown 1000:1000 "$share/gate"
   chmod 700 "$share/gate"
   chmod 700 "$share/caddy" "$share/caddy/data" "$share/caddy/config"
+  chown -hPR "$caddy_uid:$caddy_uid" "$share/caddy"
   chmod 755 "$share/seam"
 
   if [ ! -s "$share/seam/proxy" ] || [ ! -s "$share/seam/gate" ]; then
@@ -245,6 +251,19 @@ if [ ! -f "$share/.scro-init" ]; then
   rm -f "$init_tmp"
   : > "$init_tmp"
   mv -f "$init_tmp" "$share/.scro-init"
+  sync
+fi
+
+# A disk whose first boot left this tree to root: Caddy cannot open it as its own
+# user. chown -hPR changes the top directory last without following symlinks, so
+# an interrupted run repeats safely.
+if [ -L "$share/caddy" ] || [ ! -d "$share/caddy" ]; then
+  echo "encfs-init: $share/caddy is missing or a symlink" >&2
+  exit 1
+fi
+caddy_owner=$(stat -c %u "$share/caddy")
+if [ "$caddy_owner" = 0 ]; then
+  chown -hPR "$caddy_uid:$caddy_uid" "$share/caddy"
   sync
 fi
 

@@ -48,6 +48,7 @@ export const BUNDLED = [
 
 /** The other files of gate/deploy/, each with why the bundle leaves it out. The test fails on a new file in neither list. */
 export const LEFT_OUT = new Map([
+  ["gate/deploy/.dockerignore", "for railway/caddy.Dockerfile's context"],
   ["gate/deploy/admission-fence/README.md", "a guide; the docs hold it"],
   ["gate/deploy/compose.build.yml", "builds from source; its absence tells the host kit to pull"],
   ["gate/deploy/fly/deploy.test.sh", "a test"],

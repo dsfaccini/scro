@@ -1,9 +1,24 @@
 # QEMU, UEFI firmware and e2fsprogs (to read the guest's data partition) for image/test/boot.sh, pinned like the
 # image builder. The disk is /work/disk.raw; the guest's serial console goes to /work/console.log, and its boot
 # report port (PORT) is published by the test.
-FROM debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM --platform=linux/amd64 debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ENV DEBIAN_FRONTEND=noninteractive
+
+# Every package comes from one dated snapshot of Debian's archive, so a pinned version stays installable after the
+# archive drops it. apt checks its signatures. The slim base holds no CA certificates for HTTPS, so they come from
+# distroless.
+COPY --from=gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 \
+    /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+ARG DEBIAN_SNAPSHOT=20261227T000000Z
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+ && echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
+ && printf '%s\n' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/'"$DEBIAN_SNAPSHOT"'/ bookworm main' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/'"$DEBIAN_SNAPSHOT"'/ bookworm-updates main' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/'"$DEBIAN_SNAPSHOT"'/ bookworm-security main' \
+    > /etc/apt/sources.list.d/snapshot.list
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     qemu-system-x86=1:7.2+dfsg-7+deb12u18+b3 \
     ovmf=2022.11-6+deb12u2 \

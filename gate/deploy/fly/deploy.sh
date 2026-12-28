@@ -215,7 +215,7 @@ app = "$c"
 primary_region = "$region"
 
 [build]
-  image = "caddy:2.11"
+  image = "caddy@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
 
 [env]
   SCRO_GATE_HOST = "$gate_host"

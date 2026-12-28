@@ -13,7 +13,8 @@
 ARG BUILDER_IMAGE=mcr.microsoft.com/devcontainers/go:dev-1.27-bookworm@sha256:1a5f5c35305c72696bd1e997e275c7b543dc65ab4767f73ee8a55a2f73fbacaa
 ARG RUNTIME_IMAGE=mcr.microsoft.com/azurelinux/base/core:3.0@sha256:3d80808f5246bec33b0ba1c13c11ae5639fb322520b4781a8ca8e061e3817cf9
 
-FROM ${BUILDER_IMAGE} AS build
+# SEV-SNP is an AMD feature, so the sidecar is amd64 only.
+FROM --platform=linux/amd64 ${BUILDER_IMAGE} AS build
 
 ARG CSC_TARBALL_URL=https://github.com/microsoft/confidential-sidecar-containers/archive/13512be5f66d631887a06a64d2940d75687b18c5.tar.gz
 ARG CSC_TARBALL_SHA256=f315df127fcdfa8cf6e20b127bc5dec187488d86d4831b83a46378898c4258dc
@@ -33,23 +34,37 @@ RUN set -eu; \
     patch -p1 --batch --forward --fuzz=0 < /tmp/encfs-v2.16.patch; \
     rm -f /tmp/encfs-v2.16.patch
 
-RUN make -C tools/get-snp-report \
+# The Makefile links get-snp-report statically. Refuse one that needs the
+# builder's glibc, which is not the runtime's.
+RUN make -C tools/get-snp-report bin/get-snp-report \
+ && phdrs="$(readelf -lW tools/get-snp-report/bin/get-snp-report)" \
+ && if printf '%s\n' "$phdrs" | grep -q INTERP; then \
+      echo "get-snp-report is dynamically linked" >&2; exit 1; \
+    fi \
  && mv tools/get-snp-report/bin/get-snp-report /get-snp-report \
- && CGO_ENABLED=0 GOOS=linux go build -mod=vendor -trimpath -ldflags="-s -w" -o /azmount ./cmd/azmount \
- && CGO_ENABLED=0 GOOS=linux go build -mod=vendor -trimpath -ldflags="-s -w" -o /remotefs ./cmd/remotefs
+ && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=vendor -trimpath -ldflags="-s -w" -o /azmount ./cmd/azmount \
+ && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=vendor -trimpath -ldflags="-s -w" -o /remotefs ./cmd/remotefs
 
 WORKDIR /scro
 COPY go.mod ./
 COPY internal ./internal
 COPY cmd/scro-config ./cmd/scro-config
-RUN CGO_ENABLED=0 GOOS=linux GOPROXY=off GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /scro-config ./cmd/scro-config
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOPROXY=off GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /scro-config ./cmd/scro-config
 
-FROM ${RUNTIME_IMAGE}
+FROM --platform=linux/amd64 ${RUNTIME_IMAGE}
 
+# remotefs runs cryptsetup, losetup (util-linux) and mkfs.ext4 (e2fsprogs), and
+# azmount needs fuse3. The base brings bash, and curl, which nothing here
+# runs; only the base's empty core-packages-container package needs it.
 RUN tdnf update -y \
- && tdnf upgrade -y \
- && tdnf install -y cryptsetup fuse3 jq e2fsprogs util-linux curl bash \
- && tdnf clean all
+ && tdnf install -y \
+      cryptsetup-2.4.3-6.azl3 \
+      fuse3-3.16.2-1.azl3 \
+      e2fsprogs-1.47.0-3.azl3 \
+      util-linux-2.40.2-7.azl3 \
+ && rpm -e core-packages-container curl \
+ && tdnf clean all \
+ && rm -rf /var/cache/tdnf/* /var/log/tdnf*
 
 COPY --from=build /get-snp-report /azmount /remotefs /bin/
 COPY --from=build /scro-config /usr/local/bin/scro-config

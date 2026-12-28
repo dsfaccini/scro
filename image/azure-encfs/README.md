@@ -7,8 +7,10 @@ It builds `get-snp-report`, `azmount`, and `remotefs` from
 `microsoft/confidential-sidecar-containers` pinned at `v2.16`
 (`13512be5f66d631887a06a64d2940d75687b18c5`), with `encfs-v2.16.patch` verified
 by SHA-256 and applied cleanly before compiling. Upstream source tarball, patch,
-and container base image digests are pinned in `upstream.conf`; Azure Linux
-runtime RPMs are updated with `tdnf` at image build time. The image also carries
+and container base image digests are pinned in `upstream.conf`. The Dockerfile pins
+the version of each Azure Linux RPM it adds, and `tdnf` updates the base's own RPMs
+at build time. When an update moves a library past a pinned RPM, the build fails:
+move the pin. The image is `linux/amd64` only, as SEV-SNP is an AMD feature. The image also carries
 `scro-config`, built from this repo's `image/` module.
 
 ## What `encfs-v2.16.patch` changes
@@ -48,8 +50,10 @@ non-zero if the mount disappears or `azmount` stops running. On
 
 ### Public files for the proxy
 
-`caddy` stays `root:root 0700`, because Caddy keeps each TLS private key beside its
-certificate. The entrypoint publishes what `scro-proxy` (UID and GID `65532`)
+`caddy` is `65533:65533 0700`, Caddy's own user, because Caddy keeps each TLS private
+key beside its certificate: `scro-proxy` cannot read them, and Caddy cannot read
+`proxy`, `gate` or the seam secret. Run the Caddy container as `65533:65533` in the same container-group revision as this sidecar image. A disk
+whose `caddy` still belongs to root is handed over at the next start. The entrypoint publishes what `scro-proxy` (UID and GID `65532`)
 attests to in two directories of mode `0750`, owner `root:65532`:
 
 - `tls-public/vault.crt` and `tls-public/ui.crt`, on the sealed disk: Caddy's current public leaf

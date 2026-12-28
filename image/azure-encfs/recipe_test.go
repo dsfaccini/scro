@@ -170,7 +170,12 @@ func TestUpstreamPinsAndDockerfile(t *testing.T) {
 		if !strings.HasPrefix(trim, "FROM ") {
 			continue
 		}
-		ref := strings.Fields(trim)[1]
+		fields := strings.Fields(trim)
+		if len(fields) < 3 || fields[1] != "--platform=linux/amd64" {
+			t.Errorf("%s must name --platform=linux/amd64", trim)
+			continue
+		}
+		ref := fields[2]
 		if strings.HasPrefix(ref, "${") && strings.HasSuffix(ref, "}") {
 			argName := strings.TrimSuffix(strings.TrimPrefix(ref, "${"), "}")
 			if !digestPinnedRe.MatchString(dfArgs[argName]) {
@@ -190,7 +195,7 @@ func TestUpstreamPinsAndDockerfile(t *testing.T) {
 		`-ldflags="-s -w"`,
 		`CMD ["/encfs-init.sh"]`,
 		"COPY cmd/scro-config ./cmd/scro-config",
-		`RUN CGO_ENABLED=0 GOOS=linux GOPROXY=off GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /scro-config ./cmd/scro-config`,
+		`RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOPROXY=off GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /scro-config ./cmd/scro-config`,
 		"COPY --from=build /scro-config /usr/local/bin/scro-config",
 	} {
 		if !strings.Contains(df, required) {
@@ -532,6 +537,7 @@ func TestEncfsInit_FirstBootAndIdempotency(t *testing.T) {
 	for _, want := range []string{
 		"65532:65532 " + filepath.Join(e.share, "proxy"),
 		"1000:1000 " + filepath.Join(e.share, "gate"),
+		"-hPR 65533:65533 " + filepath.Join(e.share, "caddy"),
 		"0:65532 " + filepath.Join(e.share, "tls-public"),
 		"65532:65532 " + filepath.Join(e.share, "seam/.proxy.tmp."),
 		"1000:1000 " + filepath.Join(e.share, "seam/.gate.tmp."),
@@ -1272,5 +1278,97 @@ func TestEncfsInit_RejectsOversizedCCEPolicy(t *testing.T) {
 	runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+contextDir)
 	if _, err := os.Stat(dst); !os.IsNotExist(err) {
 		t.Fatalf("oversized policy was published or stale copy remained: %v", err)
+	}
+}
+
+func TestEncfsInit_RefusesSymlinkedCertDir(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	outside := filepath.Join(e.root, "outside")
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(e.share, "tls-public")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==")
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("tls-public is no longer the planted symlink: %v, %v", info, err)
+	}
+	raw, err := os.ReadFile(e.chownLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), link) {
+		t.Errorf("chown followed the symlink:\n%s", raw)
+	}
+}
+
+func TestEncfsInit_GivesRootOwnedCaddyTreeToCaddy(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==")
+	if err := os.Remove(e.chownLog); err != nil {
+		t.Fatal(err)
+	}
+	stub := "#!/bin/bash\necho 0\n"
+	if err := os.WriteFile(filepath.Join(e.binDir, "stat"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==")
+	raw, err := os.ReadFile(e.chownLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.TrimSpace(string(raw)), "-hPR 65533:65533 "+filepath.Join(e.share, "caddy"); got != want {
+		t.Fatalf("chown log = %q, want %q", got, want)
+	}
+}
+
+func TestEncfsInit_RefusesSymlinkOrMissingCaddyDir(t *testing.T) {
+	t.Run("symlink", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==")
+		outside := filepath.Join(e.root, "outside-caddy")
+		if err := os.Mkdir(outside, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		caddyDir := filepath.Join(e.share, "caddy")
+		if err := os.RemoveAll(caddyDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, caddyDir); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(e.chownLog)
+		cmd := exec.Command("bash", "./encfs-init.sh")
+		cmd.Env = e.env("EncfsSideCarArgs=dGVzdA==")
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "is missing or a symlink") {
+			t.Fatalf("expected symlink refusal, err=%v out:\n%s", err, out)
+		}
+		if _, statErr := os.Stat(e.chownLog); statErr == nil {
+			t.Fatalf("chown should not run on symlinked caddy dir")
+		}
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==")
+		if err := os.RemoveAll(filepath.Join(e.share, "caddy")); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "./encfs-init.sh")
+		cmd.Env = e.env("EncfsSideCarArgs=dGVzdA==")
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "is missing or a symlink") {
+			t.Fatalf("expected missing caddy dir refusal, err=%v out:\n%s", err, out)
+		}
+	})
+}
+
+func TestBuildScriptRefusesOtherPlatforms(t *testing.T) {
+	out, err := exec.Command("bash", "./build.sh", "--tag", "x:y", "--platform", "linux/arm64").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "linux/amd64 only") {
+		t.Fatalf("build.sh accepted linux/arm64: %v\n%s", err, out)
 	}
 }

@@ -1,9 +1,24 @@
 # The image builder: pinned Debian tools that turn a root file system into the scro VM's raw disk image
 # (image/build.sh). The root file system comes from this repo's own proxy and gate images (image/build-image.sh).
-FROM debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM --platform=linux/amd64 debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV SOURCE_DATE_EPOCH=0
+
+# Every package comes from one dated snapshot of Debian's archive, so a pinned version stays installable after the
+# archive drops it. apt checks its signatures. The slim base holds no CA certificates for HTTPS, so they come from
+# distroless.
+COPY --from=gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 \
+    /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+ARG DEBIAN_SNAPSHOT=20261227T000000Z
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+ && echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
+ && printf '%s\n' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/'"$DEBIAN_SNAPSHOT"'/ bookworm main' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/'"$DEBIAN_SNAPSHOT"'/ bookworm-updates main' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/'"$DEBIAN_SNAPSHOT"'/ bookworm-security main' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/'"$DEBIAN_SNAPSHOT"'/ bookworm-backports main' \
+    > /etc/apt/sources.list.d/snapshot.list
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     grub-efi-amd64-bin=2.06-13+deb12u2 \
@@ -27,11 +42,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     binutils=2.40-2 \
     tpm2-tools=5.4-1 \
     libtss2-tcti-device0=3.2.1-3 \
- && echo 'deb http://deb.debian.org/debian bookworm-backports main' > /etc/apt/sources.list.d/backports.list \
- && apt-get update \
  && apt-get install -y --no-install-recommends -t bookworm-backports \
     linux-image-6.12.95+deb12-cloud-amd64=6.12.95-1~bpo12+1 \
- && rm -f /etc/apt/sources.list.d/backports.list \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build

@@ -8,7 +8,7 @@ name: gate Docker
 
 # Runs on a change to a file that apps/web/Dockerfile copies, to gate/deploy/,
 # which the job checks, to a file the deploy bundle's script reads, or to this
-# file. The negations are the tests and the
+# file. The negations are the tests, the browser checks and the
 # website demo's build (apps/web/demo/) that gate/.dockerignore leaves out
 # of the build. When the Dockerfile copies another file, or a step reads one,
 # add its path here in the same commit.
@@ -21,21 +21,27 @@ on:
       - gate/bun.lock
       - gate/tsconfig.base.json
       - gate/apps/cli/package.json
+      - gate/e2e/package.json
+      - gate/scripts/canary/package.json
       - gate/packages/core/**
       - gate/apps/web/**
       - gate/deploy/**
       - scripts/build-deploy-bundle.mjs
       - scripts/build-deploy-bundle.test.mjs
+      # The bundle test compares its Caddy digest.
+      - image/build-image.sh
       - LICENSE
       - NOTICE
       - gate/.node-version
       - proxy/Dockerfile
       - proxy/.dockerignore
       - proxy/go.mod
+      - proxy/go.sum
       - proxy/cmd/**
       - proxy/internal/**
       - '!gate/**/*.test.ts'
       - '!gate/apps/web/test/**'
+      - '!gate/apps/web/browser/**'
       - '!gate/apps/web/demo/**'
       - '!proxy/**/*_test.go'
       - '!proxy/internal/admin/*.test.mjs'
@@ -90,7 +96,8 @@ jobs:
 
       - name: Runs as a non-root user with SQLite on the volume
         run: |
-          test "$(docker exec scro-gate id -u)" != 0
+          test "$(docker exec scro-gate id -u)" = 1000
+          test "$(docker exec scro-gate id -g)" = 1000
           docker exec scro-gate test -s /data/scro.db
 
       - name: Serves pages and static assets and stays up
@@ -108,7 +115,16 @@ jobs:
           test -z "$tooling" || { echo "build tooling in the image: $tooling"; exit 1; }
           docker exec scro-gate test ! -e /app/apps/web/test
           if docker exec scro-gate grep -rlq SoftwareAuthenticator /app/apps/web/dist; then exit 1; fi
-          if docker exec scro-gate sh -c 'command -v bun'; then exit 1; fi
+          for tool in bun npm npx corepack yarn apt-get dpkg; do
+            if docker exec scro-gate sh -c "command -v $tool"; then exit 1; fi
+          done
+
+      # image/build.sh takes the VM's root file system from this image.
+      - name: No setuid or setgid file, and the tools the VM image needs
+        run: |
+          setid=$(docker run --rm --user 0 --entrypoint find scro-gate:ci / -xdev -perm /6000 -type f)
+          test -z "$setid" || { echo "setuid or setgid files: $setid"; exit 1; }
+          docker exec scro-gate test -x /bin/sh -a -x /usr/bin/setpriv
 
       # The server is PID 1 and handles the signals itself. docker stop sends
       # SIGTERM and kills after 10 s (exit 137); Fly sends SIGINT by default.
@@ -205,8 +221,14 @@ jobs:
                   (has("SCRO_PROXY_FENCE_PATH") or has("SCRO_PROXY_ADMISSION_KEY_FILE") or has("SCRO_GATE_ADMISSION_KEY_FILE")) | not))
             '
 
+      # Under the service's own user, capabilities and read-only root.
+      - name: Compose's Caddy reads and accepts its Caddyfile
+        run: |
+          docker compose --env-file /dev/null -f deploy/compose.yml run --rm --no-deps -T caddy \
+            caddy validate --config /etc/caddy/Caddyfile
+
       # The two healthchecks probe the actual listeners. Caddy needs public DNS
-      # and ACME for these names and is covered by the config check above.
+      # and ACME for these names, so the step above only validates it.
       - name: Start both backends and wait for their healthchecks
         run: |
           unset SCRO_PROXY_FENCE_PATH SCRO_PROXY_ADMISSION_KEY_FILE SCRO_GATE_ADMISSION_KEY_FILE

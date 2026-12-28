@@ -5,9 +5,23 @@
 **/*.db
 **/*.db-*
 **/.env
+**/.env.*
 **/*.test.ts
 apps/web/test
+apps/web/browser/
 apps/web/demo
+apps/cli/src/
 **/dist-demo
 .git
 .claude
+deploy/
+docs/
+agent_docs/
+skills/
+*.md
+fly.*.toml
+# apps/web/Dockerfile copies every workspace's manifest.
+e2e/
+!e2e/package.json
+/scripts
+!scripts/canary/package.json

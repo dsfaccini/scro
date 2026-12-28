@@ -1,7 +1,7 @@
 name: image CI
 
 # Runs on a change under image/ or to this file, skipping Markdown docs that no
-# check reads.
+# check reads. image-docker.yml builds the Dockerfiles.
 on:
   pull_request:
     paths: &image
@@ -34,8 +34,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # go.mod's toolchain line, which setup-go installs, names the tool cache folder.
       - id: go
-        run: echo "version=$(sed -n 's/^go //p' go.mod)" >> "$GITHUB_OUTPUT"
+        run: |
+          v=$(sed -n 's/^toolchain go//p' go.mod)
+          test -n "$v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         with:
           path: |

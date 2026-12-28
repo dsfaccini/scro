@@ -1,0 +1,12 @@
+# Only what the Dockerfiles built from image/ copy enters the context: Dockerfile, azure-encfs/Dockerfile and the
+# Dockerfile.tools that build-image.sh writes. test/Dockerfile.qemu's context is test/, and it copies nothing from it.
+*
+!build.sh
+!initrd/init
+!rootfs
+!go.mod
+!internal
+!cmd
+!azure-encfs/encfs-init.sh
+!azure-encfs/encfs-v2.16.patch
+**/*_test.go

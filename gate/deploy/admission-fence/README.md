@@ -56,7 +56,7 @@ Compose Caddy and Vault trust setting.
 `scro-ingress-fence`, `scro-proxy`, and Gate's `health.ts` each refuse any admission key file
 that is not a regular file with mode `0600` (zero group or world bits). Because `proxy` runs
 as `65532:65532` (`gcr.io/distroless/static-debian13:nonroot`) and `gate` runs as `1000:1000`
-(`node:24-slim` `USER node`), provision three identical `0600` copies of the 32-byte key on the
+(the gate image's user), provision three identical `0600` copies of the 32-byte key on the
 host outside Docker volumes:
 
 - `/etc/scro-fence/admission.key` — mode `0600`, owner `0:0` (read-only by host `scro-ingress-fence`)
