@@ -5,6 +5,7 @@
  * the action's description: the words must never say less than the yes allows.
  * A pair adds the words for a yes with no one target. An action with none reads `run any <action> operation on`.
  */
+import { severalValues } from "../observed"
 import type { ReachPhrase } from "../sentence"
 import type { CloudflareActionName } from "./actions"
 
@@ -62,6 +63,9 @@ export const cloudflareReachWords: Partial<Readonly<Record<CloudflareActionName,
   "spend.commit": ["buy, transfer or change the registration of, order any certificate for, change the plan of, or turn Argo or Cache Reserve on or off for,", "buy, transfer or change any domain registration, order any certificate, change any zone's plan, or turn Argo or Cache Reserve on or off,"],
   "billing.write": "start, change, cancel, delete, pay or top up any billing or subscription of",
 }
+
+/** Several Workers as a target, in words: `the Workers api and web`. */
+export const severalWorkersTarget = (workers: ReadonlyArray<string>): string => `the Workers ${severalValues(workers.map((w) => w.replace(/^worker\//, "")))}`
 
 /** The kinds of resource a target names, in words. */
 export const cloudflareTargetNames: Readonly<Record<string, string>> = {

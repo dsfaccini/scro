@@ -47,6 +47,8 @@ export {
   CloudflareGrantWidth,
   cloudflareGrantWidths,
   cloudflareGrantWidthsFor,
+  cloudflareScopeResources,
+  cloudflareTakesSeveral,
   CloudflareTargetsSchema,
   cloudflareTeardownCreate,
   cloudflareTeardownMode,
@@ -172,6 +174,8 @@ export {
 } from "./scope-axes"
 export {
   cloudflareLetsThrough,
+  cloudflareSelectable,
+  cloudflareStopAskingFor,
   cloudflarePolicyEnds,
   cloudflareRuleReach,
   type CloudflareStopAskingDraft,
@@ -200,3 +204,11 @@ export {
   cloudflareStandingDenyKey,
 } from "./recheck"
 export { cloudflareReachPhrase, cloudflareReachWords, cloudflareTargetNames } from "./reach-words"
+export {
+  cloudflareSeveralWorkersActions,
+  cloudflareWorkerDimension,
+  cloudflareWorkerPattern,
+  isCloudflareWorker,
+  takesSeveralWorkers,
+  withCloudflareWorkerRules,
+} from "./workers"

@@ -301,7 +301,10 @@ export async function checkDecisionScreen(page) {
       if (!shown(el)) continue
       const { backgroundColor, paddingLeft, paddingRight } = getComputedStyle(el)
       const plain = backgroundColor === "rgba(0, 0, 0, 0)" && parseFloat(paddingLeft) + parseFloat(paddingRight) > 0
-      if (plain || el.querySelectorAll("option").length < 2) {
+      // A word that may stand for several values opens a sheet of checkboxes (SeveralWord.tsx) instead of the device's picker.
+      const sheet = el.getAttribute("aria-haspopup") === "dialog" ? document.getElementById(el.getAttribute("aria-controls") ?? "") : null
+      const choices = sheet === null ? el.querySelectorAll("option") : sheet.querySelectorAll('input[type="checkbox"]')
+      if (plain || choices.length < 2) {
         wrong.push(`${name(el)} looks like plain text or has nothing else to pick, but keeps a picker's padding; show it as a <b>, as Word in ApprovalDecision.tsx does`)
       }
     }

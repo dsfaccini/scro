@@ -38,6 +38,7 @@ import { SqlClient } from "effect/sql"
 import { mergeSameChanges } from "../../lib/change-words"
 import { AgentBlocks } from "../approvals/agent-blocks"
 import { approveApproval, expireOverdue, findApprovalOn, sameRequest } from "../approvals/approvals"
+import { knownValues } from "../approvals/observed-values"
 import { containedYeses, replacesLines, staysDenied, staysDeniedLines } from "../approvals/replace"
 import { alsoLetsThrough, waitingLetThrough } from "../approvals/settle"
 import { outcomeWaitMillis } from "../approvals/handlers"
@@ -154,7 +155,7 @@ const chosenGrantLines = <T extends GateTypes>(
       limit: { minutes: chosen.minutes, uses: chosenUses },
     })
     if (Result.isFailure(text)) return []
-    const scope = gate.pages.checkedGrant(policy, record.intent, text.success)
+    const scope = gate.pages.checkedGrant(policy, record.intent, text.success, yield* knownValues(gate, record, policy))
     if (Result.isFailure(scope)) return []
     const now = yield* Clock.currentTimeMillis
     const grant: GrantOf<T["grantScope"]> = { id: "chosen", scope: scope.success, createdAt: now, used: 0 }
@@ -355,7 +356,7 @@ const finish = <T extends GateTypes>(
     const effectivePolicy = yield* readEffectivePolicy(gate)
     const policy = effectivePolicy.policy
     yield* refuseMovedCredential(gate, record, policy)
-    const checked = input.grant === null ? Result.succeed(null) : gate.pages.checkedGrant(policy, record.intent, input.grant)
+    const checked = input.grant === null ? Result.succeed(null) : gate.pages.checkedGrant(policy, record.intent, input.grant, yield* knownValues(gate, record, policy))
     if (Result.isFailure(checked)) return yield* grantRefused(checked.failure)
     const grantScope = checked.success
     const expectedGrantScopeText = yield* Effect.orDie(Effect.fromResult(canonicalJson(grantScope)))
@@ -457,7 +458,7 @@ const finish = <T extends GateTypes>(
         })
       }
       if (input.grant !== null) {
-        const rechecked = gate.pages.checkedGrant(liveEffective.policy, latest.value.intent, input.grant)
+        const rechecked = gate.pages.checkedGrant(liveEffective.policy, latest.value.intent, input.grant, yield* knownValues(gate, latest.value, liveEffective.policy))
         if (Result.isFailure(rechecked)) {
           return yield* new FenceError({
             status: 409,

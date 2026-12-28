@@ -39,7 +39,7 @@ import type { CloudflareCallAction, CloudflareResolver } from "./lookup"
 import { type CloudflareCredential, cloudflareGrantCapFor, type CloudflarePolicy, type CloudflareRule, type CloudflareTargetKey } from "./policy"
 import { cloudflarePolicyChange } from "./policy-diff"
 import type { CloudflarePolicyEdit } from "./proposal"
-import { cloudflareReachPhrase, cloudflareTargetNames } from "./reach-words"
+import { cloudflareReachPhrase, cloudflareTargetNames, severalWorkersTarget } from "./reach-words"
 import type { CloudflareSignedAction } from "./recheck"
 
 /** The types the Cloudflare gate module is built on: its lookups go through `CloudflareResolver` (§8.4). */
@@ -447,7 +447,7 @@ export const anyResourceLabel = (action: CloudflareActionName, resource: string 
 const widthLabel = (scope: CloudflareGrantScope): string => {
   const { action, width, targets } = scope
   const resource = targets.resource ?? ""
-  const phrase = cloudflareReachPhrase(action, targets.resource)
+  const phrase = cloudflareReachPhrase(action, targets.resource ?? scope.resources?.[0])
   if (width === "exact") return "This operation on these targets only"
   if (width === "anyResource") {
     // Wide d1.write excludes d1-create-database and d1-time-travel-restore.
@@ -458,7 +458,8 @@ const widthLabel = (scope: CloudflareGrantScope): string => {
   if (width === "anyOperation" && !resource.startsWith("model/")) {
     const shownZone = targets.zone !== undefined && targets.zone !== "(unknown)" && targets.zone !== "(none)" ? targets.zone : undefined
     const shownType = targets.recordType !== undefined && targets.recordType !== "(unknown)" && targets.recordType !== "(none)" ? targets.recordType : undefined
-    const target = `${namedTarget(cloudflareTargetNames, resource)}${shownZone === undefined ? "" : ` (${shownZone})`}${shownType === undefined ? "" : ` of type ${shownType}`}`
+    const named = scope.resources === undefined ? namedTarget(cloudflareTargetNames, resource) : severalWorkersTarget(scope.resources)
+    const target = `${named}${shownZone === undefined ? "" : ` (${shownZone})`}${shownType === undefined ? "" : ` of type ${shownType}`}`
     return sentenceLabel(anySentence(action, phrase, target))
   }
   return sentenceLabel(modelSentence({ ...anyOperation(action, phrase), model: width === "anyModel" ? "any model" : resource.replace(/^model\//, "") }))
@@ -477,6 +478,7 @@ const grant = (intent: CloudflareIntent, width: string, scope: CloudflareGrantSc
       ...(scope.operationId === undefined ? [] : [code("/operationId", "Cloudflare operation")]),
       ...(scope.deletes === undefined ? [] : [code("/deletes", "Deletes what the create made, by")]),
       ...(targets.length === 0 ? [{ ref: "/targets", label: "Targets", style: "plain" } satisfies ViewItem] : targets.map((k) => code(`/targets/${k}`, scope.deletes !== undefined && k === "resource" ? "resource before the create" : k))),
+      ...(scope.resources ?? []).map((_, i) => code(`/resources/${i}`, "Worker")),
       { ref: "/limit/minutes", label: "Minutes", style: "plain" },
       { ref: "/limit/uses", label: "Uses", style: "plain" },
     ],
@@ -519,16 +521,18 @@ export const cloudflarePreselectedWidth = (action: CloudflareCallAction): Cloudf
  * widths; `null` when the policy allows none. The approval page opens with
  * the deploy's, the tail's and the D1 export's width picked
  * (`cloudflarePreselectedWidth`), and the vault page shows what the person
- * picked there, so the offer itself names no choice (C287).
+ * picked there, so the offer itself names no choice (C287). `selected` are
+ * the Workers picked there beside the request's own, which the `anyOperation`
+ * choice then names.
  */
-export const cloudflareGrantOffer = (policy: CloudflarePolicy, intent: CloudflareIntent): GrantOffer | null => {
+export const cloudflareGrantOffer = (policy: CloudflarePolicy, intent: CloudflareIntent, selected: ReadonlyArray<string> = []): GrantOffer | null => {
   const action = cloudflareAskedAction(intent)
   if (action === undefined) return null
   if (cloudflareGrantCapFor(policy, action.action) === "none") return null
   const choices = cloudflareGrantWidthsFor(action).flatMap((width) => {
     const widthCap = cloudflareWidthCapFor(policy, action, width)
     if (widthCap === "none" || (width === teardownWidth && (intent.actions.length !== 1 || cloudflareTeardownMode(policy, intent.agentId, action) !== "ask"))) return []
-    const scope = cloudflareGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 } })
+    const scope = cloudflareGrantScopeOf({ agentId: intent.agentId, action, width, limit: { minutes: 1, uses: 1 }, selected })
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)

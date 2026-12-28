@@ -33,6 +33,7 @@ import type {
   GrantOf,
   GrantOffer,
   Loophole,
+  SelectionAxis,
   Sentence,
   ShadowedRule,
   ShadowWarning,
@@ -93,6 +94,8 @@ export interface ApprovalRecordOf<I, G> {
     readonly uses?: number | undefined
     readonly audience?: GrantAudience | undefined
     readonly prefix?: string | undefined
+    /** The values picked beside the request's own, along the gate's selection axis. */
+    readonly selected?: ReadonlyArray<string> | undefined
   } | null
   /** Why an approved approval ended before the agent sent its request (C226); `null` otherwise. */
   readonly endedBy: EndReason | null
@@ -236,16 +239,18 @@ export interface ApprovalPages<T extends GateTypes, R> {
   readonly grantOffer: (
     policy: T["policy"],
     intent: T["intent"],
-    chosen?: { readonly width: string; readonly minutes: number; readonly audience?: GrantAudience | undefined; readonly prefix?: string | undefined } | null,
+    chosen?: { readonly width: string; readonly minutes: number; readonly audience?: GrantAudience | undefined; readonly prefix?: string | undefined; readonly selected?: ReadonlyArray<string> | undefined } | null,
   ) => GrantOffer | null
   /** Validates an optional person-edited prefix chosen on the approval page; returns an error message or `undefined`. */
   readonly validChosenPrefix?: (intent: T["intent"], width: string, prefix: string | undefined) => string | undefined
   /**
    * The grant the person signed as `text`, checked against `policy`: a
    * scope equal to what the module builds for its width and limit, or the
-   * refusal's message.
+   * refusal's message. A scope that names several values of the selection
+   * axis names only the request's own and `known` ones; `"committed"` for a
+   * grant checked before its decision was committed, which recovery replays.
    */
-  readonly checkedGrant: (policy: T["policy"], intent: T["intent"], text: string) => Result.Result<T["grantScope"], string>
+  readonly checkedGrant: (policy: T["policy"], intent: T["intent"], text: string, known?: ReadonlyArray<string> | "committed") => Result.Result<T["grantScope"], string>
   /**
    * The gate's lines of the approval ceremony's unsigned context, before the
    * generic ones (firsts, the agent's block, changes since the last
@@ -343,7 +348,14 @@ export interface ApprovalPages<T extends GateTypes, R> {
   /** The approval page's three options (approval-options §6.1); `null` for approve once only. */
   readonly options: (policy: T["policy"], intent: T["intent"]) => ApprovalOptions | null
   /** The policy option 3 drafts at `reach`; `undefined` when it offers none there now. */
-  readonly stopAsking: (policy: T["policy"], intent: T["intent"], reach: StopAskingReach["reach"], machine?: "thisMachine" | "everyMachine") => T["policy"] | undefined
+  readonly stopAsking: (policy: T["policy"], intent: T["intent"], reach: StopAskingReach["reach"], machine?: "thisMachine" | "everyMachine", selected?: ReadonlyArray<string>) => T["policy"] | undefined
+  /** What a grant or a policy change for the intent may name beside its own target (C-observed-values); absent for a gate that offers nothing there. */
+  readonly selection?: {
+    /** The axis the intent's one asked action offers; `null` for none, as on a delete. */
+    readonly axis: (policy: T["policy"], intent: T["intent"]) => SelectionAxis | null
+    /** The `candidates` the policy lets such a grant or rule cover. */
+    readonly selectable: (policy: T["policy"], intent: T["intent"], candidates: ReadonlyArray<string>) => ReadonlyArray<string>
+  }
 }
 
 /** Kind of high-impact change flagged by `PolicyComparer.agentIssue`. */

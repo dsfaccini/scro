@@ -556,6 +556,19 @@ describe("grant bundles", () => {
         assert.strictEqual(bundleRow.activeCount, 4)
         assert.isTrue(bundleRow.members.some((m) => m.action === "assets.upload" && m.status === "active"))
       }
+
+      // A proposal alone keeps no Worker's name; the signature over the template does (C-observed-values).
+      const several = { ...workerMember("worker.deploy"), scope: { action: "worker.deploy", width: "anyOperation", targets: { account }, resources: ["worker/billing", "worker/shop"] } }
+      const sql = yield* SqlClient.SqlClient
+      const kept = sql`SELECT value FROM observed_values WHERE gate = 'cloudflare' AND partition = ${account} ORDER BY value`
+      const proposed = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", { name: "cf-several", members: [several] })
+      assert.strictEqual(proposed.status, 201, JSON.stringify(proposed.body))
+      const names = (rows: ReadonlyArray<unknown>) => JSON.stringify(rows)
+      assert.notInclude(names(yield* kept), "billing")
+      const severalId = Schema.decodeUnknownSync(ProposalResp)(yield* readJson(proposed)).proposal.id
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, severalId)).status, 200)
+      assert.include(names(yield* kept), "billing")
+      assert.include(names(yield* kept), "shop")
     }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
   )
 

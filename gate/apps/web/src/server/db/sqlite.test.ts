@@ -57,6 +57,7 @@ describe("sqlite", () => {
         "grants",
         "hetzner_grant_servers",
         "notice_settlement_outbox",
+        "observed_values",
         "passkey_changes",
         "pending_commits",
         "person_settings",
@@ -116,6 +117,39 @@ describe("sqlite", () => {
       assert.include(refused.message, `holds migration ${newest + 1}, and this scro gate knows migrations up to ${newest} only`)
     }).pipe(Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true }))))
   })
+
+  it.effect("0057 keeps the Workers the person already signed for, and none a request only asked about", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id < 57)) })
+      const account = "a".repeat(32)
+      const approval = (id: string, resource: string, approvedAt: number | null, action = "worker.deploy", gate = "cloudflare") => {
+        const intent = JSON.stringify({ actions: [{ action, mode: "ask", account, resource }] })
+        return sql`INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, created_at, approved_at)
+                   VALUES (${id}, ${gate}, 'laptop', ${id}, 's', ${intent}, 'r', ${approvedAt === null ? "denied" : "approved"}, '{}', 7, ${approvedAt})`
+      }
+      yield* approval("apr_1", "worker/api", 100)
+      yield* approval("apr_2", "worker/denied", null)
+      yield* approval("apr_3", "worker/gone", 101, "worker.delete")
+      yield* approval("apr_4", "worker/*", 102)
+      yield* approval("apr_5", "worker/other-gate", 103, "worker.deploy", "aws")
+      const rule = (resource: string, mode: string) => ({ action: "worker.deploy", account, resource, mode })
+      const version = (n: number, rules: ReadonlyArray<object>) =>
+        sql`INSERT INTO policy_versions (version, gate, policy, change, signed_by, signature, created_at, signer_key)
+            VALUES (${n}, 'cloudflare', ${JSON.stringify({ rules, grantCaps: [] })}, '{}', 'pk', '{}', ${200 + n}, '{}')`
+      yield* version(1, [rule("worker/dropped", "allow")])
+      yield* version(2, [rule("worker/web", "allow"), rule("worker/no", "deny")])
+      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id >= 57)) })
+      const rows = yield* sql`SELECT gate, partition, dimension, value, endorsed_at FROM observed_values ORDER BY endorsed_at`
+      assert.deepStrictEqual(
+        rows.map((r) => ({ ...r })),
+        [
+          { gate: "cloudflare", partition: account, dimension: "worker", value: "worker/api", endorsed_at: 100 },
+          { gate: "cloudflare", partition: account, dimension: "worker", value: "worker/web", endorsed_at: 202 },
+        ],
+      )
+    }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
+  )
 
   it.effect("enforces foreign keys", () =>
     Effect.gen(function* () {

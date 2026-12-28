@@ -42,6 +42,11 @@ import {
   CloudflareProposalChange,
   type CloudflareRule,
   cloudflareRuleReach,
+  cloudflareScopeResources,
+  cloudflareSelectable,
+  cloudflareStopAskingFor,
+  cloudflareTakesSeveral,
+  cloudflareWorkerDimension,
   cloudflareScopeAxes,
   cloudflareScopeAxesForAction,
   cloudflareStopAskingDrafts,
@@ -130,7 +135,8 @@ const isShown = (value: string | undefined): value is string => value !== undefi
 
 /** What a Cloudflare grant covers in one line: `worker.deploy (any operation) on worker/api`. */
 export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
-  const { resource, zone, account, object, key } = scope.targets
+  const { zone, account, object, key } = scope.targets
+  const resource = scope.resources === undefined ? scope.targets.resource : scope.resources.join(", ")
   if (scope.width === teardownWidth) return `${scope.deletes ?? scope.action} of only the D1 database its create makes in account ${account ?? "(unknown)"}`
   const shownZone = isShown(zone) ? zone : undefined
   const shownAccount = isShown(account) ? account : undefined
@@ -401,21 +407,34 @@ export const cloudflareApprovalPages: ApprovalPages<CloudflareGateTypes, GateSer
   intentTitle: () => null,
   // No line of a Cloudflare intent is compared with the last approval's yet; the vault page shows the whole intent.
   intentChanges: () => [],
-  grantOffer: cloudflareGrantOffer,
-  checkedGrant: (policy, intent, text) => {
+  // A pick the policy no longer asks about for every Worker falls back to the request's own, which the vault page then shows.
+  grantOffer: (policy, intent, chosen) => {
+    const own = cloudflareAskedAction(intent)?.resource
+    const selected = (chosen?.selected ?? []).filter((r) => r !== own)
+    return cloudflareGrantOffer(policy, intent, cloudflareSelectable(policy, intent, selected).length === selected.length ? selected : [])
+  },
+  checkedGrant: (policy, intent, text, known) => {
     const action = cloudflareAskedAction(intent)
     if (action === undefined) return Result.fail("This approval cannot create a grant.")
     return checkedGrantWith({
       text,
       scope: CloudflareGrantScope,
       widthsOf: (scope) => [scope],
-      expected: (scope) =>
-        scope.width === teardownWidth && (intent.actions.length !== 1 || cloudflareTeardownMode(policy, intent.agentId, action) !== "ask")
+      expected: (scope) => {
+        const others = scope.resources?.filter((r) => r !== action.resource) ?? []
+        if (cloudflareSelectable(policy, intent, others).length !== others.length) return Result.fail("The policy in force does not allow this grant.")
+        return scope.width === teardownWidth && (intent.actions.length !== 1 || cloudflareTeardownMode(policy, intent.agentId, action) !== "ask")
           ? Result.fail("The policy in force does not allow this grant.")
           : Result.mapError(
-              checkedCloudflareGrant(policy, { agentId: intent.agentId, instanceId: intent.instanceId, action }, scope, text),
+              checkedCloudflareGrant(
+                policy,
+                { agentId: intent.agentId, instanceId: intent.instanceId, action, known: known === "committed" ? cloudflareScopeResources(scope) : known },
+                scope,
+                text,
+              ),
               (error: GrantError) => error.message,
-            ),
+            )
+      },
     })
   },
   approvalContext: cloudflareApprovalContext,
@@ -434,7 +453,25 @@ export const cloudflareApprovalPages: ApprovalPages<CloudflareGateTypes, GateSer
   // A Cloudflare grant keeps nothing out but what its width leaves: no exclusion names why it does not cover.
   notCoveredBy: () => null,
   options: cloudflareOptions,
-  stopAsking: (policy, intent, reach, machine) => cloudflareStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy,
+  stopAsking: cloudflareStopAskingFor,
+  selection: {
+    axis: (policy, intent) => {
+      const action = cloudflareAskedAction(intent)
+      if (action?.account === undefined || action.resource === undefined || !cloudflareTakesSeveral(action)) return null
+      if (cloudflareWidthCapFor(policy, action, "anyOperation") === "none") return null
+      return {
+        dimension: cloudflareWorkerDimension.dimension,
+        partition: action.account,
+        current: action.resource,
+        labelOf: (value) => value.replace(/^worker\//, ""),
+        width: "anyOperation",
+        reach: "resource",
+        noun: "Worker",
+        plural: "Workers",
+      }
+    },
+    selectable: cloudflareSelectable,
+  },
 }
 
 export const cloudflarePolicyPages: PolicyPages<CloudflareGateTypes> = {

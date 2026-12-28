@@ -22,6 +22,7 @@ import { vaultError } from "../vault/http"
 import type { DraftProposal, ProposalEvidence } from "./drafts"
 import { canonicalPolicy } from "./store"
 import { endForPolicy, policyEnds } from "../approvals/policy-ends"
+import { recordEndorsed } from "../approvals/observed-values"
 import { refuseHeldVersion } from "../approvals/standing-denies"
 import { settleWaiting } from "../approvals/settle"
 import { ApprovalSignals } from "../approvals/signals"
@@ -249,6 +250,7 @@ export const storePolicyVersion = <T extends GateTypes, R>(
       // A deny that stands for an hour wins over the version (C273).
       yield* refuseHeldVersion(gate, input.policy)
       yield* store.append({ version, policy: input.policy, change: input.change, signer: input.signer, signature: input.signature })
+      yield* recordEndorsed(gate, { at: yield* Clock.currentTimeMillis, policy: { next: input.policy, before: inForce.policy } })
       if (input.proposal !== null) yield* applyProposal(gate, input.proposal, input.base, inForce.policy, input.policy)
       // Every agent's waiting request the version allows goes through by it (approval-options §6.7).
       const settled = yield* settleWaiting(gate, { agentId: null, policy: input.policy, grants: [], by: { _tag: "Version", version } })

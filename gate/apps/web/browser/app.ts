@@ -692,6 +692,22 @@ export const gitPushCall = (agentId: string, repo: string, branch: string) => {
   return { ...call, headers: { "content-type": "application/x-git-receive-pack-request", "user-agent": "git/2.47.0" } }
 }
 
+/** The proxy process's authorize call for a Worker upload on `cloudflareAccount`, from `agentId`, as Wrangler sends it. */
+export const workerDeployCall = (agentId: string, script: string) => {
+  const boundary = "----scro"
+  const part = (disposition: string, type: string, text: string) => `--${boundary}\r\nContent-Disposition: form-data; ${disposition}\r\nContent-Type: ${type}\r\n\r\n${text}\r\n`
+  const metadata = part('name="metadata"', "application/json", JSON.stringify({ main_module: "index.js", bindings: [] }))
+  const module = part('name="index.js"; filename="index.js"', "application/javascript+module", "export default {}")
+  const url = `https://api.cloudflare.com/client/v4/accounts/${cloudflareAccount.id}/workers/scripts/${script}`
+  return {
+    ...authorizeCall(agentId, "PUT", url, `${metadata}${module}--${boundary}--\r\n`),
+    gate: "cloudflare",
+    credential_ids: ["cloudflare-main"],
+    credential_stamps: { "cloudflare-main": "1".repeat(32) },
+    headers: { "content-type": `multipart/form-data; boundary=${boundary}`, "user-agent": "wrangler/4.50.0" },
+  }
+}
+
 /** The proxy process's authorize call for the botocore capture `name`, from `agentId` with the AWS credential `aws-main`. */
 export const awsAuthorizeCall = (agentId: string, name: string) => {
   const call = captured(name)

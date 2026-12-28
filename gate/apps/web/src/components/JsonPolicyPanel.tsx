@@ -2,7 +2,7 @@ import type { GrantCap, Mode } from "@scro/core"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Result, Schema } from "effect"
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react"
-import { GateReview, policyInForceOf } from "../lib/api"
+import { GateReview, type PolicyInForce, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
 import { type ActionLoophole, capText, durationsText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
@@ -66,6 +66,8 @@ interface PolicyCardContext<P> {
   readonly policy: P
   /** What the server suggests for this policy; empty for a gate that suggests nothing. */
   readonly suggestions: ReadonlyArray<string>
+  /** The names the person endorsed before (C-observed-values); empty for a gate that keeps none. */
+  readonly observed: NonNullable<PolicyInForce["observed"]>
   readonly busy: boolean
   readonly review: (text: string) => void
 }
@@ -182,7 +184,7 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
     .filter(({ rule, text }) => filterMatches(filter, rule.action, rule.mode, text))
   const filteredCaps = policy.grantCaps.filter((c) => filterMatches(filter, c.action, capText(c.cap)))
   const searching = filter.trim() !== ""
-  const card: PolicyCardContext<P> = { policy, suggestions: inForce.suggestions ?? [], busy, review: (text) => { void review(text, true) } }
+  const card: PolicyCardContext<P> = { policy, suggestions: inForce.suggestions ?? [], observed: inForce.observed ?? [], busy, review: (text) => { void review(text, true) } }
   const pageFailure = (
     <>
       {error && step._tag !== "Editing" && <ErrorBanner>{error}</ErrorBanner>}

@@ -16,6 +16,7 @@ import { ProxyVaultState, type VaultState } from "../proxy-vault-state"
 import { readLocalMeta } from "../sessions"
 import { AgentBlocks } from "./agent-blocks"
 import { rememberedPickMaxAgeMs } from "./remembered-picks"
+import { recordEndorsed } from "./observed-values"
 import { containedYeses } from "./replace"
 import { settleWaiting } from "./settle"
 import { ApprovalSignals } from "./signals"
@@ -446,6 +447,7 @@ export const approveApproval = <T extends GateTypes, R>(
         },
         signature: input.signature,
       })
+      yield* recordEndorsed(gate, { at, intent: approved.intent, scope: input.grantScope })
       const grant =
         input.grantScope === null
           ? null

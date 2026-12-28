@@ -197,20 +197,24 @@ export const evaluateScopeMode = (
       if (Option.isNone(p) || Option.isNone(s)) return null
       const scope = s.value
       const targets = scope.targets
-      return evaluateActionWorkWith(cloudflareFactsRules, p.value, agentId, {
-        action: scope.action,
-        ...(scope.operationId === undefined ? {} : { operation: scope.operationId }),
-        unresolved: [],
-        facts: {
-          account: targets.account === undefined ? [] : [targets.account],
-          zone: targets.zone === undefined ? [] : [targets.zone],
-          resources: targets.resource === undefined ? [] : [targets.resource],
-          recordTypes: targets.recordType === undefined ? [] : [targets.recordType],
-          secretBindings: targets.secretBindings === "false" ? false : targets.secretBindings === "true" ? true : undefined,
-          unknown: [],
-          names: targets.recordType === undefined ? [] : ["recordType"],
-        },
-      }).decision.mode
+      const modeOf = (resource: string | undefined): Mode =>
+        evaluateActionWorkWith(cloudflareFactsRules, p.value, agentId, {
+          action: scope.action,
+          ...(scope.operationId === undefined ? {} : { operation: scope.operationId }),
+          unresolved: [],
+          facts: {
+            account: targets.account === undefined ? [] : [targets.account],
+            zone: targets.zone === undefined ? [] : [targets.zone],
+            resources: resource === undefined ? [] : [resource],
+            recordTypes: targets.recordType === undefined ? [] : [targets.recordType],
+            secretBindings: targets.secretBindings === "false" ? false : targets.secretBindings === "true" ? true : undefined,
+            unknown: [],
+            names: targets.recordType === undefined ? [] : ["recordType"],
+          },
+        }).decision.mode
+      // Of several Workers, the strictest answer counts: one the policy denies denies the scope.
+      const modes = scope.resources === undefined ? [modeOf(targets.resource)] : scope.resources.map(modeOf)
+      return modes.includes("deny") ? "deny" : modes.includes("ask") ? "ask" : "allow"
     }
     case "fly": {
       const p = decodeWith(FlyPolicy, policy)
@@ -563,7 +567,8 @@ export const validateTemplateMember = (input: {
     }),
   )
 
-const decodeFullScopeFor = <T extends GateTypes, R>(
+/** A template member's scope as the gate reads a grant's, for the agent and limit given. */
+export const decodeFullScopeFor = <T extends GateTypes, R>(
   served: ServedGate<T, R>,
   cleanScope: Record<string, unknown>,
   agentId: string,

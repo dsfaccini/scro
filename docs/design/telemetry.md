@@ -155,6 +155,7 @@ are absent in a week whose every counter read found the vault locked.
 | `instance_blocks` | bucket | Gate audit log: `instance.block`, a block of one run or one session member | A count; never an instance id or display hint |
 | `grants_created` | map grant width → bucket | Gate audit log: `grant.create` | A count per width |
 | `group_grants` | bucket | Gate audit log: `grant.create` carrying a non-empty `groupId`, a grant scoped to one forwarder session group or cloud-job run | A count; never a group id, instance id or machine name |
+| `grants_several` | map gate id → bucket | Gate: `grants` rows created in the week whose `scope` names several values, such as the Workers of `resources` (C-observed-values), a grant bundle's included | A count per gate; never a name or how many it holds |
 | `grant_hours` | map hours → bucket | Gate: the minutes each created grant stores | A chip, or `other` |
 | `grants_revoked` | bucket | Gate audit log: `grant.revoke` | A count |
 | `policy_signed` | map gate id → bucket | Gate: policy versions created in the week | A count |

@@ -12,7 +12,10 @@
  *   `dns.record_delete`, where type-changing or renaming writes offer `exact`
  *   only), such as every step of one `wrangler deploy` that deploys the
  *   Worker: the script upload, the triggers and the Workflows `PUT`. Offered
- *   only for an action that names a resource.
+ *   only for an action that names a resource. On the steps of a deploy and on
+ *   a tail it may name several Workers (`takesSeveralWorkers`): the scope then
+ *   holds them in `resources` and no `targets.resource`, so a build that does
+ *   not know the member matches nothing with it.
  * - `anyResource`: for the four v1 data-plane actions (`d1.query`,
  *   `d1.write`, `kv.write`, `r2.object_write`), any non-excluded operation of
  *   the same action on any resource of the same kind (and R2 jurisdiction) in
@@ -38,12 +41,14 @@ import { Result, Schema } from "effect"
 import { coveringGrantsWith, fitsCap, type GrantCap, GrantError, grantGroupContains, grantGroupMatches, GrantLimit, grantSchema, grantStatus, type GrantUse, groupOf } from "../grant"
 import { canonicalJson } from "../intent"
 import { type CloudflareActionName, cloudflareAnyResourceWidthCaps } from "./actions"
+import { canonicalValues, isCanonicalSelection } from "../observed"
 import type { Mode } from "../mode"
 import { teardownCap, type TeardownCreate, teardownScopeIssue, type TeardownTarget, teardownUnmadeId, teardownWidth } from "../teardown"
 import { cloudflareModelFamily } from "./ai-model"
 import type { CloudflareCallAction } from "./lookup"
 import { CloudflareActionNameSchema, type CloudflareDecision, evaluateCloudflare, cloudflareGrantCapFor, type CloudflarePolicy } from "./policy"
 import { type CloudflareSignedKey, cloudflareSignedAction, cloudflareSignedKeys } from "./recheck"
+import { cloudflareWorkerPattern, isCloudflareWorker, takesSeveralWorkers } from "./workers"
 
 export const cloudflareGrantWidths = ["exact", "anyOperation", "anyResource", "modelFamily", "anyModel", teardownWidth] as const
 export const CloudflareGrantWidth = Schema.Literals(cloudflareGrantWidths)
@@ -141,6 +146,8 @@ export const CloudflareGrantScope = Schema.Struct({
   /** For `teardown`: the action that deletes what the approved create made. */
   deletes: Schema.optionalKey(CloudflareActionNameSchema),
   targets: CloudflareTargetsSchema,
+  /** Several Workers, in place of `targets.resource`: canonical, 2 to `maxSelectedValues`. */
+  resources: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   limit: GrantLimit,
 }).check(
   Schema.makeFilter((scope) => {
@@ -151,6 +158,12 @@ export const CloudflareGrantScope = Schema.Struct({
     }
     if ((scope.width === "exact" || scope.width === "anyOperation") && scope.targets.resource?.endsWith("/*") === true) {
       return `a ${scope.width} grant must not use a wildcard resource`
+    }
+    if (scope.resources !== undefined) {
+      if (scope.width !== "anyOperation" || !takesSeveralWorkers(scope.action)) return `a ${scope.width} grant of ${scope.action} cannot name several resources`
+      if (scope.targets.resource !== undefined) return "a grant names targets.resource or resources, not both"
+      if (scope.targets.account === undefined) return "a grant of several Workers must pin targets.account"
+      if (!isCanonicalSelection(cloudflareWorkerPattern, scope.resources)) return "resources must be 2 to 16 distinct worker/<name> resources, sorted"
     }
     if (scope.width === "anyOperation" && (scope.action === "dns.record_write" || scope.action === "dns.record_delete") && scope.targets.recordType === undefined) {
       return `a ${scope.action} anyOperation grant must pin targets.recordType`
@@ -328,6 +341,28 @@ const targetsAt = (action: CloudflareCallAction, width: CloudflareGrantWidth): C
   return out
 }
 
+/** The resources a scope names: its set, or its one. */
+export const cloudflareScopeResources = (scope: Pick<CloudflareGrantScope, "resources" | "targets">): ReadonlyArray<string> =>
+  scope.resources ?? (scope.targets.resource === undefined ? [] : [scope.targets.resource])
+
+/** Whether a grant of `action` may name other Workers of its account beside its own. */
+export const cloudflareTakesSeveral = (action: CloudflareCallAction): boolean =>
+  takesSeveralWorkers(action.action) &&
+  isCloudflareWorker(action.resource) &&
+  hasPinnedAccount(action) &&
+  cloudflareGrantWidthsFor(action).includes("anyOperation")
+
+/**
+ * The Workers a scope for `action` holds when the person picked `selected`
+ * beside its own: canonical, the request's own always one; `undefined` for a
+ * grant of the one resource.
+ */
+const severalOf = (action: CloudflareCallAction, width: CloudflareGrantWidth, selected: ReadonlyArray<string>): ReadonlyArray<string> | undefined => {
+  if (width !== "anyOperation" || action.resource === undefined || !cloudflareTakesSeveral(action)) return undefined
+  const all = canonicalValues(cloudflareWorkerPattern, [action.resource, ...selected])
+  return all.length < 2 ? undefined : all
+}
+
 /** The scope the approval page offers at `width`, with no policy check; `undefined` when the action gets no grant there. */
 export const cloudflareGrantScopeOf = (options: {
   readonly agentId: string
@@ -335,10 +370,14 @@ export const cloudflareGrantScopeOf = (options: {
   readonly action: CloudflareCallAction
   readonly width: CloudflareGrantWidth
   readonly limit: GrantLimit
+  /** The Workers picked beside the request's own. */
+  readonly selected?: ReadonlyArray<string> | undefined
 }): CloudflareGrantScope | undefined => {
   const { agentId, groupId, action, width, limit } = options
   if (!cloudflareGrantWidthsFor(action).includes(width)) return undefined
   const deletes = width === teardownWidth ? cloudflareTeardownCreate(action)?.deletes : undefined
+  const resources = severalOf(action, width, options.selected ?? [])
+  const { resource, ...others } = targetsAt(action, width)
   return {
     agentId,
     ...(groupId === undefined ? {} : { groupId }),
@@ -346,7 +385,8 @@ export const cloudflareGrantScopeOf = (options: {
     width,
     ...(width === "exact" ? { operationId: action.operationId } : {}),
     ...(deletes === undefined ? {} : { deletes }),
-    targets: targetsAt(action, width),
+    targets: resources === undefined && resource !== undefined ? { ...others, resource } : others,
+    ...(resources === undefined ? {} : { resources }),
     limit,
   }
 }
@@ -354,7 +394,14 @@ export const cloudflareGrantScopeOf = (options: {
 /** A grant scope for an approved action at `width`, checked against the policy: a per-width cap, a limit under it, and an action that gets a grant there. */
 export const cloudflareGrantScopeFor = (
   policy: Pick<CloudflarePolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly groupId?: string | undefined; readonly action: CloudflareCallAction; readonly width: CloudflareGrantWidth; readonly limit: GrantLimit },
+  options: {
+    readonly agentId: string
+    readonly groupId?: string | undefined
+    readonly action: CloudflareCallAction
+    readonly width: CloudflareGrantWidth
+    readonly limit: GrantLimit
+    readonly selected?: ReadonlyArray<string> | undefined
+  },
 ): Result.Result<CloudflareGrantScope, GrantError> => {
   const { action, width, limit } = options
   const cap = cloudflareWidthCapFor(policy, action, width)
@@ -370,17 +417,26 @@ export const cloudflareGrantScopeFor = (
     : Result.succeed(scope)
 }
 
-/** The grant the person signed: a scope whose canonical text equals what `cloudflareGrantScopeFor` builds for its width and limit. */
+/**
+ * The grant the person signed: a scope whose canonical text equals what
+ * `cloudflareGrantScopeFor` builds for its width and limit. Of several
+ * Workers, each but the request's own must be one of `known`: the ones the
+ * approval page could offer.
+ */
 export const checkedCloudflareGrant = (
   policy: Pick<CloudflarePolicy, "grantCaps">,
-  options: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: CloudflareCallAction },
+  options: { readonly agentId: string; readonly instanceId?: string | undefined; readonly action: CloudflareCallAction; readonly known?: ReadonlyArray<string> | undefined },
   scope: CloudflareGrantScope,
   signedText: string,
 ): Result.Result<CloudflareGrantScope, GrantError> => {
   if (scope.groupId !== undefined && scope.groupId !== groupOf(options.instanceId)) {
     return Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant names another session or group" }))
   }
-  return Result.flatMap(cloudflareGrantScopeFor(policy, { ...options, groupId: scope.groupId, width: scope.width, limit: scope.limit }), (expected) =>
+  const selected = scope.resources?.filter((r) => r !== options.action.resource)
+  if (selected?.some((r) => options.known?.includes(r) !== true) === true) {
+    return Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant names a Worker scro has not seen on this account" }))
+  }
+  return Result.flatMap(cloudflareGrantScopeFor(policy, { ...options, groupId: scope.groupId, width: scope.width, limit: scope.limit, selected }), (expected) =>
     Result.getOrUndefined(canonicalJson(expected)) === signedText
       ? Result.succeed(expected)
       : Result.fail(new GrantError({ reason: "scope-mismatch", message: "the grant is not one the policy in force offers for this approval" })),
@@ -388,6 +444,14 @@ export const checkedCloudflareGrant = (
 }
 
 const sameTargets = (a: CloudflareTargets, b: CloudflareTargets): boolean => cloudflareSignedKeys.every((k) => a[k] === b[k])
+
+/** Whether the targets a scope keeps are those of a request: of several Workers, the request's is one. */
+const scopeTargetsCover = (scope: CloudflareGrantScope, action: CloudflareCallAction): boolean => {
+  const asked = targetsAt(action, scope.width)
+  if (scope.resources === undefined) return sameTargets(scope.targets, asked)
+  const { resource, ...others } = asked
+  return resource !== undefined && scope.resources.includes(resource) && sameTargets(scope.targets, others)
+}
 
 /** Whether an active grant covers one action: same agent and action, the operation and targets its width keeps, within the policy's per-width cap. */
 export const cloudflareGrantCovers = (
@@ -407,7 +471,7 @@ export const cloudflareGrantCovers = (
     scope.action === action.action &&
     cloudflareGrantWidthsFor(action).includes(scope.width) &&
     (scope.width !== "exact" || scope.operationId === action.operationId) &&
-    sameTargets(scope.targets, targetsAt(action, scope.width))
+    scopeTargetsCover(scope, action)
   )
 }
 
@@ -459,7 +523,10 @@ export const cloudflareGrantContains = (outer: CloudflareGrantScope, inner: Clou
   }
   if (outer.width === "anyOperation") {
     if (inner.width !== "anyOperation" && inner.width !== "exact") return false
-    if (!anyOperationKeys.every((k) => outer.targets[k] === inner.targets[k])) return false
+    if (!sameNonResourceKeys(outer.targets, inner.targets)) return false
+    const covered = cloudflareScopeResources(outer)
+    const asked = cloudflareScopeResources(inner)
+    if (covered.length === 0 ? asked.length > 0 : asked.length === 0 || !asked.every((r) => covered.includes(r))) return false
     if (isDnsRecordAction(outer)) {
       const outerType = outer.targets.recordType
       if (outerType === undefined) return false
