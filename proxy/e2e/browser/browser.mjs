@@ -5553,6 +5553,41 @@ checks.lockedRenew.after = await href();
 expect("renew link: while the vault is locked it says to unlock, and the unlock opens the token's renew dial",
   checks.lockedRenew.href === "https://broker.test/#vault" && checks.lockedRenew.notice === "Unlock the vault, and Renew opens."
   && checks.lockedRenew.focused && checks.lockedRenew.after === "https://broker.test/#tokens", checks.lockedRenew);
+const lockForLink = async () => {
+  await openLink("#vault");
+  await page.click("#header-lock");
+  await tapApprove();
+  await page.waitForSelector("#unlock-card:not([hidden])", { timeout: 15000 });
+};
+// The unlock's tap is open when the page load's lists land: the link still opens, once, after the unlock.
+await lockForLink();
+let releaseTokens;
+const tokensHeld = new Promise((resolve) => { releaseTokens = resolve; });
+await setRoute("https://broker.test/v1/tokens", async (route) => { await tokensHeld; await route.fallback(); });
+await openLink("#mint=laptop-overlap&cidr=100.64.0.10/32&host=broker.test");
+await page.click("#header-unlock");
+await page.selectOption("#unlock-duration", String(3600));
+await page.click("#unlock-button");
+await page.waitForSelector("#tap[open] .tap-body");
+releaseTokens();
+await clearRoute("https://broker.test/v1/tokens");
+await page.waitForFunction(() => document.querySelectorAll("#token-list .token-card").length > 0);
+await tapApprove();
+const overlapped = await settle(() => page.evaluate(() => ({ agent: document.getElementById("token-agent").value, open: document.getElementById("token-dialog").open,
+  busy: document.body.classList.contains("busy"), hash: location.hash })), (x) => x.open && !x.busy);
+expect("mint request: an unlock that overlaps the page load's reads still opens the mint form with it",
+  overlapped.ok && overlapped.last.agent === "laptop-overlap" && overlapped.last.hash === "#tokens", overlapped.last);
+// A credential link waits for the unlock too.
+await lockForLink();
+await openLink("#credential=github-octo");
+await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
+const lockedCredential = (await text("#notice"))[0];
+await page.selectOption("#unlock-duration", String(3600));
+await page.click("#unlock-button");
+await tapApprove();
+const credentialShown = await settle(() => page.evaluate(() => ({ dialog: document.querySelector("dialog[open]:not(#tap)")?.textContent.includes("github-octo") ?? false, hash: location.hash })), (x) => x.dialog);
+expect("credential link: while the vault is locked it says to unlock, and the unlock opens the credential",
+  lockedCredential === "Unlock the vault, and the credential opens." && credentialShown.ok && credentialShown.last.hash === "#credentials", [lockedCredential, credentialShown.last]);
 // A link opened in a page already open, by a hashchange and no load, does what it does at a load.
 const followLink = (fragment) => page.evaluate((f) => { location.hash = f; }, fragment);
 // linkInHistory says whether a link's fragment is left in any entry of the tab's history.

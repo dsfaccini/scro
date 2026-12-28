@@ -2176,8 +2176,7 @@ async function unlock() {
   const duration = await openWindow(unlockField);
   if (duration === null) throw new Cancelled();
   notice(`The vault is unlocked for ${fmtDuration(duration)}.`);
-  if (linked && linked.kind === "mint" && !linked.refused) openMintRequest();
-  if (linked && linked.kind === "renew" && !linked.refused) openRenewLink();
+  linkWaits = Boolean(linked);
 }
 
 // extend sets the open window's end with one tap of a passkey that unlocks;
@@ -6210,8 +6209,9 @@ function openLinked() {
   }
 }
 
-// linkWaits: a link arrived while a flow ran, and opens once the flow ends:
-// the flow may still use the form the link fills.
+// linkWaits: a link opens once the running flow ends: it arrived while the
+// flow ran, which may still use the form the link fills, or the flow was the
+// unlock or the read tap it needs.
 let linkWaits = false;
 
 // linkFollows counts the calls of followLinked: only the latest acts on the
@@ -6281,8 +6281,7 @@ let renewFocus = false;
 
 // openRenewLink shows the token an expiry alert's link names, with its renew
 // dial open. The link names a token id only, and Renew keeps its tap, which
-// shows what it signs. Called within the unlock, it opens the dial at the
-// refresh that follows.
+// shows what it signs.
 function openRenewLink() {
   const id = linked.tokenId;
   linked = null;
@@ -15214,7 +15213,8 @@ async function readVault() {
     }
     throw err;
   }
-  if (await refreshAfterAction({ runOpenLinked: true })) openLinked();
+  if (linked) linkWaits = true;
+  else await refreshAfterAction();
 }
 
 // listsWaiting: the views' lists were left out of the first refresh while a
@@ -15287,12 +15287,12 @@ async function refresh() {
 // refreshAfterAction runs read inside a flow whose action is done, for what the
 // flow shows next. A read that fails is the page's to report, never the
 // action's failure, and this returns false.
-async function refreshAfterAction({ read = refresh, runOpenLinked = false } = {}) {
+async function refreshAfterAction({ read = refresh } = {}) {
   try {
     await read();
     return true;
   } catch (err) {
-    showDashboardError(err, { runOpenLinked, acted: true });
+    showDashboardError(err, { acted: true });
     return false;
   }
 }
