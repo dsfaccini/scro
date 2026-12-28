@@ -10,7 +10,6 @@
  * `NON_GRANT_SCOPED_FACTS` with a one-line security justification.
  */
 import { assert, describe, it } from "@effect/vitest"
-import { Result } from "effect"
 import type { AwsClassifiedAction } from "./aws/classify"
 import { awsGrantCovers, awsGrantScopeOf, type AwsGrant } from "./aws/grant"
 import { awsDefaultPolicy, type AwsCallAction } from "./aws/policy"
@@ -511,7 +510,6 @@ describe("grant-fact mutation sensitivity suite", () => {
     for (const [key, why] of Object.entries(NON_GRANT_SCOPED_FACTS)) {
       assert.match(key, /^[a-z]+:[a-z0-9_.]+:[a-zA-Z0-9_.-]+$/)
       assert.isAtLeast(why.trim().length, 15, `missing justification for ${key}`)
-      assert.isTrue(Result.isSuccess(Result.succeed(why)))
     }
   })
 })

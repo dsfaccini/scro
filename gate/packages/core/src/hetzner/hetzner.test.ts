@@ -543,6 +543,30 @@ describe("Hetzner Cloud gate core", () => {
       assert.isTrue(hasDuplicateJsonKeys(`${'{"a":'.repeat(50)}0${"}".repeat(50)}`))
       assert.isTrue(hasDuplicateJsonKeys(`${'{"a":'.repeat(4000)}0${"}".repeat(4000)}`))
 
+      const resolver = HetznerResolver.of({ fetch: () => Effect.die("no lookup"), selfAddresses: Effect.succeed([]) })
+      const putDup = Effect.runSync(
+        Effect.result(
+          classifyHetznerWithLookups(callOf("PUT", "https://api.hetzner.cloud/v1/servers/42", '{"name":"bltest-1","name":null}')),
+        ).pipe(Effect.provideService(HetznerResolver, resolver)),
+      )
+      assert.isTrue(Result.isFailure(putDup))
+      if (Result.isFailure(putDup)) assert.strictEqual(putDup.failure.code, "bad_body")
+
+      for (const payload of [
+        `${"[".repeat(50)}0${"]".repeat(50)}`,
+        `${"[".repeat(4000)}0${"]".repeat(4000)}`,
+        `${'{"a":'.repeat(50)}0${"}".repeat(50)}`,
+        `${'{"a":'.repeat(4000)}0${"}".repeat(4000)}`,
+      ]) {
+        const postDeep = Effect.runSync(
+          Effect.result(
+            classifyHetznerWithLookups(callOf("POST", "https://api.hetzner.cloud/v1/servers", payload)),
+          ).pipe(Effect.provideService(HetznerResolver, resolver)),
+        )
+        assert.isTrue(Result.isFailure(postDeep))
+        if (Result.isFailure(postDeep)) assert.strictEqual(postDeep.failure.code, "bad_body")
+      }
+
       const canon = canonicalBodyWithoutName({ name: "bltest-1", server_type: "cx23", labels: { name: "keep-nested" } })
       assert.isTrue(Result.isSuccess(canon))
       if (Result.isSuccess(canon)) {
@@ -925,7 +949,7 @@ describe("Hetzner Cloud gate core", () => {
       assert.strictEqual(denyIssue?._tag, "HighImpact")
     })
 
-    it("detects api.call:<op> operation-qualified rule diffs", () => {
+    it("detects api.call:<op> operation-qualified rule diffs once without server duplication or server.create unresolved noise", () => {
       const before: HetznerPolicy = {
         ...hetznerDefaultPolicy,
         rules: [...hetznerDefaultPolicy.rules, { action: "api.call:volumes.delete", mode: "deny" }],
@@ -934,11 +958,25 @@ describe("Hetzner Cloud gate core", () => {
       const diff = hetznerPolicyDiff(before, after)
       assert.isFalse(diff.tooLargeToCompare)
       assert.isTrue(hetznerDiffLoosens(diff))
-      assert.isTrue(
-        diff.modes.some(
-          (m) => m.action === "api.call" && m.server === "api.call:volumes.delete" && m.before === "deny" && m.after === "allow" && m.loosens,
-        ),
+      const opRows = diff.modes.filter(
+        (m) => m.action === "api.call" && m.server === "api.call:volumes.delete" && m.before === "deny" && m.after === "allow" && m.loosens,
       )
+      assert.strictEqual(opRows.length, 1)
+
+      const createBefore: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [
+          ...hetznerDefaultPolicy.rules,
+          { action: "server.create", server: "*", mode: "allow" },
+          { action: "server.create", server: "prod-*", mode: "ask" },
+        ],
+      }
+      const createAfter: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, { action: "server.create", server: "*", mode: "allow" }],
+      }
+      const createDiff = hetznerPolicyDiff(createBefore, createAfter)
+      assert.isFalse(createDiff.modes.some((m) => m.server === "(unresolved)"))
     })
   })
 })

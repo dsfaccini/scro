@@ -707,5 +707,26 @@ describe("mcp core", () => {
         ),
       )
     })
+
+    it("deduplicates unpinned mode changes when multiple schemaSha256 pins exist", () => {
+      const pinA = "a".repeat(64)
+      const pinB = "b".repeat(64)
+      const base: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [
+          ...mcpDefaultPolicy.rules,
+          { action: "mcp.tool_call", credential: "mcp-1", tool: "pinned_a", when: { schemaSha256: pinA }, mode: "allow" },
+          { action: "mcp.tool_call", credential: "mcp-1", tool: "pinned_b", when: { schemaSha256: pinB }, mode: "allow" },
+        ],
+      }
+      const after: McpPolicy = {
+        ...base,
+        rules: [...base.rules, { action: "mcp.tool_call", credential: "mcp-1", tool: "unpinned", mode: "allow" }],
+      }
+      const diff = mcpPolicyDiff(base, after)
+      assert.isFalse(diff.tooLargeToCompare)
+      const unpinned = diff.modes.filter((m) => m.action === "mcp.tool_call" && m.target === "unpinned")
+      assert.strictEqual(unpinned.length, 1)
+    })
   })
 })

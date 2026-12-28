@@ -594,6 +594,18 @@ describe("grants", () => {
     assert.isTrue(Result.isFailure(checkedPolarGrant(polarDefaultPolicy, { agentId: "zeppelin-claude", action: otherAction }, explicitScope, canonical(explicitScope))))
   })
 
+  it("shows revokeBenefits and paymentMethodId in polarPresenter.grant view items", () => {
+    const refundIntent = intentOf(refundOf({ revoke_benefits: true }))
+    const refundScope = scopeOf(refundOf({ revoke_benefits: true }), "customer")
+    const refundView = polarPresenter.grant(refundIntent, "customer", refundScope)
+    assert.isTrue(refundView.items.some((i) => i.ref === "/revokeBenefits"))
+
+    const chargeIntent = intentOf(post(`/v1/orders/${draftId}/finalize`, { payment_method_id: itemId }))
+    const chargeScope = scopeOf(post(`/v1/orders/${draftId}/finalize`, { payment_method_id: itemId }), "customer")
+    const chargeView = polarPresenter.grant(chargeIntent, "customer", chargeScope)
+    assert.isTrue(chargeView.items.some((i) => i.ref === "/paymentMethodId"))
+  })
+
   it("signs only the scope the policy offers", () => {
     const action = one(refundOf())
     const scope = scopeOf(refundOf(), "customer")

@@ -268,6 +268,7 @@ export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy, work: number 
 
   let left = work
   const modes: Array<McpModeChange> = []
+  const seenModes = new Set<string>()
   let tooLargeToCompare = false
 
   outer: for (const action of mcpActionNames) {
@@ -344,15 +345,20 @@ export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy, work: number 
                 break outer
               }
               if (b.decision.mode !== n.decision.mode) {
-                modes.push({
-                  action,
-                  credential: c.label,
-                  target: op.value !== undefined ? `${action}:${op.value}` : t.label,
-                  agent: a.label,
-                  before: b.decision.mode,
-                  after: n.decision.mode,
-                  loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
-                })
+                const target = op.value !== undefined ? `${action}:${op.value}` : t.label
+                const key = `${action}\0${c.label}\0${target}\0${a.label}\0${b.decision.mode}\0${n.decision.mode}`
+                if (!seenModes.has(key)) {
+                  seenModes.add(key)
+                  modes.push({
+                    action,
+                    credential: c.label,
+                    target,
+                    agent: a.label,
+                    before: b.decision.mode,
+                    after: n.decision.mode,
+                    loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
+                  })
+                }
               }
             }
           }

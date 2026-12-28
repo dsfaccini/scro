@@ -64,15 +64,15 @@ const contracts: ReadonlyArray<PolicyContractEntry> = [
     gate: "aws",
     isValid: Schema.is(AwsPolicy),
     base: awsDefaultPolicy,
-    invalidOverride: { action: "s3.delete", cap: overCeiling },
-    duplicateOverride: { action: "s3.delete", cap: "none" },
+    invalidOverride: { action: "object.put", cap: overCeiling },
+    duplicateOverride: { action: "object.put", cap: "none" },
   },
   {
     gate: "gcp",
     isValid: Schema.is(GcpPolicy),
     base: gcpDefaultPolicy,
-    invalidOverride: { action: "storage.delete", cap: overCeiling },
-    duplicateOverride: { action: "storage.delete", cap: "none" },
+    invalidOverride: { action: "object.delete", cap: { minutes: 5, uses: 1 } },
+    duplicateOverride: { action: "object.delete", cap: "none" },
   },
   {
     gate: "googleworkspace",
@@ -85,15 +85,15 @@ const contracts: ReadonlyArray<PolicyContractEntry> = [
     gate: "azure",
     isValid: Schema.is(AzurePolicy),
     base: azureDefaultPolicy,
-    invalidOverride: { action: "kv.write", cap: { minutes: 5, uses: 1 } },
-    duplicateOverride: { action: "kv.write", cap: "none" },
+    invalidOverride: { action: "secret.write", cap: overCeiling },
+    duplicateOverride: { action: "secret.write", cap: "none" },
   },
   {
     gate: "cloudflare",
     isValid: Schema.is(CloudflarePolicy),
     base: cloudflareDefaultPolicy,
-    invalidOverride: { action: "dns.write", cap: overCeiling },
-    duplicateOverride: { action: "dns.write", cap: "none" },
+    invalidOverride: { action: "dns.record_write", cap: overCeiling },
+    duplicateOverride: { action: "dns.record_write", cap: "none" },
   },
   {
     gate: "railway",
@@ -106,8 +106,8 @@ const contracts: ReadonlyArray<PolicyContractEntry> = [
     gate: "fly",
     isValid: Schema.is(FlyPolicy),
     base: flyDefaultPolicy,
-    invalidOverride: { action: "machine.delete", cap: overCeiling },
-    duplicateOverride: { action: "machine.delete", cap: "none" },
+    invalidOverride: { action: "app.delete", cap: overCeiling },
+    duplicateOverride: { action: "app.delete", cap: "none" },
   },
   {
     gate: "hetzner",
@@ -195,6 +195,10 @@ describe("policy contract suite (16 gates)", () => {
   for (const contract of contracts) {
     it(`${contract.gate}: policy validator enforces grantCapsIssue`, () => {
       assert.isTrue(contract.isValid(contract.base), `${contract.gate} base policy must be valid`)
+      assert.isTrue(
+        contract.isValid({ ...contract.base, grantCaps: [contract.duplicateOverride] }),
+        `${contract.gate} single valid override must decode so rejections prove grantCapsIssue ran`,
+      )
       assert.isFalse(
         contract.isValid({ ...contract.base, grantCaps: [contract.invalidOverride] }),
         `${contract.gate} must reject grantCap override exceeding ceiling / raising none`,

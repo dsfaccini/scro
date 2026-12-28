@@ -176,9 +176,10 @@ const readBody = (call: AuthorizeRequest): Effect.Effect<JsonObject, Unclassifie
   const bytes = authorizeRequestBody(call)
   if (bytes.length === 0) return Effect.succeed({})
   const raw = decodeUtf8(bytes)
-  const decoded = raw === undefined ? undefined : Result.getOrUndefined(Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json))(raw))
-  if (raw === undefined || !isObject(decoded)) return refuse("bad_body", "the body must be one JSON object")
-  if (hasDuplicateJsonKeys(raw)) return refuse("bad_body", "the body names a key twice. Send each key once")
+  if (raw === undefined) return refuse("bad_body", "the body must be one JSON object")
+  if (hasDuplicateJsonKeys(raw)) return refuse("bad_body", "the body names a key twice, nests too deep, or is not one JSON object. Send one JSON object with each key once")
+  const decoded = Result.getOrUndefined(Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json))(raw))
+  if (!isObject(decoded)) return refuse("bad_body", "the body must be one JSON object")
   return Effect.succeed(decoded)
 }
 

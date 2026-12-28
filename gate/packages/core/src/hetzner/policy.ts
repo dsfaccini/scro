@@ -218,6 +218,7 @@ export const hetznerPolicyDiff = (
 
   let left = work
   const modes: Array<HetznerModeChange> = []
+  const seenModes = new Set<string>()
   let tooLargeToCompare = false
 
   outer: for (const action of hetznerActionNames) {
@@ -237,10 +238,13 @@ export const hetznerPolicyDiff = (
       tooLargeToCompare = true
       break outer
     }
+    const hasUnresolvedServer = action === "server.delete" || action === "server.rename"
     const servers: ReadonlyArray<{ readonly label: string; readonly value: string; readonly isOther?: true; readonly isUnresolved?: true }> =
-      relevant.some((r) => r.server !== undefined && r.server !== "*")
+      hasUnresolvedServer && relevant.some((r) => r.server !== undefined && r.server !== "*")
         ? [...sampledServers, { label: "(unresolved)", value: "", isUnresolved: true }]
-        : sampledServers
+        : action === "api.call" && !relevant.some((r) => r.server !== undefined && r.server !== "*")
+          ? [{ label: "(other)", value: "", isOther: true }]
+          : sampledServers
     const distinctOps =
       action === "api.call"
         ? [...new Set(relevant.flatMap((r) => (r.action.startsWith("api.call:") ? [r.action.slice("api.call:".length)] : [])))]
@@ -274,14 +278,19 @@ export const hetznerPolicyDiff = (
             break outer
           }
           if (b.decision.mode !== n.decision.mode) {
-            modes.push({
-              action,
-              server: op.value !== undefined ? `${action}:${op.value}` : s.label,
-              agent: a.label,
-              before: b.decision.mode,
-              after: n.decision.mode,
-              loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
-            })
+            const server = op.value !== undefined ? `${action}:${op.value}` : s.label
+            const key = `${action}\0${server}\0${a.label}\0${b.decision.mode}\0${n.decision.mode}`
+            if (!seenModes.has(key)) {
+              seenModes.add(key)
+              modes.push({
+                action,
+                server,
+                agent: a.label,
+                before: b.decision.mode,
+                after: n.decision.mode,
+                loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
+              })
+            }
           }
         }
       }
@@ -297,13 +306,22 @@ export const hetznerDiffLoosens = (diff: HetznerPolicyDiff): boolean =>
 
 const formatCap = (cap: GrantCap): string => (cap === "none" ? "no grant" : `${cap.minutes} min, ${cap.uses} uses`)
 
+const serverLabelText = (server: string): string =>
+  server === "(other)"
+    ? "other servers"
+    : server === "(unresolved)"
+      ? "unresolved servers"
+      : server.startsWith("api.call:")
+        ? server
+        : `server ${server}`
+
 /** The diff as review lines, loosening first; a loosening to `allow` carries its action's loophole warning. */
 export const hetznerChangeLines = (
   diff: HetznerPolicyDiff,
 ): ReadonlyArray<{ readonly text: string; readonly loosens: boolean; readonly loopholes: ReadonlyArray<{ readonly action: string; readonly loophole: Loophole }> }> =>
   [
     ...diff.modes.map((m) => {
-      const where = [m.server === "(other)" ? "other servers" : `server ${m.server}`, ...(m.agent === "(other)" ? [] : [`machine ${m.agent}`])].join(", ")
+      const where = [serverLabelText(m.server), ...(m.agent === "(other)" ? [] : [`machine ${m.agent}`])].join(", ")
       return {
         text: `${m.action} on ${where}: ${m.before} → ${m.after}`,
         loosens: m.loosens,
@@ -335,7 +353,7 @@ export const hetznerAgentProposalIssue = (
       return {
         _tag: "HighImpact",
         kind: "allow",
-        change: `${m.action} on ${m.server === "(other)" ? "other servers" : `server ${m.server}`} would become allow`,
+        change: `${m.action} on ${serverLabelText(m.server)} would become allow`,
       }
     }
   }

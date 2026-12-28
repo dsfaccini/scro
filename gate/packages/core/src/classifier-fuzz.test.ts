@@ -13,23 +13,29 @@ import { Base64Url, Hex } from "effect/encoding"
 import { hasDuplicateJsonKeys } from "./action-v1"
 import type { AuthorizeRequest } from "./authorize-request"
 import { classifyAwsCall } from "./aws/classify"
+import { awsCallActions, awsDefaultPolicy, evaluateAws } from "./aws/policy"
 import { classifyAzureCall } from "./azure/classify"
+import { azureDefaultPolicy, evaluateAzure } from "./azure/policy"
 import { classifyCloudflareCall } from "./cloudflare/classify"
+import { cloudflareDefaultPolicy, evaluateCloudflare } from "./cloudflare/policy"
 import { sha256, utf8 } from "./digest"
 import { classifyFlyCall } from "./fly/classify"
 import { classifyGcpCall } from "./gcp/classify"
+import { evaluateGcp, gcpDefaultPolicy } from "./gcp/policy"
 import { classifyRequest } from "./github/classify"
 import { decodeUtf8 } from "./github/classify/json"
 import { Resolver } from "./github/resolver"
 import { readWorkspaceCall } from "./googleworkspace/classify"
 import { classifyHetznerWithLookups, HetznerResolver, unavailableHetznerResolver } from "./hetzner/classify"
 import { classifyLlmCall } from "./llm/classify"
+import { evaluateLlm, llmDefaultPolicy } from "./llm/policy"
 import { classifyMcp } from "./mcp/classify"
 import { classifyPgHttp } from "./pg/classify"
 import { classifyPolar } from "./polar/classify"
 import { PolarResolver, unavailablePolarResolver } from "./polar/items"
 import { classifyRailwayCall } from "./railway/classify"
-import { classifyRoute } from "./route"
+import { classifyRoute, routeDefaultPolicy, routePolicyRules } from "./route"
+import { evaluateWith } from "./policy"
 import { classifySlack } from "./slack/classify"
 import { SlackResolver, unavailableSlackResolver } from "./slack/lookups"
 import { classifySsbroker } from "./ssbroker/classify"
@@ -173,179 +179,203 @@ const makeCall = (
 
 interface GateHarness {
   readonly gate: string
-  readonly run: (payload: Payload, bodySha256: string) => Promise<Result.Result<unknown, unknown>>
+  readonly run: (payload: Payload, bodySha256: string) => Promise<"refused" | "non-allow" | "allow">
 }
 
 const ghResolver = Resolver.layerInMemory({})
 
+const modeOf = (decision: { readonly mode: string }): "non-allow" | "allow" =>
+  decision.mode === "allow" ? "allow" : "non-allow"
+
 const gateHarnesses: ReadonlyArray<GateHarness> = [
   {
     gate: "github",
-    run: (p, digest) =>
-      Effect.runPromise(
+    run: async (p, digest) => {
+      const res = await Effect.runPromise(
         Effect.result(
           classifyRequest(makeCall("github", "POST", "https://api.github.com/graphql", "gh-fuzz", p, digest)),
         ).pipe(Effect.provide(ghResolver)),
-      ),
+      )
+      return Result.isFailure(res) ? "refused" : "allow"
+    },
   },
   {
     gate: "aws",
-    run: (p, digest) =>
-      Promise.resolve(
-        classifyAwsCall({
-          ...makeCall("aws", "POST", "https://ec2.us-east-1.amazonaws.com/", "aws-fuzz", p, digest),
-          signing: { service: "ec2", region: "us-east-1", service_model: "ec2" },
-        }),
-      ),
+    run: async (p, digest) => {
+      const res = classifyAwsCall({
+        ...makeCall("aws", "POST", "https://ec2.us-east-1.amazonaws.com/", "aws-fuzz", p, digest),
+        signing: { service: "ec2", region: "us-east-1", service_model: "ec2" },
+      })
+      if (Result.isFailure(res)) return "refused"
+      const actions = awsCallActions(res.success, "111122223333")
+      return modeOf(evaluateAws(awsDefaultPolicy, { agentId: "fuzz-agent", actions }))
+    },
   },
   {
     gate: "gcp",
-    run: (p, digest) =>
-      Promise.resolve(
-        classifyGcpCall(
-          makeCall("gcp", "POST", "https://storage.googleapis.com/storage/v1/b/test-bucket/o", "gcp-fuzz", p, digest),
-        ),
-      ),
+    run: async (p, digest) => {
+      const res = classifyGcpCall(
+        makeCall("gcp", "POST", "https://storage.googleapis.com/storage/v1/b/test-bucket/o", "gcp-fuzz", p, digest),
+      )
+      if (Result.isFailure(res)) return "refused"
+      return modeOf(evaluateGcp(gcpDefaultPolicy, { agentId: "fuzz-agent", actions: res.success.actions }))
+    },
   },
   {
     gate: "googleworkspace",
-    run: (p, digest) =>
-      Promise.resolve(
-        readWorkspaceCall(
-          makeCall("googleworkspace", "POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", "gw-fuzz", p, digest),
-        ),
-      ),
+    run: async (p, digest) => {
+      const res = readWorkspaceCall(
+        makeCall("googleworkspace", "POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", "gw-fuzz", p, digest),
+      )
+      return Result.isFailure(res) ? "refused" : "non-allow"
+    },
   },
   {
     gate: "azure",
-    run: (p, digest) =>
-      Promise.resolve(
-        classifyAzureCall(
-          makeCall(
-            "azure",
-            "PUT",
-            "https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg?api-version=2021-04-01",
-            "az-fuzz",
-            p,
-            digest,
-          ),
+    run: async (p, digest) => {
+      const res = classifyAzureCall(
+        makeCall(
+          "azure",
+          "PUT",
+          "https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg?api-version=2021-04-01",
+          "az-fuzz",
+          p,
+          digest,
         ),
-      ),
+      )
+      if (Result.isFailure(res)) return "refused"
+      return modeOf(evaluateAzure(azureDefaultPolicy, { agentId: "fuzz-agent", actions: res.success.actions }))
+    },
   },
   {
     gate: "cloudflare",
-    run: (p, digest) =>
-      Promise.resolve(
-        classifyCloudflareCall(
-          makeCall("cloudflare", "POST", "https://api.cloudflare.com/client/v4/zones", "cf-fuzz", p, digest),
-        ),
-      ),
+    run: async (p, digest) => {
+      const res = classifyCloudflareCall(
+        makeCall("cloudflare", "POST", "https://api.cloudflare.com/client/v4/zones", "cf-fuzz", p, digest),
+      )
+      if (Result.isFailure(res)) return "refused"
+      return modeOf(evaluateCloudflare(cloudflareDefaultPolicy, { agentId: "fuzz-agent", actions: res.success.actions }))
+    },
   },
   {
     gate: "railway",
-    run: (p, digest) =>
-      Promise.resolve(
-        classifyRailwayCall(
-          makeCall("railway", "POST", "https://backboard.railway.com/graphql/v2", "rw-fuzz", p, digest),
-        ),
-      ),
+    run: async (p, digest) => {
+      const res = classifyRailwayCall(
+        makeCall("railway", "POST", "https://backboard.railway.com/graphql/v2", "rw-fuzz", p, digest),
+      )
+      return Result.isFailure(res) ? "refused" : "allow"
+    },
   },
   {
     gate: "fly",
-    run: (p, digest) =>
-      Promise.resolve(
-        classifyFlyCall(
-          makeCall("fly", "POST", "https://api.fly.io/graphql", "fly-fuzz", p, digest),
-        ),
-      ),
+    run: async (p, digest) => {
+      const res = classifyFlyCall(
+        makeCall("fly", "POST", "https://api.fly.io/graphql", "fly-fuzz", p, digest),
+      )
+      return Result.isFailure(res) ? "refused" : "allow"
+    },
   },
   {
     gate: "hetzner",
-    run: (p, digest) =>
-      Promise.resolve(
-        Effect.runSync(
-          Effect.result(
-            classifyHetznerWithLookups(makeCall("hetzner", "POST", "https://api.hetzner.cloud/v1/servers", "hz-fuzz", p, digest)),
-          ).pipe(Effect.provideService(HetznerResolver, unavailableHetznerResolver)),
-        ),
-      ),
+    run: async (p, digest) => {
+      const res = Effect.runSync(
+        Effect.result(
+          classifyHetznerWithLookups(makeCall("hetzner", "POST", "https://api.hetzner.cloud/v1/servers", "hz-fuzz", p, digest)),
+        ).pipe(Effect.provideService(HetznerResolver, unavailableHetznerResolver)),
+      )
+      return Result.isFailure(res) ? "refused" : "allow"
+    },
   },
   {
     gate: "slack",
-    run: (p, digest) =>
-      Promise.resolve(
-        Effect.runSync(
-          Effect.result(
-            classifySlack(makeCall("slack", "POST", "https://slack.com/api/chat.postMessage", "sl-fuzz", p, digest)),
-          ).pipe(Effect.provideService(SlackResolver, unavailableSlackResolver)),
-        ),
-      ),
+    run: async (p, digest) => {
+      const res = Effect.runSync(
+        Effect.result(
+          classifySlack(makeCall("slack", "POST", "https://slack.com/api/chat.postMessage", "sl-fuzz", p, digest)),
+        ).pipe(Effect.provideService(SlackResolver, unavailableSlackResolver)),
+      )
+      return Result.isFailure(res) ? "refused" : "allow"
+    },
   },
   {
     gate: "ssbroker",
-    run: (p, digest) =>
-      Promise.resolve(
-        Effect.runSync(
-          Effect.result(
-            classifySsbroker(makeCall("ssbroker", "POST", "https://broker.example/v1/enroll", "ssb-fuzz", p, digest)),
-          ),
+    run: async (p, digest) => {
+      const res = Effect.runSync(
+        Effect.result(
+          classifySsbroker(makeCall("ssbroker", "POST", "https://broker.example/v1/admin/enroll", "ssb-fuzz", p, digest)),
         ),
-      ),
+      )
+      return Result.isFailure(res) ? "refused" : "allow"
+    },
   },
   {
     gate: "polar",
-    run: (p, digest) =>
-      Promise.resolve(
-        Effect.runSync(
-          Effect.result(
-            classifyPolar(makeCall("polar", "POST", "https://api.polar.sh/v1/refunds", "polar-fuzz", p, digest)),
-          ).pipe(Effect.provideService(PolarResolver, unavailablePolarResolver)),
-        ),
-      ),
+    run: async (p, digest) => {
+      const res = Effect.runSync(
+        Effect.result(
+          classifyPolar(makeCall("polar", "POST", "https://api.polar.sh/v1/refunds", "polar-fuzz", p, digest)),
+        ).pipe(Effect.provideService(PolarResolver, unavailablePolarResolver)),
+      )
+      return Result.isFailure(res) ? "refused" : "allow"
+    },
   },
   {
     gate: "llm",
-    run: (p, digest) =>
-      Promise.resolve(
-        classifyLlmCall(
-          makeCall("llm", "POST", "https://api.openai.com/v1/responses", "llm-fuzz", p, digest),
-        ),
-      ),
+    run: async (p, digest) => {
+      const res = classifyLlmCall(
+        makeCall("llm", "POST", "https://api.openai.com/v1/responses", "llm-fuzz", p, digest),
+      )
+      if (Result.isFailure(res)) return "refused"
+      return modeOf(evaluateLlm(llmDefaultPolicy, { agentId: "fuzz-agent", actions: res.success.actions }))
+    },
   },
   {
     gate: "mcp",
-    run: (p, digest) =>
-      Promise.resolve(
-        Effect.runSync(
-          Effect.result(
-            classifyMcp(makeCall("mcp", "POST", "https://mcp.example/v1/rpc", "mcp-fuzz", p, digest)),
-          ),
+    run: async (p, digest) => {
+      const res = Effect.runSync(
+        Effect.result(
+          classifyMcp(makeCall("mcp", "POST", "https://mcp.example/v1/rpc", "mcp-fuzz", p, digest)),
         ),
-      ),
+      )
+      return Result.isFailure(res) ? "refused" : "allow"
+    },
   },
   {
     gate: "pg",
-    run: (p, digest) =>
-      Promise.resolve(
-        Effect.runSync(
-          Effect.result(
-            classifyPgHttp(makeCall("pg", "POST", "https://pg.example/query", "pg-fuzz", p, digest)),
-          ),
+    run: async (p, digest) => {
+      const res = Effect.runSync(
+        Effect.result(
+          classifyPgHttp(makeCall("pg", "POST", "https://pg.example/query", "pg-fuzz", p, digest)),
         ),
-      ),
+      )
+      return Result.isFailure(res) ? "refused" : "allow"
+    },
   },
   {
     gate: "route",
-    run: (p, digest) =>
-      Promise.resolve(
-        Effect.runSync(
-          Effect.result(
-            classifyRoute(makeCall("route", "POST", "https://api.example/v1/items", "rt-fuzz", p, digest)),
-          ),
+    run: async (p, digest) => {
+      const res = Effect.runSync(
+        Effect.result(
+          classifyRoute(makeCall("route", "POST", "https://api.example/v1/items", "rt-fuzz", p, digest)),
         ),
-      ),
+      )
+      if (Result.isFailure(res)) return "refused"
+      return modeOf(evaluateWith(routePolicyRules, routeDefaultPolicy, { agentId: "fuzz-agent", actions: res.success.actions }))
+    },
   },
 ]
+
+const strictRefusalGates = new Set([
+  "github",
+  "railway",
+  "fly",
+  "hetzner",
+  "slack",
+  "ssbroker",
+  "polar",
+  "mcp",
+  "pg",
+])
 
 const invalidUtf8Labels = new Set(["truncated-utf8", "invalid-utf8-continuation"])
 
@@ -394,11 +424,15 @@ describe("adversarial classifier fuzz harness (16 gates)", () => {
   })
 
   for (const harness of gateHarnesses) {
-    it(`${harness.gate}: handles all adversarial payloads without throwing`, async () => {
+    it(`${harness.gate}: fails closed on all adversarial payloads without throwing`, async () => {
       for (const payload of payloads) {
         const digest = Hex.encode(await Effect.runPromise(sha256(payload.bytes)))
         const outcome = await harness.run(payload, digest)
-        assert.isDefined(outcome, `${harness.gate} returned undefined on ${payload.label}`)
+        if (strictRefusalGates.has(harness.gate)) {
+          assert.strictEqual(outcome, "refused", `${harness.gate} must refuse adversarial payload ${payload.label}`)
+        } else {
+          assert.notStrictEqual(outcome, "allow", `${harness.gate} must not yield allow on ${payload.label}`)
+        }
       }
     })
   }

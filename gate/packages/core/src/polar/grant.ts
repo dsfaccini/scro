@@ -4,8 +4,10 @@
  * Every grant names the credential, since each stored token reaches one
  * organization. A grant for refunds or charges also names one currency and
  * the most one request may move, the approved amount, so what the grant can
- * move is at most that amount times its uses. A grant for a subscription
- * write covers only the same change.
+ * move is at most that amount times its uses. A refund grant also binds
+ * `revoke_benefits`, and a charge grant binds an explicit `payment_method_id`
+ * (or the customer's default when absent). A grant for a subscription write
+ * covers only the same change.
  *
  * Widths:
  * - `customer`, `product`, `benefit`: the action on that one;

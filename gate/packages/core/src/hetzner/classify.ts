@@ -19,6 +19,7 @@ import { Context, Effect, Result, Schema } from "effect"
 import { hasDuplicateJsonKeys } from "../action-v1"
 import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
 import { plainPath, readPath } from "../aws/read/url"
+import { decodeUtf8 } from "../github/classify/json"
 import { type CanonicalJsonError, canonicalJson } from "../intent"
 import type { HetznerActionName } from "./actions"
 
@@ -285,18 +286,24 @@ export const classifyHetznerWithLookups = (
           message: "POST /v1/servers body was truncated; cannot read the server name",
         })
       }
-      const raw = decoder.decode(authorizeRequestBody(call))
-      const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(ServerUpdateBody))(raw)
-      if (Result.isFailure(decoded)) {
+      const raw = decodeUtf8(authorizeRequestBody(call))
+      if (raw === undefined) {
         return yield* Effect.fail<HetznerUnclassified>({
           code: "bad_body",
-          message: "POST /v1/servers body must be a JSON object",
+          message: "POST /v1/servers body must be valid UTF-8",
         })
       }
       if (hasDuplicateJsonKeys(raw)) {
         return yield* Effect.fail<HetznerUnclassified>({
           code: "bad_body",
-          message: "POST /v1/servers body must not contain duplicate JSON keys",
+          message: "POST /v1/servers body must be valid JSON without duplicate keys or excessive nesting",
+        })
+      }
+      const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(ServerUpdateBody))(raw)
+      if (Result.isFailure(decoded)) {
+        return yield* Effect.fail<HetznerUnclassified>({
+          code: "bad_body",
+          message: "POST /v1/servers body must be a JSON object",
         })
       }
       const body = decoded.success
@@ -401,7 +408,19 @@ export const classifyHetznerWithLookups = (
           message: "PUT /v1/servers/{id} body was truncated; cannot verify whether it renames the server",
         })
       }
-      const raw = decoder.decode(authorizeRequestBody(call))
+      const raw = decodeUtf8(authorizeRequestBody(call))
+      if (raw === undefined) {
+        return yield* Effect.fail<HetznerUnclassified>({
+          code: "bad_body",
+          message: "PUT /v1/servers/{id} body must be valid UTF-8",
+        })
+      }
+      if (hasDuplicateJsonKeys(raw)) {
+        return yield* Effect.fail<HetznerUnclassified>({
+          code: "bad_body",
+          message: "PUT /v1/servers/{id} body must be valid JSON without duplicate keys or excessive nesting",
+        })
+      }
       const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(ServerUpdateBody))(raw)
       if (Result.isFailure(decoded)) {
         return yield* Effect.fail<HetznerUnclassified>({
