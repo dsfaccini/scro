@@ -420,7 +420,7 @@ const offersSelected = <T extends GateTypes>(
   selected: ReadonlyArray<string>,
 ) =>
   Effect.map(selectionOf(gate, record, policy), (selection) => {
-    const others = selected.filter((value) => value !== selection?.axis.current)
+    const others = [...new Set(selected)].filter((value) => value !== selection?.axis.current)
     if (others.length === 0) return true
     if (selection === null || ("width" in at ? at.width !== selection.axis.width : at.reach !== selection.axis.reach)) return false
     return others.length < maxSelectedValues && others.every((value) => selection.values.some((offered) => offered.value === value))

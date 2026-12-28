@@ -139,7 +139,7 @@ describe("sqlite", () => {
             VALUES (${n}, 'cloudflare', ${JSON.stringify({ rules, grantCaps: [] })}, '{}', 'pk', '{}', ${200 + n}, '{}')`
       yield* version(1, [rule("worker/dropped", "allow")])
       yield* version(2, [rule("worker/web", "allow"), rule("worker/no", "deny")])
-      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id >= 57)) })
+      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id >= 58)) })
       const rows = yield* sql`SELECT gate, partition, dimension, value, endorsed_at FROM observed_values ORDER BY endorsed_at`
       assert.deepStrictEqual(
         rows.map((r) => ({ ...r })),

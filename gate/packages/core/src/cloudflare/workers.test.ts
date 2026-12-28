@@ -7,6 +7,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result, Schema } from "effect"
 import { canonicalJson } from "../intent"
 import { maxSelectedValues } from "../observed"
+import { renderBounds } from "../render-model"
 import { checkedCloudflareGrant, CloudflareGrantScope, cloudflareGrantContains, cloudflareGrantCovers, cloudflareGrantScopeFor } from "./grant"
 import { buildCloudflareIntent, gatherCloudflareIntent } from "./intent"
 import { classifyCloudflareWithLookups, CloudflareResolver } from "./lookup"
@@ -123,6 +124,10 @@ describe("a Cloudflare grant of several Workers", () => {
       const text = JSON.stringify(shown)
       assert.include(text, "/resources/0")
       assert.include(text, "/resources/1")
+      // Three 100-char Worker names still fit the render model's label bound.
+      const [first, second, third] = ["a".repeat(100), "b".repeat(100), "c".repeat(100)] as const
+      const longScope = scopeOf(yield* actionOf(deploy(first)), [`worker/${second}`, `worker/${third}`])
+      assert.isAtMost(cloudflarePresenter.grant(intent, "anyOperation", longScope).label.length, renderBounds.label)
     }),
   )
 
@@ -156,7 +161,7 @@ describe("the Workers a request may also name", () => {
   it.effect("add one rule each from now on, all or none, and only at the Worker's own reach", () =>
     Effect.gen(function* () {
       const intent = yield* intentOf(cloudflareDefaultPolicy, deploy("api"))
-      const next = cloudflareStopAskingFor(cloudflareDefaultPolicy, intent, "resource", undefined, ["worker/web", "worker/docs"])
+      const next = cloudflareStopAskingFor(cloudflareDefaultPolicy, intent, "resource", undefined, ["worker/web", "worker/web", "worker/docs"])
       const added = (next?.rules ?? []).slice(cloudflareDefaultPolicy.rules.length)
       assert.deepStrictEqual(
         added.map((r) => [r.action, r.account, r.resource, r.mode]).toSorted(),

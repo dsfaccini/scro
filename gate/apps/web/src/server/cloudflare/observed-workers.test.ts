@@ -147,4 +147,20 @@ describe("the Workers scro has seen", () => {
       assert.notInclude(values, "worker/w0")
     }).pipe(Effect.provide(layer())),
   )
+
+  it.effect("bound the grant label for long Worker names and deduplicate repeated selections", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const [a, b, c] = ["a".repeat(90), "b".repeat(90), "c".repeat(90)] as const
+      const api = yield* ask(a)
+      yield* ask(b)
+      yield* ask(c)
+      assert.strictEqual((yield* choose(browser, api, [`worker/${b}`, `worker/${b}`, `worker/${c}`])).status, 200)
+      const begun = yield* begin("approval.begin", { approval_id: api })
+      if (begun._tag !== "Success") return assert.fail("approval.begin refused")
+      const choice = begun.success.model.grant?.choices.find((item) => item.width === "anyOperation")
+      assert.include(choice?.scope, `"resources":["worker/${a}","worker/${b}","worker/${c}"]`)
+      assert.isAtMost(choice?.label.length ?? Infinity, 200)
+    }).pipe(Effect.provide(layer())),
+  )
 })

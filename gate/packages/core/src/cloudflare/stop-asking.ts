@@ -154,7 +154,7 @@ export const cloudflareStopAskingFor = (
   selected: ReadonlyArray<string> = [],
 ): CloudflarePolicy | undefined => {
   const own = cloudflareStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy
-  const others = selected.filter((r) => r !== cloudflareAskedAction(intent)?.resource)
+  const others = [...new Set(selected)].filter((r) => r !== cloudflareAskedAction(intent)?.resource)
   if (others.length === 0) return own
   if (reach !== "resource" || others.length >= maxSelectedValues || cloudflareSelectable(policy, intent, others).length !== others.length) return undefined
   return others.reduce<CloudflarePolicy | undefined>(

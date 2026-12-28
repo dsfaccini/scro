@@ -410,7 +410,7 @@ export const cloudflareApprovalPages: ApprovalPages<CloudflareGateTypes, GateSer
   // A pick the policy no longer asks about for every Worker falls back to the request's own, which the vault page then shows.
   grantOffer: (policy, intent, chosen) => {
     const own = cloudflareAskedAction(intent)?.resource
-    const selected = (chosen?.selected ?? []).filter((r) => r !== own)
+    const selected = [...new Set(chosen?.selected ?? [])].filter((r) => r !== own)
     return cloudflareGrantOffer(policy, intent, cloudflareSelectable(policy, intent, selected).length === selected.length ? selected : [])
   },
   checkedGrant: (policy, intent, text, known) => {

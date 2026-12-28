@@ -469,7 +469,7 @@ const widthLabel = (scope: CloudflareGrantScope): string => {
 const grant = (intent: CloudflareIntent, width: string, scope: CloudflareGrantScope): GrantPresentation => {
   const targets = Object.keys(scope.targets).toSorted()
   return {
-    label: widthLabel(scope),
+    label: label(widthLabel(scope)),
     tone: width === "exact" ? "info" : "warning",
     items: [
       code("/action", "Action"),
