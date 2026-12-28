@@ -1023,11 +1023,11 @@ function GrantDurationsField({ policy, edit }: { readonly policy: Policy; readon
     setError(null)
   }, [shown])
   if (edit === undefined) return <p className="small">Times offered: {shown}</p>
-  const set = (value: string) => {
+  const set = (value: string, focus = true) => {
     const result = setGrantDurations(policy, value)
     if (Result.isFailure(result)) {
       setError(result.failure)
-      focusField(input.current)
+      if (focus) focusField(input.current)
       return
     }
     setError(null)
@@ -1054,6 +1054,10 @@ function GrantDurationsField({ policy, edit }: { readonly policy: Policy; readon
               setText(e.target.value)
               setError(null)
             }}
+            // Leaving the field sets it, so Review changes never drops what the person typed.
+            onBlur={() => {
+              if (text !== shown) set(text, false)
+            }}
             placeholder="30 min, 2 h"
             autoComplete="off"
             enterKeyHint="done"
@@ -1062,11 +1066,9 @@ function GrantDurationsField({ policy, edit }: { readonly policy: Policy; readon
         <Button type="submit" size="sm">
           Set
         </Button>
-        {policy.grantDurations !== undefined && (
-          <Button size="sm" onClick={() => set("")}>
-            Use defaults
-          </Button>
-        )}
+        <Button size="sm" disabled={policy.grantDurations === undefined} onClick={() => set("")}>
+          Use defaults
+        </Button>
       </form>
       {error !== null && (
         <p className="field-error" role="alert">

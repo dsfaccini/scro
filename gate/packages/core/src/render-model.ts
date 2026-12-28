@@ -898,7 +898,7 @@ export const bundleActivateView = (change: {
       { ref: "/templateDigest", label: "Template digest", style: "code" },
       { ref: "/activationId", label: "Activation ID", style: "code" },
       { ref: "/agentId", label: isCloudJobInstance(change.groupId) ? "Cloud job" : "Machine", style: "code" },
-      ...(change.groupId === null ? [] : [{ ref: "/groupId", label: "Session group", style: "code" } satisfies ViewItem]),
+      ...(change.groupId === null ? [] : [{ ref: "/groupId", label: isCloudJobInstance(change.groupId) ? "Run" : "Session group", style: "code" } satisfies ViewItem]),
       { ref: "/description", label: "Description", style: "plain" },
       { ref: "/highImpact", label: "High impact", style: "plain" },
     ],

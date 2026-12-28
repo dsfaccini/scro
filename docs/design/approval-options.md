@@ -343,7 +343,9 @@ sentence name that grant alone. After the tap the page shows the outcome and
   refused with the cap named. Under a cap shorter than 4 h the default is
   1 h, or the cap when it is shorter still; 15 min is the default only when
   it is the cap (C-grant-duration-choices). A policy may offer other durations
-  in place of these; the cap is always offered (C-policy-grant-durations). A time over the cap is listed and
+  in place of these; the cap and a typed time stay on offer, and the default is
+  then 4 h, else 1 h, else the longest up to 4 h, else the shortest
+  (C-policy-grant-durations). A time over the cap is listed and
   cannot be picked. 4 h is a block of work, so
   a kind the person grants costs one or two taps a day.
 - **Uses start at the cap,** a runaway bound. The person can lower them in the

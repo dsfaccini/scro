@@ -117,6 +117,20 @@ describe("the sentence of an approval as a form (C-sentence-approval-form)", () 
     assert.deepStrictEqual(choosing(merge, everyone, "repo", "every octo repo"), { _tag: "StopAsking", reach: "owner", machine: "everyMachine" })
   })
 
+  it("C-policy-grant-durations: lists the policy's times and always takes a typed one beside them", () => {
+    const at = (grantDurations: ReadonlyArray<number>, durations: ReadonlyArray<number>) =>
+      timeChoices(detail(mergeOf("pull request 12"), { once: "", forAWhile: grants([width("exact", mergeOf("pull request 12"))], { durations, grantDurations }), stopAsking: null }), once)
+    const short = at([120], [60])
+    assert.isTrue(short.custom)
+    assert.deepStrictEqual(short.choices.map((c) => [c.text.replace(/,.*/, ""), c.pick !== null]), [
+      ["just once", true],
+      ["for 1 h", true],
+      ["for 2 h (the limit is 1 h)", false],
+    ])
+    assert.isTrue(at([480, 720], [240]).custom)
+    assert.isFalse(at([30], [1]).custom)
+  })
+
   it("leaves out a time and from now on where the gate offers none, and shows a time over the cap as not offered", () => {
     assert.deepStrictEqual(timeChoices(detail(undefined, null), once), { text: "just once", choices: [], custom: false })
     const d = detail(mergeOf("pull request 12"), { once: "", forAWhile: grants([width("exact", mergeOf("pull request 12"))], { durations: [60, 15] }), stopAsking: null })

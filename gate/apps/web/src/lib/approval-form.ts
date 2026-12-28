@@ -256,7 +256,8 @@ export const timeChoices = (
         : overCapTimes.map((m): FormChoice => ({ text: `for ${spanWords(m)} (the limit is ${spanWords(cap)}${widerHint(widerFor(m))})`, pick: null, selected: false }))
   return {
     text,
-    custom: cap > 0 && hasCustomDuration(cap),
+    // A policy's own list may hold nothing under a short cap, so a typed time is always there beside it.
+    custom: forAWhile?.grantDurations === undefined ? cap > 0 && hasCustomDuration(cap) : cap > 1,
     choices: [
       { text: "just once", pick: { _tag: "Once" }, selected: pick._tag === "Once" },
       ...teardownChoices,
