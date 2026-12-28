@@ -63,6 +63,9 @@ const widthKeys: Readonly<Record<FlyGrantWidth, ReadonlyArray<FlySignedKey>>> = 
 
 const appCreateOperations: ReadonlySet<string> = new Set(["Apps_create", "graphql:createApp"])
 
+/** Whether `wholeApp` would cover no more than `exact`: the app does not exist yet, or the request deletes it whole. */
+const wholeAppIsExact = (action: FlyCallAction): boolean => appCreateOperations.has(action.operationId) || action.action === "app.delete"
+
 /** Why `action` gets no grant, or `undefined` when it can. The cap is checked apart. */
 export const flyGrantIssue = (action: FlyCallAction): string | undefined => {
   if (action.lookupFailed !== undefined) return `${action.action} needs a lookup that failed, so it gets no grant`
@@ -116,13 +119,13 @@ export const flyWidthCapFor = (policy: Pick<FlyPolicy, "grantCaps">, action: Fly
   return create === undefined ? "none" : teardownCap(flyGrantCapFor(policy, create.deletes))
 }
 
-/** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource, `wholeApp` when it names an existing app. */
+/** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource, `wholeApp` when it names an app that exists and stays. */
 export const flyGrantWidthsFor = (action: FlyCallAction): ReadonlyArray<FlyGrantWidth> => {
   if (flyGrantIssue(action) !== undefined) return []
   return [
     "exact",
     ...(action.resource === "" ? [] : (["anyOperation"] satisfies ReadonlyArray<FlyGrantWidth>)),
-    ...(action.app === "" || appCreateOperations.has(action.operationId) ? [] : (["wholeApp"] satisfies ReadonlyArray<FlyGrantWidth>)),
+    ...(action.app === "" || wholeAppIsExact(action) ? [] : (["wholeApp"] satisfies ReadonlyArray<FlyGrantWidth>)),
     ...(flyTeardownCreate(action) === undefined ? [] : ([teardownWidth] satisfies ReadonlyArray<FlyGrantWidth>)),
   ]
 }

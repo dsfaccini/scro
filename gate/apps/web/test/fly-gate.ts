@@ -22,10 +22,11 @@ export const flyStamp = "f1".repeat(16)
 /** The org every app of the fake Machines API is in. */
 export const flyOrg = "personal"
 
-/** Every lookup answered: any app in `personal`, any volume with its snapshots on. */
+/** Every lookup answered: any app in `personal`, any volume with its snapshots on, no app with a volume. */
 export const answerEverything = (url: string): FlyLookupAnswer | undefined => {
   const volume = new RegExp(`^${M}/apps/[^/]+/volumes/([^/]+)$`).exec(url)
   if (volume !== null) return { status: 200, body: utf8(JSON.stringify({ id: volume[1], auto_backup_enabled: true })) }
+  if (new RegExp(`^${M}/apps/[^/]+/volumes$`).test(url)) return { status: 200, body: utf8("[]") }
   const app = new RegExp(`^${M}/apps/([^/]+)$`).exec(url)
   return app === null ? undefined : { status: 200, body: utf8(JSON.stringify({ name: app[1], organization: { slug: flyOrg } })) }
 }

@@ -115,7 +115,7 @@ export const brokerAuthorizerEnv = (): string => {
     `SCRO_PROXY_GATE_RAILWAY_FETCH_QUERIES=${railway.map(([, hash]) => hash).join(",")}`,
     "#",
     "# The fly gate's: its lookups on api.machines.dev (docs/design/fly.md §6.3).",
-    "# FETCH_PATHS: path globs the gate GETs: an app's org, a volume's snapshots, the token's org.",
+    "# FETCH_PATHS: path globs the gate GETs: an app's org, an app's volumes, a volume's snapshots, the token's org.",
     `SCRO_PROXY_GATE_FLY_FETCH_PATHS=${flyFetchPaths.join(",")}`,
     "",
   ].join("\n")

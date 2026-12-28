@@ -12,7 +12,9 @@ import type { FlyActionName } from "./actions"
  * A split: what the request shows that moves an operation to another row.
  * `show-secrets`: `show_secrets` other than `false` reads the values,
  * `secret.read`. `volume-snapshots`: a volume whose snapshots are off, or
- * unknown, is `store.destroy`.
+ * unknown, is `store.destroy`. An `app.delete` needs no split: every one waits
+ * for the `app-volumes` lookup, and an app that holds a volume, or whose
+ * volumes are unknown, is `store.destroy`.
  */
 export type FlySplit = "show-secrets" | "volume-snapshots"
 
@@ -27,7 +29,7 @@ const row = (action: FlyActionName, split?: FlySplit): FlyRow => (split === unde
 export const machinesRows: Readonly<Record<string, FlyRow>> = {
   Apps_list: row("read"),
   Apps_create: row("app.write"),
-  Apps_delete: row("store.destroy"),
+  Apps_delete: row("app.delete"),
   Apps_show: row("read"),
   App_Certificates_list: row("read"),
   App_Certificates_acme_create: row("network.write"),
@@ -168,7 +170,7 @@ export const mutationRows: Readonly<Record<string, FlyActionName>> = {
   createTemplateDeployment: "app.write",
   createThirdPartyConfiguration: "access.grant",
   deleteAddOn: "store.destroy",
-  deleteApp: "store.destroy",
+  deleteApp: "app.delete",
   deleteCertificate: "network.write",
   deleteDeploymentSource: "app.write",
   deleteLimitedAccessToken: "credential.revoke",

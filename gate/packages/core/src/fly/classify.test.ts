@@ -67,6 +67,30 @@ describe("Fly classifier", () => {
     ])
   })
 
+  it("waits for the volume list lookup before an app delete, over REST and GraphQL", () => {
+    for (const sent of [realRequests["app.delete"], gql("mutation($a: ID!) { deleteApp(appId: $a) { organization { id } } }", { a: app })]) {
+      const r = classified(sent)
+      const a = r.actions[0]
+      assert.deepStrictEqual([a?.action, a?.app, a?.unresolved], ["app.delete", app, ["org", "volumes"]])
+      assert.deepStrictEqual(a?.lookups, [
+        { kind: "app", app },
+        { kind: "app-volumes", app },
+      ])
+      assert.deepStrictEqual(r.findings, [{ kind: "app-snapshots" }])
+    }
+  })
+
+  it("keeps an app delete that names no app unresolved, and the other store deletes store.destroy", () => {
+    const unnamed = classified(gql('mutation { deleteApp(appId: "") { organization { id } } }')).actions[0]
+    assert.deepStrictEqual([unnamed?.unresolved, unnamed?.lookups], [["volumes"], []])
+    for (const sent of [
+      { method: "DELETE", url: `${M}/postgres/mpg-123` },
+      { method: "DELETE", url: `${M}/postgres/mpg-123/databases/app` },
+      gql('mutation { deleteAddOn(input: { name: "cache" }) { deletedAddOnName } }'),
+      gql('mutation { deleteOrganization(input: { organizationId: "o1" }) { deletedOrganizationId } }'),
+    ] satisfies ReadonlyArray<Sent>) assert.deepStrictEqual(actionsOf(sent), ["store.destroy"], JSON.stringify(sent))
+  })
+
   it("names an exec's command and a Machine update's image", () => {
     assert.deepStrictEqual(classified(realRequests["machine.exec"]).findings, [{ kind: "exec-command", command: "/scro-proxy lock" }])
     assert.deepStrictEqual(classified(realRequests["machine.write"]).findings, [{ kind: "image", image: `registry.fly.io/${app}:deployment-01JDZ` }])
@@ -140,7 +164,7 @@ describe("Fly classifier", () => {
 
   it("classifies every operation of a document, whatever operationName says", () => {
     const body = { query: "query A { viewer { id } } mutation B($a: ID!) { deleteApp(appId: $a) { organization { id } } }", operationName: "A", variables: { a: app } }
-    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${F}/graphql`, body }), ["read", "store.destroy"])
+    assert.deepStrictEqual(actionsOf({ method: "POST", url: `${F}/graphql`, body }), ["read", "app.delete"])
   })
 
   it("routes the registry: reads, uploads and manifests", () => {

@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, type Sentence, teardownWidth } from "@scro/core"
+import { anySentence, approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, type Sentence, teardownWidth } from "@scro/core"
 import {
   flyActions,
   applyFlyEdits,
@@ -138,7 +138,9 @@ const widthWords = (policy: FlyPolicy, intent: FlyIntent, action: FlyCallAction,
   const parts =
     operation === undefined
       ? undefined
-      : splitInAppTarget(
+      : operation.action === "app.delete"
+        ? appDeleteSentence(operation.target)
+        : splitInAppTarget(
           operationSentence(operation, { any: width !== "exact", ...(width === "wholeApp" && wholeAppTarget !== undefined ? { target: wholeAppTarget } : {}) }),
         )
   return { chip, reach: `do ${flyGrantText(scope)}`, ...(parts === undefined ? {} : { parts }) }
@@ -157,10 +159,14 @@ const operationIn = (intent: FlyIntent) => {
   return action === undefined ? undefined : operationOf(action, flyPresenter.approval(intent), flyIntentSummary(intent), flyReachWords, flyTargetNames)
 }
 
+/** `delete app shop`: the one operation of `app.delete` acts on its target whole, so its words take no `on`. */
+const appDeleteSentence = (target: string): Sentence => anySentence("app.delete", "delete", target)
+
 /** The approval sentence of the request: its operation on its target. */
 const requestSentence = (intent: FlyIntent) => {
   const operation = operationIn(intent)
-  return operation === undefined ? undefined : operationSentence(operation)
+  if (operation === undefined) return undefined
+  return operation.action === "app.delete" ? appDeleteSentence(operation.target) : operationSentence(operation)
 }
 
 const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
@@ -179,7 +185,7 @@ const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
       reach: draft.reach,
       chip: flyStopAskingChip(draft.reach, draft.rule),
       may: flyRuleReach(draft.rule),
-      parts: ruleSentence(action.action, flyRuleReach(draft.rule), flyReachWords[action.action], flyTargetNames),
+      parts: action.action === "app.delete" && draft.rule.app !== undefined ? appDeleteSentence(`app ${draft.rule.app} in org ${draft.rule.org ?? "*"}`) : ruleSentence(action.action, flyRuleReach(draft.rule), flyReachWords[action.action], flyTargetNames),
       anyOf: draft.anyOf,
       highImpact: flyAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
     })),

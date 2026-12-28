@@ -102,6 +102,29 @@ describe("Fly approval pages", () => {
     }),
   )
 
+  it.effect("reads an app delete as deleting that app, with the snapshots it takes and an exact grant only", () =>
+    Effect.gen(function* () {
+      for (const sent of [realRequests["app.delete"], gql("mutation($a: ID!) { deleteApp(appId: $a) { organization { id } } }", { a: app })]) {
+        const intent = yield* intentFor(sent, { [`${M}/apps/${app}/volumes`]: [] })
+        assert.strictEqual(sentenceText(flyApprovalPages.requestSentence?.(intent) ?? []), `delete app ${app}`)
+        assert.include(
+          intent.facts.map((f) => [f.label, f.value].join(": ")),
+          "Finding: Snapshots: Fly.io deletes every volume snapshot of the app too, so nothing restores a volume deleted earlier",
+        )
+        const options = flyApprovalPages.options(flyDefaultPolicy, intent)
+        assert.deepStrictEqual(options?.forAWhile?.widths.map((w) => w.key), ["exact"])
+        assert.isNull(options?.forAWhile?.preselected)
+        assert.deepStrictEqual(
+          options?.stopAsking?.reaches.map((r) => [r.reach, sentenceText(r.parts ?? [])]),
+          [
+            ["app", `delete app ${app} in org acme`],
+            ["org", "delete any app with no volume in org acme"],
+          ],
+        )
+      }
+    }),
+  )
+
   it.effect("does not preselect wholeApp on destructive or non-deploy machine.write operations", () =>
     Effect.gen(function* () {
       const del = yield* intentFor({ method: "DELETE", url: `${M}/apps/${app}/machines/${machine}` })

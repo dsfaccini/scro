@@ -14,6 +14,7 @@ import { classifyFlyWithLookups, type FlyCallAction, FlyLookupFailed, type FlyLo
 import { evaluateFly, flyDefaultPolicy, type FlyPolicy, type FlyRule } from "./policy"
 import { flyApprovalContext, flyGrantOffer, flyNoGrantReason, flyOperationWords, flyPreselectedWidth, flyPresenter } from "./present"
 import { flyTargetNames } from "./reach-words"
+import { flyRecheckDifference, flySignedAction } from "./recheck"
 import { app, call, F, gql, M, machine, R, realRequests, type Sent } from "./requests.fixture"
 import { flyStopAskingDrafts } from "./stop-asking"
 import { namedTarget } from "../sentence"
@@ -75,6 +76,10 @@ const one = (actions: ReadonlyArray<FlyCallAction>): FlyCallAction => {
 const onMachine = (id: string): Sent => ({ method: "POST", url: `${M}/apps/${app}/machines/${id}`, body: { config: { image: `registry.fly.io/${app}:deployment-01` } } })
 const stopMachine = (id: string): Sent => ({ method: "POST", url: `${M}/apps/${app}/machines/${id}/stop`, body: {} })
 const deleteVolume: Sent = { method: "DELETE", url: `${M}/apps/${app}/volumes/${volume}` }
+
+const appDeletes: ReadonlyArray<Sent> = [realRequests["app.delete"], gql("mutation($a: ID!) { deleteApp(appId: $a) { organization { id } } }", { a: app })]
+
+const withVolumes = (volumes: FlyLookupAnswer) => fakeFly({ [`${M}/apps/${app}`]: appAnswer(app), [`${M}/apps/${app}/volumes`]: volumes })
 
 const modeOf = (policy: FlyPolicy, action: FlyCallAction) => evaluateFly(policy, { agentId: "laptop", actions: [action] }).mode
 
@@ -143,6 +148,73 @@ describe("the lookups", () => {
       assert.strictEqual(unread.action, "store.destroy")
       assert.include(unread.lookupFailed ?? "", "snapshots")
       assert.strictEqual(modeOf(flyDefaultPolicy, unread), "deny")
+    }),
+  )
+
+  it.effect("ask for an app delete when the app holds no volume, read afresh each time, with an exact grant only", () =>
+    Effect.gen(function* () {
+      for (const sent of appDeletes) {
+        for (const none of [[], [{ id: volume, state: "destroyed" }]]) {
+          const fake = withVolumes(json(none))
+          const action = one(yield* actionsOf(sent, fake))
+          assert.deepInclude(action, { action: "app.delete", org, app, unresolved: [], unknown: [] })
+          assert.isUndefined(action.lookupFailed)
+          assert.strictEqual(modeOf(flyDefaultPolicy, action), "ask")
+          assert.deepStrictEqual(flyGrantWidthsFor(action), ["exact"])
+          yield* actionsOf(sent, fake)
+          assert.strictEqual(fake.seen.filter((url) => url.endsWith("/volumes")).length, 2)
+        }
+      }
+    }),
+  )
+
+  it.effect("make an app delete store.destroy when the app holds a volume, one still in pending_destroy included", () =>
+    Effect.gen(function* () {
+      const allowDeletes = withRules({ action: "app.delete", mode: "allow" })
+      for (const sent of appDeletes) {
+        for (const state of ["created", "pending_destroy", "a_state_scro_does_not_know"]) {
+          const action = one(yield* actionsOf(sent, withVolumes(json([{ id: "vol_gone", state: "destroyed" }, { id: volume, state }]))))
+          assert.strictEqual(action.action, "store.destroy", state)
+          assert.isUndefined(action.lookupFailed)
+          assert.isTrue(action.holdsVolume)
+          assert.strictEqual(modeOf(allowDeletes, action), "deny")
+        }
+      }
+    }),
+  )
+
+  it.effect("make an app delete store.destroy when a lookup fails or its answer cannot be read", () =>
+    Effect.gen(function* () {
+      const volumesUrl = `${M}/apps/${app}/volumes`
+      const allowDeletes = withRules({ action: "app.delete", mode: "allow" })
+      const fakes = [
+        () => fakeFly({}),
+        () => fakeFly(),
+        () => fakeFly({ [volumesUrl]: json([]) }),
+        () => withVolumes(json([], 500)),
+        () => withVolumes(json({ volumes: [] })),
+        () => withVolumes(json([{ id: volume }])),
+        () => withVolumes(json([null])),
+        () => withVolumes(json([], 200, "e2".repeat(16))),
+      ]
+      for (const sent of appDeletes) {
+        for (const [i, fake] of fakes.entries()) {
+          const action = one(yield* actionsOf(sent, fake()))
+          assert.strictEqual(action.action, "store.destroy", String(i))
+          assert.isDefined(action.lookupFailed, String(i))
+          assert.strictEqual(modeOf(allowDeletes, action), "deny", String(i))
+        }
+      }
+    }),
+  )
+
+  it.effect("fail the re-check of an approved app delete once the app holds a volume", () =>
+    Effect.gen(function* () {
+      const [sent] = appDeletes
+      if (sent === undefined) return assert.fail("no app delete")
+      const signed = (yield* actionsOf(sent, withVolumes(json([])))).map(flySignedAction)
+      assert.isUndefined(flyRecheckDifference(signed, yield* actionsOf(sent, withVolumes(json([])))))
+      assert.isDefined(flyRecheckDifference(signed, yield* actionsOf(sent, withVolumes(json([{ id: volume, state: "created" }])))))
     }),
   )
 })

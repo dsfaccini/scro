@@ -24,6 +24,8 @@ export const findingText = (
     }
     case "no-snapshots":
       return { label: "No snapshots", text: "the volume keeps no snapshot, so nothing restores it" }
+    case "app-snapshots":
+      return { label: "Snapshots", text: "Fly.io deletes every volume snapshot of the app too, so nothing restores a volume deleted earlier" }
   }
 }
 

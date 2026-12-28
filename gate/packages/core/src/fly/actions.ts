@@ -12,6 +12,7 @@ export type FlyActionName =
   | "logs.read"
   | "secret.read"
   | "app.write"
+  | "app.delete"
   | "machine.write"
   | "machine.lease"
   | "machine.exec"
@@ -87,6 +88,7 @@ export const flyActions: Readonly<Record<FlyActionName, FlyActionMeta>> = {
     appNarrower,
   ), "Secret values work outside scro, so grants stay capped at 15 min and 5 uses."),
   "app.write": withCapReason(ask("Create an app or change its settings, builds or deploy source", hour20), "App configuration changes affect deployments and build sources, so grants stay capped at 1 h and 20 uses."),
+  "app.delete": withCapReason(ask("Delete an app that holds no volume", hour5), "Deleting an app stops its traffic and removes its secrets, images and addresses for good, so grants stay capped at 1 h and 5 uses."),
   "machine.write": withCapReason(loophole(
     ask("Change what an app's Machines run: create, update, start, stop or destroy a Machine, a release, an image push", limit(15, 50)),
     codeRisk,
@@ -121,7 +123,7 @@ export const flyActions: Readonly<Record<FlyActionName, FlyActionMeta>> = {
   // The removals of `credential.mint` and `access.grant`, which hand out nothing (C34).
   "credential.revoke": withCapReason(ask("Delete a token, a WireGuard peer, a membership, an invitation or a trust", hour20), "Revoking credentials or access can break services relying on them, so grants stay capped at 1 h and 20 uses."),
   "access.grant": locked("Decide whom the org trusts: invitations, memberships, third-party token issuers, cross-org replays, moving an app"),
-  "store.destroy": locked("Destroy a whole store irreversibly: an app, an org, a Postgres cluster or database, an add-on, a volume no snapshot restores"),
+  "store.destroy": locked("Destroy a whole store irreversibly: an app that holds a volume, an org, a Postgres cluster or database, an add-on, a volume no snapshot restores"),
   "spend.commit": ask("Commit spend: a paid add-on or extension, or its plan"),
   "user.write": deny("Change the user's own account or session"),
   "write.other": withCapReason(ask("Any other operation the models name, keyed by its name", hour20), "Unclassified operations have unknown impact, so grants stay capped at 1 h and 20 uses."),
@@ -133,6 +135,7 @@ export const flyActionNames: ReadonlyArray<FlyActionName> = Object.keys(flyActio
 /** Actions an agent's proposal cannot make `allow` (§6.4, H). Every `deny` row counts too (`isFlyHighImpact`). */
 export const flyHighImpactActions: ReadonlyArray<FlyActionName> = [
   "secret.read",
+  "app.delete",
   "machine.write",
   "machine.exec",
   "volume.delete",

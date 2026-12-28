@@ -113,6 +113,16 @@ export const flyUnclassifiedMessage = (call: { readonly method: string; readonly
     : `scro: denied ${call.method} ${revealInvisible(url === null ? call.url : `${url.host}${url.pathname}`)}: ${failure.message}`
 }
 
+/** Why an app delete is locked: the volume the app holds and the ways past it, or the lookup that failed. */
+const appDeleteDenyMessage = (what: string, action: FlyCallAction): string =>
+  action.holdsVolume === true
+    ? [
+        `scro: denied ${what}: the app still holds a volume, and deleting the app destroys its volumes and their snapshots, which no policy can allow`,
+        "Delete the app's volumes first with fly volumes destroy, which asks when a volume's snapshots are on, then send the request again. Fly.io keeps a deleted volume for 24 hours, or a week when it moved the volume to another host, and it counts until then.",
+        `Or ask the person to delete the app in the Fly.io dashboard: https://fly.io/apps/${action.app ?? ""}/settings`,
+      ].join("\n")
+    : `scro: denied ${what}: scro could not read the app and its volumes, so it counts as destroying a volume, and the action is locked and no policy can allow it\n${action.lookupFailed ?? ""}`
+
 /** Why the Fly policy denied a call, for the deny message. */
 export const flyPolicyDenyMessage = (decision: FlyDecision): string => {
   const denied = decision.actions.find((d) => d.mode === "deny")
@@ -120,6 +130,7 @@ export const flyPolicyDenyMessage = (decision: FlyDecision): string => {
   const what = flyActionText(denied.action)
   switch (denied.because._tag) {
     case "Locked": {
+      if (denied.action.lookups.some((l) => l.kind === "app-volumes")) return appDeleteDenyMessage(what, denied.action)
       const help = denied.action.action === "wireguard.connect" ? `\n${wireguardHelp}` : ""
       return denied.action.lookupFailed === undefined
         ? `scro: denied ${what}: the action is locked and no policy can allow it${help}`
