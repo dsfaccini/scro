@@ -5,7 +5,6 @@
  * serve its records beside the other gates'.
  */
 import {
-  anySentence,
   approvalSchemas,
   boundText,
   choice,
@@ -15,7 +14,6 @@ import {
   lowerRuleAndGrantCapPolicy,
   resolveScopeAxis,
   revealInvisible,
-  ruleSentence,
   type ScopeAxis,
   type Sentence,
   sentence,
@@ -65,6 +63,7 @@ import {
   workspacePolicyDiff,
   workspacePolicyEnds,
   WorkspaceProposalChange,
+  workspaceReachChips,
   workspaceReachWords,
   workspaceRecipientAxis,
   workspaceRoleAxis,
@@ -77,7 +76,7 @@ import {
 } from "@scro/core/googleworkspace"
 import { Effect, Result, Schema } from "effect"
 import { ruleLoopholesWith } from "../../lib/policy-view"
-import { gateApprovalOptions } from "../approvals/gate-options"
+import { gateApprovalOptions, shortAnySentence, shortRuleSentence } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
@@ -357,32 +356,35 @@ const eventRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): Senten
 const isActionName = (action: string): action is WorkspaceActionName => Object.hasOwn(workspaceActions, action)
 
 /** The approval sentence of a non-recipient rule, naming files, folders, and calendars with `workspaceReachWords`. */
-const otherRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): Sentence | undefined => {
+const otherRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): { readonly parts: Sentence; readonly scopeDetail?: string | undefined } | undefined => {
   const { file, folder, calendar } = rule.when ?? {}
   const noun = fileNoun(intent)
   if (rule.action === "file.write") {
     if (file !== undefined && folder !== undefined) {
-      return sentence`put ${choice("file", `${noun} ${shownFile(intent, file)}`)} in folder ${fact(folder)}`
+      return { parts: sentence`put ${choice("file", `${noun} ${shownFile(intent, file)}`)} in folder ${fact(folder)}` }
     }
     if (folder !== undefined) {
-      return sentence`put ${choice("file", "any file")} in folder ${fact(folder)}`
+      return { parts: sentence`put ${choice("file", "any file")} in folder ${fact(folder)}` }
     }
     if (file !== undefined) {
-      return anySentence("file.write", workspaceReachWords["file.write"], `${noun} ${shownFile(intent, file)}`)
+      return shortAnySentence("file.write", workspaceReachWords["file.write"], workspaceReachChips["file.write"], `${noun} ${shownFile(intent, file)}`)
     }
   }
   if (rule.action === "event.move" && calendar !== undefined) {
-    return sentence`move any event from calendar ${fact(calendar)} to any calendar`
+    return { parts: sentence`move any event from calendar ${fact(calendar)} to any calendar` }
   }
   if (rule.action.startsWith("write.other:")) {
     const methodId = rule.action.slice("write.other:".length)
-    return [fact(workspaceOtherRulePhrase(methodId))]
+    return { parts: [fact(workspaceOtherRulePhrase(methodId))] }
   }
   if (!isActionName(rule.action)) return undefined
   const phrase = workspaceReachWords[rule.action]
-  if (file !== undefined) return anySentence(rule.action, phrase, `${noun} ${shownFile(intent, file)}`)
-  if (calendar !== undefined) return anySentence(rule.action, phrase, `calendar ${calendar}`)
-  if (phrase !== undefined) return [fact(typeof phrase === "string" ? phrase : phrase[1])]
+  const chip = workspaceReachChips[rule.action]
+  if (file !== undefined) return shortAnySentence(rule.action, phrase, chip, `${noun} ${shownFile(intent, file)}`)
+  if (calendar !== undefined) return shortAnySentence(rule.action, phrase, chip, `calendar ${calendar}`)
+  if (phrase !== undefined) {
+    return shortAnySentence(rule.action, phrase, chip, "")
+  }
   return undefined
 }
 
@@ -528,18 +530,24 @@ const workspaceOptions = (policy: WorkspacePolicy, intent: WorkspaceIntent) => {
     scopeAxes: runtimeAxes(policy, action, intent.request.account),
     drafts: workspaceStopAskingDrafts(policy, intent).map((draft) => {
       const may = workspaceRuleReach(draft.rule, intent)
-      const parts =
+      const other = otherRuleSentence(intent, draft.rule)
+      const directParts =
         mailRuleSentence(intent, draft.rule) ??
         shareRuleSentence(intent, draft.rule) ??
-        eventRuleSentence(intent, draft.rule) ??
-        otherRuleSentence(intent, draft.rule) ??
-        ruleSentence(draft.rule.action, may)
+        eventRuleSentence(intent, draft.rule)
+      const fallback =
+        directParts === undefined && other === undefined
+          ? shortRuleSentence(draft.rule.action, may, undefined, undefined)
+          : undefined
+      const parts = directParts ?? other?.parts ?? fallback?.parts
+      const scopeDetail = other?.scopeDetail ?? fallback?.scopeDetail
       const stillAsks =
         draft.rule.action === "file.write" && draft.rule.when?.file !== undefined && draft.rule.when?.folder === undefined
           ? ["putting it in another folder"]
           : undefined
       return {
-        parts,
+        ...(parts === undefined ? {} : { parts }),
+        ...(scopeDetail === undefined ? {} : { scopeDetail }),
         ...(stillAsks === undefined ? {} : { stillAsks }),
         reach: draft.reach,
         chip: workspaceRuleChip(draft.rule, intent) || draft.rule.action,

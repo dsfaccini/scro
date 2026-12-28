@@ -2,8 +2,9 @@ import { quoteSuppliedText, revealInvisible } from "@scro/core"
 import { Link } from "@tanstack/react-router"
 import type { ApprovalSummary } from "../lib/approval-api"
 import { DisplayHint } from "./AgentBlock"
+import { gateName } from "../lib/gate-name"
 import { Icon } from "./icons"
-import { ProviderBadge } from "./ProviderIcon"
+import { isGenericProvider, ProviderBadge } from "./ProviderIcon"
 import { Ago } from "./ui"
 
 /**
@@ -65,6 +66,12 @@ export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSu
           </span>
         )}
         <span className="list-meta">
+          {isGenericProvider(approval.gate) && (
+            <span className="queue-provider-touch">
+              {gateName(approval.gate)}
+              {sep}
+            </span>
+          )}
           {approval.instanceId != null && (
             <>
               <code translate="no">{revealInvisible(approval.instanceId)}</code>

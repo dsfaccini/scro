@@ -1,7 +1,7 @@
 /**
  * Stores and page hooks for the opt-in shared direct LLM gate (`llm`).
  */
-import { anyOperation, approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, lowerRuleAndGrantCapPolicy, modelSentence, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, titleWords } from "@scro/core"
+import { approvalSchemas, choice, entityChipsFromAxes, fact, type GrantError, lowerRuleAndGrantCapPolicy, modelSentence, reachChipOf, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, titleWords } from "@scro/core"
 import {
   applyLlmEdits,
   checkedLlmGrant,
@@ -45,6 +45,7 @@ import {
   parseLlmIntent,
   llmPolicyRules,
   llmPresenter,
+  llmReachChips,
   llmReachWords,
 } from "@scro/core/llm"
 import { Effect, Result, Schema } from "effect"
@@ -111,11 +112,13 @@ const widthWords = (policy: LlmPolicy, intent: LlmIntent, action: LlmCallAction,
         : width === "anyOperation"
           ? `Any ${action.action} op`
           : "This operation"
+  const wideChip = width === "exact" ? undefined : reachChipOf(action.action, llmReachWords[action.action], llmReachChips[action.action])
   return {
     chip,
     reach: `do ${llmGrantText(scope)}`,
+    ...(wideChip?.scopeDetail === undefined ? {} : { scopeDetail: wideChip.scopeDetail }),
     parts: llmSentence(
-      width === "exact" ? { operation: operationWordsOf(intent) } : anyOperation(action.action, llmReachWords[action.action]),
+      wideChip === undefined ? { operation: operationWordsOf(intent) } : { operation: wideChip.chip, joins: wideChip.joins },
       width === "anyModel" ? "any model" : scope.targets.model,
       scope.targets.provider,
     ),
@@ -197,18 +200,22 @@ const llmOptions = (policy: LlmPolicy, intent: LlmIntent) => {
     width: (width) => widthWords(policy, intent, action, width),
     preselected: undefined,
     scopeAxes: llmRuntimeAxes(policy, intent),
-    drafts: llmStopAskingDrafts(policy, intent).map((draft) => ({
-      reach: draft.reach,
-      chip: stopAskingChip(draft.reach, draft.rule.model, draft.rule.provider ?? action.provider),
-      may: llmRuleReach(draft.rule),
-      parts: llmSentence(
-        anyOperation(action.action, llmReachWords[action.action]),
-        draft.rule.model === "*" || (draft.rule.model === undefined && isLlmModelAction(action)) ? "any known model" : draft.rule.model,
-        draft.rule.provider ?? "any provider",
-      ),
-      anyOf: draft.anyOf,
-      highImpact: llmAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
-    })),
+    drafts: llmStopAskingDrafts(policy, intent).map((draft) => {
+      const draftChip = reachChipOf(action.action, llmReachWords[action.action], llmReachChips[action.action])
+      return {
+        reach: draft.reach,
+        chip: stopAskingChip(draft.reach, draft.rule.model, draft.rule.provider ?? action.provider),
+        may: llmRuleReach(draft.rule),
+        ...(draftChip.scopeDetail === undefined ? {} : { scopeDetail: draftChip.scopeDetail }),
+        parts: llmSentence(
+          { operation: draftChip.chip, joins: draftChip.joins },
+          draft.rule.model === "*" || (draft.rule.model === undefined && isLlmModelAction(action)) ? "any known model" : draft.rule.model,
+          draft.rule.provider ?? "any provider",
+        ),
+        anyOf: draft.anyOf,
+        highImpact: llmAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+      }
+    }),
   })
 }
 

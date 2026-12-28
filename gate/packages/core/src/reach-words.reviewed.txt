@@ -292,7 +292,7 @@ aws object.read
   says: read
   says: read any object
   chip: read
-  anywhere.chip: read
+  anywhere.chip: read any object
   bedrock-runtime ApplyGuardrail
   bedrock-runtime Converse
   bedrock-runtime ConverseStream
@@ -314,7 +314,7 @@ aws parameter.read
   says: read
   says: read any parameter
   chip: read
-  anywhere.chip: read
+  anywhere.chip: read any parameter
   ssm GetParameter
   ssm GetParameterHistory
   ssm GetParameters
@@ -2807,7 +2807,7 @@ railway service.create
   says: create any service in
   says: create any service
   chip: create any service (joins:" in")
-  anywhere.chip: create any service (joins:" in")
+  anywhere.chip: create any service
   mutation dockerComposeImport
   mutation githubRepoDeploy
   mutation serviceCreate

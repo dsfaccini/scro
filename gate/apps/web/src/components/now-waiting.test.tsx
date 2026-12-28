@@ -246,14 +246,41 @@ describe("Now's Waiting for you", () => {
     assert.include(html, 'class="gate-badge" data-tip="GitHub"')
     assert.include(html, 'class="gate-badge" data-tip="Fly.io"')
     assert.include(html, 'class="gate-badge" data-tip="custom-provider"')
-    // Provider name no longer sits in the bottom list-meta row.
-    const metaBlocks = [...html.matchAll(/class="list-meta">([\s\S]*?)<\/span>/g)].map((m) => m[1] ?? "")
+    // Brand marks stay icon-only (no .queue-provider-touch in .list-meta); generic/unknown marks emit .queue-provider-touch for @media (hover: none).
+    const metaBlocks = [...html.matchAll(/class="list-meta">([\s\S]*?)<\/span>(?=\s*<\/span>|\s*<span class="chevron">)/g)].map((m) => m[1] ?? "")
     assert.isAbove(metaBlocks.length, 0)
-    for (const meta of metaBlocks) {
-      assert.notInclude(meta, "Cloudflare")
-      assert.notInclude(meta, "Fly.io")
-      assert.notInclude(meta, "custom-provider")
-    }
+    assert.notInclude(html, 'class="queue-provider-touch">Cloudflare')
+    assert.notInclude(html, 'class="queue-provider-touch">GitHub')
+    assert.notInclude(html, 'class="queue-provider-touch">Fly.io')
+    assert.include(html, 'class="queue-provider-touch">custom-provider')
+    // Also verify all generic line-icon gates emit .queue-provider-touch on QueueItem.
+    const genericGates: ReadonlyArray<string> = ["pg", "mcp", "llm", "ssbroker", "route"]
+    const genericRouter = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <>
+            {genericGates.map((gate) => (
+              <QueueItem
+                key={gate}
+                agentId="buildbox"
+                approval={{
+                  id: `apr_${gate}`,
+                  gate,
+                  summary: `${gate}.call target`,
+                  title: null,
+                  createdAt: t0 - minute,
+                  waiting: true,
+                }}
+              />
+            ))}
+          </>
+        ),
+      }),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    })
+    await genericRouter.load()
+    const genericHtml = renderToStaticMarkup(<RouterProvider router={genericRouter} />)
+    assert.strictEqual(genericHtml.match(/class="queue-provider-touch"/g)?.length, genericGates.length)
     // Grouped/agentless QueueItem omits the machine chip and separator (no orphan dot).
     const ghRow = html.slice(html.indexOf("pull_request.merge") - 400, html.indexOf("pull_request.merge"))
     assert.notInclude(ghRow, "queue-sep")

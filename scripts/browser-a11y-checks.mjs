@@ -289,9 +289,35 @@ export async function checkDecisionScreen(page) {
         wrong.push(`${name(quiet)} and ${name(main)} do not stand side by side at one height; keep .ask-buttons a row of two equal cells`)
       }
     }
-    const gap = window.innerHeight - bar.getBoundingClientRect().bottom
-    if (window.matchMedia("(width < 45rem)").matches && Math.abs(gap) > 1) {
-      wrong.push(`the buttons end ${Math.round(gap)}px above the screen's end; keep .ask-foot sticky at bottom: 0, the last child of .ask, with nothing after .ask on the page`)
+    const barPos = getComputedStyle(bar).position
+    const isPinned = barPos === "sticky" || barPos === "fixed"
+    const barRect = bar.getBoundingClientRect()
+    const notes = view.querySelector(".ask-notes")
+    const more = view.querySelector(".ask-more")
+    if (notes && shown(notes)) {
+      const notesStyle = getComputedStyle(notes)
+      if (notesStyle.maskImage !== "none" || notesStyle.webkitMaskImage !== "none") {
+        wrong.push(".ask-notes must not fade out warnings with a mask; switch .ask-foot to normal flow instead")
+      }
+      if (notesStyle.overflowY === "auto" || notesStyle.overflowY === "scroll" || notesStyle.overflowY === "hidden") {
+        wrong.push(".ask-notes must not clip or scroll warnings independently; let them show in full above .ask-foot")
+      }
+      const notesRect = notes.getBoundingClientRect()
+      if (notesRect.bottom > barRect.top + 1) {
+        wrong.push(`.ask-notes ends ${Math.round(notesRect.bottom - barRect.top)}px below .ask-foot.top; never clip a warning behind .ask-foot`)
+      }
+    }
+    const gap = window.innerHeight - barRect.bottom
+    if (window.matchMedia("(width < 45rem)").matches) {
+      if (isPinned && Math.abs(gap) > 1) {
+        wrong.push(`the pinned buttons end ${Math.round(gap)}px above the screen's end; keep .ask-foot.is-sticky pinned at bottom: 0`)
+      }
+      if (!isPinned && !denying && more && shown(more)) {
+        const moreRect = more.getBoundingClientRect()
+        if (barRect.bottom > moreRect.top + 1) {
+          wrong.push(".ask-foot in normal flow must sit before Request details (.ask-more)")
+        }
+      }
     }
 
     for (const el of view.querySelectorAll('select:not(.ask-word *), fieldset, [aria-pressed], [role="combobox"], [role="listbox"], [role="switch"], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"]), .ask-body .btn')) {

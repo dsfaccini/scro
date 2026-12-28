@@ -99,8 +99,11 @@ describe("Cloudflare ai.invoke composable server routes (#84)", () => {
       if (options !== null) {
         const says = saidOf("cloudflare", cloudflareApprovalPages, intent, options)
         assert.deepStrictEqual(says.choices("exact", "model"), [model, "@cf/meta/*", "any model"])
-        for (const width of ["modelFamily", "anyModel"]) assert.include(says.width(width), "any AI or browser request")
-        assert.notInclude(says.width("exact"), "any AI or browser request")
+        for (const width of ["modelFamily", "anyModel"]) {
+          assert.include(says.width(width), "run AI")
+          assert.include(options.forAWhile?.widths.find((w) => w.key === width)?.scopeDetail ?? "", "any AI or browser request")
+        }
+        assert.notInclude(says.width("exact"), "run AI")
         assert.lengthOf(new Set(says.widths), 4)
         assert.lengthOf(new Set(says.reaches), 3)
       }

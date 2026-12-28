@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside GitHub's and AWS's.
  */
-import { anyOperation, approvalSchemas, choice, type EntityChip, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, modelSentence, operationSentence, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, titleWords } from "@scro/core"
+import { approvalSchemas, choice, type EntityChip, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, modelSentence, operationSentence, reachChipOf, resolveScopeAxis, type ScopeAxis, type Sentence, sentence, titleWords } from "@scro/core"
 import {
   type GcpActionName,
   gcpActions,
@@ -54,6 +54,7 @@ import {
   vertexMethodShort,
   gcpPolicyRules,
   gcpPresenter,
+  gcpReachChips,
   gcpReachWords,
 } from "@scro/core/gcp"
 import { Effect, Result, Schema } from "effect"
@@ -231,32 +232,37 @@ const buildVertexSentence = (
     readonly locationMatch: GcpLocationMatch
     readonly operationMatch: GcpOperationMatch
   },
-): Sentence => {
+): { readonly parts: Sentence; readonly scopeDetail?: string | undefined } => {
   const asked = gcpAskedAction(intent)
   const model = asked?.targets.model ?? options.targets.model
   const endpoint = asked?.targets.endpoint ?? options.targets.endpoint
   const location = asked?.targets.location ?? options.targets.location
   const project = options.targets.project ?? asked?.targets.project
   const title = gcpPresenter.approval(intent)[0]?.title
-  return modelSentence({
-    ...(options.operationMatch === "anyAction" || title === undefined
-      ? anyOperation(options.action, gcpReachWords[options.action])
-      : { operation: vertexOperationWords(title) }),
-    model:
-      options.modelMatch === "any"
-        ? "any model"
-        : (model ?? (endpoint === undefined ? gcpResourceText(options.resource, false) : `endpoint ${endpoint}`)),
-    place:
-      options.locationMatch === "any"
-        ? "in any location"
-        : location === undefined
-          ? "in this location"
-          : `in ${location}`,
-    ...(project === undefined ? {} : { rest: ` of project ${project}` }),
-  })
+  const chip =
+    options.operationMatch === "anyAction" || title === undefined
+      ? reachChipOf(options.action, gcpReachWords[options.action], gcpReachChips[options.action])
+      : undefined
+  return {
+    parts: modelSentence({
+      ...(chip === undefined ? { operation: vertexOperationWords(title ?? "") } : { operation: chip.chip, joins: chip.joins }),
+      model:
+        options.modelMatch === "any"
+          ? "any model"
+          : (model ?? (endpoint === undefined ? gcpResourceText(options.resource, false) : `endpoint ${endpoint}`)),
+      place:
+        options.locationMatch === "any"
+          ? "in any location"
+          : location === undefined
+            ? "in this location"
+            : `in ${location}`,
+      ...(project === undefined ? {} : { rest: ` of project ${project}` }),
+    }),
+    ...(chip?.scopeDetail === undefined ? {} : { scopeDetail: chip.scopeDetail }),
+  }
 }
 
-const vertexSentence = (intent: GcpIntent, scope: GcpGrantScope): Sentence => {
+const vertexSentence = (intent: GcpIntent, scope: GcpGrantScope): { readonly parts: Sentence; readonly scopeDetail?: string | undefined } => {
   const m = effectiveGcpMatchers(scope)
   return buildVertexSentence(intent, {
     action: scope.action,
@@ -286,7 +292,7 @@ const requestSentence = (intent: GcpIntent) => {
       modelMatch: "exact",
       locationMatch: "exact",
       operationMatch: "exact",
-    })
+    }).parts
   }
   const title = gcpPresenter.approval(intent)[0]?.title
   if (
@@ -313,6 +319,7 @@ const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
     agentId: intent.agentId,
     action: action.action,
     phrase: gcpReachWords[action.action],
+    chip: gcpReachChips[action.action],
     offer: gcpGrantOffer(policy, intent),
     grantDurations: policy.grantDurations,
     capReason: gcpActions[action.action].capReason,
@@ -322,48 +329,60 @@ const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
       if (scope === undefined) return undefined
       const cap = gcpGrantCapFor(policy, action.action, width)
       const reach = isVertexComposableAction(action.action) ? `run ${vertexInvokeGrantSentence(intent, scope)}` : `do ${gcpGrantText(scope)}`
-      const parts = isVertexComposableAction(action.action) ? vertexSentence(intent, scope) : operation === undefined ? undefined : operationSentence(operation)
+      const built = isVertexComposableAction(action.action)
+        ? vertexSentence(intent, scope)
+        : operation === undefined
+          ? undefined
+          : { parts: operationSentence(operation) }
       return {
         chip: gcpWidthChip(width),
         reach,
-        ...(parts === undefined ? {} : { parts }),
+        ...(built === undefined ? {} : { parts: built.parts }),
+        ...(built?.scopeDetail === undefined ? {} : { scopeDetail: built.scopeDetail }),
         ...(cap === "none" ? {} : { cap }),
         ...(width === "exact" ? {} : { tone: "warning" as const }),
       }
     },
     preselected: undefined,
     scopeAxes: gcpRuntimeAxes(policy, intent, action),
-    drafts: gcpStopAskingDrafts(policy, intent).map((draft) => ({
-      reach: draft.reach,
-      chip: draft.reach === "project" && !isVertexComposableAction(draft.rule.action) ? "whole project" : gcpRuleChip(draft.rule),
-      may: gcpRuleReach(draft.rule),
-      ...(isVertexComposableAction(draft.rule.action) && draft.rule.resource === undefined && draft.rule.when?.endpoint === undefined
-        ? {
-            parts: modelSentence({
-              ...anyOperation(action.action, gcpReachWords[action.action]),
-              model:
-                draft.rule.when?.model === undefined
-                  ? "any model or endpoint"
-                  : draft.rule.when.model === "*"
-                    ? "any model"
-                    : draft.rule.when.model,
-              place: draft.rule.location === undefined ? "in any location" : `in ${draft.rule.location}`,
-              ...(draft.rule.project === undefined ? {} : { rest: ` of project ${draft.rule.project}` }),
-            }),
-          }
-        : isVertexComposableAction(draft.rule.action) && draft.rule.when?.endpoint !== undefined
+    drafts: gcpStopAskingDrafts(policy, intent).map((draft) => {
+      const vertexChip = reachChipOf(action.action, gcpReachWords[action.action], gcpReachChips[action.action])
+      return {
+        reach: draft.reach,
+        chip: draft.reach === "project" && !isVertexComposableAction(draft.rule.action) ? "whole project" : gcpRuleChip(draft.rule),
+        may: gcpRuleReach(draft.rule),
+        ...(isVertexComposableAction(draft.rule.action) && draft.rule.resource === undefined && draft.rule.when?.endpoint === undefined
           ? {
               parts: modelSentence({
-                ...anyOperation(action.action, gcpReachWords[action.action]),
-                model: `endpoint ${draft.rule.when.endpoint}`,
+                operation: vertexChip.chip,
+                joins: vertexChip.joins,
+                model:
+                  draft.rule.when?.model === undefined
+                    ? "any model or endpoint"
+                    : draft.rule.when.model === "*"
+                      ? "any model"
+                      : draft.rule.when.model,
                 place: draft.rule.location === undefined ? "in any location" : `in ${draft.rule.location}`,
                 ...(draft.rule.project === undefined ? {} : { rest: ` of project ${draft.rule.project}` }),
               }),
+              ...(vertexChip.scopeDetail === undefined ? {} : { scopeDetail: vertexChip.scopeDetail }),
             }
-          : {}),
-      anyOf: draft.anyOf,
-      highImpact: gcpAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
-    })),
+          : isVertexComposableAction(draft.rule.action) && draft.rule.when?.endpoint !== undefined
+            ? {
+                parts: modelSentence({
+                  operation: vertexChip.chip,
+                  joins: vertexChip.joins,
+                  model: `endpoint ${draft.rule.when.endpoint}`,
+                  place: draft.rule.location === undefined ? "in any location" : `in ${draft.rule.location}`,
+                  ...(draft.rule.project === undefined ? {} : { rest: ` of project ${draft.rule.project}` }),
+                }),
+                ...(vertexChip.scopeDetail === undefined ? {} : { scopeDetail: vertexChip.scopeDetail }),
+              }
+            : {}),
+        anyOf: draft.anyOf,
+        highImpact: gcpAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+      }
+    }),
   })
 }
 

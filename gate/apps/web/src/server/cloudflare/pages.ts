@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { anyOperation, anySentence, approvalSchemas, type ApprovalStateOf, entityChipsFromAxes, fact, type GrantError, GrantLimit, lowerRuleAndGrantCapPolicy, modelSentence, namedTarget, operationSentence, type OperationWords, resolveScopeAxis, type ScopeAxis, type Sentence, shownName, teardownWidth } from "@scro/core"
+import { approvalSchemas, type ApprovalStateOf, entityChipsFromAxes, fact, type GrantError, GrantLimit, lowerRuleAndGrantCapPolicy, modelSentence, namedTarget, operationSentence, type OperationWords, reachChipOf, resolveScopeAxis, type ScopeAxis, type Sentence, shownName, teardownWidth } from "@scro/core"
 import {
   anyResourceLabel,
   cloudflareActions,
@@ -56,6 +56,7 @@ import {
   parseCloudflareIntent,
   stripCloudflareModelPrefix,
   cloudflarePresenter,
+  cloudflareReachChip,
   cloudflareReachPhrase,
   cloudflareReachWords,
   cloudflarePolicyRules,
@@ -65,7 +66,7 @@ import {
   cloudflareWidthCapFor,
 } from "@scro/core/cloudflare"
 import { Effect, Result, Schema, SchemaTransformation } from "effect"
-import { gateApprovalOptions, operationOf, teardownWords } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf, shortAnySentence, shortOperationSentence, teardownWords } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import { ruleLoopholesWith } from "../../lib/policy-view"
@@ -232,26 +233,42 @@ const widthWords = (policy: CloudflarePolicy, intent: CloudflareIntent, action: 
       ? [{ kind: "word", text: " " }, fact(`of type ${scope.targets.recordType}`)]
       : []
   const widePhrase = action.action === "d1.write" ? "change, import into or undelete" : cloudflareReachPhrase(action.action, action.resource)
+  const chipOverride =
+    action.action === "d1.write" && isAnyResource
+      ? { chip: "manage", joins: "", scopeDetail: "Covers changing, importing into or undeleting any D1 database." }
+      : cloudflareReachChip(action.action, action.resource)
+  const modelWide =
+    isModelTarget(action) && width !== "exact"
+      ? reachChipOf(action.action, cloudflareReachWords[action.action], chipOverride)
+      : undefined
+  const wideSentence =
+    operation === undefined || isModelTarget(action)
+      ? undefined
+      : isAnyResource
+        ? shortAnySentence(action.action, widePhrase, chipOverride, anyResourceLabel(action.action, scope.targets.resource))
+        : shortOperationSentence(operation, chipOverride, {
+            any: width === "anyOperation",
+            ...(baseTarget === undefined ? {} : { target: baseTarget }),
+          })
+  const scopeDetail = modelWide?.scopeDetail ?? wideSentence?.scopeDetail
   return {
     chip,
     reach: `do ${cloudflareGrantText(scope)}`,
+    ...(scopeDetail === undefined ? {} : { scopeDetail }),
     ...(operation === undefined
       ? {}
       : {
           parts: isModelTarget(action)
             ? modelSentence({
-                ...(width === "exact" ? { operation: operation.operation } : anyOperation(action.action, cloudflareReachWords[action.action])),
+                ...(modelWide === undefined
+                  ? { operation: operation.operation }
+                  : { operation: modelWide.chip, joins: modelWide.joins }),
                 model: width === "anyModel" ? "any model" : stripCloudflareModelPrefix(scope.targets.resource ?? operation.target),
               })
-            : isAnyResource
-              ? anySentence(action.action, widePhrase, anyResourceLabel(action.action, scope.targets.resource))
-              : [
-                  ...operationSentence(operation, {
-                    any: width === "anyOperation",
-                    ...(baseTarget === undefined ? {} : { target: baseTarget }),
-                  }),
-                  ...recordTypeClause,
-                ],
+            : [
+                ...(wideSentence?.parts ?? []),
+                ...recordTypeClause,
+              ],
         }),
     ...(cap === "none" ? {} : { cap }),
     ...(width === "anyResource" || width === "modelFamily" || width === "anyModel" ? { tone: "warning" as const } : {}),
@@ -271,13 +288,14 @@ const stopAskingChip = (reach: string, resource: string | undefined, zone: strin
  * `in zone ... in account ...` prepositions and keeps `when` clauses separate
  * from the `target` picker.
  */
-const cloudflareDraftParts = (action: CloudflareCallAction, rule: CloudflareRule): Sentence => {
+const cloudflareDraftParts = (action: CloudflareCallAction, rule: CloudflareRule): { readonly parts: Sentence; readonly scopeDetail?: string | undefined } => {
   const account = rule.account ?? "*"
+  const chipOverride = cloudflareReachChip(action.action, rule.resource)
   if (rule.resource === undefined && rule.zone === undefined) {
-    if (action.action === "d1.query") return anySentence(action.action, cloudflareReachPhrase(action.action, undefined), "any D1 database in this account")
-    if (action.action === "d1.write") return anySentence(action.action, "create, change, import into or restore", "any D1 database in this account")
-    if (action.action === "kv.write") return anySentence(action.action, "write any value to, create or rename", "any KV namespace in this account")
-    if (action.action === "r2.object_write") return anySentence(action.action, cloudflareReachPhrase(action.action, undefined), "any R2 bucket in this account")
+    if (action.action === "d1.query") return shortAnySentence(action.action, cloudflareReachPhrase(action.action, undefined), chipOverride, "any D1 database in this account")
+    if (action.action === "d1.write") return shortAnySentence(action.action, "create, change, import into or restore", { chip: "manage", joins: "", scopeDetail: "Covers creating, changing, importing into or restoring any D1 database." }, "any D1 database in this account")
+    if (action.action === "kv.write") return shortAnySentence(action.action, "write any value to, create or rename", { chip: "manage", joins: "", scopeDetail: "Covers writing any value to, creating or renaming any KV namespace." }, "any KV namespace in this account")
+    if (action.action === "r2.object_write") return shortAnySentence(action.action, cloudflareReachPhrase(action.action, undefined), chipOverride, "any R2 bucket in this account")
   }
   const target =
     rule.resource !== undefined
@@ -289,8 +307,13 @@ const cloudflareDraftParts = (action: CloudflareCallAction, rule: CloudflareRule
     ...(rule.when?.recordType === undefined ? [] : [`of type ${rule.when.recordType}`]),
     ...(rule.when?.secretBindings === undefined ? [] : [rule.when.secretBindings ? "whose code can read a secret" : "whose code can read no secret"]),
   ]
-  const base = anySentence(action.action, cloudflareReachPhrase(action.action, rule.resource), target)
-  return whenClauses.length === 0 ? base : [...base, { kind: "word", text: " " }, fact(whenClauses.join(", "))]
+  const base = shortAnySentence(action.action, cloudflareReachPhrase(action.action, rule.resource), chipOverride, target)
+  return whenClauses.length === 0
+    ? base
+    : {
+        parts: [...base.parts, { kind: "word", text: " " }, fact(whenClauses.join(", "))],
+        ...(base.scopeDetail === undefined ? {} : { scopeDetail: base.scopeDetail }),
+      }
 }
 
 /** The approval page's options: this request, until a time on the vault page's offer, or from now on (`gate-parity.md` G1, G2). */
@@ -323,21 +346,32 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
     width: (width) => widthWords(policy, intent, action, operationIn(intent), width),
     preselected: opensOn(action),
     scopeAxes: cloudflareRuntimeAxes(policy, intent),
-    drafts: cloudflareStopAskingDrafts(policy, intent).map((draft) => ({
-      reach: draft.reach,
-      chip: stopAskingChip(draft.reach, draft.rule.resource, draft.rule.zone),
-      may: cloudflareRuleReach(draft.rule),
-      ...(isModelTarget(action)
-        ? {
-            parts: modelSentence({
-              ...anyOperation(action.action, cloudflareReachWords[action.action]),
-              model: draft.rule.resource === undefined || draft.rule.resource === "model/*" ? "any model" : stripCloudflareModelPrefix(draft.rule.resource),
-            }),
-          }
-        : { parts: cloudflareDraftParts(action, draft.rule) }),
-      anyOf: draft.anyOf,
-      highImpact: cloudflareAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
-    })),
+    drafts: cloudflareStopAskingDrafts(policy, intent).map((draft) => {
+      const modelDraftChip = isModelTarget(action) ? reachChipOf(action.action, cloudflareReachWords[action.action], cloudflareReachChip(action.action, draft.rule.resource)) : undefined
+      const builtDraft = isModelTarget(action) ? undefined : cloudflareDraftParts(action, draft.rule)
+      return {
+        reach: draft.reach,
+        chip: stopAskingChip(draft.reach, draft.rule.resource, draft.rule.zone),
+        may: cloudflareRuleReach(draft.rule),
+        ...(isModelTarget(action) && modelDraftChip !== undefined
+          ? {
+              parts: modelSentence({
+                operation: modelDraftChip.chip,
+                joins: modelDraftChip.joins,
+                model: draft.rule.resource === undefined || draft.rule.resource === "model/*" ? "any model" : stripCloudflareModelPrefix(draft.rule.resource),
+              }),
+              ...(modelDraftChip.scopeDetail === undefined ? {} : { scopeDetail: modelDraftChip.scopeDetail }),
+            }
+          : builtDraft !== undefined
+            ? {
+                parts: builtDraft.parts,
+                ...(builtDraft.scopeDetail === undefined ? {} : { scopeDetail: builtDraft.scopeDetail }),
+              }
+            : {}),
+        anyOf: draft.anyOf,
+        highImpact: cloudflareAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+      }
+    }),
   })
 }
 

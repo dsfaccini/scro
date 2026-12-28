@@ -37,9 +37,9 @@ describe("Railway approval pages", () => {
       assert.deepStrictEqual(
         reaches.map((r) => [r.reach, sentenceText(r.parts ?? [])]),
         [
-          ["service", 'set or delete any variable of service "api" in environment "staging" of project "shop"'],
-          ["environment", 'set or delete any variable in environment "staging" of project "shop"'],
-          ["project", 'set or delete any variable in project "shop"'],
+          ["service", 'manage variables of service "api" in environment "staging" of project "shop"'],
+          ["environment", 'manage variables in environment "staging" of project "shop"'],
+          ["project", 'manage variables in project "shop"'],
         ],
       )
       for (const reach of reaches) {

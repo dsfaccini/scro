@@ -6,7 +6,7 @@
  * holds every served gate's approvals (C74); each is read with its gate's
  * module.
  */
-import { approvalGroupKey, type GateTypes, grantExpiresAt, grantGroupMatches, loopholeText, maxGroupSize, maxSelectedValues, stripInvisible } from "@scro/core"
+import { approvalGroupKey, type GateTypes, grantExpiresAt, grantGroupMatches, loopholeText, maxGroupSize, maxSelectedValues, renderBounds, stripInvisible } from "@scro/core"
 import { Clock, Effect, Option, Schema } from "effect"
 import { DraftCreated } from "../../lib/api"
 import {
@@ -331,6 +331,7 @@ const detailOf = <T extends GateTypes>(
         return parts === undefined ? {} : { parts }
       })(),
       view: gate.module.present.approval(record.intent),
+      context: gate.pages.approvalContext(policy, record.intent, offer).slice(0, renderBounds.context),
       grantAction: offer?.action ?? null,
       grantCap: offer?.cap ?? null,
       grantWidths: offer?.choices.map((choice) => choice.width) ?? [],

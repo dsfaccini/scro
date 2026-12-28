@@ -9,6 +9,7 @@ import {
   revealInvisible,
   truncatedContext,
   truncatedKey,
+  unshownKey,
   unshownLimit,
   unshownNameLength,
   unshownProblem,
@@ -236,19 +237,33 @@ function ItemValue({
           disclosure
         ) : (
           <div className="agent-text-inline">
-            <p className="agent-text-inline-note">From the agent</p>
-            <p className="agent-text-note">Written by the agent. scro verified the action and targets, not this content — it can say anything.</p>
+            <p className="agent-text-inline-note">{isMessage ? "From the agent" : "Request payload"}</p>
+            <p className="agent-text-note">
+              {isMessage
+                ? "Written by the agent. scro verified the action and targets, not this content — it can say anything."
+                : AGENT_SECTION_HINT}
+            </p>
             {disclosure}
           </div>
         )
       }
       if (proseLlm) {
-        return <span className="llm-prose-inline">{revealInvisible(raw)}</span>
+        return inAgentSection ? (
+          <span className="llm-prose-inline">{revealInvisible(raw)}</span>
+        ) : (
+          <span className="agent-text-inline">
+            <span className="agent-text-inline-note">{isMessage ? "From the agent" : "Request payload"}</span>{" "}
+            <span className="llm-prose-inline">{revealInvisible(raw)}</span>
+          </span>
+        )
       }
       return inAgentSection ? (
         <span className="agent-section-value">{revealInvisible(raw)}</span>
       ) : (
-        <span className="agent-text-inline">{revealInvisible(raw)}</span>
+        <span className="agent-text-inline">
+          <span className="agent-text-inline-note">{isMessage ? "From the agent" : "Request payload"}</span>{" "}
+          {revealInvisible(raw)}
+        </span>
       )
     }
     case "code":
@@ -325,6 +340,31 @@ export function GateApprovalDeciding({
   const folded = (operation?.items ?? []).filter(({ item }) => plumbing.test(item.label))
   const shown = rest.filter((section) => !section.request && !section.findings && section.items.length > 0)
   const chips = (detail.targetChips ?? []).filter((chip) => chip.tone === "warning")
+  const contextLines = detail.context
+  const isGroupedCloudflare = detail.gate === "cloudflare" && contextLines !== undefined
+  const hasUploadCut = isGroupedCloudflare && contextLines.some((line) => line.label === "Upload cut")
+  const filteredIntentFacts = hasUploadCut ? intentFacts.filter((f) => f.key !== unshownKey) : intentFacts
+  const contextToneByKey = new Map<string, "info" | "warning" | "danger">(
+    (contextLines ?? []).map((line) => [`${line.label}\0${line.text}`, line.tone]),
+  )
+  const skipContextLabels = new Set(["No grant", "Not shown here"])
+  const skippedContextLine = (label: string): boolean =>
+    skipContextLabels.has(label) ||
+    label.startsWith("Truncated") ||
+    label.startsWith("Earlier turns withheld") ||
+    label.startsWith("Other turns withheld") ||
+    label.startsWith("Withheld by policy")
+  const findingItems = rest.filter((section) => section.findings).flatMap((section) => section.items)
+  const legacyLoopholes = findingItems.filter((resolved) => resolved.factKey?.startsWith("loophole:") === true)
+  const primaryPreviewOf = (items: ReadonlyArray<ResolvedItem>): string | undefined => {
+    const promptItem = items.find((resolved) => resolved.factKey === "llm:latest-user" || resolved.item.ref.startsWith("/agentText/"))
+    if (promptItem === undefined) return undefined
+    const raw = revealInvisible(valueText(promptItem.value))
+    if (raw.length > openMessageLimit || raw.trim() === "") return undefined
+    const oneLine = raw.replace(/\s+/g, " ").trim()
+    const chars = [...oneLine]
+    return chars.length > AGENT_PREVIEW_LIMIT ? `${chars.slice(0, AGENT_PREVIEW_LIMIT).join("")}…` : oneLine
+  }
   return (
     <ApprovalDecision
       detail={detail}
@@ -342,16 +382,37 @@ export function GateApprovalDeciding({
           {chips.map((chip, i) => (
             <AskNote key={i}>{revealInvisible(chip.text)}.</AskNote>
           ))}
-          {Result.isSuccess(intent) && <UnshownNotice facts={intentFacts} includePayloadCaveats={!caveatsInsidePayload} />}
-          {rest
-            .filter((section) => section.findings)
-            .flatMap((section) => section.items)
-            .map((found) => (
-              <AskNote key={found.item.ref}>
-                <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>
-                <ItemValue {...values} {...found} />
-              </AskNote>
-            ))}
+          {Result.isSuccess(intent) && <UnshownNotice facts={filteredIntentFacts} includePayloadCaveats={!caveatsInsidePayload} />}
+          {isGroupedCloudflare
+            ? [
+                ...contextLines
+                  .filter((line) => !skippedContextLine(line.label))
+                  .map((line, i) => (
+                    <AskNote key={`ctx:${i}:${line.label}`} tone={line.tone}>
+                      <span className="visually-hidden">{revealInvisible(line.label)}: </span>
+                      {revealInvisible(line.text)}
+                    </AskNote>
+                  )),
+                ...legacyLoopholes.map((found) => (
+                  <AskNote key={found.item.ref} tone="warning">
+                    <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>
+                    <ItemValue {...values} {...found} />
+                  </AskNote>
+                )),
+              ]
+            : findingItems.map((found) => {
+                const rawVal = valueText(found.value)
+                const tone =
+                  contextToneByKey.get(`${found.item.label}\0${rawVal}`) ??
+                  contextToneByKey.get(`${revealInvisible(found.item.label)}\0${revealInvisible(rawVal)}`) ??
+                  "warning"
+                return (
+                  <AskNote key={found.item.ref} tone={tone}>
+                    <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>
+                    <ItemValue {...values} {...found} />
+                  </AskNote>
+                )
+              })}
           <SameAddressNotice match={detail.sameAddressAsAgent} desktop={desktop} />
           {blockedUntil !== null && (
             <AgentBlockNotice agentId={detail.agentId} until={blockedUntil} busy={busy || opening} onLift={() => onLiftBlock(blockedUntil)} />
@@ -376,7 +437,7 @@ export function GateApprovalDeciding({
               const agentHintWords = section.written ? "Written by the agent" : "Request payload"
               const agentHint = allAgent && (
                 <Hint
-                  icon="alert"
+                  icon={section.written ? "alert" : "info"}
                   label={`${agentHintWords} — about unverified request body values`}
                   buttonClass="agent-section-hint-btn"
                   trigger={<span>{agentHintWords}</span>}
@@ -384,15 +445,23 @@ export function GateApprovalDeciding({
                   {AGENT_SECTION_HINT}
                 </Hint>
               )
+              const payloadPreview = section.payload && allAgent ? primaryPreviewOf(section.items) : undefined
+              const payloadCountLabel = `${section.items.length} ${section.items.length === 1 ? "field" : "fields"}`
+              const payloadSummaryTitle = section.payload && allAgent && !section.written ? `Request payload (${payloadCountLabel})` : section.title
               return section.payload ? (
                 <details key={section.key} className="payload-section-details">
                   <summary className="payload-section-summary">
                     <span className="payload-section-summary-top">
-                      <span className="payload-section-title">{section.title}</span>
-                      <span className="payload-section-count">
-                        {section.items.length} {section.items.length === 1 ? "item" : "items"}
-                      </span>
+                      <span className="payload-section-title">{payloadSummaryTitle}</span>
+                      {!(allAgent && !section.written) && (
+                        <span className="payload-section-count">
+                          {section.items.length} {section.items.length === 1 ? "item" : "items"}
+                        </span>
+                      )}
                     </span>
+                    {payloadPreview !== undefined && (
+                      <span className="payload-summary-preview">{payloadPreview}</span>
+                    )}
                     {summaryCaveat !== null && summaryCaveat.fitsInSummary && (
                       <span className={summaryCaveat.warn ? "payload-summary-caveat is-warn" : "payload-summary-caveat is-calm"}>
                         {summaryCaveat.warn ? "⚠ " : ""}

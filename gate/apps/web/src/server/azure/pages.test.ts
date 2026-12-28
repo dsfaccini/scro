@@ -55,10 +55,14 @@ describe("Azure approval pages: sentences, grant text, and target chips", () => 
         const says = saidOf("azure", azureApprovalPages, storageIntent, storageOptions)
         assert.strictEqual(says.request, "create or change storage account on microsoft.storage/storageaccounts/logs in resource group web")
         assert.strictEqual(says.width("anyOfType"), "create or change storage account on any storage account in resource group web")
-        assert.strictEqual(says.width("anyInGroup"), "create or change any resource or tag in resource group web")
+        assert.strictEqual(says.width("anyInGroup"), "manage resources in resource group web")
+        assert.strictEqual(
+          storageOptions.forAWhile?.widths.find((w) => w.key === "anyInGroup")?.scopeDetail,
+          "Covers creating or changing any resource or tag.",
+        )
         assert.deepStrictEqual(says.reaches, [
           "create or change microsoft.storage/storageaccounts/logs in resource group web",
-          "create or change any resource or tag in resource group web",
+          "manage resources in resource group web",
         ])
         for (const text of [says.request ?? "", ...says.widths, ...says.reaches]) {
           assert.notInclude(text, "any resource of its type")

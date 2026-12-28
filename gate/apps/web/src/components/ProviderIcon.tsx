@@ -124,6 +124,9 @@ const lineMarks: Readonly<Record<string, ReactNode>> = {
   ),
 }
 
+/** Whether `gate` renders a generic line icon rather than a recognizable brand mark. */
+export const isGenericProvider = (gate: string): boolean => !Object.hasOwn(brandMarks, gate)
+
 export function ProviderIcon({ gate }: { readonly gate: string }) {
   const brand = Object.hasOwn(brandMarks, gate) ? brandMarks[gate] : undefined
   if (brand !== undefined) {

@@ -7,7 +7,7 @@
  * classified action, never from the agent's text. GitHub's are
  * `../github/approval-options.ts`.
  */
-import { actionLabel, canScopeRuleToAgent, grantDurationsOf, type GrantLimit, type GrantOffer, namedTarget, operationSentence, type OperationWords, type ReachPhrase, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, type TeardownCreate, teardownSentence, teardownStillAsks, teardownWidth, titleSentence, titleWords, type ViewSection } from "@scro/core"
+import { actionLabel, canScopeRuleToAgent, choice, grantDurationsOf, type GrantLimit, type GrantOffer, namedTarget, operationSentence, type OperationWords, type ReachChip, reachChipOf, type ReachPhrase, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, sentence, type TeardownCreate, teardownSentence, teardownStillAsks, teardownWidth, titleSentence, titleWords, type ViewSection } from "@scro/core"
 import type { ApprovalOptions, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
 import { formatCapLimit, formatCapReason } from "../../lib/cap-reason"
 
@@ -49,6 +49,58 @@ export const teardownWords = (create: TeardownCreate, operation: OperationWords 
   cap,
 })
 
+/**
+ * Builds a short-chip sentence (`<= 3` words, `<= 36` chars) plus its optional
+ * always-visible `scopeDetail` subtitle for a timed or policy-rule reach,
+ * preserving place-target phrasing (`in account …`, `in org …`).
+ */
+export const shortAnySentence = (
+  action: string,
+  phrase: ReachPhrase | undefined,
+  override: ReachChip | undefined,
+  target: string,
+): { readonly parts: Sentence; readonly scopeDetail?: string | undefined } => {
+  const place =
+    /^any(?:thing| target) (.+)$/s.exec(target)?.[1] ??
+    (/^(?:account|app|org|zone) /.test(target) ? `in ${target}` : undefined)
+  const { chip, joins, scopeDetail } = reachChipOf(action, phrase, override, target)
+  const cleanChip = chip.replace(/,+$/, "")
+  const cleanJoins = joins.replace(/,+$/, "")
+  const isPlace = place !== undefined && (cleanJoins === " of" || (phrase !== undefined && typeof phrase !== "string") || (override?.anywhere !== undefined))
+  const shownTarget = isPlace ? (cleanJoins === " in" && place.startsWith("in ") ? place.slice(3) : place) : target
+  const effectiveJoins = isPlace ? (cleanJoins === " of" ? "" : cleanJoins) : cleanJoins
+  const parts =
+    shownTarget === ""
+      ? [choice("operation", cleanChip)]
+      : sentence`${choice("operation", cleanChip)}${{ kind: "word", text: `${effectiveJoins} ` }}${choice("target", shownTarget)}`
+  return { parts, ...(scopeDetail === undefined ? {} : { scopeDetail }) }
+}
+
+/** Short-chip sentence plus optional `scopeDetail` for an operation gate (`any: true` uses `shortAnySentence`). */
+export const shortOperationSentence = (
+  words: OperationWords,
+  chipOverride: ReachChip | undefined,
+  reach: { readonly any?: boolean; readonly target?: string } = {},
+): { readonly parts: Sentence; readonly scopeDetail?: string | undefined } => {
+  const target = reach.target ?? words.target
+  if (reach.any === true) return shortAnySentence(words.action, words.any, chipOverride, target)
+  return { parts: operationSentence(words, reach) }
+}
+
+/** Short-chip sentence plus optional `scopeDetail` for a rule (`do <action> on ...`). */
+export const shortRuleSentence = (
+  action: string,
+  may: string,
+  phrase: ReachPhrase | undefined,
+  chipOverride: ReachChip | undefined,
+  names: Readonly<Record<string, string>> = {},
+): { readonly parts: Sentence; readonly scopeDetail?: string | undefined } => {
+  const start = `do ${action} `
+  if (!may.startsWith(start)) return { parts: ruleSentence(action, may, phrase, names) }
+  const where = may.slice(start.length)
+  return shortAnySentence(action, phrase, chipOverride, where.startsWith("on ") ? namedTarget(names, where.slice(3)) : `anything ${where}`)
+}
+
 /** One "from now on" draft, in words. */
 export interface GateReachWords {
   readonly reach: StopAskingReach["reach"]
@@ -58,6 +110,8 @@ export interface GateReachWords {
   readonly may: string
   /** The approval sentence of this reach, where `ruleSentence` of the action has no words for it. */
   readonly parts?: Sentence
+  /** Always-visible scope subtitle paired with a short verb chip. */
+  readonly scopeDetail?: string | undefined
   /** What still asks after this policy change, one phrase each. */
   readonly stillAsks?: ReadonlyArray<string>
   /** The targets scro could not read, which the rule leaves out. */
@@ -78,12 +132,14 @@ export const gateApprovalOptions = (input: {
   readonly action: string
   /** What a yes to any request of the action lets the agent do. */
   readonly phrase?: ReachPhrase | undefined
+  /** Short verb chip override paired with `phrase`. */
+  readonly chip?: ReachChip | undefined
   readonly offer: GrantOffer | null
   /** The policy's own grant durations; `undefined` for the defaults. */
   readonly grantDurations: ReadonlyArray<number> | undefined
   readonly grantLabel?: string
   readonly capReason?: string | undefined
-  readonly width: (width: string) => { readonly chip: string; readonly reach: string; readonly parts?: Sentence; readonly cap?: GrantLimit; readonly tone?: "info" | "warning" | "danger" } | undefined
+  readonly width: (width: string) => { readonly chip: string; readonly reach: string; readonly parts?: Sentence; readonly scopeDetail?: string | undefined; readonly cap?: GrantLimit; readonly tone?: "info" | "warning" | "danger" } | undefined
   readonly preselected: { readonly width: string; readonly why: string } | undefined
   readonly drafts: ReadonlyArray<GateReachWords>
   readonly scopeAxes?: ReadonlyArray<ScopeAxis> | undefined
@@ -107,6 +163,7 @@ export const gateApprovalOptions = (input: {
               chip: words.chip,
               reach: words.reach,
               ...(words.parts === undefined ? {} : { parts: words.parts }),
+              ...(words.scopeDetail === undefined ? {} : { scopeDetail: words.scopeDetail }),
               ...(cap === undefined ? {} : { cap }),
               ...(widthCapReason === undefined ? {} : { capReason: widthCapReason }),
               ...(words.tone === undefined ? {} : { tone: words.tone }),
@@ -160,11 +217,14 @@ export const gateApprovalOptions = (input: {
         sentence: everySentence,
       },
     ]
+    const fallback = draft.parts === undefined ? shortRuleSentence(input.action, draft.may, input.phrase, input.chip) : undefined
+    const scopeDetail = draft.scopeDetail ?? fallback?.scopeDetail
     return {
       reach: draft.reach,
       chip: draft.chip,
       sentence: everySentence,
-      parts: draft.parts ?? ruleSentence(input.action, draft.may, input.phrase),
+      parts: draft.parts ?? fallback?.parts ?? ruleSentence(input.action, draft.may, input.phrase),
+      ...(scopeDetail === undefined ? {} : { scopeDetail }),
       ...(draft.stillAsks === undefined || draft.stillAsks.length === 0 ? {} : { stillAsks: draft.stillAsks }),
       ...(anyText === "" ? {} : { note: anyText.trim() }),
       highImpact: draft.highImpact,

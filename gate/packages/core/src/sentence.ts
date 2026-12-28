@@ -154,7 +154,10 @@ export const reachChipOf = (
       ...(selected.scopeDetail === undefined ? {} : { scopeDetail: selected.scopeDetail }),
     }
   }
-  const { operation, joins } = anyOperation(action, phrase)
+  const { operation, joins } =
+    isPlaceTarget(target) && phrase !== undefined && typeof phrase !== "string"
+      ? { operation: phrase[1].replace(/,+$/, ""), joins: "" }
+      : anyOperation(action, phrase)
   const clean = operation.trim()
   if (clean.length <= maxReachChipLength && clean.split(/\s+/).filter(Boolean).length <= maxReachChipWords) {
     return { chip: clean, joins }
