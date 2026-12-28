@@ -446,6 +446,7 @@ export {
   quotedName,
   type OperationWords,
   type ReachChip,
+  type ReachChipVariant,
   reachChipOf,
   reachSentence,
   ruleSentence,

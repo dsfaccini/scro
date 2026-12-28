@@ -218,7 +218,7 @@ export const findingText = (
       return { label: `Body not read past ${cap}`, text: `The body is longer than the ${cap} scro reads, so what it names past the cut is unseen` }
     }
     case "bindings-not-read":
-      return { label: "Bindings not read", text: "Scro could not read the Worker's metadata whole, so the code may read secrets and stores scro does not list" }
+      return { label: "Bindings not read", text: "The Worker's metadata could not be read whole, so the code may read secrets and stores scro does not list" }
     case "secret-binding":
       return { label: "Secret binding", text: `The code can read the ${cloudflareBindingTypeLabel(finding.type)} ${quoteSuppliedText(finding.name)}` }
     case "store-binding":

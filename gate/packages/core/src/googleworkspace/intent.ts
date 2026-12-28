@@ -195,7 +195,7 @@ const fileFacts = (call: AuthorizeRequest, decision: WorkspaceDecision): Effect.
     onFailure: ({ detail }) => {
       const strict = asked.find((d) => needsFileName.has(d.action.action))
       return strict === undefined
-        ? { facts: [fact("finding:file-unread", "Finding: File not named", `Scro could not read the file's name: ${detail}`)], unreviewable: [] }
+        ? { facts: [fact("finding:file-unread", "Finding: File not named", `The file's name could not be read by scro: ${detail}`)], unreviewable: [] }
         : {
             facts: [],
             unreviewable: [

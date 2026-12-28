@@ -719,7 +719,7 @@ await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document"
     && bedrock.findings.some((f) => f.text.includes("High-risk model tools") && f.text.includes("mcp_servers") && f.role === "alert")
     && bedrock.findings.some((f) => f.text.includes("Another account") && f.text.includes("210987654321") && f.role === "alert")
     && bedrock.findings.some((f) => f.text.includes("No bucket owner") && f.text.includes("team-reports"))
-    && bedrock.findings.some((f) => f.text.includes("Loophole: bucket.policy_write") && f.text.includes("public / other-account access") && f.role === "alert")
+    && !bedrock.findings.some((f) => f.text.includes("Loophole: bucket.policy_write"))
     && bedrock.docSummary.includes("Policy, as the request carries it") && bedrock.docSummary.includes("JSON")
     && bedrock.docPreCount === 1
     && bedrock.moreSummary.includes("More fields") && bedrock.moreSummary.includes("1 field")

@@ -158,7 +158,7 @@ export const polarApprovalContext = (policy: PolarPolicy, intent: PolarIntent, o
     }),
     ...(charges?.includes("cannot read the amount") === true ? [contextLine("Amount unknown", "It can charge the customer now. scro cannot read how much.", "warning")] : []),
     ...unshownContext(intent.facts),
-    ...(reason === undefined ? [] : [contextLine("No grant", `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.`, "info")]),
+    ...(reason === undefined ? [] : [contextLine("No grant", `${reason.startsWith("scro ") ? reason : `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`}.`, "info")]),
   ].slice(0, renderBounds.context)
 }
 

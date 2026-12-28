@@ -20,22 +20,60 @@ export const azureReachWords: Partial<Readonly<Record<AzureActionName, ReachPhra
   "subscription.cancel": ["cancel", "cancel any subscription"],
 }
 
-/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles for wide Azure reach phrases. */
+/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles and `joins` for wide Azure reach phrases. */
 export const azureReachChips: Partial<Readonly<Record<AzureActionName, ReachChip>>> = {
   read: {
     chip: "read metadata",
+    joins: " of",
     scopeDetail: "Covers reading any metadata or log.",
+  },
+  "resource.write": {
+    chip: "create or change",
+    joins: "",
+    anywhere: {
+      chip: "manage resources",
+      joins: "",
+      scopeDetail: "Covers creating or changing any resource or tag.",
+    },
   },
   "compute.power": {
     chip: "change power state",
+    joins: " of",
     scopeDetail: "Covers starting, stopping, restarting or deallocating the resource.",
+    anywhere: {
+      chip: "change power state",
+      joins: "",
+      scopeDetail: "Covers starting, stopping, restarting or deallocating any machine, container, cluster, app, database server, gateway or other resource.",
+    },
   },
   "secret.write": {
-    chip: "manage secrets",
-    scopeDetail: "Covers setting, importing, restoring, rotating, recovering or soft-deleting any secret, key or certificate.",
+    chip: "manage",
+    joins: "",
+    scopeDetail: "Covers setting, importing, restoring, rotating, recovering or soft-deleting the secret, key, certificate, certificate issuer or contact.",
+    anywhere: {
+      chip: "manage secrets",
+      joins: "",
+      scopeDetail: "Covers setting, importing, restoring, rotating, recovering or soft-deleting any secret, key, certificate, certificate issuer or contact.",
+    },
   },
   "key.use": {
-    chip: "use key",
+    chip: "use",
+    joins: "",
     scopeDetail: "Covers encrypting, decrypting, signing, verifying, wrapping or unwrapping anything with the key.",
+    anywhere: {
+      chip: "use keys",
+      joins: "",
+      scopeDetail: "Covers encrypting, decrypting, signing, verifying, wrapping or unwrapping anything with any key.",
+    },
+  },
+  "secret.purge": {
+    chip: "purge",
+    joins: "",
+    scopeDetail: "Covers deleting for good before retention ends.",
+    anywhere: {
+      chip: "purge secrets",
+      joins: "",
+      scopeDetail: "Covers deleting for good any secret, key, certificate or Key Vault.",
+    },
   },
 }

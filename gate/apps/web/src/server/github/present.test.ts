@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
+import { canonicalJson, decodeRenderModel, renderBounds } from "@scro/core"
 import { buildIntent, type ClassifiedAction, operationFact } from "@scro/core/github"
+import { Result } from "effect"
 import { githubPresenter } from "./present"
 
 const repo = "https://api.github.com/repos/octo/hello"
@@ -41,6 +43,27 @@ describe("the GitHub approval's first section", () => {
     const push: ClassifiedAction = { action: "git.push", targets: { repo: "octo/hello", branch: "fix" }, unresolved: [] }
     const [pushed] = githubPresenter.approval(intentOf("POST", "https://github.com/octo/hello.git/git-receive-pack", push, []))
     assert.strictEqual(pushed?.title, "Create or move a branch")
+  })
+
+  it("produces a strict RenderModel with zero loophole facts on a single-request approval", () => {
+    const intent = intentOf("DELETE", `${repo}/actions/secrets/API_KEY`, secret, ["actions/delete-repo-secret"])
+    const view = githubPresenter.approval(intent)
+    const canonical = Result.getOrThrow(canonicalJson(intent))
+    const decoded = Result.getOrThrow(decodeRenderModel({
+      v: 1,
+      gate: "github",
+      ceremony: "approval",
+      request_id: "req_AbCdEfGhIjKlMnOpQrStUv",
+      signed: { change: canonical, nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+      view,
+      context: [],
+      grant: null,
+    }))
+    assert.isFalse(intent.facts.some((f) => f.key.startsWith("loophole:")))
+    for (const line of decoded.context) {
+      assert.include(["info", "warning", "danger"], line.tone)
+      assert.isAtMost(line.text.length, renderBounds.text)
+    }
   })
 
   it("labels request facts separately from facts checked on GitHub", () => {

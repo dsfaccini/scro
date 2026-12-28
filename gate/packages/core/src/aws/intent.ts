@@ -218,7 +218,7 @@ export const findingText = (
     case "any-principal":
       return { label: "Any principal", text: capitalize(`${finding.where} allows any principal (*), or every principal but those it names`) }
     case "unread-document":
-      return { label: "Unread policy document", text: `Scro could not read the policy document in ${finding.where}, so it may name anyone` }
+      return { label: "Unread policy document", text: `The policy document in ${finding.where} could not be read by scro, so it may name anyone` }
     case "no-bucket-owner":
       return { label: "No bucket owner", text: `Bucket ${quoteSuppliedText(finding.bucket)} (${finding.where}) has no expected owner, so it may be any account's` }
     case "named-grantee":

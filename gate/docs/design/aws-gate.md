@@ -860,9 +860,11 @@ left a gap:
   module hands them, and step 9's looked-up ones, which the decision's
   actions carry, from `gatherIntent` to `buildIntent` in the generic
   `GatheredIntent.documents`.
-- **Loophole warnings**: a warning whose "When" (section 6) is "always" signs
-  on every approval that names its action, in any mode; the others sign when
-  a finding of their kind is in the request (`loopholeFindings`).
+- **Loophole warnings**: policy-change views and grant-bundle ceremonies
+  show them (section 6). Newly built single-request approvals omit
+  `loophole:<action>` facts (`C-loophole-warnings-policy-only`); presenters
+  keep displaying any legacy `loophole:` fact on an already-pending signed
+  intent.
 - **Context**, unsigned: each finding as a `danger` line, "Not waiting", and
   why no grant is offered (unsigned grant loophole warnings were removed by
   C-loophole-warnings-policy-only).

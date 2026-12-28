@@ -15,18 +15,21 @@ export const llmReachWords: Partial<Readonly<Record<LlmActionName, ReachPhrase>>
   "llm.job_create": "create any batch, tuning or evaluation job, or change or delete any tuned model, on",
 }
 
-/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles for wide LLM reach phrases. */
+/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles and `joins` for wide LLM reach phrases. */
 export const llmReachChips: Partial<Readonly<Record<LlmActionName, ReachChip>>> = {
   "llm.tool_invoke": {
     chip: "run with tools",
+    joins: " on",
     scopeDetail: "Covers sending any request with server-side tools (or that scro could not read).",
   },
   "llm.file_write": {
     chip: "manage files",
+    joins: " on",
     scopeDetail: "Covers uploading, changing or deleting any file, store or container.",
   },
   "llm.job_create": {
     chip: "manage jobs",
+    joins: " on",
     scopeDetail: "Covers creating any batch, tuning or evaluation job, or changing or deleting any tuned model.",
   },
 }

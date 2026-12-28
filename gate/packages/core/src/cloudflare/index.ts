@@ -205,7 +205,7 @@ export {
   cloudflareSignedKeys,
   cloudflareStandingDenyKey,
 } from "./recheck"
-export { cloudflareReachChips, cloudflareReachPhrase, cloudflareReachWords, cloudflareTargetNames } from "./reach-words"
+export { cloudflareReachChip, cloudflareReachChips, cloudflareReachPhrase, cloudflareReachWords, cloudflareTargetNames } from "./reach-words"
 export {
   cloudflareSeveralWorkersActions,
   cloudflareWorkerDimension,

@@ -100,10 +100,19 @@ export type ReachPhrase = string | readonly [named: string, anywhere: string]
  * Short inline verb chip and optional always-visible scope subtitle for a
  * reach phrase. The chip stays concise (at most 3 words and 36 characters),
  * and `chip` + `scopeDetail` together cover the full scope of the action.
+ * `joins` is the word placed between `chip` and the target (such as `" on"`
+ * or `" in"`, or `""` when the verb takes a direct object). `anywhere` gives
+ * the chip and subtitle for a grant or rule scoped to a place instead of one
+ * target, matching the second entry of a `[named, anywhere]` `ReachPhrase`.
  */
-export interface ReachChip {
+export interface ReachChipVariant {
   readonly chip: string
+  readonly joins?: string | undefined
   readonly scopeDetail?: string | undefined
+}
+
+export interface ReachChip extends ReachChipVariant {
+  readonly anywhere?: ReachChipVariant | undefined
 }
 
 /** Maximum UTF-16 code units allowed in an inline `ReachChip.chip`. */
@@ -121,26 +130,39 @@ export const anyOperation = (action: string, phrase: ReachPhrase | undefined): {
   return { operation: operation.replace(/,+$/, ""), joins }
 }
 
+const isPlaceTarget = (target: string | undefined): boolean =>
+  target !== undefined && (/^any(?:thing| target) .+$/s.test(target) || /^(?:account|app|org|zone) /.test(target))
+
 /**
- * Short inline chip + optional always-visible scope subtitle for an action's
- * reach phrase. Uses an explicit chip override when provided; otherwise uses
- * `anyOperation`'s phrase verbatim when it already fits within 3 words and 36
- * characters.
+ * Short inline chip, joining preposition, and optional always-visible scope
+ * subtitle for an action's reach phrase. Uses an explicit chip override (and
+ * its `anywhere` variant when `target` is a place) when provided; otherwise
+ * uses `anyOperation`'s phrase verbatim when it already fits within 3 words
+ * and 36 characters.
  */
 export const reachChipOf = (
   action: string,
   phrase: ReachPhrase | undefined,
   override?: ReachChip,
-): ReachChip => {
-  if (override !== undefined) return override
-  const { operation } = anyOperation(action, phrase)
+  target?: string,
+): { readonly chip: string; readonly joins: string; readonly scopeDetail?: string | undefined } => {
+  if (override !== undefined) {
+    const selected: ReachChipVariant = isPlaceTarget(target) && override.anywhere !== undefined ? override.anywhere : override
+    return {
+      chip: selected.chip,
+      joins: selected.joins ?? "",
+      ...(selected.scopeDetail === undefined ? {} : { scopeDetail: selected.scopeDetail }),
+    }
+  }
+  const { operation, joins } = anyOperation(action, phrase)
   const clean = operation.trim()
   if (clean.length <= maxReachChipLength && clean.split(/\s+/).filter(Boolean).length <= maxReachChipWords) {
-    return { chip: clean }
+    return { chip: clean, joins }
   }
   const short = clean.split(/\s+/).slice(0, maxReachChipWords).join(" ").replace(/[,;]+$/, "")
   return {
     chip: short.length <= maxReachChipLength ? short : boundText(short, maxReachChipLength),
+    joins,
     scopeDetail: `Covers ${clean}.`,
   }
 }
@@ -163,32 +185,39 @@ export interface DecidedActionInput {
   readonly summary: string
 }
 
+const singleLine = (text: string): string => revealInvisible(text.replace(/[\s\u2028\u2029]+/g, " ").trim())
+
 /**
  * Plain-English wording for "Last approved: ..." / "Last denied: ..." built
  * from structured action fields or sentence parts — never by regex-parsing
- * `summary`. Falls back to `summary` only when no structured phrase or parts
- * are available.
+ * `summary`. Formats untrusted targets via `shownName`, collapses newlines and
+ * tabs, reveals invisible characters, and bounds the result to
+ * `renderBounds.label`. Falls back to `summary` only when no structured phrase
+ * or parts are available.
  */
 export const decidedTitle = (input: DecidedActionInput): string => {
-  const target = input.target === undefined ? "" : revealInvisible(input.target.trim())
+  const rawTarget = input.target === undefined ? "" : input.target.trim()
+  const target = rawTarget === "" ? "" : shownName(rawTarget)
   if (input.operation !== undefined && input.operation.trim() !== "") {
-    const op = revealInvisible(input.operation.trim())
-    return target === "" ? op : `${op} ${target}`
+    const op = singleLine(input.operation)
+    return boundText(target === "" ? op : `${op} ${target}`, renderBounds.label)
   }
   if (input.chip !== undefined && input.chip.chip.trim() !== "") {
-    const op = revealInvisible(input.chip.chip.trim())
-    return target === "" ? op : `${op} ${target}`
+    const selected = isPlaceTarget(rawTarget) && input.chip.anywhere !== undefined ? input.chip.anywhere : input.chip
+    const op = singleLine(selected.chip)
+    const joins = selected.joins ?? ""
+    return boundText(target === "" ? op : `${op}${joins} ${target}`, renderBounds.label)
   }
   if (input.phrase !== undefined && input.action !== undefined) {
     const { operation, joins } = anyOperation(input.action, input.phrase)
-    const op = revealInvisible(operation.trim())
-    if (op !== "") return target === "" ? op : `${op}${joins} ${target}`
+    const op = singleLine(operation)
+    if (op !== "") return boundText(target === "" ? op : `${op}${joins} ${target}`, renderBounds.label)
   }
   if (input.parts !== undefined && input.parts.length > 0) {
-    const text = sentenceText(input.parts).trim()
-    if (text !== "") return text
+    const text = singleLine(sentenceText(input.parts))
+    if (text !== "") return boundText(text, renderBounds.label)
   }
-  return revealInvisible(input.summary)
+  return boundText(singleLine(input.summary), renderBounds.label)
 }
 
 /** Alias of `decidedTitle` for approval action summary callers. */

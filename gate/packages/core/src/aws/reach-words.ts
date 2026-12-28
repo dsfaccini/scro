@@ -44,46 +44,119 @@ export const awsReachWords: Partial<Readonly<Record<AwsActionName, ReachPhrase>>
   ],
 }
 
-/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles for wide AWS reach phrases. */
+/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles and `joins` for wide AWS reach phrases. */
 export const awsReachChips: Partial<Readonly<Record<AwsActionName, ReachChip>>> = {
+  "secret.read": {
+    chip: "read",
+    joins: "",
+    anywhere: {
+      chip: "read secrets",
+      joins: "",
+      scopeDetail: "Covers reading any secret value.",
+    },
+  },
   "bedrock.async_invoke": {
     chip: "start async request",
+    joins: " to",
     scopeDetail: "Covers starting any asynchronous Bedrock request.",
   },
   "object.put": {
     chip: "put or update",
+    joins: " in",
     scopeDetail: "Covers putting, replacing, restoring, or changing the tags or annotations of any object.",
+    anywhere: {
+      chip: "put or update",
+      joins: "",
+      scopeDetail: "Covers putting, replacing, restoring, or changing the tags or annotations of any object.",
+    },
   },
   "object.delete": {
     chip: "delete or retain",
+    joins: " in",
     scopeDetail: "Covers deleting, or setting the retention or legal hold of any object.",
+    anywhere: {
+      chip: "delete or retain",
+      joins: "",
+      scopeDetail: "Covers deleting any object, or setting its retention or legal hold.",
+    },
   },
   "ec2.data_read": {
     chip: "read instance data",
+    joins: " of",
     scopeDetail: "Covers reading, secrets included, any password, console, startup script, launch settings or firmware data.",
+    anywhere: {
+      chip: "read EC2 data",
+      joins: "",
+      scopeDetail: "Covers reading, secrets included, any instance's password, console, startup script, launch settings or firmware data, any launch template, Spot request, bundle task or import task, or any VPN or Verified Access configuration.",
+    },
   },
   "ec2.instance_write": {
-    chip: "manage instances",
+    chip: "manage",
+    joins: "",
     scopeDetail: "Covers starting, stopping, rebooting, terminating, monitoring or copying the disk of, or changing any setting, startup script, security group or IAM role.",
+    anywhere: {
+      chip: "manage instances",
+      joins: "",
+      scopeDetail: "Covers starting, launching with any code, stopping, rebooting, terminating, monitoring, copying the disk of or changing any instance, its startup script, security groups or IAM role, changing any event window or Instance Connect endpoint, canceling any bundle task, or creating, changing or deleting any fleet, Spot request or launch template.",
+    },
   },
   "ec2.network_write": {
     chip: "manage networking",
+    joins: " of",
     scopeDetail: "Covers attaching any IP address (public included) or network interface, or routing any traffic.",
+    anywhere: {
+      chip: "manage networking",
+      joins: "",
+      scopeDetail: "Covers opening any port to the internet, creating, changing or deleting any VPC, subnet, security group, network ACL, route, internet or NAT gateway, network interface, Elastic IP, flow log or Verified Access trust provider, creating or changing any VPN connection, and reading the keys these return.",
+    },
   },
   "ec2.storage_write": {
     chip: "manage storage",
+    joins: " on",
     scopeDetail: "Covers attaching, detaching or failing over volumes, or rebooting and creating any machine image.",
+    anywhere: {
+      chip: "manage storage",
+      joins: "",
+      scopeDetail: "Covers creating, attaching, detaching, failing over, changing, copying, importing, exporting to S3, archiving, restoring or deleting any volume, snapshot or machine image, or creating any instance from an imported disk.",
+    },
+  },
+  "ec2.key_pair_write": {
+    chip: "import or delete",
+    joins: "",
+    anywhere: {
+      chip: "manage key pairs",
+      joins: "",
+      scopeDetail: "Covers importing or deleting any SSH key pair.",
+    },
   },
   "ec2.key_pair_mint": {
     chip: "mint key pair",
+    joins: "",
     scopeDetail: "Covers creating a key pair and reading its private key.",
+    anywhere: {
+      chip: "mint key pairs",
+      joins: "",
+      scopeDetail: "Covers creating any SSH key pair and reading its private key.",
+    },
   },
   "ec2.tag_write": {
     chip: "manage tags",
+    joins: " of",
     scopeDetail: "Covers adding, changing or removing any tag.",
+    anywhere: {
+      chip: "manage tags",
+      joins: "",
+      scopeDetail: "Covers adding, changing or removing any tag of any EC2 resource.",
+    },
   },
   "ec2.policy_write": {
     chip: "change sharing",
+    joins: " of",
     scopeDetail: "Covers sharing with anyone (the public included) or stopping sharing.",
+    anywhere: {
+      chip: "change sharing",
+      joins: "",
+      scopeDetail: "Covers sharing with anyone (the public included) or stopping sharing any machine image, snapshot, network interface or endpoint service, changing any machine image's settings, or turning the block on public images or snapshots on or off.",
+    },
   },
 }

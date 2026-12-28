@@ -933,7 +933,7 @@ const otherAccountPolicy = JSON.stringify({
   Version: "2012-10-17",
   Statement: [{ Effect: "Allow", Principal: { AWS: "arn:aws:iam::210987654321:root" }, Action: "s3:GetObject", Resource: "arn:aws:s3:::team-reports/*" }],
 })
-// A bucket policy that shares the bucket with another account: the document, the findings and the loophole warning they trigger.
+// A bucket policy that shares the bucket with another account: the document and its findings.
 const awsPolicyModel = await awsApproval(
   {
     requestId: "req_P0licyDoc2mT5vX0bN7cKA",

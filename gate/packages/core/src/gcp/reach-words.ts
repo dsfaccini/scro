@@ -18,14 +18,30 @@ export const gcpReachWords: Partial<Readonly<Record<GcpActionName, ReachPhrase>>
   "object.write": ["write, restore or change the metadata, hold or retention of", "write, restore or change the metadata, hold or retention of any object"],
 }
 
-/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles for wide GCP reach phrases. */
+/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles and `joins` for wide GCP reach phrases. */
 export const gcpReachChips: Partial<Readonly<Record<GcpActionName, ReachChip>>> = {
   "vertex.cache_write": {
     chip: "manage cache",
+    joins: " of",
     scopeDetail: "Covers creating, changing or deleting any context cache.",
+  },
+  "object.read": {
+    chip: "read",
+    joins: "",
+    anywhere: {
+      chip: "read objects",
+      joins: "",
+      scopeDetail: "Covers reading any object, file or artifact.",
+    },
   },
   "object.write": {
     chip: "write or restore",
+    joins: " in",
     scopeDetail: "Covers writing, restoring or changing the metadata, hold or retention of any object.",
+    anywhere: {
+      chip: "write or restore",
+      joins: "",
+      scopeDetail: "Covers writing, restoring or changing the metadata, hold or retention of any object.",
+    },
   },
 }
