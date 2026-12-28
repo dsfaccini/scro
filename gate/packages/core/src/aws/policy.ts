@@ -54,6 +54,7 @@
  * `ask`'s lookup reads (§8; 5b step 9).
  */
 import { Schema } from "effect"
+import { type AuthorizeRequest, CredentialStamp } from "../authorize-request"
 import { CredentialId } from "../credential"
 import { fold } from "../fold"
 import { GrantCap } from "../grant"
@@ -155,6 +156,14 @@ export type AwsRule = typeof AwsRule.Type
 export const CredentialAccount = Schema.Struct({ credential: CredentialId, account: AccountId })
 export type CredentialAccount = typeof CredentialAccount.Type
 
+/**
+ * One sealed key pair: the credential id and its credential stamp. A grant
+ * keeps it, so it covers no other key of the same account, and none the
+ * credential holds after a rotation.
+ */
+export const AwsCredentialKey = Schema.Struct({ id: CredentialId, stamp: CredentialStamp })
+export type AwsCredentialKey = typeof AwsCredentialKey.Type
+
 export const AwsGrantCapOverride = Schema.Struct({ action: AwsActionNameSchema, cap: GrantCap })
 
 export const AwsPolicy = Schema.Struct({
@@ -191,12 +200,30 @@ export const callAccount = (policy: Pick<AwsPolicy, "credentials">, candidates: 
   return candidates.length === 1 ? policy.credentials?.find((c) => c.credential === only)?.account : undefined
 }
 
+/**
+ * The key pair a call goes out with, once the credential map gives its
+ * credential an account; `undefined` for an unmapped call or a missing stamp.
+ */
+export const callCredentialKey = (
+  policy: Pick<AwsPolicy, "credentials">,
+  call: Pick<AuthorizeRequest, "credential_ids" | "credential_stamps">,
+): AwsCredentialKey | undefined => {
+  const [id] = call.credential_ids
+  if (id === undefined || callAccount(policy, call.credential_ids) === undefined) return undefined
+  const stamp = call.credential_stamps[id]
+  return stamp === undefined ? undefined : { id, stamp }
+}
+
 export type AwsCredentialChoice =
-  | { readonly _tag: "Chosen"; readonly credential: { readonly id: string; readonly account?: string } }
+  | { readonly _tag: "Chosen"; readonly credential: { readonly id: string; readonly account?: string; readonly stamp?: string } }
   | { readonly _tag: "Refused"; readonly message: string }
 
 /** The candidate an `allow` names: the only one. A call with several is refused. */
-export const awsCredentialChoice = (policy: Pick<AwsPolicy, "credentials">, candidates: ReadonlyArray<string>): AwsCredentialChoice => {
+export const awsCredentialChoice = (
+  policy: Pick<AwsPolicy, "credentials">,
+  candidates: ReadonlyArray<string>,
+  stamps: AuthorizeRequest["credential_stamps"] = {},
+): AwsCredentialChoice => {
   const [only] = candidates
   if (candidates.length !== 1 || only === undefined) {
     return {
@@ -205,7 +232,8 @@ export const awsCredentialChoice = (policy: Pick<AwsPolicy, "credentials">, cand
     }
   }
   const account = callAccount(policy, candidates)
-  return { _tag: "Chosen", credential: account === undefined ? { id: only } : { id: only, account } }
+  const stamp = stamps[only]
+  return { _tag: "Chosen", credential: account === undefined ? { id: only } : { id: only, account, ...(stamp === undefined ? {} : { stamp }) } }
 }
 
 /** What the rules read of the call around an action. */
@@ -217,6 +245,8 @@ export interface AwsCallContext {
   readonly region: string
   /** The account the credential map gives the call's credential (`callAccount`); absent when it gives none. */
   readonly credentialAccount?: string
+  /** The key pair the call goes out with (`callCredentialKey`), which a grant keeps; absent for an unmapped call. */
+  readonly credentialKey?: AwsCredentialKey
 }
 
 /**
@@ -236,12 +266,17 @@ export interface AwsCallAction extends AwsClassifiedAction {
 }
 
 /** The actions of a classification, each with its call. */
-export const awsCallActions = (classification: AwsClassification, credentialAccount: string | undefined): ReadonlyArray<AwsCallAction> => {
+export const awsCallActions = (
+  classification: AwsClassification,
+  credentialAccount: string | undefined,
+  credentialKey?: AwsCredentialKey,
+): ReadonlyArray<AwsCallAction> => {
   const call: AwsCallContext = {
     serviceModel: classification.serviceModel,
     operation: classification.operation,
     region: classification.region,
     ...(credentialAccount === undefined ? {} : { credentialAccount }),
+    ...(credentialKey === undefined ? {} : { credentialKey }),
   }
   return classification.actions.map((action) => ({ ...action, call }))
 }

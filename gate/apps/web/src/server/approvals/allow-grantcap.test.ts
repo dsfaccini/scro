@@ -17,6 +17,7 @@ import {
   awsGrantScopeFor,
   buildAwsIntent,
   callAccount,
+  callCredentialKey,
   classifyAwsCall,
   evaluateAws,
   gatherAwsIntent,
@@ -154,10 +155,10 @@ describe("allow-by-default grant caps across all gates", () => {
         })
         const credentialAccount = callAccount(tightened, call.credential_ids)
         const classified = Result.getOrThrow(classifyAwsCall(call, credentialAccount === undefined ? {} : { credentialAccount }))
-        const decision = evaluateAws(tightened, { agentId: call.agent_id, actions: awsCallActions(classified, credentialAccount) })
+        const decision = evaluateAws(tightened, { agentId: call.agent_id, actions: awsCallActions(classified, credentialAccount, callCredentialKey(tightened, call)) })
         assert.strictEqual(decision.mode, "ask", name)
         const gathered = yield* gatherAwsIntent(call, decision, tightened)
-        const choice = awsCredentialChoice(tightened, call.credential_ids)
+        const choice = awsCredentialChoice(tightened, call.credential_ids, call.credential_stamps)
         if (choice._tag === "Refused") return assert.fail(choice.message)
         const intent = buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
 

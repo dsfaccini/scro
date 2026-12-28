@@ -4,7 +4,8 @@
 
 Each example below is one complete edit of the GitHub policy. The other
 policies take `AddRule`, `RemoveRule`, `SetGrantCap` and `RemoveGrantCap`,
-in the shape `scro policy actions --gate <gate> --json` shows. GitHub's edits:
+in the shape `scro policy actions --gate <gate> --json` shows. AWS also takes
+`MapCredential` (`references/aws.md`). GitHub's edits:
 
 | Edit kind | Example |
 |---|---|

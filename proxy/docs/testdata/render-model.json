@@ -5956,6 +5956,173 @@
       ]
     },
     {
+      "name": "policy-aws-first-account",
+      "note": "An agent's proposal of an AWS credential's first account: the evidence the gate gathered is signed, and each change of reach is a danger context line.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": "aws",
+        "ceremony": "policy.version",
+        "signed": {
+          "change": "{\"base\":1,\"edits\":[0],\"evidence\":{\"account\":\"210987654321\",\"agents\":[\"ci\",\"laptop-claude\"],\"credential\":\"aws-ops\",\"reach\":[{\"actions\":[\"object.read\",\"secret.read\",\"parameter.read\",\"ssm.data_read\",\"bedrock.async_invoke\",\"bedrock.job_create\",\"bedrock.spend_commit\",\"bedrock.logging_write\",\"bedrock.guardrail_write\",\"iam.pass_role\",\"iam.principal_write\",\"iam.policy_create\",\"iam.policy_revoke\",\"iam.credential_remove\",\"iam.federation_remove\",\"secret.write\",\"secret.policy_write\",\"parameter.write\",\"ssm.policy_write\",\"ssm.node_write\",\"bucket.policy_write\",\"bucket.acl_write\",\"bucket.public_access_write\",\"bucket.export_write\",\"bucket.lifecycle_write\",\"object.put\",\"object.delete\",\"ec2.data_read\",\"ec2.instance_write\",\"ec2.network_write\",\"ec2.storage_write\",\"ec2.key_pair_write\",\"ec2.tag_write\",\"ec2.policy_write\",\"write.other\"],\"after\":\"ask\",\"agents\":[\"ci\",\"laptop-claude\"],\"before\":\"refused\"}],\"region\":\"eu-west-1\",\"stamp\":\"6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b\"},\"gate\":\"aws\",\"kind\":\"policy.version\",\"nonce\":\"Fx4lLDM6QUhPVl1ka3J5gA\",\"policy\":{\"credentials\":[{\"account\":\"123456789012\",\"credential\":\"aws-main\"},{\"account\":\"210987654321\",\"credential\":\"aws-ops\"}],\"grantCaps\":[],\"rules\":[{\"action\":\"read\",\"mode\":\"allow\"},{\"action\":\"object.read\",\"mode\":\"ask\"},{\"action\":\"secret.read\",\"mode\":\"ask\"},{\"action\":\"parameter.read\",\"mode\":\"ask\"},{\"action\":\"ssm.data_read\",\"mode\":\"ask\"},{\"action\":\"bedrock.invoke\",\"mode\":\"allow\"},{\"action\":\"bedrock.async_invoke\",\"mode\":\"ask\"},{\"action\":\"bedrock.job_create\",\"mode\":\"ask\"},{\"action\":\"bedrock.spend_commit\",\"mode\":\"ask\"},{\"action\":\"bedrock.logging_write\",\"mode\":\"ask\"},{\"action\":\"bedrock.guardrail_write\",\"mode\":\"ask\"},{\"action\":\"iam.pass_role\",\"mode\":\"ask\"},{\"action\":\"iam.principal_write\",\"mode\":\"ask\"},{\"action\":\"iam.policy_create\",\"mode\":\"ask\"},{\"action\":\"iam.policy_revoke\",\"mode\":\"ask\"},{\"action\":\"iam.credential_remove\",\"mode\":\"ask\"},{\"action\":\"iam.federation_remove\",\"mode\":\"ask\"},{\"action\":\"iam.account_write\",\"mode\":\"deny\"},{\"action\":\"secret.write\",\"mode\":\"ask\"},{\"action\":\"secret.policy_write\",\"mode\":\"ask\"},{\"action\":\"parameter.write\",\"mode\":\"ask\"},{\"action\":\"ssm.policy_write\",\"mode\":\"ask\"},{\"action\":\"ssm.node_write\",\"mode\":\"ask\"},{\"action\":\"ssm.session\",\"mode\":\"deny\"},{\"action\":\"ssm.run\",\"mode\":\"deny\"},{\"action\":\"ssm.snapshot_url\",\"mode\":\"deny\"},{\"action\":\"bucket.policy_write\",\"mode\":\"ask\"},{\"action\":\"bucket.acl_write\",\"mode\":\"ask\"},{\"action\":\"bucket.public_access_write\",\"mode\":\"ask\"},{\"action\":\"bucket.export_write\",\"mode\":\"ask\"},{\"action\":\"bucket.lifecycle_write\",\"mode\":\"ask\"},{\"action\":\"object.put\",\"mode\":\"ask\"},{\"action\":\"object.delete\",\"mode\":\"ask\"},{\"action\":\"ec2.data_read\",\"mode\":\"ask\"},{\"action\":\"ec2.instance_write\",\"mode\":\"ask\"},{\"action\":\"ec2.network_write\",\"mode\":\"ask\"},{\"action\":\"ec2.storage_write\",\"mode\":\"ask\"},{\"action\":\"ec2.key_pair_write\",\"mode\":\"ask\"},{\"action\":\"ec2.key_pair_mint\",\"mode\":\"deny\"},{\"action\":\"ec2.tag_write\",\"mode\":\"ask\"},{\"action\":\"ec2.policy_write\",\"mode\":\"ask\"},{\"action\":\"write.other\",\"mode\":\"ask\"}]},\"proposal\":\"Qm9yZ2V0LW1lLW5vdC1wcm9w\"}",
+          "nonce": "Fx4lLDM6QUhPVl1ka3J5gA"
+        },
+        "view": [
+          {
+            "title": "Sign a policy version",
+            "items": [
+              {
+                "ref": "/kind",
+                "label": "Change",
+                "style": "code"
+              },
+              {
+                "ref": "/gate",
+                "label": "Gate",
+                "style": "code"
+              },
+              {
+                "ref": "/base",
+                "label": "Replaces version",
+                "style": "plain"
+              },
+              {
+                "ref": "/proposal",
+                "label": "Applies the agent's proposal",
+                "style": "code"
+              },
+              {
+                "ref": "/edits",
+                "label": "Accepted edits",
+                "style": "document"
+              },
+              {
+                "ref": "/evidence",
+                "label": "What scro verified",
+                "style": "document"
+              }
+            ]
+          },
+          {
+            "title": "The whole signed policy",
+            "items": [
+              {
+                "ref": "/policy",
+                "label": "Policy",
+                "style": "document"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "What this changes",
+            "text": "ci, laptop-claude may ask you to approve: object.read, secret.read, parameter.read, ssm.data_read, bedrock.async_invoke, bedrock.job_create, bedrock.spend_commit, bedrock.logging_write, bedrock.guardrail_write, iam.pass_role, iam.principal_write, iam.policy_create, iam.policy_revoke, iam.credential_remove, iam.federation_remove, secret.write, secret.policy_write, parameter.write, ssm.policy_write, ssm.node_write, bucket.policy_write, bucket.acl_write, bucket.public_access_write",
+            "tone": "danger"
+          },
+          {
+            "label": "What this changes",
+            "text": "ci, laptop-claude may ask you to approve: bucket.export_write, bucket.lifecycle_write, object.put, object.delete, ec2.data_read, ec2.instance_write, ec2.network_write, ec2.storage_write, ec2.key_pair_write, ec2.tag_write, ec2.policy_write, write.other",
+            "tone": "danger"
+          }
+        ],
+        "summary": {
+          "loosens": true,
+          "too_large": false,
+          "loosening": [
+            "AWS credential aws-ops: account none → 210987654321"
+          ],
+          "loosening_omitted": 0,
+          "tightening_count": 0,
+          "baseline": "in_force"
+        },
+        "base": {
+          "version": 1,
+          "change": "{\"base\":null,\"gate\":\"aws\",\"kind\":\"policy.version\",\"nonce\":\"BQwTGiEoLzY9REtSWWBnbg\",\"policy\":{\"credentials\":[{\"account\":\"123456789012\",\"credential\":\"aws-main\"}],\"grantCaps\":[],\"rules\":[{\"action\":\"read\",\"mode\":\"allow\"},{\"action\":\"object.read\",\"mode\":\"ask\"},{\"action\":\"secret.read\",\"mode\":\"ask\"},{\"action\":\"parameter.read\",\"mode\":\"ask\"},{\"action\":\"ssm.data_read\",\"mode\":\"ask\"},{\"action\":\"bedrock.invoke\",\"mode\":\"allow\"},{\"action\":\"bedrock.async_invoke\",\"mode\":\"ask\"},{\"action\":\"bedrock.job_create\",\"mode\":\"ask\"},{\"action\":\"bedrock.spend_commit\",\"mode\":\"ask\"},{\"action\":\"bedrock.logging_write\",\"mode\":\"ask\"},{\"action\":\"bedrock.guardrail_write\",\"mode\":\"ask\"},{\"action\":\"iam.pass_role\",\"mode\":\"ask\"},{\"action\":\"iam.principal_write\",\"mode\":\"ask\"},{\"action\":\"iam.policy_create\",\"mode\":\"ask\"},{\"action\":\"iam.policy_revoke\",\"mode\":\"ask\"},{\"action\":\"iam.credential_remove\",\"mode\":\"ask\"},{\"action\":\"iam.federation_remove\",\"mode\":\"ask\"},{\"action\":\"iam.account_write\",\"mode\":\"deny\"},{\"action\":\"secret.write\",\"mode\":\"ask\"},{\"action\":\"secret.policy_write\",\"mode\":\"ask\"},{\"action\":\"parameter.write\",\"mode\":\"ask\"},{\"action\":\"ssm.policy_write\",\"mode\":\"ask\"},{\"action\":\"ssm.node_write\",\"mode\":\"ask\"},{\"action\":\"ssm.session\",\"mode\":\"deny\"},{\"action\":\"ssm.run\",\"mode\":\"deny\"},{\"action\":\"ssm.snapshot_url\",\"mode\":\"deny\"},{\"action\":\"bucket.policy_write\",\"mode\":\"ask\"},{\"action\":\"bucket.acl_write\",\"mode\":\"ask\"},{\"action\":\"bucket.public_access_write\",\"mode\":\"ask\"},{\"action\":\"bucket.export_write\",\"mode\":\"ask\"},{\"action\":\"bucket.lifecycle_write\",\"mode\":\"ask\"},{\"action\":\"object.put\",\"mode\":\"ask\"},{\"action\":\"object.delete\",\"mode\":\"ask\"},{\"action\":\"ec2.data_read\",\"mode\":\"ask\"},{\"action\":\"ec2.instance_write\",\"mode\":\"ask\"},{\"action\":\"ec2.network_write\",\"mode\":\"ask\"},{\"action\":\"ec2.storage_write\",\"mode\":\"ask\"},{\"action\":\"ec2.key_pair_write\",\"mode\":\"ask\"},{\"action\":\"ec2.key_pair_mint\",\"mode\":\"deny\"},{\"action\":\"ec2.tag_write\",\"mode\":\"ask\"},{\"action\":\"ec2.policy_write\",\"mode\":\"ask\"},{\"action\":\"write.other\",\"mode\":\"ask\"}]},\"proposal\":null}",
+          "assertion": {
+            "id": "Ab3x9QvKc2LmN0pR7sT1uW",
+            "rawId": "Ab3x9QvKc2LmN0pR7sT1uW",
+            "response": {
+              "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoic2hhcGUtb25seSIsIm9yaWdpbiI6Imh0dHBzOi8vdmF1bHQuZXhhbXBsZSJ9",
+              "authenticatorData": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            },
+            "clientExtensionResults": {},
+            "type": "public-key"
+          }
+        }
+      },
+      "grant_choice": null,
+      "grant": null,
+      "challenge": "SSB85pe4JEd6PtgpnLPsBTIrhzR9548LOsefWraLFkQ",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "Sign a policy version",
+          "label": "Change",
+          "ref": "/kind",
+          "style": "code",
+          "value": "policy.version"
+        },
+        {
+          "doc": "change",
+          "section": "Sign a policy version",
+          "label": "Gate",
+          "ref": "/gate",
+          "style": "code",
+          "value": "aws"
+        },
+        {
+          "doc": "change",
+          "section": "Sign a policy version",
+          "label": "Replaces version",
+          "ref": "/base",
+          "style": "plain",
+          "value": "1"
+        },
+        {
+          "doc": "change",
+          "section": "Sign a policy version",
+          "label": "Applies the agent's proposal",
+          "ref": "/proposal",
+          "style": "code",
+          "value": "Qm9yZ2V0LW1lLW5vdC1wcm9w"
+        },
+        {
+          "doc": "change",
+          "section": "Sign a policy version",
+          "label": "Accepted edits",
+          "ref": "/edits",
+          "style": "document",
+          "value": "[\n  0\n]"
+        },
+        {
+          "doc": "change",
+          "section": "Sign a policy version",
+          "label": "What scro verified",
+          "ref": "/evidence",
+          "style": "document",
+          "value": "{\n  \"account\": \"210987654321\",\n  \"agents\": [\n    \"ci\",\n    \"laptop-claude\"\n  ],\n  \"credential\": \"aws-ops\",\n  \"reach\": [\n    {\n      \"actions\": [\n        \"object.read\",\n        \"secret.read\",\n        \"parameter.read\",\n        \"ssm.data_read\",\n        \"bedrock.async_invoke\",\n        \"bedrock.job_create\",\n        \"bedrock.spend_commit\",\n        \"bedrock.logging_write\",\n        \"bedrock.guardrail_write\",\n        \"iam.pass_role\",\n        \"iam.principal_write\",\n        \"iam.policy_create\",\n        \"iam.policy_revoke\",\n        \"iam.credential_remove\",\n        \"iam.federation_remove\",\n        \"secret.write\",\n        \"secret.policy_write\",\n        \"parameter.write\",\n        \"ssm.policy_write\",\n        \"ssm.node_write\",\n        \"bucket.policy_write\",\n        \"bucket.acl_write\",\n        \"bucket.public_access_write\",\n        \"bucket.export_write\",\n        \"bucket.lifecycle_write\",\n        \"object.put\",\n        \"object.delete\",\n        \"ec2.data_read\",\n        \"ec2.instance_write\",\n        \"ec2.network_write\",\n        \"ec2.storage_write\",\n        \"ec2.key_pair_write\",\n        \"ec2.tag_write\",\n        \"ec2.policy_write\",\n        \"write.other\"\n      ],\n      \"after\": \"ask\",\n      \"agents\": [\n        \"ci\",\n        \"laptop-claude\"\n      ],\n      \"before\": \"refused\"\n    }\n  ],\n  \"region\": \"eu-west-1\",\n  \"stamp\": \"6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b\"\n}"
+        },
+        {
+          "doc": "change",
+          "section": "The whole signed policy",
+          "label": "Policy",
+          "ref": "/policy",
+          "style": "document",
+          "value": "{\n  \"credentials\": [\n    {\n      \"account\": \"123456789012\",\n      \"credential\": \"aws-main\"\n    },\n    {\n      \"account\": \"210987654321\",\n      \"credential\": \"aws-ops\"\n    }\n  ],\n  \"grantCaps\": [],\n  \"rules\": [\n    {\n      \"action\": \"read\",\n      \"mode\": \"allow\"\n    },\n    {\n      \"action\": \"object.read\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"secret.read\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"parameter.read\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ssm.data_read\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"bedrock.invoke\",\n      \"mode\": \"allow\"\n    },\n    {\n      \"action\": \"bedrock.async_invoke\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"bedrock.job_create\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"bedrock.spend_commit\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"bedrock.logging_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"bedrock.guardrail_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"iam.pass_role\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"iam.principal_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"iam.policy_create\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"iam.policy_revoke\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"iam.credential_remove\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"iam.federation_remove\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"iam.account_write\",\n      \"mode\": \"deny\"\n    },\n    {\n      \"action\": \"secret.write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"secret.policy_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"parameter.write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ssm.policy_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ssm.node_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ssm.session\",\n      \"mode\": \"deny\"\n    },\n    {\n      \"action\": \"ssm.run\",\n      \"mode\": \"deny\"\n    },\n    {\n      \"action\": \"ssm.snapshot_url\",\n      \"mode\": \"deny\"\n    },\n    {\n      \"action\": \"bucket.policy_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"bucket.acl_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"bucket.public_access_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"bucket.export_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"bucket.lifecycle_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"object.put\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"object.delete\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ec2.data_read\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ec2.instance_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ec2.network_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ec2.storage_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ec2.key_pair_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ec2.key_pair_mint\",\n      \"mode\": \"deny\"\n    },\n    {\n      \"action\": \"ec2.tag_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"ec2.policy_write\",\n      \"mode\": \"ask\"\n    },\n    {\n      \"action\": \"write.other\",\n      \"mode\": \"ask\"\n    }\n  ]\n}"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/nonce",
+          "ref": "/nonce",
+          "style": "code",
+          "value": "Fx4lLDM6QUhPVl1ka3J5gA"
+        }
+      ]
+    },
+    {
       "name": "branch-unfreeze",
       "note": "A frozen-branch lift; the freeze shows as a time and the head commit and cause are unsigned context.",
       "verdict": "valid",
@@ -7740,7 +7907,7 @@
         "ceremony": "approval",
         "request_id": "req_P0licyDoc2mT5vX0bN7cKA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"bucket.policy_write\",\"facts\":{},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"name\":\"team-reports\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\"},\"documents\":[{\"document\":{\"Statement\":[{\"Action\":\"s3:GetObject\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::210987654321:root\"},\"Resource\":\"arn:aws:s3:::team-reports/*\"}],\"Version\":\"2012-10-17\"},\"key\":\"document:Policy\",\"label\":\"Policy, as the request carries it\"}],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3:PutBucketPolicy\"},{\"code\":false,\"key\":\"finding:0:no-bucket-owner\",\"label\":\"Finding: No bucket owner\",\"value\":\"bucket \\\"team-reports\\\" (Bucket) has no expected owner, so it may be any account's\"},{\"code\":false,\"key\":\"finding:1:other-account\",\"label\":\"Finding: Another account\",\"value\":\"Policy names account 210987654321, not the credential's\"},{\"code\":false,\"key\":\"loophole:bucket.policy_write\",\"label\":\"Loophole warning: bucket.policy_write\",\"value\":\"A document or permission that names * or another account gives access to principals outside the credential's account, whose calls never pass scro. Narrower: Name the exact accounts and actions, or share through a role in the person's account.\"},{\"code\":true,\"key\":\"member:ChecksumAlgorithm\",\"label\":\"ChecksumAlgorithm\",\"value\":\"CRC32\"}],\"request\":{\"bodyHmac\":\"c15e31cdb22a1e63cd563b6e05ff10d9776867caeac12d19b6b97da82175ee11\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutBucketPolicy\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/?policy\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/?policy\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"bucket.policy_write\",\"facts\":{},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"name\":\"team-reports\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[{\"document\":{\"Statement\":[{\"Action\":\"s3:GetObject\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::210987654321:root\"},\"Resource\":\"arn:aws:s3:::team-reports/*\"}],\"Version\":\"2012-10-17\"},\"key\":\"document:Policy\",\"label\":\"Policy, as the request carries it\"}],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3:PutBucketPolicy\"},{\"code\":false,\"key\":\"finding:0:no-bucket-owner\",\"label\":\"Finding: No bucket owner\",\"value\":\"bucket \\\"team-reports\\\" (Bucket) has no expected owner, so it may be any account's\"},{\"code\":false,\"key\":\"finding:1:other-account\",\"label\":\"Finding: Another account\",\"value\":\"Policy names account 210987654321, not the credential's\"},{\"code\":false,\"key\":\"loophole:bucket.policy_write\",\"label\":\"Loophole warning: bucket.policy_write\",\"value\":\"A document or permission that names * or another account gives access to principals outside the credential's account, whose calls never pass scro. Narrower: Name the exact accounts and actions, or share through a role in the person's account.\"},{\"code\":true,\"key\":\"member:ChecksumAlgorithm\",\"label\":\"ChecksumAlgorithm\",\"value\":\"CRC32\"}],\"request\":{\"bodyHmac\":\"c15e31cdb22a1e63cd563b6e05ff10d9776867caeac12d19b6b97da82175ee11\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutBucketPolicy\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/?policy\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/?policy\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
           "nonce": "i5KZoKeutbzDytHY3-bt9PsCCRAXHiUsMzpBSE9WXWQ"
         },
         "view": [
@@ -7800,6 +7967,11 @@
               {
                 "ref": "/credential/account",
                 "label": "Credential's account",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/stamp",
+                "label": "Credential stamp",
                 "style": "code"
               }
             ]
@@ -7911,7 +8083,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "czM1wkhKD-ZqB5RsCGhxQA72IVd-vLdxDdTdccAgw9Q",
+      "challenge": "VJlTTCOgPgQU-N3jxcLm-v9x76dfD-RaWRg2H2oMvLk",
       "rows": [
         {
           "doc": "change",
@@ -8000,6 +8172,14 @@
           "ref": "/credential/account",
           "style": "code",
           "value": "111122223333"
+        },
+        {
+          "doc": "change",
+          "section": "Put bucket policy",
+          "label": "Credential stamp",
+          "ref": "/credential/stamp",
+          "style": "code",
+          "value": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
         },
         {
           "doc": "change",
@@ -8269,7 +8449,7 @@
         "ceremony": "approval",
         "request_id": "req_MediaDoc94sQ0eR5tY2uIA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"object.put\",\"facts\":{\"createsOnly\":false},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/fixture.txt\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:PutObject, s3:PutObject, s3:PutObjectAcl, s3:PutObjectLegalHold, s3:PutObjectRetention, s3:PutObjectTagging\"},{\"code\":false,\"key\":\"finding:0:may-replace-object\",\"label\":\"Finding: May replace an object\",\"value\":\"the put has no If-None-Match: *, so it replaces any object at \\\"s3://team-reports/reports/fixture.txt\\\"\"},{\"code\":true,\"key\":\"member:ContentType\",\"label\":\"ContentType\",\"value\":\"text/plain\"},{\"code\":true,\"key\":\"member:Metadata\",\"label\":\"Metadata\",\"value\":\"{\\\"__proto__\\\":\\\"fixture marker\\\",\\\"format\\\":\\\"text\\\"}\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"48f77cfe74a4a87a1acf0ed631ae3dd16675b0dca52dc41f3aa9b4859ffd8942\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/fixture.txt\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/fixture.txt\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"object.put\",\"facts\":{\"createsOnly\":false},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/fixture.txt\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:PutObject, s3:PutObject, s3:PutObjectAcl, s3:PutObjectLegalHold, s3:PutObjectRetention, s3:PutObjectTagging\"},{\"code\":false,\"key\":\"finding:0:may-replace-object\",\"label\":\"Finding: May replace an object\",\"value\":\"the put has no If-None-Match: *, so it replaces any object at \\\"s3://team-reports/reports/fixture.txt\\\"\"},{\"code\":true,\"key\":\"member:ContentType\",\"label\":\"ContentType\",\"value\":\"text/plain\"},{\"code\":true,\"key\":\"member:Metadata\",\"label\":\"Metadata\",\"value\":\"{\\\"__proto__\\\":\\\"fixture marker\\\",\\\"format\\\":\\\"text\\\"}\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"48f77cfe74a4a87a1acf0ed631ae3dd16675b0dca52dc41f3aa9b4859ffd8942\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/fixture.txt\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/fixture.txt\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
           "nonce": "Bw4VHCMqMTg_Rk1UW2JpcHd-hYyTmqGor7a9xMvS2eA"
         },
         "view": [
@@ -8359,6 +8539,11 @@
               {
                 "ref": "/credential/account",
                 "label": "Credential's account",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/stamp",
+                "label": "Credential stamp",
                 "style": "code"
               }
             ]
@@ -8462,7 +8647,7 @@
               "width": "exact",
               "label": "This operation on these targets only",
               "tone": "info",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"facts\":{\"createsOnly\":false},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/fixture.txt\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":false},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/fixture.txt\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -8482,6 +8667,16 @@
                 {
                   "ref": "/account",
                   "label": "Credential's account, which every bucket owner must be",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/id",
+                  "label": "AWS credential",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/stamp",
+                  "label": "Credential stamp",
                   "style": "code"
                 },
                 {
@@ -8540,7 +8735,7 @@
               "width": "keyPrefix",
               "label": "Any key under s3://team-reports/reports/ in bucket owner account 111122223333",
               "tone": "warning",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"facts\":{\"createsOnly\":false},\"keyPrefix\":\"reports/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":false},\"keyPrefix\":\"reports/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -8560,6 +8755,16 @@
                 {
                   "ref": "/account",
                   "label": "Credential's account, which every bucket owner must be",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/id",
+                  "label": "AWS credential",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/stamp",
+                  "label": "Credential stamp",
                   "style": "code"
                 },
                 {
@@ -8610,7 +8815,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "zBkCmhyMgQ9weFTMmACyHqVqqfCum9Lv_iNg5PttHnU",
+      "challenge": "_JP3T3JjawXFu9aijrw2yCG6d4lKEIxYdv2vdODhWRI",
       "rows": [
         {
           "doc": "change",
@@ -8747,6 +8952,14 @@
           "ref": "/credential/account",
           "style": "code",
           "value": "111122223333"
+        },
+        {
+          "doc": "change",
+          "section": "Put object",
+          "label": "Credential stamp",
+          "ref": "/credential/stamp",
+          "style": "code",
+          "value": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
         },
         {
           "doc": "change",
@@ -9710,7 +9923,7 @@
         "ceremony": "approval",
         "request_id": "req_KeyPrefix8sQ0eR5tY2uIA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"object.put\",\"facts\":{\"createsOnly\":true},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:PutObject, s3:PutObject, s3:PutObjectAcl, s3:PutObjectLegalHold, s3:PutObjectRetention, s3:PutObjectTagging\"},{\"code\":true,\"key\":\"member:ContentType\",\"label\":\"ContentType\",\"value\":\"text/csv\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"},{\"code\":true,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"Body, IfNoneMatch\"}],\"request\":{\"bodyHmac\":\"e3162ced97feeebc0c0a9579f09cc4a9769b3ad3f8cbb6c1bad5930859076deb\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/2026/q3.csv\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/2026/q3.csv\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"object.put\",\"facts\":{\"createsOnly\":true},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:PutObject, s3:PutObject, s3:PutObjectAcl, s3:PutObjectLegalHold, s3:PutObjectRetention, s3:PutObjectTagging\"},{\"code\":true,\"key\":\"member:ContentType\",\"label\":\"ContentType\",\"value\":\"text/csv\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"},{\"code\":true,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"Body, IfNoneMatch\"}],\"request\":{\"bodyHmac\":\"e3162ced97feeebc0c0a9579f09cc4a9769b3ad3f8cbb6c1bad5930859076deb\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/2026/q3.csv\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/2026/q3.csv\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
           "nonce": "qrG4v8bN1Nvi6fD3_gUMExohKC82PURLUllgZ251fIM"
         },
         "view": [
@@ -9801,6 +10014,11 @@
                 "ref": "/credential/account",
                 "label": "Credential's account",
                 "style": "code"
+              },
+              {
+                "ref": "/credential/stamp",
+                "label": "Credential stamp",
+                "style": "code"
               }
             ]
           },
@@ -9883,7 +10101,7 @@
               "width": "exact",
               "label": "This operation on these targets only",
               "tone": "info",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -9903,6 +10121,16 @@
                 {
                   "ref": "/account",
                   "label": "Credential's account, which every bucket owner must be",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/id",
+                  "label": "AWS credential",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/stamp",
+                  "label": "Credential stamp",
                   "style": "code"
                 },
                 {
@@ -9961,7 +10189,7 @@
               "width": "keyPrefix",
               "label": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
               "tone": "warning",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -9981,6 +10209,16 @@
                 {
                   "ref": "/account",
                   "label": "Credential's account, which every bucket owner must be",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/id",
+                  "label": "AWS credential",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/stamp",
+                  "label": "Credential stamp",
                   "style": "code"
                 },
                 {
@@ -10036,8 +10274,8 @@
           "uses": 5
         }
       },
-      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
-      "challenge": "A_FPaozw97mifofjlgCvQgchY2dZtXieDJScvRBMTZw",
+      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+      "challenge": "_OlJeeFXMU2TRdfY3YxkgL-xCyo4gJIkM0lQ8bNiaRQ",
       "rows": [
         {
           "doc": "change",
@@ -10174,6 +10412,14 @@
           "ref": "/credential/account",
           "style": "code",
           "value": "111122223333"
+        },
+        {
+          "doc": "change",
+          "section": "Put object",
+          "label": "Credential stamp",
+          "ref": "/credential/stamp",
+          "style": "code",
+          "value": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
         },
         {
           "doc": "change",
@@ -10398,6 +10644,22 @@
           "ref": "/account",
           "style": "code",
           "value": "111122223333"
+        },
+        {
+          "doc": "grant",
+          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "label": "AWS credential",
+          "ref": "/credential/id",
+          "style": "code",
+          "value": "aws-main"
+        },
+        {
+          "doc": "grant",
+          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "label": "Credential stamp",
+          "ref": "/credential/stamp",
+          "style": "code",
+          "value": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
         },
         {
           "doc": "grant",
@@ -10475,7 +10737,7 @@
         "ceremony": "approval",
         "request_id": "req_KeyPrefix8sQ0eR5tY2uIA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"object.put\",\"facts\":{\"createsOnly\":true},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:PutObject, s3:PutObject, s3:PutObjectAcl, s3:PutObjectLegalHold, s3:PutObjectRetention, s3:PutObjectTagging\"},{\"code\":true,\"key\":\"member:ContentType\",\"label\":\"ContentType\",\"value\":\"text/csv\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"},{\"code\":true,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"Body, IfNoneMatch\"}],\"request\":{\"bodyHmac\":\"e3162ced97feeebc0c0a9579f09cc4a9769b3ad3f8cbb6c1bad5930859076deb\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/2026/q3.csv\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/2026/q3.csv\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"object.put\",\"facts\":{\"createsOnly\":true},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:PutObject, s3:PutObject, s3:PutObjectAcl, s3:PutObjectLegalHold, s3:PutObjectRetention, s3:PutObjectTagging\"},{\"code\":true,\"key\":\"member:ContentType\",\"label\":\"ContentType\",\"value\":\"text/csv\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"},{\"code\":true,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"Body, IfNoneMatch\"}],\"request\":{\"bodyHmac\":\"e3162ced97feeebc0c0a9579f09cc4a9769b3ad3f8cbb6c1bad5930859076deb\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/2026/q3.csv\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/2026/q3.csv\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
           "nonce": "qrG4v8bN1Nvi6fD3_gUMExohKC82PURLUllgZ251fIM"
         },
         "view": [
@@ -10566,6 +10828,11 @@
                 "ref": "/credential/account",
                 "label": "Credential's account",
                 "style": "code"
+              },
+              {
+                "ref": "/credential/stamp",
+                "label": "Credential stamp",
+                "style": "code"
               }
             ]
           },
@@ -10648,7 +10915,7 @@
               "width": "exact",
               "label": "This operation on these targets only",
               "tone": "info",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -10668,6 +10935,16 @@
                 {
                   "ref": "/account",
                   "label": "Credential's account, which every bucket owner must be",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/id",
+                  "label": "AWS credential",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/stamp",
+                  "label": "Credential stamp",
                   "style": "code"
                 },
                 {
@@ -10726,7 +11003,7 @@
               "width": "keyPrefix",
               "label": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
               "tone": "warning",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -10746,6 +11023,16 @@
                 {
                   "ref": "/account",
                   "label": "Credential's account, which every bucket owner must be",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/id",
+                  "label": "AWS credential",
+                  "style": "code"
+                },
+                {
+                  "ref": "/credential/stamp",
+                  "label": "Credential stamp",
                   "style": "code"
                 },
                 {
@@ -10801,8 +11088,8 @@
           "uses": 5
         }
       },
-      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"facts\":{\"createsOnly\":true},\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
-      "challenge": "BdjD6qUUj2qSy8VUq3ou8D89tBoDgRATLSd33nbEkUM",
+      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+      "challenge": "Mf3vlZpZALfEdKba_jHUQTKeW-MVlhKYdXdXtDu_epc",
       "rows": [
         {
           "doc": "change",
@@ -10939,6 +11226,14 @@
           "ref": "/credential/account",
           "style": "code",
           "value": "111122223333"
+        },
+        {
+          "doc": "change",
+          "section": "Put object",
+          "label": "Credential stamp",
+          "ref": "/credential/stamp",
+          "style": "code",
+          "value": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
         },
         {
           "doc": "change",
@@ -11163,6 +11458,22 @@
           "ref": "/account",
           "style": "code",
           "value": "111122223333"
+        },
+        {
+          "doc": "grant",
+          "section": "This operation on these targets only",
+          "label": "AWS credential",
+          "ref": "/credential/id",
+          "style": "code",
+          "value": "aws-main"
+        },
+        {
+          "doc": "grant",
+          "section": "This operation on these targets only",
+          "label": "Credential stamp",
+          "ref": "/credential/stamp",
+          "style": "code",
+          "value": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
         },
         {
           "doc": "grant",
@@ -11256,7 +11567,7 @@
         "ceremony": "approval",
         "request_id": "req_Bypass3nP8sQ0eR5tY2uAg",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"object.delete\",\"facts\":{\"bypassesGovernance\":true},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q2.csv\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:DeleteObject, s3:BypassGovernanceRetention, s3:DeleteObject, s3:DeleteObjectVersion\"},{\"code\":false,\"key\":\"finding:0:bypasses-governance\",\"label\":\"Finding: Bypasses governance retention\",\"value\":\"the request also deletes, or shortens the retention of, an object version under governance retention\"},{\"code\":true,\"key\":\"member:BypassGovernanceRetention\",\"label\":\"BypassGovernanceRetention\",\"value\":\"true\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"operation\":\"DeleteObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/2026/q2.csv\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/2026/q2.csv\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"object.delete\",\"facts\":{\"bypassesGovernance\":true},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q2.csv\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:DeleteObject, s3:BypassGovernanceRetention, s3:DeleteObject, s3:DeleteObjectVersion\"},{\"code\":false,\"key\":\"finding:0:bypasses-governance\",\"label\":\"Finding: Bypasses governance retention\",\"value\":\"the request also deletes, or shortens the retention of, an object version under governance retention\"},{\"code\":true,\"key\":\"member:BypassGovernanceRetention\",\"label\":\"BypassGovernanceRetention\",\"value\":\"true\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"operation\":\"DeleteObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/2026/q2.csv\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/2026/q2.csv\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
           "nonce": "ydDX3uXs8_oBCA8WHSQrMjlAR05VXGNqcXh_ho2Um6I"
         },
         "view": [
@@ -11341,6 +11652,11 @@
               {
                 "ref": "/credential/account",
                 "label": "Credential's account",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/stamp",
+                "label": "Credential stamp",
                 "style": "code"
               }
             ]
@@ -11432,7 +11748,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "fag3-9MQ9WntAq4qkyJNMzY2slAmYOjXrqcNEJxVoO4",
+      "challenge": "WEOH9EUTENu0R-bN2WirXZWc3WOshWEcyiWAkqSW1-8",
       "rows": [
         {
           "doc": "change",
@@ -11561,6 +11877,14 @@
           "ref": "/credential/account",
           "style": "code",
           "value": "111122223333"
+        },
+        {
+          "doc": "change",
+          "section": "Delete object",
+          "label": "Credential stamp",
+          "ref": "/credential/stamp",
+          "style": "code",
+          "value": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
         },
         {
           "doc": "change",
@@ -11774,7 +12098,7 @@
         "ceremony": "approval",
         "request_id": "req_SecretW2uI7oA9gLw3nPAg",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"secret.write\",\"facts\":{},\"mode\":\"ask\",\"targets\":{\"secret\":{\"account\":\"111122223333\",\"name\":\"prod/db\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"secretsmanager:PutSecretValue\"},{\"code\":true,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"SecretString\"},{\"code\":false,\"key\":\"secret:SecretString\",\"label\":\"Secret member SecretString\",\"value\":\"17 bytes, not shown\"}],\"request\":{\"bodyHmac\":\"e931839dd1ee91b0d5427cc60c9b7a822943b87c9cea4abdf046fa6c20ceb605\",\"bodyTruncated\":false,\"method\":\"POST\",\"operation\":\"PutSecretValue\",\"sentUrl\":\"https://secretsmanager.us-east-1.amazonaws.com/\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"secretsmanager\",\"service_model\":\"secretsmanager\"},\"url\":\"https://secretsmanager.us-east-1.amazonaws.com/\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"secret.write\",\"facts\":{},\"mode\":\"ask\",\"targets\":{\"secret\":{\"account\":\"111122223333\",\"name\":\"prod/db\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"secretsmanager:PutSecretValue\"},{\"code\":true,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"SecretString\"},{\"code\":false,\"key\":\"secret:SecretString\",\"label\":\"Secret member SecretString\",\"value\":\"17 bytes, not shown\"}],\"request\":{\"bodyHmac\":\"e931839dd1ee91b0d5427cc60c9b7a822943b87c9cea4abdf046fa6c20ceb605\",\"bodyTruncated\":false,\"method\":\"POST\",\"operation\":\"PutSecretValue\",\"sentUrl\":\"https://secretsmanager.us-east-1.amazonaws.com/\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"secretsmanager\",\"service_model\":\"secretsmanager\"},\"url\":\"https://secretsmanager.us-east-1.amazonaws.com/\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
           "nonce": "6O_2_QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusE"
         },
         "view": [
@@ -11844,6 +12168,11 @@
               {
                 "ref": "/credential/account",
                 "label": "Credential's account",
+                "style": "code"
+              },
+              {
+                "ref": "/credential/stamp",
+                "label": "Credential stamp",
                 "style": "code"
               }
             ]
@@ -11920,7 +12249,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "3b4irlHcKfVU6CIdMYqm98QISRp8h9j3hPWfg_tvZIs",
+      "challenge": "9O9K3BqCLev8qc4Bvz-s95r_SbEwYirJWuM96mMglJs",
       "rows": [
         {
           "doc": "change",
@@ -12025,6 +12354,14 @@
           "ref": "/credential/account",
           "style": "code",
           "value": "111122223333"
+        },
+        {
+          "doc": "change",
+          "section": "Put secret value",
+          "label": "Credential stamp",
+          "ref": "/credential/stamp",
+          "style": "code",
+          "value": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
         },
         {
           "doc": "change",

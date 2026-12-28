@@ -27,9 +27,12 @@ import {
   awsCredentialChoice,
   awsDefaultPolicy,
   awsGrantOffer,
+  awsMappingReach,
   awsPresenter,
+  awsReachLines,
   buildAwsIntent,
   callAccount,
+  callCredentialKey,
   classifyAwsCall,
   evaluateAws,
   gatherAwsIntent,
@@ -63,6 +66,7 @@ import {
 } from "@scro/core/route"
 import { Effect, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
+import { awsGate } from "../src/server/aws/gate"
 import { bodyKey, sha256Base64Url } from "../src/server/crypto"
 import { githubGate } from "../src/server/github/gate"
 import { grantOffer } from "../src/server/github/grant-offer"
@@ -901,10 +905,10 @@ const awsIntentFor = async (input: {
   })
   const credentialAccount = callAccount(awsPolicy, call.credential_ids)
   const classified = Result.getOrThrow(classifyAwsCall(call, credentialAccount === undefined ? {} : { credentialAccount }))
-  const decision = evaluateAws(awsPolicy, { agentId: call.agent_id, actions: awsCallActions(classified, credentialAccount) })
+  const decision = evaluateAws(awsPolicy, { agentId: call.agent_id, actions: awsCallActions(classified, credentialAccount, callCredentialKey(awsPolicy, call)) })
   if (decision.mode !== "ask") throw new Error(`${input.url}: ${decision.mode}, not ask`)
   const gathered = await Effect.runPromise(gatherAwsIntent(call, decision, awsPolicy))
-  const choice = awsCredentialChoice(awsPolicy, call.credential_ids)
+  const choice = awsCredentialChoice(awsPolicy, call.credential_ids, call.credential_stamps)
   if (choice._tag === "Refused") throw new Error(choice.message)
   return buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: bodyHmacOf(call.body_sha256) })
 }
@@ -1298,6 +1302,41 @@ const policyStopAsking = {
   ...policyModel({ base: 4, inForce: policyN(4), next: outsideOwners, nonce: nonceOf(16, 7), baseAssertion: fakeAssertion }),
   context: [{ label: "Also lets through, waiting now", text: "laptop-claude, git.push ada/hello branch fix-typo", tone: "warning" }],
 }
+// An agent's proposal of a credential's first account (C-aws-initial-map-proposal): the evidence is signed with the
+// policy, and each change of reach is a danger line.
+const awsMapped = (credentials: ReadonlyArray<{ readonly credential: string; readonly account: string }>): AwsPolicy => ({ ...awsDefaultPolicy, credentials })
+const awsMapFrom = awsMapped([{ credential: "aws-main", account: "123456789012" }])
+const awsMapTo = awsMapped([...(awsMapFrom.credentials ?? []), { credential: "aws-ops", account: "210987654321" }])
+const awsMapReach = Result.getOrThrow(awsMappingReach(awsMapFrom, "210987654321", ["ci", "laptop-claude"]))
+const awsMapNonce = nonceOf(16, 9)
+const policyAwsFirstAccount = {
+  v: 1,
+  gate: "aws",
+  ceremony: "policy.version",
+  signed: {
+    change: Effect.runSync(
+      canonicalChange({
+        gate: "aws",
+        kind: "policy.version",
+        base: 1,
+        policy: awsMapTo,
+        proposal: proposalId,
+        edits: [0],
+        evidence: { credential: "aws-ops", stamp: "6b".repeat(16), account: "210987654321", region: "eu-west-1", agents: ["ci", "laptop-claude"], reach: awsMapReach },
+        nonce: awsMapNonce,
+      }),
+    ),
+    nonce: awsMapNonce,
+  },
+  view: policyVersionView(true, true, true),
+  context: awsReachLines(awsMapReach).map((text) => ({ label: "What this changes", text, tone: "danger" })),
+  summary: policySummary(awsGate, { version: 1, policy: awsMapFrom }, awsMapTo, true),
+  base: {
+    version: 1,
+    change: Effect.runSync(canonicalChange({ gate: "aws", kind: "policy.version", base: null, policy: awsMapFrom, proposal: null, nonce: nonceOf(16, 91) })),
+    assertion: fakeAssertion,
+  },
+}
 const policyProposal = policyModel({
   base: 5,
   inForce: loosened,
@@ -1498,6 +1537,7 @@ const cases = [
   await valid("policy-normal", "A draft over a base the proxy process can verify; the summary loosens.", policyNormal),
   await valid("policy-stop-asking", "Stop asking for pushes outside the listed owners, drafted from a push to a fork's branch: the summary loosens pushes to other owners' repos but their default branch, and a context line names the waiting push the version lets through.", policyStopAsking),
   await valid("policy-proposal", "A proposal with edits 0 and 2 accepted.", policyProposal),
+  await valid("policy-aws-first-account", "An agent's proposal of an AWS credential's first account: the evidence the gate gathered is signed, and each change of reach is a danger context line.", policyAwsFirstAccount),
   await valid("branch-unfreeze", "A frozen-branch lift; the freeze shows as a time and the head commit and cause are unsigned context.", unfreezeModel),
   await valid("signin", "A UI sign-in: the signed change names the UI origin the session is set on, which the page checks against its own.", signinModel),
   await valid("notice-recover", "Signed iOS notice signing-key recovery: replaces the gate namespace signing key (gate: null) with the proposed P-384 successor.", noticeRecoverModel),

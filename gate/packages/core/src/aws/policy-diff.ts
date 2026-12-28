@@ -113,7 +113,7 @@ const none = "(none)"
 const unknown = "(unknown)"
 
 /** One sample of one dimension: the value the facts get, and how the change labels it. */
-interface Cell {
+export interface Cell {
   readonly label: string
   readonly value: string | undefined
   /** A secret name or ARN read from a full ARN: the value without its secret suffix, which an `ask` or `deny` also matches. */
@@ -207,6 +207,7 @@ const suffixCells = (
   return cells
 }
 
+/** Each account a rule names, and one no rule names. */
 const accountCells = (patterns: ReadonlyArray<string>): ReadonlyArray<Cell> => {
   const named = [...new Set(patterns.filter((p) => p !== "*"))]
   let n = 0
@@ -215,7 +216,7 @@ const accountCells = (patterns: ReadonlyArray<string>): ReadonlyArray<Cell> => {
   return [...named.map((p) => ({ label: p, value: p })), { label: other, value: id() }]
 }
 
-type Dimension =
+export type Dimension =
   | { readonly kind: "scalar"; readonly name: "agent" | "account" | "region" | "resource" | AwsConditionKey | "baseModel"; readonly cells: ReadonlyArray<Cell> }
   | { readonly kind: "owner"; readonly cells: ReadonlyArray<Cell> }
 
@@ -232,7 +233,7 @@ const setKeys: ReadonlySet<string> = new Set(["secret", "parameter"])
 const foldedKeys: ReadonlySet<string> = new Set(["role", "user", "group", "policy"])
 
 /** The dimensions some rule of the action names, with their cells; `undefined` when one has too many patterns to sample. */
-const dimensions = (rules: ReadonlyArray<AwsRule>): ReadonlyArray<Dimension> | undefined => {
+export const dimensions = (rules: ReadonlyArray<AwsRule>): ReadonlyArray<Dimension> | undefined => {
   const dims: Array<Dimension> = []
   const glob = (
     name: "agent" | "region" | "resource" | AwsConditionKey,
@@ -295,7 +296,7 @@ const dimensions = (rules: ReadonlyArray<AwsRule>): ReadonlyArray<Dimension> | u
 const ownerOf = (value: string | undefined): BucketOwner => (value === "matches" ? "matches" : value === "differs" ? "differs" : "none")
 
 /** The facts and agent of one sample: a cell per dimension. */
-const sampleFacts = (dims: ReadonlyArray<Dimension>, cells: ReadonlyArray<Cell>): { readonly agentId: string; readonly facts: AwsRuleFacts } | undefined => {
+export const sampleFacts = (dims: ReadonlyArray<Dimension>, cells: ReadonlyArray<Cell>): { readonly agentId: string; readonly facts: AwsRuleFacts } | undefined => {
   let agentId = "agent"
   let account: string | undefined = "000000000000"
   let region: string | undefined = "us-east-1"
@@ -387,7 +388,7 @@ const compatible = (rule: AwsRule, dim: Dimension, cell: Cell): boolean => {
 const otherName: AwsActionName = "write.other"
 
 /** The action names and `write.other:{Operation}` subjects the diff compares; plain `write.other` samples an operation no rule names. */
-const subjects = (rules: ReadonlyArray<AwsRule>): ReadonlyArray<{ readonly action: AwsActionName; readonly operation?: string; readonly label: string }> => {
+export const subjects = (rules: ReadonlyArray<AwsRule>): ReadonlyArray<{ readonly action: AwsActionName; readonly operation?: string; readonly label: string }> => {
   const operations = [
     ...new Set(rules.flatMap((r) => (r.action.startsWith(`${awsOtherAction}:`) ? [r.action.slice(awsOtherAction.length + 1)] : []))),
   ].sort()
@@ -527,14 +528,17 @@ const dimensionWords: ReadonlyArray<readonly [AwsDiffDimension, string]> = [
   ["bucketOwner", "bucket owner"],
 ]
 
-/** `ssm.run (document MyDoc, instance i-1): deny → allow`. */
-export const awsModeChangeText = (change: AwsModeChange): string => {
+/** An action and its cell in one text: `ssm.run (document MyDoc, instance i-1)`. */
+export const awsCellText = (change: Pick<AwsModeChange, "action" | "where">): string => {
   const where = dimensionWords.flatMap(([dim, word]) => {
     const value = change.where[dim]
     return value === undefined ? [] : [`${word} ${revealInvisible(value)}`]
   })
-  return `${revealInvisible(change.action)}${where.length === 0 ? "" : ` (${where.join(", ")})`}: ${change.before} → ${change.after}`
+  return `${revealInvisible(change.action)}${where.length === 0 ? "" : ` (${where.join(", ")})`}`
 }
+
+/** `ssm.run (document MyDoc, instance i-1): deny → allow`. */
+export const awsModeChangeText = (change: AwsModeChange): string => `${awsCellText(change)}: ${change.before} → ${change.after}`
 
 const capText = (cap: GrantCap): string => (cap === "none" ? "no grant" : `${cap.minutes} min, ${cap.uses} uses`)
 

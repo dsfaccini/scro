@@ -29,6 +29,7 @@ import {
 import { buildAwsIntent, gatherAwsIntent } from "./intent"
 import {
   type AwsCallAction,
+  type AwsCredentialKey,
   awsCallActions,
   awsCredentialChoice,
   awsDefaultPolicy,
@@ -36,6 +37,7 @@ import {
   type AwsPolicy,
   AwsRule,
   callAccount,
+  callCredentialKey,
   evaluateAws,
 } from "./policy"
 import { awsPolicyDiff } from "./policy-diff"
@@ -47,6 +49,7 @@ import { awsLetsThrough, awsPolicyEnds, awsRuleChip, awsRuleReach, awsStopAsking
 const account = "123456789012"
 const otherAccount = "210987654321"
 const now = 1_800_000_000_000
+const key = { id: "aws-main", stamp: "5a".repeat(16) }
 
 const basePolicy: AwsPolicy = {
   ...awsDefaultPolicy,
@@ -90,7 +93,7 @@ const asyncCall = (model: string, bucket: string, key: string, region = "us-east
 const actionOf = (c: ReadableCall, credAccount: string | null = account): AwsCallAction => {
   const res = classifyAwsCall(c, credAccount === null ? {} : { credentialAccount: credAccount })
   if (Result.isFailure(res)) throw new Error(`Unclassified: ${res.failure.code} ${res.failure.message}`)
-  const [first] = awsCallActions(res.success, credAccount ?? undefined)
+  const [first] = awsCallActions(res.success, credAccount ?? undefined, credAccount === null ? undefined : key)
   if (first === undefined) throw new Error("expected at least one action")
   return first
 }
@@ -110,9 +113,9 @@ const intentOf = (c: ReadableCall, policy: AwsPolicy = basePolicy) =>
     })
     const credAcc = callAccount(policy, auth.credential_ids)
     const classified = Result.getOrThrow(classifyAwsCall(auth, credAcc === undefined ? {} : { credentialAccount: credAcc }))
-    const decision = evaluateAws(policy, { agentId: auth.agent_id, actions: awsCallActions(classified, credAcc) })
+    const decision = evaluateAws(policy, { agentId: auth.agent_id, actions: awsCallActions(classified, credAcc, callCredentialKey(policy, auth)) })
     const gathered = yield* gatherAwsIntent(auth, decision, policy)
-    const choice = awsCredentialChoice(policy, auth.credential_ids)
+    const choice = awsCredentialChoice(policy, auth.credential_ids, auth.credential_stamps)
     if (choice._tag === "Refused") return assert.fail(choice.message)
     return buildAwsIntent({ call: auth, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
   })
@@ -527,5 +530,23 @@ describe("when.baseModel schema & policy-diff", () => {
     }
     const diff = awsPolicyDiff(basePolicy, after)
     assert.isTrue(diff.modes.some((m) => m.action === "bedrock.invoke" && m.loosens && m.where.baseModel === "amazon.ergo-1.0"))
+  })
+})
+
+describe("the key pair a Bedrock grant keeps", () => {
+  const model = "us.anthropic.claude-sonnet-4-20250514-v1:0"
+
+  it("no width covers the same call on another key pair of the account, or after a rotation", () => {
+    const action = actionOf(converseCall(model))
+    const widths = offeredAwsGrantWidths(basePolicy, action)
+    assert.include(widths, "anyModelAnyRegion")
+    for (const width of widths) {
+      const grant = grantOf(action, width)
+      const covers = (credentialKey: AwsCredentialKey) =>
+        awsGrantCovers(basePolicy, grant, { agentId: "laptop", action: { ...action, call: { ...action.call, credentialKey } }, now })
+      assert.isTrue(covers(key), width)
+      assert.isFalse(covers({ id: "aws-second", stamp: "6b".repeat(16) }), width)
+      assert.isFalse(covers({ id: key.id, stamp: "6b".repeat(16) }), width)
+    }
   })
 })

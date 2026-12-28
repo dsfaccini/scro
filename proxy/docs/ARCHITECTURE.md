@@ -2712,10 +2712,11 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   gate process polls it every minute for lock alerts.
 - `GET /v1/credentials` on the fetch listener authenticates the same way and
   serves the id, gate, credential group, display label, and (for `aws`
-  credentials) permitted regional `sts_regions` of each stored credential with
-  a gate, only while unlocked (`503` otherwise), so the gate process reads
+  credentials) permitted regional `sts_regions`, `stamp` and holding `agents`
+  of each stored credential with a gate, only while unlocked (`503` otherwise), so the gate process reads
   GitHub with the one GitHub credential when no id is configured (C149) and
-  prefills AWS STS account-check regions. It spends no fetch budget, writes no
+  prefills AWS STS account-check regions, and the AWS gate checks a proposed
+  first account (C-aws-initial-map-proposal). It spends no fetch budget, writes no
   audit record, and logs only a refused read.
 - `GET /v1/token-expiries` on the fetch listener authenticates the same way
   and serves the id, machine name, label, expiry and expiry alerts of each stored

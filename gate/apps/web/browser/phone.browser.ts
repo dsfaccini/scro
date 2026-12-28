@@ -44,6 +44,7 @@ import {
   authorizeCall,
   awsAsk,
   mapAwsCredential,
+  awsAccount,
   awsAuthorizeCall,
   workspaceDeleteCall,
   workspaceInviteCall,
@@ -1171,6 +1172,25 @@ describe("phone layout", () => {
     assert.deepStrictEqual(errors, [])
   })
 
+  it("a proposal of an AWS credential's first account shows what it changes in red, and signs only after the confirmation", async () => {
+    const created = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(
+      await agentCall(origin, "laptop-claude", "POST", "/v1/agent/proposals", {
+        gate: "aws",
+        edits: [{ _tag: "MapCredential", credential: "aws-ops", account: awsAccount }],
+        reason: "Map the ops key, so its requests can ask you.",
+      }),
+    )
+    await page.goto(`${origin}/proposals/${created.id}`)
+    const inRed = page.locator(".diff", { hasText: "Only you can make this change" })
+    await inRed.getByText(/ci, laptop-claude may ask you to approve/).first().waitFor()
+    const sign = page.getByRole("button", { name: "Sign on the vault page to apply" })
+    assert.isTrue(await sign.isDisabled())
+    await fitsWidth("the reach of a proposed first account")
+    await inRed.getByLabel("I reviewed the changes in red and want them").check()
+    assert.isFalse(await sign.isDisabled())
+    assert.deepStrictEqual(errors, [])
+  })
+
   it("the Google Cloud policy editor fits the phone", async () => {
     await page.goto(`${origin}/policy?gate=gcp`)
     await page.getByRole("button", { name: "Edit the Google Cloud policy" }).click()
@@ -1778,7 +1798,7 @@ describe("phone layout", () => {
       const makeModelIntent = (model: string): AwsIntent => ({
         version: 3,
         agentId: "laptop-claude",
-        credential: { id: "aws-main", account },
+        credential: { id: "aws-main", account, stamp: "5a".repeat(16) },
         request: {
           method: "POST",
           url: `https://bedrock-runtime.us-east-1.amazonaws.com/model/${encodeURIComponent(model)}/converse`,
@@ -1803,7 +1823,7 @@ describe("phone layout", () => {
       const makeGuardrailIntent = (guardrail: string): AwsIntent => ({
         version: 3,
         agentId: "laptop-claude",
-        credential: { id: "aws-main", account },
+        credential: { id: "aws-main", account, stamp: "5a".repeat(16) },
         request: {
           method: "POST",
           url: `https://bedrock-runtime.us-east-1.amazonaws.com/guardrail/${guardrail}/version/DRAFT/apply`,
@@ -1833,7 +1853,7 @@ describe("phone layout", () => {
       const s3Intent: AwsIntent = {
         version: 3,
         agentId: "laptop-claude",
-        credential: { id: "aws-main", account },
+        credential: { id: "aws-main", account, stamp: "5a".repeat(16) },
         request: {
           method: "PUT",
           url: "https://my-bucket.s3.us-east-1.amazonaws.com/reports/out.json",

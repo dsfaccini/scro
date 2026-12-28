@@ -32,7 +32,7 @@ describe("each gate's edit guide", () => {
     it(`${gate}: shows one valid example of every edit kind`, () => {
       assert.deepStrictEqual(
         guide.map((g) => g.kind),
-        ["AddRule", "RemoveRule", "SetGrantCap", "RemoveGrantCap"],
+        ["AddRule", "RemoveRule", "SetGrantCap", "RemoveGrantCap", ...(gate === "aws" ? ["MapCredential"] : [])],
       )
       for (const { kind, example } of guide) {
         const decoded = Schema.decodeUnknownResult(schema, { onExcessProperty: "error" })(JSON.parse(JSON.stringify(example)))

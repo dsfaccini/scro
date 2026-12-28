@@ -20,11 +20,12 @@ import {
   asJson,
   signInView,
 } from "@scro/core/github"
-import { type AwsPolicy, awsDefaultPolicy, awsGrantOffer, awsPresenter, parseAwsIntent } from "@scro/core/aws"
+import { awsDefaultPolicy, awsGrantOffer, AwsMappingEvidence, AwsPolicy, awsPresenter, awsReachLines, parseAwsIntent } from "@scro/core/aws"
 import { parseRouteIntent, routeApprovalContext, routePresenter } from "@scro/core/route"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
+import { awsGate } from "../aws/gate"
 import { sha256Base64Url } from "../crypto"
 import { githubGate } from "../github/gate"
 import { awsApprovalPages } from "../aws/pages"
@@ -125,6 +126,22 @@ describe("render-model vectors", () => {
           }
           case "policy.version": {
             const proposal = Result.getOrThrow(parseCanonicalJson(model.signed.change))
+            if (model.gate === "aws") {
+              const awsOf = (change: string) =>
+                Schema.decodeUnknownSync(Schema.Struct({ policy: AwsPolicy, evidence: Schema.optionalKey(AwsMappingEvidence) }))(
+                  Result.getOrThrow(parseCanonicalJson(change)),
+                )
+              const { policy, evidence } = awsOf(model.signed.change)
+              if (evidence === undefined || model.base === null) return assert.fail("no evidence or base")
+              assert.deepStrictEqual(model.view, policyVersionView(true, true, true))
+              assert.deepStrictEqual(
+                model.context.map((line) => [line.tone, line.text]),
+                awsReachLines(evidence.reach).map((line) => ["danger", line]),
+              )
+              const inForce = { version: model.base.version, policy: awsOf(model.base.change).policy }
+              assert.deepStrictEqual(model.summary, policySummary(awsGate, inForce, policy, true))
+              break
+            }
             const applies = Schema.decodeUnknownSync(Schema.Struct({ proposal: Schema.NullOr(Schema.String) }))(proposal).proposal !== null
             assert.deepStrictEqual(model.view, policyVersionView(applies))
             const inForce = model.base === null ? { version: null, policy: policy0 } : { version: model.base.version, policy: policyOf(model.base.change) }

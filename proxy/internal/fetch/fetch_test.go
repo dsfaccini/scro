@@ -42,6 +42,7 @@ type fakeState struct {
 	creds    []store.Credential
 	retired  []string
 	tokens   []store.Token
+	trusts   []store.JWTTrust
 	unlocked bool
 	opens    int
 	// secrets holds a credential's secret by id; credSecret for any other.
@@ -52,6 +53,12 @@ func (f *fakeState) Tokens() []store.Token {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]store.Token(nil), f.tokens...)
+}
+
+func (f *fakeState) JWTTrusts() []store.JWTTrust {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]store.JWTTrust(nil), f.trusts...)
 }
 
 func (f *fakeState) openCount() int {

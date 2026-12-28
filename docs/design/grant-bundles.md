@@ -585,6 +585,7 @@ Reuse existing `proxy/docs/vault-relay.md` §1 errors (`400 bad_request`,
 | `409` | `stale_bundle` | Template `baseVersion` no longer matches current live template version |
 | `409` | `template_stale` | Live template digest/version or computed `loophole`/`highImpact` changed since propose/begin |
 | `409` | `policy_floor_failed` | Any member violates `locked`, `grantCap = "none"`, cap limit, standing `deny`, exclusion rule, or v1 gate restriction |
+| `409` | `policy_floor_failed` (`unbound_scope`) | An AWS member's scope cannot be bound to one key pair: the machine holds no mapped credential in the scope's account, or more than one, or the credential read failed (C-aws-initial-map-proposal). |
 | `409` | `policy_changed` | One of the bundle's gate policies changed between pre-check and atomic commit |
 | `409` | `high_impact_unconfirmed` | `highImpact` is `true` and `confirm_high_impact` is `false` |
 | `409` | `already_allowed` | Every member is already allowed by standing policy; nothing to mint |

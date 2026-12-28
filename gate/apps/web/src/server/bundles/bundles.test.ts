@@ -14,14 +14,17 @@
  * - Q4 template removal ends only activations minted from that exact `(name, version)`
  * - machine/group block revocation (`revokeForBlockInTx`)
  * - agent API `(agent_id, instance_id)` isolation + self-revoke (`EndReason: "agent"`)
+ * - an AWS member's grant bound to the one mapped key pair the machine holds
  * - `Now` grouping without duplicate `NowYes`, preserving two members sharing `(gate, action)`
  */
-import { assert, describe, it } from "@effect/vitest"
+import { assert, beforeEach, describe, it } from "@effect/vitest"
+import { awsCallActions, awsGrantScopeFor, classifyAwsCall } from "@scro/core/aws"
 import { cloudflareDefaultPolicy, type CloudflarePolicy } from "@scro/core/cloudflare"
 import { defaultPolicy, type Policy } from "@scro/core/github"
-import { Clock, Effect, Result, Schema } from "effect"
+import { Clock, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestAgent } from "../../../test/agent"
+import { awsAccount, awsCall, awsPolicy, awsStamp, callerIdentity, testAws, testAwsGate, withAwsGate } from "../../../test/aws-gate"
 import {
   decode,
   enroll,
@@ -38,11 +41,15 @@ import {
 } from "../../../test/harness"
 import { ActivityReply } from "../../lib/activity-api"
 import { getActivity } from "../activity"
+import { handlerFor } from "../authorize/flow"
 import { sha256Base64Url } from "../crypto"
 import { createPolicyDraft } from "../policy/handlers"
+import type { ProxyCredential } from "../proxy-credentials"
 import { evaluateScopeMode } from "./floor"
 import { listSavedTemplates, removeSavedTemplate, revokeActiveBundle } from "./handlers"
 import { GrantBundles } from "./store"
+
+const awsFlow = handlerFor(testAwsGate)
 
 const agentCall = (agent: TestAgent, method: string, path: string, body?: unknown, instanceId?: string) =>
   agent.call({
@@ -644,4 +651,68 @@ describe("grant bundles", () => {
       }
     }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
   )
+})
+
+describe("an AWS member's key pair", () => {
+  beforeEach(() => testAws.reset())
+
+  const key = (id: string, stamp: string): ProxyCredential => ({ id, gate: "aws", group: "", label: "", stamp, agents: ["laptop"] })
+  const secondStamp = "6b".repeat(16)
+
+  it.effect("a bundle grant keeps the one mapped key the machine holds, and covers no other; two mapped keys are refused", () => {
+    const world = new TestWorld("signed")
+    return Effect.gen(function* () {
+      const { browser, phone, approvesOnly, agent } = yield* setupWorld
+      const signAws = (base: number | null, credentials: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          const policy = { ...awsPolicy, credentials: credentials.map((credential) => ({ credential, account: awsAccount })) }
+          const regions = Object.fromEntries(credentials.map((c) => [c, "us-east-1"]))
+          const draft = yield* browser.post(createPolicyDraft, "/api/policy/drafts", { gate: "aws", base, policy, regions })
+          assert.strictEqual((yield* signDraft(phone, draft, true)).status, 200)
+        })
+      testAws.answer = (id) => callerIdentity(awsAccount, id === "aws-second" ? secondStamp : awsStamp)
+      yield* signAws(null, ["aws-main"])
+
+      const call = yield* awsCall("secretsmanager GetSecretValue")
+      const actions = awsCallActions(Result.getOrThrow(classifyAwsCall(call, { credentialAccount: awsAccount })), awsAccount, { id: "aws-main", stamp: awsStamp })
+      const [action] = actions
+      if (action === undefined) return assert.fail("no action")
+      const limit = { minutes: 15, uses: 3 }
+      const { agentId: _, limit: __, ...scope } = Result.getOrThrow(awsGrantScopeFor(awsPolicy, { agentId: "laptop", action, width: "exact", limit }))
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "read-secret",
+        // Copied from a grant given before the key was stored again: the template drops the key pair it names.
+        members: [{ gate: "aws", scope: { ...scope, credential: { id: "aws-main", stamp: "7c".repeat(16) } }, defaultLimit: limit, maxLimit: limit }],
+      })
+      assert.strictEqual(propRes.status, 201, JSON.stringify(propRes.body))
+      const { proposal } = yield* decode(ProposalResp)(propRes)
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, proposal.id)).status, 200)
+
+      const ask = () => agentCall(agent, "POST", "/v1/agent/bundles/read-secret/requests", {})
+      // The proxy process's list cannot be read, or names no mapped key of this machine.
+      for (const listed of [Option.none(), Option.some([key("aws-second", secondStamp)])]) {
+        world.proxyCredentials = listed
+        assert.strictEqual((yield* ask()).status, 409)
+      }
+
+      world.proxyCredentials = Option.some([key("aws-main", awsStamp), key("aws-second", secondStamp)])
+      const act = yield* decode(ActivationResp)(yield* ask())
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(approvesOnly, act.id)).status, 200)
+      const [grant] = yield* (yield* testAwsGate.grants).live(yield* Clock.currentTimeMillis)
+      assert.deepStrictEqual(grant?.grant.scope.credential, { id: "aws-main", stamp: awsStamp })
+
+      const decide = (c: typeof call) =>
+        Effect.gen(function* () {
+          const { outcome } = yield* awsFlow.decide(c, new AbortController().signal)
+          return (yield* awsFlow.answer(c, outcome)).decision
+        })
+      assert.strictEqual(yield* decide(call), "allow")
+      yield* signAws(1, ["aws-main", "aws-second"])
+      assert.strictEqual(yield* decide({ ...call, credential_ids: ["aws-second"], credential_stamps: { "aws-second": secondStamp } }), "deny")
+
+      const both = yield* ask()
+      assert.strictEqual(both.status, 409)
+      assert.include(JSON.stringify(both.body), "holds several mapped AWS credentials")
+    }).pipe(Effect.provide(worldLayer(world, undefined, withAwsGate)))
+  })
 })

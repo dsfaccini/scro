@@ -1205,6 +1205,17 @@ r = await approve();
 expect("policy next: done, version 6", /Version 6 is the policy in force/.test(r.done.join()) && lastFinish()?.confirm_loosening === false && lastFinish()?.ok, [r, lastFinish()]);
 expect("R8: a policy version goes back to the page that sent it", JSON.stringify(await viewLinks()) === JSON.stringify(["https://scro.example/policy"]), await viewLinks());
 
+await open("#policy=firstAccountAAAAAAAAAA");
+{
+  const main = await page.evaluate(() => document.querySelector("#ceremony-main").innerText);
+  expect("policy AWS first account: every change of reach shows before the tap, which waits for the confirm",
+    /ci, laptop-claude may ask you to approve:/.test(main) && (await visible(".confirm-block")) && !(await enabled("#ceremony-approve")), main);
+}
+await capture("policy-aws-first-account");
+await page.check("#ceremony-confirm");
+r = await approve();
+expect("policy AWS first account: done, version 2", /Version 2 is the policy in force/.test(r.done.join()) && lastFinish()?.confirm_loosening === true && lastFinish()?.ok, [r, lastFinish()]);
+
 await open("#policy=loosenAAAAAAAAAAAAAAAA");
 expect("policy loosening: confirm required over a verified base", (await visible(".confirm-block")) && (await text("ul.loosening li")).length === 1 && (await text("ul.edits li")).some((t) => /rules/.test(t)), [await text("ul.loosening li"), await text("ul.edits li")]);
 checks.policyConfirmPhone = await atPhone(".confirm-block");
