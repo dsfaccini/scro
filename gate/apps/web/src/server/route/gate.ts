@@ -107,6 +107,7 @@ export const routeGate: ServedGate<RouteGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: routeModule.holdMillis,
         summary: routeIntentSummary(record.intent),
         view: routePresenter.approval(record.intent),
       })

@@ -53,7 +53,6 @@ import { heldApprovalsPerAgent, pendingApprovalsCap } from "./flow"
 
 const strict: SchemaAST.ParseOptions = { onExcessProperty: "error" }
 const dispatchWindowMs = 60_000
-const holdMillis = 50_000
 
 const denyDecision = (
   actionId: string,
@@ -807,7 +806,7 @@ export const authorizeAction = (request: Request) =>
             Deferred.await(abortDeferred).pipe(Effect.as<"aborted">("aborted")),
           ).pipe(
             Effect.timeoutOrElse({
-              duration: holdMillis,
+              duration: pgGate.module.holdMillis,
               orElse: () => Effect.succeed<"timeout">("timeout"),
             }),
             Effect.ensuring(

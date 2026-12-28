@@ -404,8 +404,9 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
 
 - Notifications go to every Web Push subscription and to ntfy when set; the
   text names the action and target only (D112).
-- An agent notifies at most once a minute; later asks in the window go out
-  together (D238).
+- An agent's first ask in a minute notifies at once; later ones go out
+  together at its end, or before the earliest hold among them ends, at most
+  two notices a minute (D238→C-approval-notice-deadline).
 - A push subscription outlives its session's idle end: it ends at that
   session's logout, that device's own Stop, a day after the passkey's
   removal (lock alerts only until then), or 30 days after the device's last

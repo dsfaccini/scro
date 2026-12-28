@@ -95,6 +95,7 @@ export const workspaceGate: ServedGate<WorkspaceGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: workspaceModule.holdMillis,
         summary: workspaceIntentSummary(record.intent),
         view: workspacePresenter.approval(record.intent),
       })

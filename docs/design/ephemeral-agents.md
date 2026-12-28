@@ -382,8 +382,8 @@ Two shapes, by where the agent runs:
 
 With one machine name per fleet, today's gate already bounds it:
 
-- **One notification a minute** for the fleet: approval notices coalesce per
-  agent (`gate/apps/web/src/server/notify/approval-notices.ts`).
+- **At most two approval notifications a minute** for the fleet: approval
+  notices coalesce per agent (`gate/apps/web/src/server/notify/approval-notices.ts`).
 - **Equal asks join** into one approval (C226), but an approval lets one
   request through: the first retry consumes it, and the other sandboxes ask
   again (`consumeApproved` in `gate/apps/web/src/server/authorize/flow.ts`).

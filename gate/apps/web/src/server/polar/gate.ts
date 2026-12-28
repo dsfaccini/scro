@@ -81,6 +81,7 @@ export const polarGate: ServedGate<PolarGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: polarModule.holdMillis,
         // A notification passes through a push service, so it names ids, never a customer.
         summary: polarAgentSummary(record.intent),
         view: [{ title: polarNoticeTitle(record.intent), items: [] }],

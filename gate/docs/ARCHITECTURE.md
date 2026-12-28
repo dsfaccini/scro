@@ -262,7 +262,9 @@ agent and on the page.
   in a labeled box. The page also flags a repo the person never approved
   anything on and an agent that never asked before.
 - A default-branch or tag push of a commit GitHub does not have is denied, not
-  asked: the page could show only a SHA. The agent pushes to a branch first.
+  asked: the page could show only a SHA. The agent pushes to
+  another branch first or, in a repo with no default branch yet, creates the
+  default branch as the deny shows, since the first branch pushed becomes it.
 - Before an approval or a grant lets a request through, the gate classifies it
   again with fresh lookups (the re-check) and denies it when its actions or
   targets changed since what was signed: a merge's base or head, a push's
@@ -370,8 +372,9 @@ agent and on the page.
   give a retry digest to hash in place of `request_hash`, which leaves out
   what its client fills afresh on each call: AWS idempotency tokens, and of
   a git push the pack, which git builds again on each push, so the GitHub
-  gate keys a push on its ref updates (C199). The re-check still classifies
-  the retry as sent. The fingerprint is
+  gate keys a push on its ref updates (C199), and of a secret write the
+  value, which `gh` seals anew on each run (C-secret-write-retry). The
+  re-check still classifies the retry as sent. The fingerprint is
   keyed, as the intent's body HMAC is, so nothing the gate stores lets a
   reader test guesses at a secret in a body (C86).
 

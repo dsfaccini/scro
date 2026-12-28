@@ -311,8 +311,8 @@ The proxy process holds the offers and requests; the gate process notifies.
   No secret, no sealed bytes. `503` while locked. It becomes seam §10.
 - The gate process polls it every 3 s: the person waits at the computer, and
   the 1 min polls of §7 and §9 are too slow for that. It sends one notice
-  per new item on the lock alerts' channels, Web Push and ntfy, under the
-  approvals' window of one a minute per agent (`noticeWindowMillis`), and
+  per new item on the lock alerts' channels, Web Push and ntfy, under a
+  window of one a minute per agent (`noticeWindowMillis`), and
   its sweep (C263) closes a notice once the read no longer lists the item.
   The gate app lists each item under Now's Waiting for you, with Store or
   Add, which opens this page's `#offer=` or `#request=` (C260).

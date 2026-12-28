@@ -85,7 +85,7 @@ the request it approves, and the agents' hold on their place.
 | R9 | `scro wait` ends at the first failed call, and a failed connection's hint blames the setup. | `waitForApproval` in `gate/apps/cli/src/operations.ts`; `proxyHint` in `gate/apps/cli/src/client.ts` |
 | R10 | While the vault is locked the proxy process refuses every request on a terminated connection before it asks the gate, the agent host's calls included, so a request opens no approval and `scro wait` cannot read one. | `serveRequest` and `verifiedToken` in `proxy/internal/proxy/terminated.go` and `proxy.go` (D48) |
 | R11 | The skill's `vault locked` row says "Otherwise stop GitHub work", and nothing tells an agent the vault opened again. | `gate/skills/scro/SKILL.md`, "Act on every proxy message"; C55 |
-| R12 | Two risks this upgrade did not hit. An approved request's 15 min to retry run through the outage (B had 4.5 min left). The gate's batched approval notices live in memory, so a gate restart drops a notice still waiting for its agent's 60 s window. | `approvedTtlMs` in `approval.ts` (D27); `ApprovalNotices` in `gate/apps/web/src/server/notify/approval-notices.ts` |
+| R12 | Two risks this upgrade did not hit. An approved request's 15 min to retry run through the outage (B had 4.5 min left). The gate's batched approval notices live in memory, so a gate restart drops a notice still waiting to go out, up to 60 s. | `approvedTtlMs` in `approval.ts` (D27); `ApprovalNotices` in `gate/apps/web/src/server/notify/approval-notices.ts` |
 
 ### 1.4 What I could not check
 

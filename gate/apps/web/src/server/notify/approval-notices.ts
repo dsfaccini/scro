@@ -1,23 +1,50 @@
 /**
- * Notifications for new approvals, coalesced per agent (spar-08 §3). An
- * agent's first approval in a window notifies at once with its summary; the
- * approvals it opens before `noticeWindowMillis` has passed are announced
- * together when the window ends, in one notification saying how many of its
- * requests wait, and only if one of them still does. An agent can then
- * notify at most once a window, however many requests it sends.
+ * Notifications for new approvals, coalesced per agent (spar-08 §3) across
+ * gates. An agent's first approval in a window notifies at once with its
+ * summary; the approvals it opens before `noticeWindowMillis` has passed are
+ * announced together, in one notification saying how many of its requests
+ * wait, and only if one of them still does. That notification goes out when
+ * the window ends, or before the earliest hold among them ends when that is
+ * sooner (C-approval-notice-deadline). An agent can then notify at most
+ * `noticesPerWindow` times a window, however many requests it sends.
  */
 import { quoteSuppliedText, revealInvisible, type ViewSection } from "@scro/core"
-import { Clock, Context, Effect, FiberMap, Layer } from "effect"
+import { Clock, Context, Deferred, Effect, FiberMap, Layer } from "effect"
 import { ApprovalStore } from "../approvals/store"
 import { waitingId } from "../../lib/waiting-api"
 import { WebConfig } from "../config"
 import { Notifier } from "./notifier"
 
 /**
- * One agent notifies at most once in this long. Shorter than the hold, so a
- * request opened inside a window is announced while its call still holds.
+ * After a notification, an agent's next approvals are announced together once
+ * this long has passed, unless a hold among them ends too soon for that.
  */
 export const noticeWindowMillis = 60_000
+
+/** Most approval notifications one agent sends in any `noticeWindowMillis`, over every gate. */
+export const noticesPerWindow = 2
+
+/** How long before a hold ends its approval is announced, so the person can still tap while the call holds. */
+export const holdLeadMillis = 20_000
+
+/**
+ * When an agent's unannounced approvals go out together: at the window's end,
+ * or `holdLeadMillis` before the earliest hold ends when that is sooner, held
+ * back to when `noticesPerWindow` allows another. A hold that ends before then
+ * cannot be announced in time, so it moves nothing. `sent` is when the agent
+ * last notified, oldest first; `holdEnds` is when each hold ends, `undefined`
+ * for an approval no call holds on.
+ */
+const batchDueAt = (sent: ReadonlyArray<number>, holdEnds: Iterable<number | undefined>): number => {
+  const allowedAt = (sent.at(-noticesPerWindow) ?? -noticeWindowMillis) + noticeWindowMillis
+  let dueAt = (sent.at(-1) ?? 0) + noticeWindowMillis
+  for (const end of holdEnds) {
+    if (end === undefined) continue
+    const at = Math.max(end - holdLeadMillis, allowedAt)
+    if (at < end) dueAt = Math.min(dueAt, at)
+  }
+  return dueAt
+}
 
 export class ApprovalNotices extends Context.Service<
   ApprovalNotices,
@@ -25,12 +52,14 @@ export class ApprovalNotices extends Context.Service<
     /**
      * Announces a new approval of any gate: now, with what the request does
      * (the system-owned title of `view`'s first section) and quoted `summary`,
-     * the gate module's `intentSummary`; or with the agent's others when its
-     * window ends.
+     * the gate module's `intentSummary`; or with the agent's others, before
+     * its hold ends when `noticesPerWindow` allows. `holdMillis` is the gate
+     * module's: how long the call that opened it waits, 0 when none does.
      */
     opened(record: {
       readonly id: string
       readonly agentId: string
+      readonly holdMillis: number
       readonly summary: string
       readonly view: ReadonlyArray<ViewSection>
     }): Effect.Effect<void>
@@ -42,35 +71,45 @@ export class ApprovalNotices extends Context.Service<
       const notifier = yield* Notifier
       const store = yield* ApprovalStore
       const { origin } = yield* WebConfig
-      const windowEnds = yield* FiberMap.make<string>()
-      /** When each agent last notified. */
-      const lastSent = new Map<string, number>()
-      /** Approvals each agent opened since, not yet announced. */
-      const unannounced = new Map<string, Set<string>>()
+      const batches = yield* FiberMap.make<string>()
+      /** When each agent last notified, oldest first, at most `noticesPerWindow`. */
+      const sent = new Map<string, ReadonlyArray<number>>()
+      const noteSent = (agentId: string, at: number) =>
+        sent.set(agentId, [...(sent.get(agentId) ?? []), at].slice(-noticesPerWindow))
+      /** Approvals each agent opened since, not yet announced, with when each one's hold ends. */
+      const unannounced = new Map<string, Map<string, number | undefined>>()
+      /** Wakes an agent's waiting batch: an approval joined it, which may be due sooner. */
+      const joined = new Map<string, Deferred.Deferred<void>>()
 
-      const announce = (agentId: string) =>
+      // Runs once per agent at a time, until none of its approvals is unannounced.
+      const announceBatches = (agentId: string) =>
         Effect.gen(function* () {
-          const opened = unannounced.get(agentId) ?? new Set<string>()
-          unannounced.delete(agentId)
-          const pending = yield* store.pendingIds(agentId)
-          if (!pending.some((id) => opened.has(id))) return
-          lastSent.set(agentId, yield* Clock.currentTimeMillis)
-          yield* notifier.notify({
-            kind: "approval",
-            title: "scro: approvals needed",
-            body: `machine ${agentId} has ${pending.length === 1 ? "1 request" : `${pending.length} requests`} to decide`,
-            url: `${origin}/approvals`,
-            waits: pending.map(waitingId.approval),
-          })
-        })
-
-      // Runs once per agent at a time; an approval opened while it announces waits for the next window.
-      const windowEnd = (agentId: string) =>
-        Effect.gen(function* () {
-          while (unannounced.has(agentId)) {
+          for (;;) {
+            const batch = unannounced.get(agentId)
+            if (batch === undefined) return
+            const woken = yield* Deferred.make<void>()
+            joined.set(agentId, woken)
+            // An approval that joins while the store answers is not among `read`, so it stays for the next round.
+            const read = [...batch.keys()]
+            const pending = yield* store.pendingIds(agentId)
+            for (const id of read) if (!pending.includes(id)) batch.delete(id)
             const now = yield* Clock.currentTimeMillis
-            yield* Effect.sleep((lastSent.get(agentId) ?? now) + noticeWindowMillis - now)
-            yield* announce(agentId)
+            const wait = batchDueAt(sent.get(agentId) ?? [], batch.values()) - now
+            if (batch.size > 0 && wait > 0) {
+              yield* Deferred.await(woken).pipe(Effect.timeoutOption(wait))
+              continue
+            }
+            const announced = read.filter((id) => batch.delete(id))
+            if (batch.size === 0) unannounced.delete(agentId)
+            if (announced.length === 0) continue
+            noteSent(agentId, now)
+            yield* notifier.notify({
+              kind: "approval",
+              title: "scro: approvals needed",
+              body: `machine ${agentId} has ${pending.length === 1 ? "1 request" : `${pending.length} requests`} to decide`,
+              url: `${origin}/approvals`,
+              waits: pending.map(waitingId.approval),
+            })
           }
         })
 
@@ -78,11 +117,11 @@ export class ApprovalNotices extends Context.Service<
         opened: (record) =>
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
-            const last = lastSent.get(record.agentId)
-            // Approvals still waiting for their window's end go out with this one there, not twice.
+            const last = sent.get(record.agentId)?.at(-1)
+            // Approvals still waiting to be announced go out with this one, not twice.
             const windowOver = last === undefined || now - last >= noticeWindowMillis
             if (windowOver && !unannounced.has(record.agentId)) {
-              lastSent.set(record.agentId, now)
+              noteSent(record.agentId, now)
               const action = record.view[0]?.title
               const summary = quoteSuppliedText(record.summary)
               const title = action === undefined ? undefined :
@@ -95,10 +134,12 @@ export class ApprovalNotices extends Context.Service<
                 waits: [waitingId.approval(record.id)],
               })
             }
-            const opened = unannounced.get(record.agentId) ?? new Set<string>()
-            opened.add(record.id)
-            unannounced.set(record.agentId, opened)
-            yield* FiberMap.run(windowEnds, record.agentId, { onlyIfMissing: true })(windowEnd(record.agentId))
+            const batch = unannounced.get(record.agentId) ?? new Map<string, number | undefined>()
+            batch.set(record.id, record.holdMillis === 0 ? undefined : now + record.holdMillis)
+            unannounced.set(record.agentId, batch)
+            const waiting = joined.get(record.agentId)
+            if (waiting !== undefined) yield* Deferred.succeed(waiting, undefined)
+            yield* FiberMap.run(batches, record.agentId, { onlyIfMissing: true })(announceBatches(record.agentId))
           }),
       })
     }),

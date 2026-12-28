@@ -1,5 +1,5 @@
 /**
- * Notifications for new proposals, coalesced per agent as approvals are: an
+ * Notifications for new proposals, coalesced per agent: an
  * agent's first proposal in a window notifies at once and opens it; the
  * proposals it files before `noticeWindowMillis` has passed are announced
  * together when the window ends, in one notification that opens the

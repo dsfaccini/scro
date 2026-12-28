@@ -68,7 +68,9 @@ the full action table.
   `scro approval withdraw <approval-id>` to cancel an ask you no longer need.
 - **Push new commits to a branch first.** A default-branch push that asks is
   denied if GitHub does not already have the commit, because the approval page
-  must show what changed rather than a bare SHA.
+  must show what changed rather than a bare SHA. In an empty repo, create the
+  default branch first, as the deny shows: the first branch pushed becomes the
+  default.
 
 ## Grants and frozen head branches
 

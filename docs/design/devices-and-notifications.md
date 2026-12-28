@@ -260,7 +260,8 @@ return to that approval's outcome.
 
 Today an ordinary notice fans out to every subscribed browser and APNs
 device that allows its kind, and to ntfy if configured. Approvals opened
-by the same agent are grouped over 60 seconds. [Notifier][notifier]
+by the same agent are grouped over 60 seconds, or less when a call among
+them stops waiting sooner. [Notifier][notifier]
 [Approval coalescer][coalescer]
 
 Put routing in a **Notifications** sub-view of Settings. Show **Approvals**
@@ -352,7 +353,9 @@ For AWS, use the routing delay alone. The approval already waits apart
 from the request. [Approval lifetime][approval-lifetime]
 [Approval UI states][ui-states]
 
-The existing approval coalescer groups per agent over 60 seconds. Keep
+The existing approval coalescer groups per agent over 60 seconds and
+sends a group 20 seconds before the earliest hold in it ends, at most two
+notices in any 60 seconds (C-approval-notice-deadline). Keep
 the first notice immediate and group later requests per agent and route.
 Use the earliest due approval in the group to flush that route. In
 particular, measure the phone delay from **when the approval opened**,
