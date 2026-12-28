@@ -86,10 +86,12 @@ export const DEFAULT_BASELINES = {
     ["gate/apps/cli/src/keys/test-machine.ts", 1],
     ["gate/apps/cli/src/proxy.test.ts", 2],
     ["gate/apps/cli/src/setup-code-qr.test.ts", 2],
+    ["gate/apps/cli/src/setup/mint-request.test.ts", 1],
     ["gate/apps/web/browser/failure-artifacts.mjs", 1],
     ["gate/apps/web/src/server/aws/account-checks.test.ts", 1],
     ["gate/apps/web/src/server/notify/notify.test.ts", 1],
     ["gate/apps/web/src/server/security-headers.test.ts", 1],
+    ["gate/e2e/src/stack.ts", 1],
   ]),
   duplicateJsonKeysParser: new Map([["gate/packages/core/src/hetzner/classify.ts", 1]]),
 }
@@ -1248,22 +1250,87 @@ export function scanTsCodeQuality(relPath, text) {
   return violations
 }
 
-const PYTHON_TYPING_ANY_IMPORT_RE = /\bfrom\s+typing\s+import\b[^#\n]*\bAny\b/
+const PYTHON_TYPING_ANY_IMPORT_RE = /\bfrom\s+(?:typing|typing_extensions)\s+import\b[^#\n]*\bAny\b/
+const PYTHON_TYPING_ANY_QUALIFIED_RE = /\b(?:typing|typing_extensions)\.Any\b/
 const PYTHON_TYPING_ANY_ANNOT_RE = /(?::|->)\s*Any\b/
+const PYTHON_TYPING_IMPORT_START_RE = /\bfrom\s+(?:typing|typing_extensions)\s+import\s*\(/
 
 /**
- * Scan one Python file for disallowed `typing.Any` imports and annotations.
- * Skips full-line and trailing `#` comments.
+ * Strip Python comments, single-line strings, and triple-quoted docstrings/strings
+ * from one line while updating `state.tripleQuote` for multi-line literals.
+ */
+function stripPythonNonCode(raw, state) {
+  let out = ""
+  let i = 0
+  while (i < raw.length) {
+    if (state.tripleQuote !== null) {
+      const end = raw.indexOf(state.tripleQuote, i)
+      if (end === -1) return out
+      i = end + 3
+      state.tripleQuote = null
+      continue
+    }
+    const ch = raw[i]
+    if (ch === "#") break
+    const three = raw.slice(i, i + 3)
+    if (three === '"""' || three === "'''") {
+      i += 3
+      const end = raw.indexOf(three, i)
+      if (end === -1) {
+        state.tripleQuote = three
+        return out
+      }
+      i = end + 3
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      i++
+      while (i < raw.length && raw[i] !== ch) {
+        if (raw[i] === "\\") i += 2
+        else i++
+      }
+      if (i < raw.length) i++
+      out += " "
+      continue
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
+/**
+ * Scan one Python file for disallowed `typing.Any` / `typing_extensions.Any` imports
+ * (including multi-line parenthesized imports) and annotations.
+ * Skips comments, single-line strings, and docstrings/triple-quoted strings.
  */
 export function scanPythonTypingAny(relPath, text) {
   if (!/\bAny\b/.test(text)) return []
   const norm = toPosix(relPath)
   const violations = []
   const lines = text.split(/\r?\n/)
+  const state = { tripleQuote: null }
+  let inTypingImport = false
   for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i]
-    const stripped = raw.replace(/#.*$/, "")
-    if (PYTHON_TYPING_ANY_IMPORT_RE.test(stripped) || PYTHON_TYPING_ANY_ANNOT_RE.test(stripped)) {
+    const code = stripPythonNonCode(lines[i], state)
+    const startsMultiLineImport = PYTHON_TYPING_IMPORT_START_RE.test(code) && !code.includes(")")
+    if (inTypingImport) {
+      if (/\bAny\b/.test(code)) {
+        violations.push({
+          file: norm,
+          line: i + 1,
+          rule: "no-python-typing-any",
+          detail: "avoid Python `typing.Any`; use `object` or a concrete type annotation instead",
+        })
+      }
+      if (code.includes(")")) inTypingImport = false
+      continue
+    }
+    if (
+      PYTHON_TYPING_ANY_IMPORT_RE.test(code) ||
+      PYTHON_TYPING_ANY_QUALIFIED_RE.test(code) ||
+      PYTHON_TYPING_ANY_ANNOT_RE.test(code)
+    ) {
       violations.push({
         file: norm,
         line: i + 1,
@@ -1271,13 +1338,14 @@ export function scanPythonTypingAny(relPath, text) {
         detail: "avoid Python `typing.Any`; use `object` or a concrete type annotation instead",
       })
     }
+    if (startsMultiLineImport) inTypingImport = true
   }
   return violations
 }
 
 /**
- * Scan one JS/TS file for bare `mkdtempSync(...)` calls without managed cleanup
- * (`rmSync`, `afterEach`, `afterAll`, `addFinalizer`, or `finally`) in the same file.
+ * Scan one JS/TS file for bare `mkdtempSync(...)` calls without an actual removal
+ * call (`rmSync(...)`, `rm(...)`, or `remove(...)`) in the same file.
  */
 export function scanBareMkdtempSync(relPath, text) {
   if (!/\bmkdtempSync\b/.test(text)) return []
@@ -1288,15 +1356,10 @@ export function scanBareMkdtempSync(relPath, text) {
   for (let idx = 0; idx < tokens.length; idx++) {
     const tok = tokens[idx]
     if (tok.type !== "ident") continue
-    if (
-      tok.value === "rmSync" ||
-      tok.value === "afterEach" ||
-      tok.value === "afterAll" ||
-      tok.value === "addFinalizer" ||
-      tok.value === "finally"
-    ) {
+    const nextIsCall = tokens[idx + 1]?.type === "punct" && tokens[idx + 1].value === "("
+    if ((tok.value === "rmSync" || tok.value === "rm" || tok.value === "remove") && nextIsCall) {
       hasCleanup = true
-    } else if (tok.value === "mkdtempSync" && tokens[idx + 1]?.type === "punct" && tokens[idx + 1].value === "(") {
+    } else if (tok.value === "mkdtempSync" && nextIsCall) {
       calls.push(tok.line)
     }
   }
@@ -1306,7 +1369,7 @@ export function scanBareMkdtempSync(relPath, text) {
     line,
     rule: "no-bare-mkdtemp-sync",
     detail:
-      "avoid bare `mkdtempSync` without cleanup; remove the temp dir via `rmSync` in `finally`, `afterEach`, or `addFinalizer`",
+      "avoid bare `mkdtempSync` without cleanup; remove the temp dir via `rmSync` / `rm` / `remove` in `finally`, `afterEach`, or `addFinalizer`",
   }))
 }
 

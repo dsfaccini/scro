@@ -121,44 +121,48 @@ const runCanary = async (configPath: string) => {
   preflightTargets(owner, vars, [...steps.map((step) => step.command), ...plan.flatMap(commandsOf)])
   const reportDir = mkdtempSync(join(dirname(path), "canary-report-"))
   const workDir = mkdtempSync(join(tmpdir(), "scro-canary-"))
-  const log = (line: string) => console.log(line)
-  log(`work directory ${workDir}`)
-
-  // The first SIGINT or SIGTERM interrupts the run: the items stop, the report and the sweep follow, then scro
-  // stops. A second one stops scro and exits at once, without the sweep.
-  const interrupt = new AbortController()
-  let interruptedBy: NodeJS.Signals | undefined
+  let saveSignCount: (() => void) | undefined
   let server: GateServer | undefined
+  let interruptedBy: NodeJS.Signals | undefined
   const exitCode = (signal: NodeJS.Signals) => (signal === "SIGINT" ? 130 : 143)
-  const onSignal = (signal: NodeJS.Signals) => {
-    if (interruptedBy === undefined) {
-      interruptedBy = signal
-      log(`${signal}: interrupting the run; the report and the sweep follow. Send it again to stop at once.`)
-      interrupt.abort()
-      return
-    }
-    void (server?.stop() ?? Promise.resolve()).then(() => process.exit(exitCode(signal)))
-  }
-  process.on("SIGINT", onSignal)
-  process.on("SIGTERM", onSignal)
-
-  const statePath = required(config, "CANARY_TESTKIT_STATE")
-  const { vault, phone, saveSignCount } = testkitApprover(statePath)
-  // A deployed gate process, such as a self-host guide's, in place of the one the runner starts on loopback.
-  const deployed = config.get("CANARY_GATE_ORIGIN") ?? ""
-  const scro =
-    deployed === ""
-      ? await startGate({
-          workDir,
-          port: Number(required(config, "SCRO_GATE_PORT")),
-          seamSecret: required(config, "SCRO_GATE_SEAM_SECRET"),
-          brokerFetchUrl: required(config, "SCRO_GATE_PROXY_FETCH_URL"),
-          credentialId: required(config, "CANARY_CREDENTIAL_ID"),
-          vaultOrigin: vault.origin,
-        })
-      : { origin: deployed, baseUrl: deployed, stop: () => Promise.resolve() }
-  server = scro
   try {
+    const log = (line: string) => console.log(line)
+    log(`work directory ${workDir}`)
+
+    // The first SIGINT or SIGTERM interrupts the run: the items stop, the report and the sweep follow, then scro
+    // stops. A second one stops scro and exits at once, without the sweep.
+    const interrupt = new AbortController()
+    const onSignal = (signal: NodeJS.Signals) => {
+      if (interruptedBy === undefined) {
+        interruptedBy = signal
+        log(`${signal}: interrupting the run; the report and the sweep follow. Send it again to stop at once.`)
+        interrupt.abort()
+        return
+      }
+      void (server?.stop() ?? Promise.resolve()).then(() => process.exit(exitCode(signal)))
+    }
+    process.on("SIGINT", onSignal)
+    process.on("SIGTERM", onSignal)
+
+    const statePath = required(config, "CANARY_TESTKIT_STATE")
+    const approverKit = testkitApprover(statePath)
+    const { vault, phone } = approverKit
+    saveSignCount = approverKit.saveSignCount
+    // A deployed gate process, such as a self-host guide's, in place of the one the runner starts on loopback.
+    const deployed = config.get("CANARY_GATE_ORIGIN") ?? ""
+    const scro =
+      deployed === ""
+        ? await startGate({
+            workDir,
+            port: Number(required(config, "SCRO_GATE_PORT")),
+            seamSecret: required(config, "SCRO_GATE_SEAM_SECRET"),
+            brokerFetchUrl: required(config, "SCRO_GATE_PROXY_FETCH_URL"),
+            credentialId: required(config, "CANARY_CREDENTIAL_ID"),
+            vaultOrigin: vault.origin,
+          })
+        : { origin: deployed, baseUrl: deployed, stop: () => Promise.resolve() }
+    server = scro
+
     const browser = new ApproverBrowser(scro.baseUrl, scro.origin, vault)
     await signIn(browser, phone)
     const runnerUnlocks = await passkeyUnlocks(statePath, vault)
@@ -215,10 +219,13 @@ const runCanary = async (configPath: string) => {
     })
     if (results.some((r) => r.status !== "agree" && r.status !== "not run")) process.exitCode = 1
   } finally {
-    saveSignCount()
-    await scro.stop()
-    rmSync(workDir, { recursive: true, force: true })
-    if (interruptedBy !== undefined) process.exitCode = exitCode(interruptedBy)
+    try {
+      saveSignCount?.()
+      await server?.stop()
+    } finally {
+      rmSync(workDir, { recursive: true, force: true })
+      if (interruptedBy !== undefined) process.exitCode = exitCode(interruptedBy)
+    }
   }
 }
 

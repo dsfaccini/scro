@@ -147,6 +147,59 @@ describe("scro setup skill (C244)", () => {
     }),
   )
 
+  it.effect("refuses an external parent skills/ symlink and accepts a canonical sibling parent symlink with a stale reference", () =>
+    Effect.gen(function* () {
+      // (a) External parent symlink ~/.claude/skills -> <outside> must be refused with zero writes/unlinks.
+      const fExt = fixture()
+      const outside = join(fExt.root, "outside-skills")
+      fExt.write("outside-skills/scro/SKILL.md", "my own skill\n", 0o644)
+      fExt.write("outside-skills/scro/references/stale.md", "keep me\n", 0o644)
+      mkdirSync(join(fExt.home, ".claude"), { recursive: true })
+      symlinkSync(outside, join(fExt.home, ".claude", "skills"))
+      const refused = yield* run(fExt, {}, "setup", "skill")
+      assert.strictEqual(refused.code, 1)
+      assert.include(refused.err.join("\n"), "~/.claude/skills is a symlink, and a write or a delete in it would change files outside the skill directory: nothing written there.")
+      assert.strictEqual(readFileSync(join(outside, "scro", "SKILL.md"), "utf8"), "my own skill\n")
+      assert.strictEqual(readFileSync(join(outside, "scro", "references", "stale.md"), "utf8"), "keep me\n")
+      assert.isTrue(lstatSync(join(fExt.home, ".claude", "skills")).isSymbolicLink())
+
+      // (b) Canonical sibling parent symlink ~/.claude/skills -> ../.agents/skills with a stale reference succeeds.
+      const fSib = fixture()
+      const agentsDir = join(fSib.home, ".agents", "skills", "scro")
+      fSib.write("home/.agents/skills/scro/references/stale.md", "old ref\n", 0o644)
+      mkdirSync(join(fSib.home, ".claude"), { recursive: true })
+      symlinkSync("../.agents/skills", join(fSib.home, ".claude", "skills"))
+      const ok = yield* run(fSib, {}, "setup", "skill")
+      assert.strictEqual(ok.code, 0, ok.err.join("\n"))
+      assert.deepStrictEqual(ok.out, [
+        `~/.claude/skills/scro/SKILL.md, for Claude Code, holds the skill of scro v${version} already. Nothing changed.`,
+        `Wrote ~/.agents/skills/scro/SKILL.md, the skill of scro v${version}, for ${shared}.`,
+      ])
+      assert.isTrue(lstatSync(join(fSib.home, ".claude", "skills")).isSymbolicLink())
+      assert.strictEqual(readlinkSync(join(fSib.home, ".claude", "skills")), "../.agents/skills")
+      assertWholeSkill(agentsDir)
+    }),
+  )
+
+  it.effect("deduplicates writes and stale unlinks when CLAUDE_CONFIG_DIR points at ~/.agents", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const agentsDir = join(f.home, ".agents")
+      const skillPath = join(agentsDir, "skills", "scro")
+      f.write("home/.agents/skills/scro/SKILL.md", "an older skill\n", 0o644)
+      f.write("home/.agents/skills/scro/references/stale.md", "old ref\n", 0o644)
+      const result = yield* run(f, { CLAUDE_CONFIG_DIR: agentsDir }, "setup", "skill", "--json")
+      assert.strictEqual(result.code, 0, result.err.join("\n"))
+      assert.deepStrictEqual(JSON.parse(result.out.join("\n")), {
+        skills: [
+          { path: "~/.agents/skills/scro/SKILL.md", readBy: "Claude Code", outcome: "replaced" },
+          { path: "~/.agents/skills/scro/SKILL.md", readBy: shared, outcome: "unchanged" },
+        ],
+      })
+      assertWholeSkill(skillPath)
+    }),
+  )
+
   it.effect("writes and deletes nothing through a symlinked skill directory unless it already matches", () =>
     Effect.gen(function* () {
       const f = fixture()

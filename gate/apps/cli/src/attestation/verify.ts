@@ -25,7 +25,7 @@ export interface ExpectedAttestationBindings {
   observedVaultTlsSpkiSha256?: string | undefined
   live?: boolean | undefined
   /**
-   * Internal pre-enrollment mode: requires `proxy_ca_sha256` to be present in AWS
+   * Internal pre-enrollment mode: requires `proxy_ca_sha256` to be present in
    * `REPORT_DATA` and returns its verified value so the caller can pin it against
    * the enrollment admission before writing any local state.
    */
