@@ -190,7 +190,7 @@ func TestUpstreamPinsAndDockerfile(t *testing.T) {
 		`-ldflags="-s -w"`,
 		`CMD ["/encfs-init.sh"]`,
 		"COPY cmd/scro-config ./cmd/scro-config",
-		`RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /scro-config ./cmd/scro-config`,
+		`RUN CGO_ENABLED=0 GOOS=linux GOPROXY=off GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /scro-config ./cmd/scro-config`,
 		"COPY --from=build /scro-config /usr/local/bin/scro-config",
 	} {
 		if !strings.Contains(df, required) {
@@ -1150,5 +1150,95 @@ func TestEncfsInit_MissingCCEPolicyRemovesOldCopy(t *testing.T) {
 				t.Fatalf("old policy still published: %v", err)
 			}
 		})
+	}
+}
+
+
+func TestEncfsInit_RejectsSymlinkAndNonAbsoluteCCEPolicy(t *testing.T) {
+	t.Run("symlink policy file", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		secret := filepath.Join(e.root, "root-secret")
+		if err := os.WriteFile(secret, []byte("c2VjcmV0"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		contextDir := filepath.Join(e.root, "security-context-sym")
+		if err := os.Mkdir(contextDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(secret, filepath.Join(contextDir, "security-policy-base64")); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(e.root, "attest-public/security-policy-base64")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("b2xk"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+contextDir)
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			t.Fatalf("symlink policy was published or stale copy remained: %v", err)
+		}
+	})
+
+	t.Run("symlink context dir", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		realDir := filepath.Join(e.root, "real-ctx")
+		if err := os.Mkdir(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(realDir, "security-policy-base64"), []byte("cG9saWN5"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := filepath.Join(e.root, "link-ctx")
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(e.root, "attest-public/security-policy-base64")
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+linkDir)
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			t.Fatalf("symlink context dir was published: %v", err)
+		}
+	})
+
+	t.Run("relative context dir", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		dst := filepath.Join(e.root, "attest-public/security-policy-base64")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("b2xk"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR=relative/ctx")
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			t.Fatalf("relative context dir kept stale policy: %v", err)
+		}
+	})
+}
+
+func TestEncfsInit_RejectsOversizedCCEPolicy(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	contextDir := filepath.Join(e.root, "security-context-big")
+	if err := os.Mkdir(contextDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := make([]byte, 174769)
+	for i := range big {
+		big[i] = 'A'
+	}
+	if err := os.WriteFile(filepath.Join(contextDir, "security-policy-base64"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(e.root, "attest-public/security-policy-base64")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("b2xk"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+contextDir)
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("oversized policy was published or stale copy remained: %v", err)
 	}
 }

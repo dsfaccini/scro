@@ -42,7 +42,7 @@ WORKDIR /scro
 COPY go.mod ./
 COPY internal ./internal
 COPY cmd/scro-config ./cmd/scro-config
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /scro-config ./cmd/scro-config
+RUN CGO_ENABLED=0 GOOS=linux GOPROXY=off GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /scro-config ./cmd/scro-config
 
 FROM ${RUNTIME_IMAGE}
 

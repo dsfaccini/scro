@@ -26,6 +26,8 @@ scro_config_bin="${ENCFS_SCRO_CONFIG_BIN:-/usr/local/bin/scro-config}"
 cert_sync_interval="${ENCFS_CERT_SYNC_INTERVAL:-30}"
 cert_retry_interval="${ENCFS_CERT_RETRY_INTERVAL:-5}"
 next_cert_export=0
+cce_policy_max_bytes=174768
+bg_pid=""
 
 azmount_alive() {
   local proc_dir comm_name target
@@ -46,9 +48,32 @@ azmount_alive() {
 # template cannot know that path, so publish the policy at a fixed one. scro-proxy
 # checks its digest against HOST_DATA in the signed report.
 publish_cce_policy() {
-  local src="${UVM_SECURITY_CONTEXT_DIR:-}/security-policy-base64"
+  local ctx_dir="${UVM_SECURITY_CONTEXT_DIR:-}"
+  local src="$ctx_dir/security-policy-base64"
   local dst="$policy_dir/security-policy-base64" tmp="$policy_dir/.security-policy-base64.tmp"
-  if [ -z "${UVM_SECURITY_CONTEXT_DIR:-}" ] || [ ! -f "$src" ] || [ ! -s "$src" ]; then
+  if [ -L "$policy_dir" ]; then
+    echo "encfs-init: warning: refusing symlink policy directory $policy_dir" >&2
+    return 0
+  fi
+  if [ -z "$ctx_dir" ]; then
+    echo "encfs-init: warning: the UVM security context holds no CCE policy" >&2
+    rm -f "$dst"
+    return 0
+  fi
+  case "$ctx_dir" in
+    /*) ;;
+    *)
+      echo "encfs-init: warning: refusing non-absolute UVM_SECURITY_CONTEXT_DIR" >&2
+      rm -f "$dst"
+      return 0
+      ;;
+  esac
+  if [ -L "$ctx_dir" ] || [ -L "$src" ]; then
+    echo "encfs-init: warning: refusing symlink CCE policy source" >&2
+    rm -f "$dst"
+    return 0
+  fi
+  if [ ! -f "$src" ] || [ ! -s "$src" ]; then
     echo "encfs-init: warning: the UVM security context holds no CCE policy" >&2
     rm -f "$dst"
     return 0
@@ -57,7 +82,14 @@ publish_cce_policy() {
   chmod 0750 "$policy_dir"
   chown "0:$proxy_gid" "$policy_dir"
   rm -f "$tmp"
-  (umask 077; cat "$src" > "$tmp")
+  (umask 077; head -c "$((cce_policy_max_bytes + 1))" "$src" > "$tmp")
+  local nbytes
+  nbytes=$(wc -c < "$tmp" | tr -d '[:space:]')
+  if [ "$nbytes" -eq 0 ] || [ "$nbytes" -gt "$cce_policy_max_bytes" ]; then
+    echo "encfs-init: warning: refusing CCE policy outside 1..${cce_policy_max_bytes} byte limit" >&2
+    rm -f "$tmp" "$dst"
+    return 0
+  fi
   chmod 0640 "$tmp"
   chown "0:$proxy_gid" "$tmp"
   mv -f "$tmp" "$dst"
@@ -69,7 +101,9 @@ export_public_certs() {
   local rc=0
   timeout 20 "$scro_config_bin" export-public-certs \
     "$share/caddy/data/caddy/certificates" "$vault_host" "$ui_host" "$share/tls-public" "$proxy_gid" &
-  wait $! || rc=$?
+  bg_pid=$!
+  wait "$bg_pid" || rc=$?
+  bg_pid=""
   if [ "$rc" -eq 3 ]; then
     # Caddy holds no valid certificate for both hosts yet.
     next_cert_export=$((SECONDS + cert_retry_interval))
@@ -83,6 +117,11 @@ export_public_certs() {
 
 cleanup() {
   trap '' SIGTERM SIGINT
+  if [ -n "${bg_pid:-}" ]; then
+    kill "$bg_pid" 2>/dev/null || true
+    wait "$bg_pid" 2>/dev/null || true
+    bg_pid=""
+  fi
   sync 2>/dev/null || true
 
   local unmounted=0 attempt
@@ -220,5 +259,7 @@ while true; do
     export_public_certs
   fi
   sleep 1 &
-  wait $! || true
+  bg_pid=$!
+  wait "$bg_pid" || true
+  bg_pid=""
 done
