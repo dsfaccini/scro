@@ -119,6 +119,17 @@ type DenyNote struct {
 	Instead string
 }
 
+// DenyNoteFor returns p's note on r, a deny rule as a credential stores it: the
+// note's own rule, with any host template filled in.
+func (p Preset) DenyNoteFor(r allowlist.Rule) (DenyNote, bool) {
+	for _, n := range p.DenyNotes {
+		if _, ok := p.bind(n.Rule.Host, r.Host); ok && slices.Equal(n.Rule.Methods, r.Methods) && n.Rule.Path == r.Path {
+			return n, true
+		}
+	}
+	return DenyNote{}, false
+}
+
 // DefaultPlaceholder is the placeholder value of a preset that names none.
 const DefaultPlaceholder = "scro"
 

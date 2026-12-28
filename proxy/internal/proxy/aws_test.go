@@ -780,7 +780,12 @@ func TestAWSEncodedSlash(t *testing.T) {
 		t.Fatalf("Converse by ARN: %d %q, calls %d", r.status, r.body, len(h.authorizeCalls()))
 	}
 	stream := strings.Replace(awsARNPath, "/converse", "/invoke-with-bidirectional-stream", 1)
-	checkAWSRefusal(t, awsRuntime, h.awsDo(awsRuntime, "POST "+stream+" HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n\r\n{}"), refDenyRule)
+	denied := h.awsDo(awsRuntime, "POST "+stream+" HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n\r\n{}")
+	checkAWSRefusal(t, awsRuntime, denied, refDenyRule)
+	// The preset's note names a host template; the stored rule names a real region.
+	if want := "a deny rule matches: scro cannot sign its events, so it fails even if allowed; for text use converse-stream."; !strings.Contains(denied.body, want) {
+		t.Fatalf("bidirectional stream refusal %q, want %q", denied.body, want)
+	}
 	checkAWSRefusal(t, awsS3, h.awsDo(awsS3, "GET /b/a%2Fb HTTP/1.1\r\nHost: {host}\r\n\r\n"), refNotAllowed)
 	checkAWSRefusal(t, awsIAM, h.awsDo(awsIAM, "GET /a%2Fb HTTP/1.1\r\nHost: {host}\r\n\r\n"), refNotAllowed)
 	if len(h.authorizeCalls()) != 1 {

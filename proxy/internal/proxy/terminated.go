@@ -629,11 +629,8 @@ func (p *Proxy) denyNoteFor(tok store.Token, req *http.Request, host string, enc
 		if !ok {
 			continue
 		}
-		rule := allowlist.FormatRule(*d.MatchedRule)
-		for _, n := range preset.DenyNotes {
-			if allowlist.FormatRule(n.Rule) == rule {
-				return denyNoteMessage(req.Method+" "+pathOnly(req.RequestURI), n)
-			}
+		if n, ok := preset.DenyNoteFor(*d.MatchedRule); ok {
+			return denyNoteMessage(req.Method+" "+pathOnly(req.RequestURI), n)
 		}
 	}
 	return ""
