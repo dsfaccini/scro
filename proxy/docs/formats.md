@@ -65,15 +65,15 @@ An action is a JSON object with a `kind` and the full content of the change.
 | `vault.lock` | — |
 | `vault.read` | —: changes nothing; its tap sets the browser's read cookie (`ARCHITECTURE.md`, "Admin API") |
 | `ca.replace` | —: replaces the proxy CA with a newly generated ECDSA P-384 CA, writes `ca.key` and `ca.pem`, and clears cached leaves without restarting; requires an unlocked vault and a passkey that unlocks (C521) |
-| `credential.put` | `id`, `ciphertext_sha256` (hex), `allow`, `deny`, `inject`, `gate` (`""` for none), `group` (`""` for none), `env` (`[]` for none); `ask`, `placeholder`, `folder` and `label`, each absent for none; `replaces`, `true` or absent |
-| `credential.put_many` | `credentials`: 1 to 32 items sorted by `id`, ids unique; each item is `id`, `ciphertext_sha256` (hex), `allow`, `deny`, `inject`, `gate`, `group`, `env`, `replaces`, and `ask`, `placeholder`, `folder` and `label` when set; `intake` when the import seals an intake |
+| `credential.put` | `id`, `ciphertext_sha256` (hex), `allow`, `deny`, `inject`, `gate` (`""` for none), `group` (`""` for none), `env` (`[]` for none); `ask`, `placeholder`, `folder`, `label` and `fields` ("Credential fields"), each absent for none; `replaces`, `true` or absent |
+| `credential.put_many` | `credentials`: 1 to 32 items sorted by `id`, ids unique; each item is `id`, `ciphertext_sha256` (hex), `allow`, `deny`, `inject`, `gate`, `group`, `env`, `replaces`, and `ask`, `placeholder`, `folder`, `label` and `fields` ("Credential fields") when set; `intake` when the import seals an intake |
 | `credential.delete` | `id` |
 | `credential.set_folder` | `ids`: 1 or more stored credential ids, sorted, unique; `folder` (`""` for none) |
 | `credential.set_label` | `id`, `label` (`""` for none) |
 | `credential.set_rules` | `id`, `allow`, `deny`, `inject`; `ask` absent when empty; `gate` and `group`, each absent for none, when it adds a gate (C366) |
 | `credential.set_env` | `id`, `env` (`[]` for none) |
 | `credential.set_tokens` | `id`; `add` and `remove`, the tokens that gain the credential and those that lose it, each absent for none and at least one present: items of `id` and `stamp`, the token stamp (hex), sorted by `id`, no token twice |
-| `credential.add` | `id`, `sealed_sha256` (hex), `allow`, `deny`, `inject`, `gate`, `group`, `env`; `ask`, `placeholder`, `folder` and `label`, each absent for none; `tokens`, stored token ids, sorted, unique, absent for none; `offer`, a credential offer's id, absent when the page sealed the secret |
+| `credential.add` | `id`, `sealed_sha256` (hex), `allow`, `deny`, `inject`, `gate`, `group`, `env`; `ask`, `placeholder`, `folder`, `label` and `fields` ("Credential fields"), each absent for none; `tokens`, stored token ids, sorted, unique, absent for none; `offer`, a credential offer's id, absent when the page sealed the secret |
 | `credential.add_many` | `offer`, a batch offer's id; `credentials`, 2 to 32 items in the batch's order, ids unique: each has the members of `credential.add` but `kind` and `offer` |
 | `credential.replace` | `id`, `sealed_sha256` (hex); `offer`, a credential offer's id, absent when the page sealed the secret |
 | `token.mint` | `agent_id`, `credentials`, `ttl_s`, `source_cidrs`; `label`, absent for none; `bind_first_use`, `true` with `source_cidrs` `[]` for a bearer token its first use binds (C159), else absent; `alerts_s`, the token's expiry alerts, absent for none (C179); for a key-bound token from a machine offer (C-hardware-machine-identity), `offer` (16 bytes, base64url), `public_key` (P-256 SPKI, base64url), `key_tier` (`secure_enclave`, `tpm2`, or `forwarder`), and `secret_sha256` (32 bytes, base64url) with `source_cidrs` `[]` and no `bind_first_use` |
@@ -442,6 +442,47 @@ or served.
   under `mlkem768_x25519`, credential-offer seals and refusals for another
   preset, wrong use, a flipped ciphertext byte, and a secret holding U+0000;
   under `batch`, a batch's value `info` strings, sealed SHA-256 and code.
+
+## Credential fields
+
+A custom credential may hold several named values (C-multifield-custom-credentials).
+Its record then has `fields`, and each of its injections has the scheme
+`fields` and `place`. A credential with a single secret has neither member, so
+its record MAC and its actions keep their bytes.
+
+```json
+{
+  "fields": [
+    { "name": "client_id", "kind": "identifier", "value": "abc.access", "env": "EXAMPLE_CLIENT_ID" },
+    { "name": "client_secret", "kind": "secret", "env": "EXAMPLE_CLIENT_SECRET" }
+  ],
+  "inject": [
+    { "host": "api.example.com", "scheme": "fields", "place": [
+      { "in": "header", "name": "X-Client-Id", "value": "{client_id}" },
+      { "in": "header", "name": "X-Client-Secret", "value": "{client_secret}" }
+    ] }
+  ]
+}
+```
+
+| Member | Value |
+|---|---|
+| `fields` | 1 to 8 fields, at least one of them secret; names unique, 1 to 32 of `a-z`, `0-9` and `_`, starting with a letter |
+| `kind` | `secret`, with no `value`, or `identifier`, with its `value` |
+| a field's `env` | The variable a machine sets, absent for none: the credential's placeholder for a secret field, the value itself for an identifier field. The credential's `env` is exactly these names, sorted |
+| `place` | 1 to 8 placements, no two filling the same header or parameter |
+| a `header` placement | `name`, and `value`: text that names at least one field as `{field}`, such as `Key {api_key}` |
+| a `basic` placement | `value` `{user}:{password}`, no `name`; sent as `Authorization: Basic` with its base64 |
+| a `query` placement | `name`, a parameter, and `value`, exactly one `{field}`; percent-encoded in the URL |
+
+- The secret, sealed under the vault key or to a seal key like any other, is
+  one JSON object: exactly the secret fields' names, each with its value, a
+  string of 1 to 4096 printable ASCII characters with no space at either end.
+  The seals do not change.
+- Each secret field is used by at least one placement, and each host's
+  injection sends a secret field.
+- A credential with fields has no gate and no credential group.
+- `store.ValidateFields` checks the record and `store.FieldValues` the secret.
 
 ## Passkey responses
 
@@ -943,7 +984,7 @@ before has no `backup_eligible` and keeps its record MAC; vector
 `passkey_mac` pins one without it, `passkey_mac_synced` one with it. The
 record's JSON is its `state.json` encoding: bytes are standard base64 with
 padding, times are RFC 3339, and an empty `gate`, `group`, `env`,
-`placeholder`, `folder`, `hint` (C472), `azure`, injection `name`, `source_cidrs`, a token's `label`,
+`placeholder`, `folder`, `hint` (C472), `azure`, `fields`, injection `name` and `place`, a field's `value` and `env`, `source_cidrs`, a token's `label`,
 a token's `bind_first_use` when false and `bound_at` while unset (C159),
 a token's `alerts_s` (C179), `public_key` and `key_tier` (C-hardware-machine-identity), a cloud job's `label`, `jwks_uri`, `require_typ`,
 `require_jti` (when false), `claims`, `sub_prefix` and `control_sub`,

@@ -90,6 +90,7 @@ type addFields struct {
 	Placeholder  string            `json:"placeholder,omitempty"`
 	Folder       string            `json:"folder,omitempty"`
 	Label        string            `json:"label,omitempty"`
+	Fields       []store.Field     `json:"fields,omitempty"`
 	// Tokens are the stored tokens that gain the credential, sorted, unique;
 	// absent for none.
 	Tokens []string `json:"tokens,omitempty"`
@@ -99,7 +100,7 @@ type addFields struct {
 // they are checked by the same rules.
 func (a addFields) fields() credentialFields {
 	return credentialFields{ID: a.ID, CiphertextSHA256: a.SealedSHA256, Allow: a.Allow, Ask: a.Ask, Deny: a.Deny, Inject: a.Inject,
-		Gate: a.Gate, Group: a.Group, Env: a.Env, Placeholder: a.Placeholder, Folder: a.Folder}
+		Gate: a.Gate, Group: a.Group, Env: a.Env, Placeholder: a.Placeholder, Folder: a.Folder, Fields: a.Fields}
 }
 
 func (a *credentialAddAction) fields() credentialFields {
@@ -297,6 +298,9 @@ func CheckCustomOffer(o keybox.Offer) error {
 	if env == nil {
 		env = []string{}
 	}
+	if err := store.ValidateFields(store.Credential{Gate: gate, Inject: o.Inject, Env: env, Fields: o.Fields}); err != nil {
+		return err
+	}
 	return checkEnv(env)
 }
 
@@ -322,6 +326,10 @@ func CheckSetRules(c store.Credential, allow, ask, deny []allowlist.Rule, inject
 		if len(hosts) > maxCustomHosts {
 			return fmt.Errorf("a custom credential names at most %d hosts", maxCustomHosts)
 		}
+	}
+	c.Inject = inject
+	if err := store.ValidateFields(c); err != nil {
+		return err
 	}
 	return checkRules(allow, ask, deny, inject, c.Gate)
 }
@@ -545,7 +553,7 @@ func (h *Handler) openNewCredential(f credentialFields, label string, offer keyb
 		return fail(badRequest("the sealed secret does not match sealed_sha256"))
 	}
 	var secretErr error
-	check, want := secretCheck(f.Gate, f.Placeholder, f.Inject, &secretErr)
+	check, want := secretCheck(f.credential(), &secretErr)
 	if rootCheck, named := offerRootCheck(offer, &secretErr); rootCheck != nil {
 		check, want = rootCheck, named
 	}
@@ -635,6 +643,9 @@ func (h *Handler) checkReplace(st store.State, a *credentialReplaceAction) (stor
 			return store.Credential{}, keybox.Offer{}, badRequest("this offer replaces another credential")
 		}
 	case o.Preset == presets.Custom:
+		if !slices.Equal(o.Fields, stored.Fields) {
+			return store.Credential{}, keybox.Offer{}, badRequest("the offer's fields are not those of the stored credential")
+		}
 		if stored.Gate != "" {
 			return store.Credential{}, keybox.Offer{}, badRequest("a custom offer cannot replace a gated credential")
 		}
@@ -679,7 +690,7 @@ func (h *Handler) credentialReplace(a parsedAction, body *credentialReplaceActio
 		return nil, badRequest("the sealed secret does not match sealed_sha256")
 	}
 	var secretErr error
-	check, want := secretCheck(stored.Gate, stored.Placeholder, stored.Inject, &secretErr)
+	check, want := secretCheck(stored, &secretErr)
 	if rootCheck, named := offerRootCheck(offer, &secretErr); rootCheck != nil {
 		check, want = rootCheck, named
 	}
@@ -836,6 +847,7 @@ type credentialOfferView struct {
 	Ask          []allowlist.Rule      `json:"ask"`
 	Deny         []allowlist.Rule      `json:"deny"`
 	Inject       []store.Injection     `json:"inject"`
+	Fields       []store.Field         `json:"fields,omitempty"`
 	Env          []string              `json:"env"`
 	GoogleRoot   *keybox.GoogleRoot    `json:"google_root"`
 	AzureRoot    *keybox.AzureRoot     `json:"azure_root"`
@@ -874,7 +886,7 @@ func viewCredentialOffer(o keybox.Offer) credentialOfferView {
 	v := credentialOfferView{
 		OfferID: o.ID, State: o.State.String(), Preset: o.Preset, Title: title, Label: o.Label, Folder: o.Folder,
 		For: nonNilStrings(o.For), Regions: nonNilStrings(o.Regions), Allow: nonNilRules(o.Allow), DropDeny: nonNilRules(o.DropDeny),
-		Hosts: nonNilStrings(o.Hosts), Ask: nonNilRules(o.Ask), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, AzureRoot: o.AzureRoot, Gate: o.Gate, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces,
+		Hosts: nonNilStrings(o.Hosts), Ask: nonNilRules(o.Ask), Deny: nonNilRules(o.Deny), Inject: nonNilInjections(o.Inject), Env: nonNilStrings(o.Env), GoogleRoot: o.GoogleRoot, AzureRoot: o.AzureRoot, Gate: o.Gate, MCPOAuth: o.MCPOAuth, Replaces: o.Replaces, Fields: o.Fields,
 		AgentID: o.Sender.AgentID, TokenID: o.Sender.TokenID, TokenLabel: o.Sender.TokenLabel, AgentAddr: o.Sender.AgentAddr,
 		SentAt: o.SentAt, ExpiresAt: o.ExpiresAt, SealedSHA256: hex.EncodeToString(o.SealedSHA256[:]),
 		Length: max(len(o.Ciphertext)-16, 0),

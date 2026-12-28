@@ -1,7 +1,7 @@
 package presets
 
 import (
-	"slices"
+	"reflect"
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
@@ -467,10 +467,10 @@ func TestRailway(t *testing.T) {
 			{"POST", rw, "/project/p/up"},
 		})
 	}
-	if in := Railway().Inject; len(in) != 1 || in[0] != (store.Injection{Host: rw, Scheme: store.SchemeBearer}) {
+	if in := Railway().Inject; len(in) != 1 || !reflect.DeepEqual(in[0], store.Injection{Host: rw, Scheme: store.SchemeBearer}) {
 		t.Errorf("railway inject %+v", in)
 	}
-	if in := RailwayProject().Inject; len(in) != 1 || in[0] != (store.Injection{Host: rw, Scheme: store.SchemeHeader, Name: "project-access-token"}) {
+	if in := RailwayProject().Inject; len(in) != 1 || !reflect.DeepEqual(in[0], store.Injection{Host: rw, Scheme: store.SchemeHeader, Name: "project-access-token"}) {
 		t.Errorf("railway-project inject %+v", in)
 	}
 }
@@ -528,7 +528,7 @@ func TestFly(t *testing.T) {
 		{Host: registry, Scheme: store.SchemeBasic, Name: "x"},
 		{Host: web, Scheme: store.SchemeFlyV1},
 	}
-	if !slices.Equal(p.Inject, want) {
+	if !reflect.DeepEqual(p.Inject, want) {
 		t.Errorf("fly inject %+v", p.Inject)
 	}
 }

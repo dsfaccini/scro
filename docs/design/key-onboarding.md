@@ -173,7 +173,7 @@ action names no `offer`.
 scro add-key <preset> [--for <machine name>]... [--label <text>] [--folder <name>] [--region <region>]...
              [--allow <rule>]... [--drop-deny <rule>]... [--stdin]
 scro add-key custom --host <host>... --allow <rule>... --inject <injection>... [--deny <rule>]...
-             [--env <name>]... [--for <machine name>]... [--label <text>] [--folder <name>] [--stdin]
+             [--field <field>]... [--env <name>]... [--for <machine name>]... [--label <text>] [--folder <name>] [--stdin]
 ```
 
 **A key for a service with no preset** (C297): `custom` takes its hosts,
@@ -188,11 +188,20 @@ check runs, the CLI says so and turns the terminal's echo off, dropping
 what the person types, so a key pasted before the prompt neither shows nor
 reaches the shell after an error; it says when it dropped input, and
 Ctrl-C stops it (C385). The offer
-carries them as `hosts`, `deny`, `inject` and `env`, each absent when
+carries them as `hosts`, `deny`, `inject`, `env` and `fields`, each absent when
 empty, and the agent host checks them again. The store screen shows every
 host, rule, injection and name in red, and its button waits for the second
 confirmation; `credential.add` checks the same rules at the challenge and
 stores the key only on the offer's hosts.
+
+**A key with several values** (C-multifield-custom-credentials): each
+`--field` names one credential field, `app_key secret` or
+`client_id identifier VALUE`, with `env=NAME` after it for its variable, and
+each `--inject` line one placement, such as `header X-App-Key <- app_key`,
+`basic user:password` or `query key <- app_key`. The CLI asks for each secret
+field at a hidden prompt of its own, or reads one line of stdin for each, and
+seals them together. It refuses a secret written into `--field` without
+repeating it. `scro key replace` asks for every secret field again.
 
 **The CLI.**
 

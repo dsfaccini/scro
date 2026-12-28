@@ -71,6 +71,29 @@ describe("scro key rules propose", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("proposes a host's placements for a credential with fields as one injection", () =>
+    Effect.gen(function* () {
+      const { r, world } = yield* runPropose(
+        { request: { status: 201, body: { request_id: id, expires_at: expiresAt, url } }, requestResult: () => applied },
+        "custom-abc12345",
+        "--host",
+        "api2.example.com",
+        "--allow",
+        "GET api2.example.com/**",
+        "--inject",
+        "header X-Api-Key <- api_key",
+        "--inject",
+        "api2.example.com query app <- app_key",
+      )
+      assert.strictEqual(r.code, 0, printed(r))
+      assert.deepNestedInclude(world.request, {
+        "rules.inject": [
+          { host: "api2.example.com", scheme: "fields", place: [{ in: "header", name: "X-Api-Key", value: "{api_key}" }, { in: "query", name: "app", value: "{app_key}" }] },
+        ],
+      })
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("supports --replace and notes when the person adjusted the rules before signing", () =>
     Effect.gen(function* () {
       const { r, world } = yield* runPropose(

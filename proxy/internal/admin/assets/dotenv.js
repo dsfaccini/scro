@@ -1547,8 +1547,12 @@ export function setupLinesFor({ credentials, presets, caHash, noProxy }) {
   for (const c of credentials) {
     if (!(c.env || []).length && CREDENTIAL_ID.test(c.id)) lines.push(`# ${c.id} has no placeholder names: add them with Edit placeholders under Credentials`);
   }
-  return [...lines, ...placeholderLines(presets, credentials.flatMap((c) => (c.env || []).map((n) => [n, placeholderOf(presets, c)])))];
+  return [...lines, ...placeholderLines(presets, credentials.flatMap((c) => (c.env || []).map((n) => [n, envValue(c, n) || placeholderOf(presets, c)])))];
 }
+
+// envValue is the value a machine sets the variable name to when an
+// identifier field of c names it, "" when the placeholder goes there.
+const envValue = (c, name) => (c.fields || []).find((f) => f.env === name && f.kind === "identifier")?.value || "";
 
 // ---- the Google root (docs/design/google-cloud.md §2.1) ----
 

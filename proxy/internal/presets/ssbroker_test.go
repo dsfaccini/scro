@@ -1,6 +1,7 @@
 package presets
 
 import (
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,7 +21,7 @@ func TestSSBrokerRoutes(t *testing.T) {
 	if got := p.Hosts(); !slices.Equal(got, []string{brokerHost + ":443"}) {
 		t.Fatalf("hosts = %v", got)
 	}
-	if len(p.Inject) != 1 || p.Inject[0] != (store.Injection{Host: brokerHost, Scheme: store.SchemeBearer}) {
+	if len(p.Inject) != 1 || !reflect.DeepEqual(p.Inject[0], store.Injection{Host: brokerHost, Scheme: store.SchemeBearer}) {
 		t.Fatalf("inject = %+v", p.Inject)
 	}
 	allowed := func(method, path string) bool {

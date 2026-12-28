@@ -588,7 +588,7 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 		// the CLI's own name, so the gate railway decides it with one
 		// candidate (docs/design/railway.md §7.1).
 		if len(hits) > 1 {
-			if c, ok := byPlaceholder(hits, host, header); ok {
+			if c, ok := byPlaceholder(hits, host, req); ok {
 				return []store.Credential{c}, 0, ""
 			}
 			if len(header.Values("Authorization")) == 0 && len(header.Values(railway.ProjectTokenHeader)) == 0 {
@@ -603,7 +603,7 @@ func (p *Proxy) match(tok store.Token, req *http.Request, host string, encodedSl
 	case len(hits) == 1 || len(hits) > 1 && oneGroup(hits):
 		return hits, 0, ""
 	case len(hits) > 1:
-		if c, ok := byPlaceholder(hits, host, header); ok {
+		if c, ok := byPlaceholder(hits, host, req); ok {
 			return []store.Credential{c}, 0, ""
 		}
 		return nil, refSeveralCredentials, strings.Join(credentialIDs(hits), ", ")
@@ -652,7 +652,7 @@ func matchRequest(req *http.Request, host string, encodedSlash bool) allowlist.R
 	}
 }
 
-// byPlaceholder returns the one credential of hits whose placeholder header
+// byPlaceholder returns the one credential of hits whose placeholder req
 // carries where that credential's injection on host would put its secret.
 // It declines when any hit carries the gate github, whose credentials are
 // selected by repository owner inside a credential group (D106). Every other
@@ -661,7 +661,7 @@ func matchRequest(req *http.Request, host string, encodedSlash bool) allowlist.R
 // picks only among credentials its token holds that all match the request, so
 // it gains nothing. The placeholder is compared and never logged; the upstream
 // request carries only the forwarded headers and the injection.
-func byPlaceholder(hits []store.Credential, host string, header http.Header) (store.Credential, bool) {
+func byPlaceholder(hits []store.Credential, host string, req *http.Request) (store.Credential, bool) {
 	var picked []store.Credential
 	for _, c := range hits {
 		if c.Gate == "github" {
@@ -671,7 +671,13 @@ func byPlaceholder(hits []store.Credential, host string, header http.Header) (st
 		if err != nil {
 			continue
 		}
-		v, ok := carried(header, inj)
+		if inj.Scheme == store.SchemeFields {
+			if carriesFields(req, c, inj) {
+				picked = append(picked, c)
+			}
+			continue
+		}
+		v, ok := carried(req.Header, inj)
 		if !ok {
 			continue
 		}
@@ -1387,7 +1393,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		}
 	}
 	out.Header = headerFrom(fwd)
-	attach, rootSecrets := secret, [][]byte(nil)
+	sent, rootSecrets := secret, [][]byte(nil)
 	googleCacheKey := ""
 	if inj.Scheme == store.SchemeGoogleOAuth {
 		token, secrets, cacheKey, kind := p.googleTokenFor(ctx, cred, secret, req.Method, s.searchConsole)
@@ -1395,7 +1401,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.rejectWith(bw, req, s, kind, kind.messageWith(req, "{credential}", cred.ID), "", &l)
 		}
 		defer clear(token)
-		attach, rootSecrets, googleCacheKey = token, secrets, cacheKey
+		sent, rootSecrets, googleCacheKey = token, secrets, cacheKey
 	}
 	if inj.Scheme == store.SchemeAzureOAuth {
 		token, secrets, kind := p.azureToken(ctx, cred, s.urlHost, secret)
@@ -1403,7 +1409,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.rejectWith(bw, req, s, kind, kind.messageWith(req, "{credential}", cred.ID), "", &l)
 		}
 		defer clear(token)
-		attach, rootSecrets = token, secrets
+		sent, rootSecrets = token, secrets
 	}
 	if inj.Scheme == store.SchemeMCPOAuth {
 		token, secrets, kind := p.mcpOAuthToken(ctx, cred, secret)
@@ -1411,13 +1417,13 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.reject(bw, req, s, kind, "", &l)
 		}
 		defer clear(token)
-		attach, rootSecrets = token, secrets
+		sent, rootSecrets = token, secrets
 	}
-	signature, err := Inject(out, inj, attach, p.cfg.Now())
+	forms, err := attach(out, cred, inj, sent, p.cfg.Now())
 	if err != nil {
 		return p.reject(bw, req, s, refInjectionFailed, err.Error(), &l)
 	}
-	forms := longestFirst(append(WireForms(inj, attach, signature), rootSecrets...))
+	forms = longestFirst(append(forms, rootSecrets...))
 	defer clearAll(forms)
 	client := p.upstream
 	if s.aws != nil && s.aws.IsS3() {
@@ -1463,7 +1469,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	// A changed password or revoked grant ends the access token with the sign-in.
 	// The next request exchanges the root and gets the refusal that says so.
 	if (onWorkspace || s.searchConsole) && resp.StatusCode == http.StatusUnauthorized {
-		p.google.Forget(googleCacheKey, attach)
+		p.google.Forget(googleCacheKey, sent)
 	}
 	// The mint guard (docs/design/aws-proxy.md §8): no byte of an IAM, STS or
 	// SSM answer that carries a new credential leaves, whatever the gate
@@ -2071,16 +2077,19 @@ func (p *Proxy) forwardUncredentialed(ctx context.Context, bw *bufio.Writer, req
 // own on host, where scro gates nothing: credentials name host and none
 // carries a gate or ask rules, and of the values h carries in Authorization
 // and in each header a preset or a credential on host injects into, one is
-// set and none is a placeholder (isPlaceholder).
+// set to other than a credential's identifier, and none is a placeholder
+// (isPlaceholder).
 func (p *Proxy) carriesOwnLogin(h http.Header, host string) bool {
 	creds := p.namingHost(host)
 	if len(creds) == 0 || slices.ContainsFunc(creds, gatesRequests) {
 		return false
 	}
 	names := append([]string{"Authorization"}, presetKeyHeaders[host]...)
+	var identifiers []string
 	for _, c := range creds {
-		if inj, err := InjectionFor(c, host); err == nil && inj.Scheme == store.SchemeHeader {
-			names = append(names, inj.Name)
+		if inj, err := InjectionFor(c, host); err == nil {
+			names = append(names, inj.Headers()...)
+			identifiers = append(identifiers, identifierValues(c, inj)...)
 		}
 	}
 	own := false
@@ -2092,7 +2101,7 @@ func (p *Proxy) carriesOwnLogin(h http.Header, host string) bool {
 			if p.isPlaceholder(v) {
 				return false
 			}
-			own = own || v != ""
+			own = own || v != "" && !slices.Contains(identifiers, v)
 		}
 	}
 	return own

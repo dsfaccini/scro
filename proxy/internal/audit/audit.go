@@ -1058,7 +1058,9 @@ type putManyItem struct {
 	// Env is absent from records written before credentials carried env (D160).
 	Env json.RawMessage `json:"env"`
 	// Folder, Label and Placeholder are absent for none.
-	Folder      string          `json:"folder"`
+	Folder string `json:"folder"`
+	// Fields are absent from a credential with a single secret.
+	Fields      []store.Field   `json:"fields"`
 	Gate        *string         `json:"gate"`
 	Group       *string         `json:"group"`
 	ID          string          `json:"id"`
@@ -1502,6 +1504,7 @@ type addedCredential struct {
 	Placeholder  *string           `json:"placeholder"`
 	Folder       *string           `json:"folder"`
 	Label        *string           `json:"label"`
+	Fields       []store.Field     `json:"fields"`
 	Tokens       []string          `json:"tokens"`
 }
 

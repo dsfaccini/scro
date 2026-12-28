@@ -75,7 +75,7 @@ import { proposeKeyRules, validateRulesProposalInput } from "./keys/propose-rule
 import { setupEnvInProcess } from "./keys/setup-env"
 import { connectFromPrompt, setupDoneLines } from "./keys/setup-proxy"
 import { rules } from "./keys/rules"
-import { type Injection, parseInjection } from "./keys/wire"
+import { type Field, type Injection, mergePlacements, parseField, parseInjection } from "./keys/wire"
 import { mcpServer } from "./mcp"
 import { formatAdoptLines, mcpAdoptCommandEffect, runMcpAdoptWithEnv } from "./mcp-adopt/adopt"
 import { mcpWrap } from "./mcp-wrap/wrap"
@@ -1833,6 +1833,7 @@ const customOffer = (input: {
   readonly preset: string
   readonly host: ReadonlyArray<string>
   readonly inject: ReadonlyArray<string>
+  readonly field: ReadonlyArray<string>
   readonly env: ReadonlyArray<string>
   readonly ask: ReadonlyArray<string>
   readonly deny: ReadonlyArray<string>
@@ -1850,8 +1851,8 @@ const customOffer = (input: {
       if (input.region.length > 0) return yield* usage("scro key add ss-broker takes --host, not --region")
     }
     if (input.preset !== "custom") {
-      if ((input.preset === "ss-broker" ? 0 : input.host.length) + input.inject.length + input.ask.length + input.deny.length > 0) {
-        return yield* usage("--host, --inject, --ask and --deny go with scro key add custom, and --host with ss-broker: a preset's key takes its preset's hosts and injections")
+      if ((input.preset === "ss-broker" ? 0 : input.host.length) + input.inject.length + input.field.length + input.ask.length + input.deny.length > 0) {
+        return yield* usage("--host, --inject, --field, --ask and --deny go with scro key add custom, and --host with ss-broker: a preset's key takes its preset's hosts and injections")
       }
       return undefined
     }
@@ -1866,12 +1867,20 @@ const customOffer = (input: {
       if (typeof parsed === "string") return yield* usage(parsed)
       inject.push(...parsed)
     }
+    const fields: Array<Field> = []
+    for (const line of input.field) {
+      const parsed = parseField(line)
+      if (typeof parsed === "string") return yield* usage(parsed)
+      fields.push(parsed)
+    }
+    if (fields.length > 0 && input.env.length > 0) return yield* usage("--env does not go with --field: write env=NAME after the field the variable holds")
     return {
       hosts: [...new Set(hosts)],
       ask: yield* rules("--ask", input.ask),
       deny: yield* rules("--deny", input.deny),
-      inject,
-      env: [...new Set(input.env)].sort(),
+      inject: mergePlacements(inject),
+      env: [...new Set([...input.env, ...fields.flatMap((field) => field.env ?? [])])].sort(),
+      fields,
     } satisfies CustomOffer
   })
 
@@ -2043,10 +2052,17 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       ),
       inject: Flag.String("inject").pipe(
         Flag.withDescription(
-          "For custom: how the key is sent, as the vault page writes injections: host scheme [name], such as \"api.example.com header x-api-key\", or scheme [name] for every --host. Schemes: bearer, token, key, basic, header.",
+          "For custom: how the key is sent, as the vault page writes injections: host scheme [name], such as \"api.example.com header x-api-key\", or scheme [name] for every --host. Schemes: bearer, token, key, basic, header. With --field, what sends each field: \"header X-App-Key <- app_key\", \"basic user:password\" or \"query key <- app_key\", which puts it in the URL. Repeat for several.",
         ),
         Flag.atLeast(0),
         askedWith("custom", "required"),
+      ),
+      field: Flag.String("field").pipe(
+        Flag.withDescription(
+          "For custom, a key with several values: one of them, \"app_key secret\", which scro asks for at a hidden prompt, or \"client_id identifier VALUE\" for one that is no secret. Add env=NAME after it to set a variable on the machines. Repeat for each.",
+        ),
+        Flag.atLeast(0),
+        notAsked,
       ),
       env: Flag.String("env").pipe(
         Flag.withDescription(
@@ -2062,7 +2078,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       ),
       deny: Flag.String("deny").pipe(Flag.withDescription("For custom: a deny rule, as the vault page writes rules: METHODS host/path. Repeat for several."), Flag.atLeast(0), askedWith("custom", "optional")),
       stdin: Flag.Boolean("stdin").pipe(
-        Flag.withDescription("Read the key from one line of stdin, not at a hidden prompt; for the preset aws, ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
+        Flag.withDescription("Read the key from one line of stdin, not at a hidden prompt; for the preset aws, ACCESS_KEY_ID:SECRET_ACCESS_KEY; with --field, one line for each secret field, in order"),
         Flag.withDefault(false),
         notAsked,
       ),
@@ -2130,6 +2146,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               ...input.dropDeny.flatMap((rule) => ["--drop-deny", rule]),
               ...input.host.flatMap((host) => ["--host", host]),
               ...input.inject.flatMap((line) => ["--inject", line]),
+              ...input.field.flatMap((line) => ["--field", line]),
               ...input.env.flatMap((envName) => ["--env", envName]),
               ...input.ask.flatMap((rule) => ["--ask", rule]),
               ...input.deny.flatMap((rule) => ["--deny", rule]),
@@ -2496,7 +2513,7 @@ const keyRulesProposeCommand = Command.make(
       Flag.atLeast(0),
     ),
     inject: Flag.String("inject").pipe(
-      Flag.withDescription("For custom credentials: how the secret is sent on a host, as \"host scheme [name]\" or \"scheme [name]\" for every --host. Repeat for several."),
+      Flag.withDescription("For custom credentials: how the secret is sent on a host, as \"host scheme [name]\" or \"scheme [name]\" for every --host; for a credential with fields, as \"host header X-App-Key <- app_key\". Repeat for several."),
       Flag.atLeast(0),
     ),
     timeout: Flag.String("timeout").pipe(

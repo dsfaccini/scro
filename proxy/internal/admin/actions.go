@@ -213,8 +213,11 @@ type credentialFields struct {
 	// Placeholder is the credential's placeholder and Folder its folder;
 	// each is absent for none, so the canonical action of a put without
 	// them stays.
-	Placeholder string             `json:"placeholder,omitempty"`
-	Folder      string             `json:"folder,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	Folder      string `json:"folder,omitempty"`
+	// Fields are the named fields of a credential with several values, absent
+	// for one with a single secret.
+	Fields      []store.Field      `json:"fields,omitempty"`
 	MCPOAuth    *store.MCPOAuth    `json:"mcp_oauth,omitempty"`
 	PGPrincipal *store.PGPrincipal `json:"pg_principal,omitempty"`
 }
@@ -233,6 +236,7 @@ func (f credentialFields) credential() store.Credential {
 		Env:         f.Env,
 		Placeholder: f.Placeholder,
 		Folder:      f.Folder,
+		Fields:      f.Fields,
 		MCPOAuth:    f.MCPOAuth,
 		PGPrincipal: f.PGPrincipal,
 	}
@@ -845,6 +849,9 @@ func (a *credentialFields) check() error {
 	if err := checkMCPOAuthBinding(a.Inject, a.Gate, a.MCPOAuth); err != nil {
 		return err
 	}
+	if err := store.ValidateFields(a.credential()); err != nil {
+		return err
+	}
 	return checkEnv(a.Env)
 }
 
@@ -1236,11 +1243,16 @@ func usesSigV4(inject []store.Injection) bool {
 // token without its scheme word for a credential with a flyv1 injection
 // (fly.CheckToken), since its basic injection on the registry sends the
 // secret as it is; a token of the kind the placeholder names for the gate
-// slack (slack.CheckToken); nil for any other. The check keeps its error in
+// slack (slack.CheckToken); the secret fields of a credential with fields
+// (store.FieldValues); nil for any other. The check keeps its error in
 // *failed.
-func secretCheck(gate, placeholder string, inject []store.Injection, failed *error) (func([]byte) error, string) {
+func secretCheck(c store.Credential, failed *error) (func([]byte) error, string) {
+	gate, placeholder, inject := c.Gate, c.Placeholder, c.Inject
 	if len(inject) == 0 {
 		return nil, ""
+	}
+	if len(c.Fields) > 0 {
+		return func(s []byte) error { _, *failed = store.FieldValues(c, s); return *failed }, "the credential's secret fields"
 	}
 	if gate == slack.Gate {
 		kind := slack.KindOfPlaceholder(placeholder)
@@ -1314,6 +1326,8 @@ func checkInjectionName(inj store.Injection) error {
 		if !httpTokenPattern.MatchString(inj.Name) {
 			return errors.New("header name must be an HTTP token")
 		}
+	case store.SchemeFields:
+		// store.ValidateFields checks the placements against the fields.
 	default:
 		return errors.New("unknown scheme")
 	}

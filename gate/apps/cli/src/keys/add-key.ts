@@ -46,6 +46,8 @@ import {
   base64Url,
   clockTime,
   fromBase64Url,
+  type Field,
+  fieldsSecret,
   type Injection,
   keyPaths,
   listed,
@@ -65,7 +67,11 @@ export interface CustomOffer {
   readonly deny: ReadonlyArray<Rule>
   readonly inject: ReadonlyArray<Injection>
   readonly env: ReadonlyArray<string>
+  /** The fields of a key with several values; absent or [] for a single secret. */
+  readonly fields?: ReadonlyArray<Field>
 }
+
+const secretNames = (fields: ReadonlyArray<Field> = []) => fields.filter((field) => field.kind === "secret").map((field) => field.name)
 
 /** Tier-1 direct LLM presets eligible for `--gate llm`. */
 export const llmTier1Presets = ["openai", "anthropic", "gemini", "openrouter"] as const
@@ -128,6 +134,7 @@ const customMembers = (custom: CustomOffer | undefined) =>
         ...(custom.deny.length === 0 ? {} : { deny: custom.deny }),
         ...(custom.inject.length === 0 ? {} : { inject: custom.inject }),
         ...(custom.env.length === 0 ? {} : { env: custom.env }),
+        ...(custom.fields === undefined || custom.fields.length === 0 ? {} : { fields: custom.fields }),
       }
 
 /** What `scro key add` says on a computer with no env file (K9: it pairs once, with a token naming no credentials). */
@@ -155,9 +162,30 @@ export class Stopped extends Schema.TaggedError<Stopped>()("Stopped", { code: Sc
 
 export const say = (...lines: ReadonlyArray<string>) => Effect.forEach(lines, (line) => Console.log(line), { discard: true })
 
+/** Stdin holds one line for each secret field, at most this many bytes in all. */
+const maxFieldsStdin = 64 * 1024
+
+/** Each secret field's value, in the order of `names`: a hidden prompt for each, or one line of stdin for each. */
+const readFields = (names: ReadonlyArray<string>, stdin: boolean) =>
+  Effect.gen(function* () {
+    const keys = yield* KeyInput
+    if (!stdin) {
+      const values = yield* Effect.forEach(names, (name) => keys.hidden(`${e(name)} (hidden, then Enter)`))
+      return values.map((value) => Redacted.value(value).trim())
+    }
+    const bytes = yield* keys.all(maxFieldsStdin)
+    const lines = new TextDecoder().decode(bytes).replace(/\r?\n$/, "").split(/\r?\n/).map((line) => line.trim())
+    bytes.fill(0)
+    if (lines.length === names.length) return lines
+    yield* Console.error(`--stdin needs ${names.length} line${names.length === 1 ? "" : "s"}, one for each secret field in this order: ${names.map(e).join(", ")}. Nothing was sent.`)
+    return yield* new Stopped({ code: 1 })
+  })
+
 /** The key's parts: for the preset aws the access key ID and the secret access key, else the key. */
 const readKey = (input: AddKeyInput) =>
   Effect.gen(function* () {
+    const names = secretNames(input.custom?.fields)
+    if (names.length > 0) return yield* readFields(names, input.stdin)
     const keys = yield* KeyInput
     const parts = input.stdin
       ? [yield* keys.line]
@@ -1059,6 +1087,7 @@ export const addKey = (input: AddKeyInput) =>
     if (effective.signIn !== undefined) return yield* addGoogleSignIn(effective, effective.signIn, resolvedFor.created)
     const read = yield* Effect.result(readKey(effective))
     if (Result.isFailure(read)) {
+      if (read.failure._tag === "Stopped") return read.failure.code
       yield* Console.error(
         read.failure.reason === "no_terminal"
           ? "scro key add reads the key at a terminal. Run it there, or pass --stdin."
@@ -1071,7 +1100,8 @@ export const addKey = (input: AddKeyInput) =>
       yield* Console.error("scro key add read no key, so it sent nothing.")
       return 1
     }
-    const key = parts.join(":")
+    const names = secretNames(effective.custom?.fields)
+    const key = names.length > 0 ? fieldsSecret(names, parts) : parts.join(":")
     yield* emptyClipboard([key, ...parts])
     const secret = new TextEncoder().encode(effective.preset === "fly" ? flyMacaroons(key) : key)
     return yield* sendAndWait(effective, secret, resolvedFor.created).pipe(Effect.ensuring(Effect.sync(() => secret.fill(0))))
@@ -1209,8 +1239,10 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
       secret = bytes
       root = { google_root: rootCheck.facts }
     } else {
+      const names = info.secret_fields ?? []
       const read = yield* Effect.result(
         Effect.gen(function* () {
+          if (names.length > 0) return yield* readFields(names, input.stdin)
           const parts = input.stdin
             ? [yield* keys.line]
             : info.secret_kind === "aws"
@@ -1220,6 +1252,7 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
         }),
       )
       if (Result.isFailure(read)) {
+        if (read.failure._tag === "Stopped") return read.failure.code
         yield* Console.error(
           read.failure.reason === "no_terminal"
             ? "scro key replace reads the key at a terminal. Run it there, or pass --stdin."
@@ -1232,7 +1265,7 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
         yield* Console.error("scro key replace read no key, so it sent nothing.")
         return 1
       }
-      const key = parts.join(":")
+      const key = names.length > 0 ? fieldsSecret(names, parts) : parts.join(":")
       yield* emptyClipboard([key, ...parts])
       secret = new TextEncoder().encode(info.secret_kind === "fly" ? flyMacaroons(key) : key)
     }

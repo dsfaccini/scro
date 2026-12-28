@@ -88,6 +88,9 @@ func (p *Proxy) checkBatch(in []batchEntryBody) ([]keybox.BatchEntry, *intakeRef
 			}
 			return nil, &keysBadBatch, at + detail
 		}
+		if len(e.Fields) > 0 {
+			return nil, &keysBadBatch, at + "a batch takes no credential with fields: add it on its own"
+		}
 		if e.Label == "" {
 			return nil, &keysBadBatch, at + "label is empty"
 		}

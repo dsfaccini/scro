@@ -364,7 +364,8 @@ func PlaceholderLine(name, value string, reserved map[string]bool) string {
 // no_proxy (NoProxyEntries); the lines of each preset a credential is on,
 // once, with PresetLines' comments; a comment for each credential with no
 // placeholder names; then one placeholder line per name, the first one of a
-// name winning (PlaceholderLine).
+// name winning (PlaceholderLine), with an identifier field's own value in
+// place of the placeholder (store.Credential.EnvValue).
 func SetupLines(creds []store.Credential, caHash string, noProxy []string) []string {
 	return setupLines(CALines(caHash), creds, noProxy)
 }
@@ -423,7 +424,7 @@ func setupLines(lines []string, creds []store.Credential, noProxy []string) []st
 	for _, c := range creds {
 		value := PlaceholderOf(c)
 		for _, name := range c.Env {
-			if l := PlaceholderLine(name, value, reserved); l != "" && !seen[name] {
+			if l := PlaceholderLine(name, c.EnvValue(name, value), reserved); l != "" && !seen[name] {
 				seen[name] = true
 				lines = append(lines, l)
 			}

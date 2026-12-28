@@ -241,7 +241,7 @@ test("rulesDiff computes host widening across both allow and ask rules", () => {
   // Execute rulesDiff with lightweight stubs to verify --ask host widening populates danger.
   const h = (tag, attrs, ...children) => ({ tag, attrs, children });
   const stubbed = new Function(
-    "v", "h", "pageHost", "mono", "ruleText", "injectText", "gateDecides", "rm",
+    "v", "h", "pageHost", "mono", "ruleText", "injectText", "gateDecides", "rm", "queryRows",
     `${fnMatch[0]}; return rulesDiff;`,
   )(
     { canonicalize: (x) => JSON.stringify(x) },
@@ -252,6 +252,7 @@ test("rulesDiff computes host widening across both allow and ask rules", () => {
     (i) => `${i.host} ${i.scheme}`,
     () => null,
     { isAuthBearingPath: () => false },
+    () => [],
   );
   const stored = {
     allow: [{ host: "api.example.com", methods: ["GET"], path: "/v1/**" }],
@@ -276,6 +277,7 @@ test("rulesDiff computes host widening across both allow and ask rules", () => {
 test("setCredentialRules ignores oauth2.googleapis.com on google-search-console and keeps Auth-bearing paths warnings", async () => {
   const { serviceRules } = await import("./assets/dotenv.js");
   const { isAuthBearingPath } = await import("./assets/render-model.js");
+  const { checkFields } = await import("./assets/vault.js");
   const rulesDiffMatch = /function rulesDiff\([\s\S]*?\n\}/.exec(app);
   const setRulesMatch = /async function setCredentialRules\(\) \{[\s\S]*?\n\}/.exec(app);
   assert.ok(rulesDiffMatch && setRulesMatch, "rulesDiff and setCredentialRules must exist in app.js");
@@ -295,7 +297,7 @@ test("setCredentialRules ignores oauth2.googleapis.com on google-search-console 
       "rulesCredential", "rulesAsked", "$", "markField", "parseRuleLines", "parseInjectLines",
       "RulesError", "PageError", "serviceRules", "gatedPreset", "gateRefusal", "credentialGroup",
       "signed", "clearDraft", "rulesDraftName", "notice", "v", "h", "pageHost", "mono",
-      "ruleText", "injectText", "gateDecides", "rm",
+      "ruleText", "injectText", "gateDecides", "rm", "queryRows",
       `${rulesDiffMatch[0]}\n${setRulesMatch[0]}\nreturn setCredentialRules;`,
     )(
       stored,
@@ -314,7 +316,7 @@ test("setCredentialRules ignores oauth2.googleapis.com on google-search-console 
       () => {},
       (id) => `draft.${id}`,
       () => {},
-      { canonicalize: (x) => JSON.stringify(x) },
+      { canonicalize: (x) => JSON.stringify(x), checkFields },
       h,
       (host) => host.replace(/:443$/, ""),
       (x) => x,
@@ -322,6 +324,7 @@ test("setCredentialRules ignores oauth2.googleapis.com on google-search-console 
       (i) => `${i.host} ${i.scheme}`,
       (gate) => { gateDecidesCalls.push(gate); return gate ? `From now on the gate ${gate} decides these requests.` : null; },
       { isAuthBearingPath },
+      () => [],
     );
     await fn();
     return { signedCalls, gateDecidesCalls, closed: dialog.closed };

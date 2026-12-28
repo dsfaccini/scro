@@ -184,6 +184,9 @@ type customFields struct {
 	Deny   []allowlist.Rule  `json:"deny,omitempty"`
 	Inject []store.Injection `json:"inject,omitempty"`
 	Env    []string          `json:"env,omitempty"`
+	// Fields are the named fields of a key with several values. A secret
+	// field's value travels only in the sealed key.
+	Fields []store.Field `json:"fields,omitempty"`
 }
 
 // offerCheckBody is POST /v1/credential-offers/check: a Custom offer's
@@ -205,6 +208,9 @@ type replaceCheckBody struct {
 
 // secretKindOf reports the secret prompt shape scro key replace uses for c.
 func secretKindOf(c store.Credential, preset string) string {
+	if len(c.Fields) > 0 {
+		return "fields"
+	}
 	for _, in := range c.Inject {
 		if in.Scheme == "sigv4" {
 			return "aws"
@@ -241,8 +247,8 @@ func (p *Proxy) storedCredentialByID(id string) (store.Credential, bool) {
 // checkPresetNames checks what a preset's offer names beside the preset's
 // own members: placeholder names alone, by presets.CheckEnv.
 func checkPresetNames(c customFields) string {
-	if len(c.Hosts)+len(c.Ask)+len(c.Deny)+len(c.Inject) > 0 {
-		return "only a custom offer names hosts, ask rules, deny rules and injections; a preset's come with it"
+	if len(c.Hosts)+len(c.Ask)+len(c.Deny)+len(c.Inject)+len(c.Fields) > 0 {
+		return "only a custom offer names hosts, ask rules, deny rules, injections and fields; a preset's come with it"
 	}
 	if len(c.Env) > 0 {
 		if err := presets.CheckEnv(c.Env); err != nil {
@@ -254,7 +260,7 @@ func checkPresetNames(c customFields) string {
 
 // offerWithPreset is the keybox offer a Custom or static-key MCP offer's fields make, for the check.
 func (c customFields) offerWithPreset(preset string, allow []allowlist.Rule) keybox.Offer {
-	return keybox.Offer{Preset: preset, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env}
+	return keybox.Offer{Preset: preset, Hosts: c.Hosts, Allow: allow, Ask: c.Ask, Deny: c.Deny, Inject: c.Inject, Env: c.Env, Fields: c.Fields}
 }
 
 // offer is the keybox offer a Custom offer's fields make, for the check.
@@ -443,7 +449,7 @@ func sealsGoogle(p presets.Preset) bool {
 func (in offerBody) proposal(agents, regions []string) keybox.Offer {
 	return keybox.Offer{
 		Preset: in.Preset, Label: in.Label, Folder: in.Folder, For: agents, Regions: regions,
-		Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env,
+		Allow: in.Allow, Ask: in.Ask, DropDeny: in.DropDeny, Hosts: in.Hosts, Deny: in.Deny, Inject: in.Inject, Env: in.Env, Fields: in.Fields,
 		GoogleRoot: in.GoogleRoot, AzureRoot: in.AzureRoot, Gate: in.Gate,
 	}
 }
@@ -681,7 +687,10 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 				Preset     string `json:"preset"`
 				Label      string `json:"label"`
 				SecretKind string `json:"secret_kind"`
-			}{stored.ID, preset, stored.Label, secretKindOf(stored, preset)})
+				// SecretFields are the names of the secret fields the new key
+				// holds, absent unless SecretKind is fields.
+				SecretFields []string `json:"secret_fields,omitempty"`
+			}{stored.ID, preset, stored.Label, secretKindOf(stored, preset), stored.SecretFields()})
 		}
 		var in offerCheckBody
 		if err := intake.DecodeStrict(body, &in); err != nil {

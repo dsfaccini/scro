@@ -110,7 +110,9 @@ export const ReplaceCheckReply = Schema.Struct({
   id: Schema.String,
   preset: Schema.String,
   label: Schema.String,
-  secret_kind: Schema.Literals(["secret", "aws", "gcp", "google-workspace", "azure", "fly"]),
+  secret_kind: Schema.Literals(["secret", "aws", "gcp", "google-workspace", "azure", "fly", "fields"]),
+  /** With `secret_kind` `fields`: the names of the secret fields the new key holds. */
+  secret_fields: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type ReplaceCheckReply = typeof ReplaceCheckReply.Type
 
@@ -118,19 +120,102 @@ export type ReplaceCheckReply = typeof ReplaceCheckReply.Type
 export const Rule = Schema.Struct({ host: Schema.String, methods: Schema.Array(Schema.String), path: Schema.String })
 export type Rule = typeof Rule.Type
 
-/** How a key is sent on a host, as the vault page's injection lines write it: `host scheme [name]`. */
-export const Injection = Schema.Struct({ host: Schema.String, scheme: Schema.String, name: Schema.optionalKey(Schema.String) })
+/** One named value of a key with several (`proxy/docs/formats.md`, "Credential fields"). A secret field has no `value`. */
+export const Field = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.Literals(["secret", "identifier"]),
+  value: Schema.optionalKey(Schema.String),
+  env: Schema.optionalKey(Schema.String),
+})
+export type Field = typeof Field.Type
+
+/** The part of a request that carries fields: `value` is text with `{field}` for each field's value. */
+export const Placement = Schema.Struct({
+  in: Schema.Literals(["header", "basic", "query"]),
+  name: Schema.optionalKey(Schema.String),
+  value: Schema.String,
+})
+export type Placement = typeof Placement.Type
+
+/**
+ * How a key is sent on a host, as the vault page's injection lines write it:
+ * `host scheme [name]`, or the scheme `fields` with its placements.
+ */
+export const Injection = Schema.Struct({
+  host: Schema.String,
+  scheme: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  place: Schema.optionalKey(Schema.Array(Placement)),
+})
 export type Injection = typeof Injection.Type
+
+const fieldName = /^[a-z][a-z0-9_]{0,31}$/
+
+/**
+ * A field line of `scro key add custom --field`, as the vault page writes
+ * one: `app_key secret` or `client_id identifier VALUE`, each with
+ * `env=NAME` after it for the variable a machine sets. The reason, when it
+ * does not parse, which never repeats the line: it may hold a secret.
+ */
+export const parseField = (text: string): Field | string => {
+  const words = text.trim().split(/\s+/)
+  const last = words.at(-1) ?? ""
+  const env = last.startsWith("env=") ? { env: last.slice(4) } : {}
+  const [name = "", kind, value, ...rest] = last.startsWith("env=") ? words.slice(0, -1) : words
+  if (!fieldName.test(name)) return "--field starts with a name of 1 to 32 of a-z, 0-9 and _, starting with a letter"
+  if (kind === "secret" && value === undefined) return { name, kind, ...env }
+  if (kind === "secret") return `--field ${name} is secret: leave its value out, and scro asks for it at a hidden prompt`
+  if (kind === "identifier" && value !== undefined && rest.length === 0) return { name, kind, value, ...env }
+  return `--field takes "app_key secret" or "client_id identifier VALUE", with env=NAME after it to set a variable; got the field ${name}`
+}
+
+/** The one secret a key with fields seals: a JSON object of the secret fields' names to `values`, in order. */
+export const fieldsSecret = (names: ReadonlyArray<string>, values: ReadonlyArray<string>): string =>
+  JSON.stringify(Object.fromEntries(names.map((name, i) => [name, values[i] ?? ""])))
 
 /** The schemes a key for a service with no preset may use; `sigv4` is AWS's, which the preset aws stores. */
 const injectSchemes = ["bearer", "token", "key", "basic", "header"]
 
 /**
+ * What sends a field: `header NAME <- field`, `query NAME <- field` or
+ * `basic user_field:password_field`, after a host or for every host. A value
+ * with other text names each field in braces, such as `Key {app_key}`.
+ */
+const parsePlacement = (text: string): { readonly host: string | undefined; readonly place: Placement } | undefined => {
+  const named = /^(?:(\S+)\s+)?(header|query)\s+(\S+)\s*<-\s*(\S.*)$/i.exec(text)
+  if (named !== null) {
+    const [, host, part = "", name = "", value = ""] = named
+    return { host, place: { in: part.toLowerCase() === "query" ? "query" : "header", name, value: fieldName.test(value) ? `{${value}}` : value } }
+  }
+  const basic = /^(?:(\S+)\s+)?basic\s+([a-z][a-z0-9_]{0,31}):([a-z][a-z0-9_]{0,31})$/i.exec(text)
+  if (basic === null) return undefined
+  const [, host, user = "", password = ""] = basic
+  return { host, place: { in: "basic", value: `{${user}}:{${password}}` } }
+}
+
+/** `injections` with the placements of one host in one injection, in order. */
+export const mergePlacements = (injections: ReadonlyArray<Injection>): ReadonlyArray<Injection> => {
+  const out: Array<Injection> = []
+  for (const item of injections) {
+    const at = item.place === undefined ? -1 : out.findIndex((other) => other.host === item.host && other.place !== undefined)
+    const same = out[at]
+    if (same === undefined) out.push(item)
+    else out[at] = { ...same, place: [...(same.place ?? []), ...(item.place ?? [])] }
+  }
+  return out
+}
+
+/**
  * An injection line of `scro add-key custom --inject`: `host scheme [name]`
  * as the vault page writes one, or `scheme [name]` for each of `hosts`. A
- * name follows `basic` and `header` only. The reason, when it does not parse.
+ * name follows `basic` and `header` only. A line that sends a field is a
+ * placement (`parsePlacement`). The reason, when it does not parse.
  */
 export const parseInjection = (text: string, hosts: ReadonlyArray<string>): ReadonlyArray<Injection> | string => {
+  const placed = parsePlacement(text.trim())
+  if (placed !== undefined) {
+    return (placed.host === undefined ? hosts : [placed.host.replace(/:$/, "").toLowerCase()]).map((host) => ({ host, scheme: "fields", place: [placed.place] }))
+  }
   const words = text.trim().split(/\s+/).filter((w) => w !== "")
   const named = words[0] !== undefined && injectSchemes.includes(words[0].toLowerCase())
   const [host, scheme = "", name] = named ? [undefined, ...words] : words

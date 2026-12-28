@@ -1016,3 +1016,98 @@ export function parseIntakePlaintext(plaintext) {
     wipeTree(root);
   }
 }
+
+// ---- credential fields (docs/formats.md, "Credential fields") ----
+
+const FIELD_NAME = /^[a-z][a-z0-9_]{0,31}$/;
+const FIELD_SECRET_MAX = 4096;
+
+// FieldError is a line of the fields or of how they are sent that does not
+// parse, or a secret field's value no store takes. No message holds a secret.
+export class FieldError extends Error {}
+
+// parseFieldLines reads a credential's fields, one per line: "app_key secret"
+// or "client_id identifier abc.access", each with "env=NAME" after it for the
+// variable a machine sets.
+export function parseFieldLines(text) {
+  const fields = [];
+  for (const [i, raw] of text.split("\n").entries()) {
+    const words = raw.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) continue;
+    const at = `fields, line ${i + 1}: `;
+    const env = words.at(-1).startsWith("env=") ? words.pop().slice(4) : "";
+    const [name, kind, value, ...rest] = words;
+    if (!FIELD_NAME.test(name || "")) throw new FieldError(`${at}a field name is 1 to 32 of a-z, 0-9 and _, starting with a letter`);
+    if (fields.some((f) => f.name === name)) throw new FieldError(`${at}${name} is given twice`);
+    if (env && !ENV_NAME.test(env)) throw new FieldError(`${at}write env=NAME with the variable's name`);
+    if (kind === "secret" && value === undefined) fields.push({ name, kind, ...(env ? { env } : {}) });
+    else if (kind === "secret") throw new FieldError(`${at}paste a secret field's value in its own box, not here`);
+    else if (kind === "identifier" && value && !rest.length) fields.push({ name, kind, value, ...(env ? { env } : {}) });
+    else throw new FieldError(`${at}write app_key secret, or client_id identifier VALUE`);
+  }
+  return fields;
+}
+
+// fieldText is a field as its line.
+export const fieldText = (f) => [f.name, f.kind, f.value, f.env ? `env=${f.env}` : ""].filter(Boolean).join(" ");
+export const fieldLines = (fields) => (fields || []).map(fieldText).join("\n");
+
+// fieldsEnv are the names the fields set, sorted, a credential's env member.
+export const fieldsEnv = (fields) => fields.map((f) => f.env).filter(Boolean).sort();
+
+const refsOf = (value) => [...value.matchAll(/\{([a-z][a-z0-9_]{0,31})\}/g)].map((m) => m[1]);
+// A placement's value reads as the bare field name when it is one field.
+const shortValue = (value) => (/^\{[a-z][a-z0-9_]{0,31}\}$/.test(value) ? value.slice(1, -1) : value);
+
+// placeText is a placement as the line of the rule editor after its host.
+export function placeText(p) {
+  if (p.in === "basic") return `basic ${p.value.replace(/[{}]/g, "")}`;
+  return `${p.in} ${p.name} <- ${shortValue(p.value)}`;
+}
+
+// parsePlace reads "host header X-App-Key <- app_key", a value with other
+// text as "Key {app_key}", "host query key <- app_key" and "host basic
+// user:password", each naming fields; null for a line of another shape.
+export function parsePlace(line) {
+  const named = /^(\S+)\s+(header|query)\s+(\S+)\s*<-\s*(\S.*)$/i.exec(line);
+  if (named) {
+    const value = named[4].trim();
+    return { host: named[1], place: { in: named[2].toLowerCase(), name: named[3], value: FIELD_NAME.test(value) ? `{${value}}` : value } };
+  }
+  const basic = /^(\S+)\s+basic\s+([a-z][a-z0-9_]{0,31}):([a-z][a-z0-9_]{0,31})$/i.exec(line);
+  return basic ? { host: basic[1], place: { in: "basic", value: `{${basic[2]}}:{${basic[3]}}` } } : null;
+}
+
+// queryPlacements are the placements of inject that put a field in a URL, as
+// {host, name}.
+export const queryPlacements = (inject) =>
+  (inject || []).flatMap((i) => (i.place || []).filter((p) => p.in === "query").map((p) => ({ host: i.host, name: p.name })));
+
+// checkFields says why fields and inject do not go together, "" when they do.
+// The proxy process checks the rest at the challenge.
+export function checkFields(fields, inject) {
+  const placed = inject.filter((i) => i.scheme === "fields");
+  if (!fields.length) return placed.length ? "name the fields first, under Fields" : "";
+  if (placed.length !== inject.length) return "with fields, say what sends each one, e.g. api.example.com header X-App-Key <- app_key";
+  if (!fields.some((f) => f.kind === "secret")) return "a credential needs at least one secret field";
+  const used = new Set(placed.flatMap((i) => i.place).flatMap((p) => refsOf(p.value)));
+  const unknown = [...used].find((n) => !fields.some((f) => f.name === n));
+  if (unknown) return `no field is named ${unknown}`;
+  const unused = fields.find((f) => f.kind === "secret" && !used.has(f.name));
+  return unused ? `nothing sends the field ${unused.name}` : "";
+}
+
+// fieldsSecret is the one secret a credential with fields seals: a JSON object
+// of its secret fields' names to values, a Map of name to value.
+export function fieldsSecret(fields, values) {
+  const out = {};
+  for (const f of fields.filter((x) => x.kind === "secret")) {
+    const value = values.get(f.name) || "";
+    if (!value) throw new FieldError(`paste ${f.name}`);
+    if (value.length > FIELD_SECRET_MAX || !/^[ -~]+$/.test(value) || value.trim() !== value) {
+      throw new FieldError(`${f.name} must be 1 to ${FIELD_SECRET_MAX} printable ASCII characters with no space at either end`);
+    }
+    out[f.name] = value;
+  }
+  return JSON.stringify(out);
+}

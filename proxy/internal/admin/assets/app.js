@@ -931,6 +931,7 @@ function ruleText(r) {
 }
 
 function injectText(i) {
+  if (i.place) return `${i.host}: ${i.place.map(v.placeText).join("; ")}`;
   return i.name ? `${i.host}: ${i.scheme} (${i.name})` : `${i.host}: ${i.scheme}`;
 }
 
@@ -1056,6 +1057,7 @@ const FIELD_LABELS = {
   id: "Id",
   ids: "Credentials",
   inject: "Injections",
+  fields: "Fields",
   instance_id: "Run",
   intake_id: "Intake",
   label: "Label",
@@ -1132,7 +1134,9 @@ async function describeField(key, value, action) {
     case "deny":
       return list(value.map(ruleText));
     case "inject":
-      return list(value.map(injectText));
+      return list(value.map((i) => (v.queryPlacements([i]).length ? h("span", { class: "warn-text" }, injectText(i)) : injectText(i))));
+    case "fields":
+      return list(value.map((f) => mono(v.fieldText(f))));
     case "gate":
       return value ? h("span", { class: "mono", translate: "no" }, value) : "none";
     case "group":
@@ -2596,7 +2600,8 @@ const jobInfo = (t) => openInfo(t.id, factList([
 
 // The rule editor holds one rule per line in the form the tap dialog shows it,
 // "GET POST api.example.com/v1/**", and one injection per line,
-// "host scheme [name]". A line that does not parse names its list and number.
+// "host scheme [name]", or one per field sent (vault.js parsePlace). A line that
+// does not parse names its list and number.
 class RulesError extends PageError {
   constructor(field, message) {
     super("bad_rules", message);
@@ -2621,21 +2626,111 @@ function parseRuleLines(field, label, text) {
 }
 
 // An empty injection name is absent in the proxy process's encoding (docs/formats.md).
+// The lines that send a field to one host make one injection, in their order.
 function parseInjectLines(text) {
-  return lines(text).map(([line, n]) => {
-    const words = line.split(/\s+/);
-    if (words.length < 2 || words.length > 3) {
-      throw new RulesError("inject", `how the secret is sent, line ${n}: write the host, the scheme and, for basic or header, a name, e.g. api.anthropic.com header x-api-key`);
-    }
-    const [host, scheme, name] = words;
-    const i = { host: host.replace(/:$/, "").toLowerCase(), scheme: scheme.toLowerCase() };
-    if (name) i.name = name;
-    return i;
-  });
+  const out = [];
+  for (const [line, n] of lines(text)) {
+    const placed = v.parsePlace(line);
+    const i = placed ? { host: injectHost(placed.host), scheme: "fields", place: [placed.place] } : parseInjectLine(line, n);
+    const same = placed && out.find((x) => x.host === i.host && x.place);
+    if (same) same.place.push(placed.place);
+    else out.push(i);
+  }
+  return out;
+}
+
+const injectHost = (host) => host.replace(/:$/, "").toLowerCase();
+
+function parseInjectLine(line, n) {
+  const words = line.split(/\s+/);
+  if (words.length < 2 || words.length > 3) {
+    throw new RulesError("inject", `how the secret is sent, line ${n}: write the host, the scheme and, for basic or header, a name, e.g. api.anthropic.com header x-api-key`);
+  }
+  const [host, scheme, name] = words;
+  const i = { host: injectHost(host), scheme: scheme.toLowerCase() };
+  if (name) i.name = name;
+  return i;
 }
 
 const rulesText = (rules) => rules.map(ruleText).join("\n");
-const injectLines = (inject) => inject.map((i) => [i.host, i.scheme, i.name].filter(Boolean).join(" ")).join("\n");
+const injectLines = (inject) =>
+  inject.flatMap((i) => (i.place ? i.place.map((p) => `${i.host} ${v.placeText(p)}`) : [[i.host, i.scheme, i.name].filter(Boolean).join(" ")])).join("\n");
+
+// readFields reads the credential form's fields, [] for a single secret.
+function readFields(form) {
+  try {
+    return v.parseFieldLines(form.fields.value);
+  } catch (err) {
+    if (err instanceof v.FieldError) throw new RulesError("fields", err.message);
+    throw err;
+  }
+}
+
+// fieldInputs are the credential form's inputs of the secret fields, by name.
+const fieldInputs = () => new Map([...$("cred-field-secrets").querySelectorAll("input")].map((i) => [i.dataset.field, i]));
+
+// syncFields shows one box per secret field in place of the secret and the
+// placeholder names, which the fields hold; a box keeps its value while its
+// field stays. Lines that do not parse yet change nothing.
+function syncFields() {
+  const form = $("credential-form");
+  $("cred-fields-field").hidden = Boolean(credentialTemplate || credentialGate);
+  let fields;
+  try {
+    fields = readFields(form);
+  } catch {
+    return;
+  }
+  const names = fields.filter((f) => f.kind === "secret").map((f) => f.name);
+  const box = $("cred-field-secrets");
+  const inputs = fieldInputs();
+  $("cred-env-field").hidden = fields.length > 0;
+  const own = keyPairPreset(credentialTemplate) || Boolean(rootPreset(credentialTemplate));
+  $("cred-secret-field").hidden = own || names.length > 0;
+  form.secret.required = !own && !names.length;
+  if (names.join(" ") === [...inputs.keys()].join(" ")) return;
+  fill(box, names.map((name) => {
+    const old = inputs.get(name);
+    if (old) return old.closest(".field");
+    const id = `cred-field-${name}`;
+    const input = h("input", { id, name: "field_secret", "data-field": name, type: "password", required: true, autocomplete: "off", spellcheck: "false", autocapitalize: "none", "aria-describedby": `${id}-error` });
+    input.addEventListener("input", () => markField(input, `${id}-error`, ""));
+    return h("div", { class: "field" }, h("label", { for: id, translate: "no" }, name),
+      h("div", { class: "secret-wrap" }, input, secretToggleButton(input, name)),
+      h("p", { class: "field-error", id: `${id}-error`, "aria-live": "polite" }));
+  }));
+}
+
+// readFieldSecrets is the secret of a credential with fields, from its boxes.
+function readFieldSecrets(fields) {
+  const inputs = fieldInputs();
+  try {
+    return v.fieldsSecret(fields, new Map([...inputs].map(([name, i]) => [name, i.value.trim()])));
+  } catch (err) {
+    if (!(err instanceof v.FieldError)) throw err;
+    const input = [...inputs].find(([name]) => err.message.split(" ").includes(name))?.[1];
+    if (input) markField(input, `${input.id}-error`, err.message, true);
+    throw new PageError("bad_request", err.message);
+  }
+}
+
+// clearSecretInputs empties every box of the credential form that holds a secret.
+function clearSecretInputs(form) {
+  for (const f of [form.secret, form.key_id, form.secret_key, form.google_root, form.azure_root, ...fieldInputs().values()]) {
+    f.value = "";
+    f._resetSecretMask?.();
+  }
+}
+
+// queryRows are the red rows of the fields inject puts in a URL and stored
+// does not.
+function queryRows(stored, inject) {
+  const key = (q) => `${pageHost(q.host)} ${q.name}`;
+  const had = new Set(v.queryPlacements(stored ? stored.inject : []).map(key));
+  const added = v.queryPlacements(inject).filter((q) => !had.has(key(q)));
+  return added.length ? [["Sent in the URL", [h("ul", { class: "plain danger" }, added.map((q) => h("li", null, mono(`${q.host} ?${q.name}=`)))),
+    h("p", null, "The service's logs may keep it.")]]] : [];
+}
 
 // readRules reads the allowlist and injections from the rule editor.
 function readRules(form) {
@@ -2648,6 +2743,10 @@ function readRules(form) {
   };
   if (!rules.allow.length && !ask.length) throw new RulesError("allow", "the credential has no allow rules yet; pick a preset or write them under Edit hosts and rules");
   if (!rules.inject.length) throw new RulesError("inject", "say how the secret is sent, under Edit hosts and rules");
+  const fields = readFields(form);
+  const problem = v.checkFields(fields, rules.inject);
+  if (problem) throw new RulesError("inject", problem);
+  if (fields.length) rules.fields = fields;
   return rules;
 }
 
@@ -2656,6 +2755,7 @@ function writeRules(form, r) {
   if (form.ask) form.ask.value = rulesText(r.ask || []);
   form.deny.value = rulesText(r.deny);
   form.inject.value = injectLines(r.inject);
+  form.fields.value = v.fieldLines(r.fields);
   updateRulesSummary();
 }
 
@@ -2709,9 +2809,9 @@ async function putCredential(ev) {
   markField(form.secret_key, "cred-secret-key-error", "");
   $("cred-services-error").textContent = "";
   checkEnvField(true);
-  const env = parseEnv(form.env.value);
+  let env = parseEnv(form.env.value);
   if (credentialTemplate) checkTemplateFields();
-  for (const f of ["allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
+  for (const f of ["fields", "allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
   let rules;
   try {
     rules = readRules(form);
@@ -2731,6 +2831,16 @@ async function putCredential(ev) {
   if (keyPairPreset(credentialTemplate)) secret = readKeyPair();
   if (rootPreset(credentialTemplate)) secret = readRoot();
   if (rules.inject.some((i) => i.scheme === "flyv1")) secret = flyToken(secret);
+  if (rules.fields) {
+    try {
+      env = parseEnv(v.fieldsEnv(rules.fields).join(" "));
+    } catch (err) {
+      $("rules-details").open = true;
+      markField(form.fields, "cred-fields-error", err.message, true);
+      throw err;
+    }
+    secret = readFieldSecrets(rules.fields);
+  }
   if (!secret) {
     if (!keyPairPreset(credentialTemplate) && !rootPreset(credentialTemplate)) {
       markField(form.secret, "cred-secret-error", "paste the secret", true);
@@ -2755,7 +2865,7 @@ async function putCredential(ev) {
   } finally {
     vaultKey.fill(0);
   }
-  for (const f of [form.secret, form.key_id, form.secret_key, form.google_root, form.azure_root]) f.value = "";
+  clearSecretInputs(form);
   const action = {
     kind: "credential.put",
     id,
@@ -2764,6 +2874,7 @@ async function putCredential(ev) {
     ...(rules.ask && rules.ask.length ? { ask: rules.ask } : {}),
     deny: rules.deny,
     inject: rules.inject,
+    ...(rules.fields ? { fields: rules.fields } : {}),
     gate,
     group,
     env,
@@ -2833,16 +2944,15 @@ async function addCredential(form, { id, label, secret, rules, gate, group, env,
   const res = await signed(action, {
     extra: { sealed: sealedBody },
     contextRows: [keyCheckRow(check)],
+    dangerRows: queryRows(null, rules.inject),
+    danger: v.queryPlacements(rules.inject).length > 0,
     intro: addIntro(action),
     approveLabel: storeLabel(picked),
   }).catch((err) => {
     throw placeholderTaken(err);
   });
   // Stored: the secret leaves the form now, not at the dialog's close event.
-  for (const f of [form.secret, form.key_id, form.secret_key, form.google_root, form.azure_root]) {
-    f.value = "";
-    f._resetSecretMask?.();
-  }
+  clearSecretInputs(form);
   clearDraft(credentialDraft);
   $("credential-dialog").close();
   const named = label ? `${id} (${label})` : id;
@@ -2858,9 +2968,10 @@ async function addCredential(form, { id, label, secret, rules, gate, group, env,
 
 // addAction is a credential.add: members with no value are left out, as the
 // proxy process's canonical form leaves them (docs/formats.md).
-function addAction({ id, sealed_sha256, allow, ask, deny, inject, gate, group, env, placeholder, folder, label, tokens: ids = [], offer, mcp_oauth }) {
+function addAction({ id, sealed_sha256, allow, ask, deny, inject, fields, gate, group, env, placeholder, folder, label, tokens: ids = [], offer, mcp_oauth }) {
   const action = { kind: "credential.add", id, sealed_sha256, allow, deny, inject, gate, group, env };
   if (ask && ask.length) action.ask = ask;
+  if (fields && fields.length) action.fields = fields;
   if (placeholder) action.placeholder = placeholder;
   if (folder) action.folder = folder;
   if (label) action.label = label;
@@ -3093,6 +3204,7 @@ function credentialDiff(stored, action) {
   }
   const allowAdded = minus(action.allow, stored.allow);
   if (allowAdded.length) rows.push(["Allow rules added", h("ul", { class: "plain danger" }, allowAdded.map((r) => h("li", null, ruleText(r))))]);
+  rows.push(...queryRows(stored, action.inject));
   if (!rows.length) return { rows: [["Change", "no gate, group, ask, deny or allow widening against the stored credential"]], danger: false };
   return { rows, danger: true };
 }
@@ -3715,6 +3827,7 @@ function saveCredentialDraft() {
     ask: f.ask ? f.ask.value : "",
     deny: f.deny.value,
     inject: f.inject.value,
+    fields: draftFields(f),
     env: f.env.value,
     regions: f.regions.value,
     buckets: f.buckets.value,
@@ -3725,6 +3838,17 @@ function saveCredentialDraft() {
     agents: credentialReplacing ? "" : agentsPicked($("cred-agents-list")).join(" "),
     ...(!$("cred-llm-optin").hidden && f.llm_gate ? { llm_gate: f.llm_gate.checked } : {}),
   });
+}
+
+// draftFields is the text of the form's fields, "" while a line does not
+// parse, since it may hold a secret pasted in the wrong box.
+function draftFields(form) {
+  try {
+    readFields(form);
+    return form.fields.value;
+  } catch {
+    return "";
+  }
 }
 
 function choiceTitle(choice) {
@@ -3868,9 +3992,9 @@ function fillCredentialDialog(c) {
   // fields, from its own hosts.
   const template = c ? templateOf(c) : (presetCache || []).find((p) => p.name === credentialChoice && ownFields(p)) || null;
   showTemplateFields(template, c && template ? paramValues(template, c.allow) : {}, c && template ? namedServices(template, c.allow) : null);
-  for (const f of ["allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
+  for (const f of ["fields", "allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
   if (draft) {
-    for (const k of ["allow", "deny", "inject"]) form[k].value = str(draft.fields[k]);
+    for (const k of ["allow", "deny", "inject", "fields"]) form[k].value = str(draft.fields[k]);
     if (form.ask && typeof draft.fields.ask === "string") form.ask.value = draft.fields.ask;
     // An added credential keeps the id its draft was assigned while that id
     // is still free (C149).
@@ -8057,6 +8181,7 @@ function rulesDiff(stored, rules, gate = "", { warnAuthPaths = false } = {}) {
     change.allowAdded.length ? ["Allow rules added", items(change.allowAdded, ruleText, "plain danger")] : null,
     change.askRemoved.length ? ["Ask rules removed", items(change.askRemoved, ruleText, "plain danger")] : null,
     change.denyRemoved.length ? ["Deny rules removed", [items(change.denyRemoved, ruleText, "plain danger"), gateDecides(gate)]] : null,
+    ...queryRows(stored, rules.inject),
   ].filter(Boolean);
   const rows = [
     change.allowRemoved.length ? ["Allow rules removed", items(change.allowRemoved, ruleText)] : null,
@@ -8089,6 +8214,8 @@ async function setCredentialRules() {
     };
     if (!rules.allow.length && !ask.length) throw new RulesError("allow", "keep at least one allow rule; to stop every use of the credential, delete it");
     if (!rules.inject.length) throw new RulesError("inject", "say how the secret is sent, one host per line, e.g. api.example.com bearer");
+    const problem = v.checkFields(c.fields || [], rules.inject);
+    if (problem) throw new RulesError("inject", problem);
   } catch (err) {
     if (err instanceof RulesError) {
       markField(form[err.field], `rules-${err.field}-error`, err.message, true);
@@ -9401,6 +9528,7 @@ function keyRules(k) {
       ...(k.offer.ask && k.offer.ask.length ? { ask: k.offer.ask } : {}),
       deny: k.offer.deny,
       inject: k.offer.inject,
+      ...((k.offer.fields || []).length ? { fields: k.offer.fields } : {}),
     };
   }
   const base = hasTemplates(p) ? fillPreset(p, { [offerParam(p)]: k.offer.regions }) : { allow: p.allow, deny: p.deny, inject: p.inject };
@@ -9460,6 +9588,8 @@ function widenings(o) {
       ...(o.allow.length ? [["Allow rules", red(o.allow, ruleText)]] : []),
       ...((o.ask || []).length ? [["Ask rules", red(o.ask, ruleText)]] : []),
       ...(o.deny.length ? [["Deny rules", red(o.deny, ruleText)]] : []),
+      ...queryRows(null, o.inject),
+      ...((o.fields || []).length ? [["Fields", red(o.fields, (f) => mono(v.fieldText(f)))]] : []),
       ["How the key is sent", red(o.inject, injectText)],
       ["Placeholder names", o.env.length ? red(o.env, mono) : h("p", { class: "danger" }, "None")],
     ];
@@ -14028,6 +14158,7 @@ function updateCidrWarning(field = $("token-form").cidrs, warning = $("cidr-warn
 function updateRulesSummary() {
   const form = $("credential-form");
   const el = $("rules-summary");
+  syncFields();
   updateGateRefused();
   if (![form.allow, form.ask, form.deny, form.inject].some((f) => f && f.value.trim())) {
     el.className = "rules-summary empty";
@@ -14088,6 +14219,7 @@ function setGate(gate) {
   note.hidden = !gate || configured;
   note.textContent = gate && !configured ? `This proxy process has no gate process configured for the ${gate} gate, so it refuses each request that would use this credential until one is.` : "";
   updateGateRefused();
+  syncFields();
   renderGateHelp();
   showGroup();
 }
@@ -14768,6 +14900,7 @@ function credentialInfo(c) {
     h("h3", null, "Allow"), list(c.allow.map(ruleText)),
     c.ask && c.ask.length ? [h("h3", null, "Ask"), list(c.ask.map(ruleText))] : null,
     h("h3", null, "Deny"), list(c.deny.map(ruleText)),
+    c.fields && c.fields.length ? [h("h3", null, "Fields"), list(c.fields.map((f) => mono(v.fieldText(f))))] : null,
     h("h3", null, "Injections"), list(c.inject.map(injectText)));
 }
 
@@ -14809,7 +14942,7 @@ function renderCredentialList({ announce = false } = {}) {
           ...(setCredentialsOn() ? [["Machines that use it", () => openAgentsDialog(c)]] : []),
           [c.label ? "Edit label" : "Add a label", () => openCredentialLabelDialog(c)],
           ["Edit rules", () => openRulesDialog(c)],
-          ["Edit placeholders", () => openEnvDialog(c)],
+          ...(c.fields && c.fields.length ? [] : [["Edit placeholders", () => openEnvDialog(c)]]),
           ["Edit secret", () => openCredentialDialog(c)],
           ["Delete", run(() => deleteCredential(c.id)), { danger: true, disabled: locked }],
         ]),
@@ -17434,7 +17567,7 @@ function init() {
     setGate(checked ? LLM_GATE : baseGate);
     syncLlmOptin();
   });
-  for (const f of ["allow", "ask", "deny", "inject"]) {
+  for (const f of ["fields", "allow", "ask", "deny", "inject"]) {
     const field = $("credential-form")[f];
     if (!field) continue;
     field.addEventListener("input", () => {
@@ -17484,7 +17617,7 @@ function init() {
   $("passkey-add").addEventListener("click", openPasskeyDialog);
   $("app-pair").addEventListener("click", openAppDialog);
   // Every edit saves the form's draft. The secret is not part of it.
-  const SECRET_FIELDS = new Set(["secret", "key_id", "secret_key", "google_root", "azure_root"]);
+  const SECRET_FIELDS = new Set(["field_secret", "secret", "key_id", "secret_key", "google_root", "azure_root"]);
   const saveLabelDraft = () => labelTarget && writeDraft(LABEL_KINDS[labelTarget.kind].draft(labelTarget.item.id), { label: $("label-form").label.value });
   const saveCidrsDraft = () => cidrsToken && writeDraft(cidrsDraftName(cidrsToken.id), { cidr_mode: cidrMode($("cidrs-form")), cidrs: $("cidrs-form").cidrs.value });
   const saveRulesDraft = () => {

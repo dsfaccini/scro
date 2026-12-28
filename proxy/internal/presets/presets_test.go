@@ -398,7 +398,7 @@ func TestGitHubInjections(t *testing.T) {
 		t.Fatalf("injections: %+v", p.Inject)
 	}
 	for _, in := range p.Inject {
-		if in != want[in.Host] {
+		if in.Host != want[in.Host].Host || !store.SameInjection(in, want[in.Host]) {
 			t.Errorf("injection %+v, want %+v", in, want[in.Host])
 		}
 	}

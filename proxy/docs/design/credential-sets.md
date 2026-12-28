@@ -143,7 +143,8 @@ Decided in D141 (flush and hold-back) and D142 (timeout).
 | `header` (`x-api-key`) | Anthropic |
 | `header` (`x-goog-api-key`) | Gemini |
 
-- **Query parameter.** D53 removed the `query` scheme. Gemini accepts the key
+- **Query parameter.** D53 removed the `query` scheme; a custom credential with
+  fields may use one (C-multifield-custom-credentials). Gemini accepts the key
   as `?key=` or as `x-goog-api-key`; google-genai sends the header
   (`_api_client.py`: `headers['x-goog-api-key'] = self.api_key`, verified). No
   provider in the list needs the query form.
