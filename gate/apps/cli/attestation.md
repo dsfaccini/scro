@@ -122,9 +122,10 @@ lowercase hex. Keep signed and hashed bytes intact, including whitespace.
   defaulting `0` to `8443`, `control_plane_ca_pem`, `custody`,
   `hosted_claim.{claim_hash,expires_at,operation_id}`,
   `names.{proxy,ui,vault}`, `port`, `router_vpc_addrs` defaulting empty to
-  `[]`, `tenant_id`, and `vpc_bind_addr` — excluding `scro_tenant_settings` and
-  `tenant_incarnation`, emitting `""` for unset optional string fields, with
-  keys sorted alphabetically at every level and HTML escaping disabled),
+  `[]`, `tenant_id`, `tenant_incarnation`, and `vpc_bind_addr` — excluding
+  `scro_tenant_settings`, emitting `""` for unset optional string fields such as
+  `tenant_incarnation`, with keys sorted alphabetically at every level and HTML
+  escaping disabled),
   `vault_tls_spki_sha256` (vault TLS leaf DER SPKI), and `ui_tls_spki_sha256`
   (UI TLS leaf DER SPKI). On `azure` bundles, `vault_tls_spki_sha256` is
   required for live `--vault` verification and all four digest fields remain

@@ -296,11 +296,13 @@ type canonicalSettings struct {
 	Port              int                  `json:"port"`
 	RouterVPCAddrs    []string             `json:"router_vpc_addrs"`
 	TenantID          string               `json:"tenant_id"`
+	TenantIncarnation string               `json:"tenant_incarnation"`
 	VPCBindAddr       string               `json:"vpc_bind_addr"`
 }
 
 // SettingsSHA256 returns the lowercase 64-hex SHA-256 digest of the canonical
-// JSON representation of all security-relevant validated hosted settings.
+// JSON representation of every validated hosted setting except the schema
+// version, which Validate pins to 1. An unset tenant_incarnation is "".
 // Keys are sorted alphabetically at every level with HTML escaping disabled so
 // the digest matches standard JSON.stringify output.
 func (s *Settings) SettingsSHA256() (string, error) {
@@ -336,10 +338,11 @@ func (s *Settings) SettingsSHA256() (string, error) {
 			UI:    s.Names.UI,
 			Vault: s.Names.Vault,
 		},
-		Port:           s.Port,
-		RouterVPCAddrs: routers,
-		TenantID:       s.TenantID,
-		VPCBindAddr:    s.VPCBindAddr,
+		Port:              s.Port,
+		RouterVPCAddrs:    routers,
+		TenantID:          s.TenantID,
+		TenantIncarnation: s.TenantIncarnation,
+		VPCBindAddr:       s.VPCBindAddr,
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
