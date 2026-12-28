@@ -263,16 +263,16 @@ describe("the AWS intent", () => {
     }),
   )
 
-  it.effect("signs a loophole warning when a finding triggers it, and an always-on warning every time", () =>
+  it.effect("omits loophole facts from single-request intents while keeping policy loophole definitions valid", () =>
     Effect.gen(function* () {
       const put = captured("s3 PutBucketPolicy")
       const own = yield* intentFor(put)
       assert.notInclude(factKeys(own.intent), "loophole:bucket.policy_write")
       const open = yield* intentFor(withBody(put, bodyText(put).replace('"Action"', '"Principal": "*", "Action"')))
-      assert.include(factKeys(open.intent), "loophole:bucket.policy_write")
+      assert.notInclude(factKeys(open.intent), "loophole:bucket.policy_write")
       assert.include(findingKinds(open.intent), "any-principal")
       const read = yield* intentFor(captured("secretsmanager GetSecretValue"))
-      assert.include(factKeys(read.intent), "loophole:secret.read")
+      assert.notInclude(factKeys(read.intent), "loophole:secret.read")
       for (const action of Object.keys(loopholeFindings)) {
         assert.isDefined(Object.entries(awsActions).find(([name, meta]) => name === action && meta.loophole !== undefined), action)
       }

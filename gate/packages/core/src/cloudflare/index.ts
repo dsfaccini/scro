@@ -62,6 +62,8 @@ export { type HandRow, handRows } from "./hand-rows"
 export {
   buildCloudflareIntent,
   cloudflareActionWhere,
+  cloudflareBindingTypeLabel,
+  cloudflareBindingTypeLabels,
   cloudflareD1NameFactKey,
   cloudflareD1NameOf,
   cloudflareFacts,
@@ -203,7 +205,7 @@ export {
   cloudflareSignedKeys,
   cloudflareStandingDenyKey,
 } from "./recheck"
-export { cloudflareReachPhrase, cloudflareReachWords, cloudflareTargetNames } from "./reach-words"
+export { cloudflareReachChip, cloudflareReachChips, cloudflareReachPhrase, cloudflareReachWords, cloudflareTargetNames } from "./reach-words"
 export {
   cloudflareSeveralWorkersActions,
   cloudflareWorkerDimension,

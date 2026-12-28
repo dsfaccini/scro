@@ -240,7 +240,7 @@ describe("the intent and the approval view", () => {
       const policyIntent = yield* intentOf(authorize("PUT", "https://storage.googleapis.com/storage/v1/b/b1/iam", { bindings: [{ members: ["allUsers"] }] }))
       assert.deepStrictEqual(
         policyIntent.facts.map((f) => f.key),
-        ["gcp:method", "gcp:document", "gcp:quota-project", "request:unshown", "gcp:body-members", "finding:0:public", "loophole:bucket.policy_write"],
+        ["gcp:method", "gcp:document", "gcp:quota-project", "request:unshown", "gcp:body-members", "finding:0:public"],
       )
     }),
   )

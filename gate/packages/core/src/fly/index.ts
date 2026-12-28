@@ -125,4 +125,4 @@ export {
   flyStandingDenyKey,
   flyTargetText,
 } from "./recheck"
-export { flyReachWords, flyTargetNames } from "./reach-words"
+export { flyReachChips, flyReachWords, flyTargetNames } from "./reach-words"

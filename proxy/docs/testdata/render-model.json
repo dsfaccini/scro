@@ -7899,7 +7899,7 @@
     },
     {
       "name": "aws-approval-policy-document",
-      "note": "An AWS bucket policy shared with another account: the policy as a document, its findings, and the loophole warning they trigger, signed; each finding also a danger context line. No grant.",
+      "note": "An AWS bucket policy shared with another account: the policy as a document and its findings, signed; each finding also a danger context line. No grant.",
       "verdict": "valid",
       "model": {
         "v": 1,
@@ -7907,7 +7907,7 @@
         "ceremony": "approval",
         "request_id": "req_P0licyDoc2mT5vX0bN7cKA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"bucket.policy_write\",\"facts\":{},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"name\":\"team-reports\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[{\"document\":{\"Statement\":[{\"Action\":\"s3:GetObject\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::210987654321:root\"},\"Resource\":\"arn:aws:s3:::team-reports/*\"}],\"Version\":\"2012-10-17\"},\"key\":\"document:Policy\",\"label\":\"Policy, as the request carries it\"}],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3:PutBucketPolicy\"},{\"code\":false,\"key\":\"finding:0:no-bucket-owner\",\"label\":\"Finding: No bucket owner\",\"value\":\"bucket \\\"team-reports\\\" (Bucket) has no expected owner, so it may be any account's\"},{\"code\":false,\"key\":\"finding:1:other-account\",\"label\":\"Finding: Another account\",\"value\":\"Policy names account 210987654321, not the credential's\"},{\"code\":false,\"key\":\"loophole:bucket.policy_write\",\"label\":\"Loophole warning: bucket.policy_write\",\"value\":\"A document or permission that names * or another account gives access to principals outside the credential's account, whose calls never pass scro. Narrower: Name the exact accounts and actions, or share through a role in the person's account.\"},{\"code\":true,\"key\":\"member:ChecksumAlgorithm\",\"label\":\"ChecksumAlgorithm\",\"value\":\"CRC32\"}],\"request\":{\"bodyHmac\":\"c15e31cdb22a1e63cd563b6e05ff10d9776867caeac12d19b6b97da82175ee11\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutBucketPolicy\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/?policy\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/?policy\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"bucket.policy_write\",\"facts\":{},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"name\":\"team-reports\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[{\"document\":{\"Statement\":[{\"Action\":\"s3:GetObject\",\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::210987654321:root\"},\"Resource\":\"arn:aws:s3:::team-reports/*\"}],\"Version\":\"2012-10-17\"},\"key\":\"document:Policy\",\"label\":\"Policy, as the request carries it\"}],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3:PutBucketPolicy\"},{\"code\":false,\"key\":\"finding:0:no-bucket-owner\",\"label\":\"Finding: No bucket owner\",\"value\":\"Bucket \\\"team-reports\\\" (Bucket) has no expected owner, so it may be any account's\"},{\"code\":false,\"key\":\"finding:1:other-account\",\"label\":\"Finding: Another account\",\"value\":\"Policy names account 210987654321, not the credential's\"},{\"code\":true,\"key\":\"member:ChecksumAlgorithm\",\"label\":\"ChecksumAlgorithm\",\"value\":\"CRC32\"}],\"request\":{\"bodyHmac\":\"c15e31cdb22a1e63cd563b6e05ff10d9776867caeac12d19b6b97da82175ee11\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutBucketPolicy\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/?policy\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/?policy\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
           "nonce": "i5KZoKeutbzDytHY3-bt9PsCCRAXHiUsMzpBSE9WXWQ"
         },
         "view": [
@@ -7988,11 +7988,6 @@
                 "ref": "/facts/2/value",
                 "label": "Finding: Another account",
                 "style": "plain"
-              },
-              {
-                "ref": "/facts/3/value",
-                "label": "Loophole warning: bucket.policy_write",
-                "style": "plain"
               }
             ]
           },
@@ -8010,7 +8005,7 @@
             "title": "What the request carries",
             "items": [
               {
-                "ref": "/facts/4/value",
+                "ref": "/facts/3/value",
                 "label": "ChecksumAlgorithm",
                 "style": "agent"
               }
@@ -8060,7 +8055,7 @@
         "context": [
           {
             "label": "Finding: No bucket owner",
-            "text": "bucket \"team-reports\" (Bucket) has no expected owner, so it may be any account's",
+            "text": "Bucket \"team-reports\" (Bucket) has no expected owner, so it may be any account's",
             "tone": "danger"
           },
           {
@@ -8083,7 +8078,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "VJlTTCOgPgQU-N3jxcLm-v9x76dfD-RaWRg2H2oMvLk",
+      "challenge": "r7yJSGHkJ4l7NBsW0PmlTu1fO4yPmCwrSxWo_lNKIHQ",
       "rows": [
         {
           "doc": "change",
@@ -8187,7 +8182,7 @@
           "label": "Finding: No bucket owner",
           "ref": "/facts/1/value",
           "style": "plain",
-          "value": "bucket \"team-reports\" (Bucket) has no expected owner, so it may be any account's"
+          "value": "Bucket \"team-reports\" (Bucket) has no expected owner, so it may be any account's"
         },
         {
           "doc": "change",
@@ -8196,14 +8191,6 @@
           "ref": "/facts/2/value",
           "style": "plain",
           "value": "Policy names account 210987654321, not the credential's"
-        },
-        {
-          "doc": "change",
-          "section": "What scro found in the request",
-          "label": "Loophole warning: bucket.policy_write",
-          "ref": "/facts/3/value",
-          "style": "plain",
-          "value": "A document or permission that names * or another account gives access to principals outside the credential's account, whose calls never pass scro. Narrower: Name the exact accounts and actions, or share through a role in the person's account."
         },
         {
           "doc": "change",
@@ -8217,7 +8204,7 @@
           "doc": "change",
           "section": "What the request carries",
           "label": "ChecksumAlgorithm",
-          "ref": "/facts/4/value",
+          "ref": "/facts/3/value",
           "style": "agent",
           "value": "CRC32"
         },
@@ -8387,7 +8374,7 @@
           "label": "/facts/3/code",
           "ref": "/facts/3/code",
           "style": "code",
-          "value": "false"
+          "value": "true"
         },
         {
           "doc": "change",
@@ -8395,37 +8382,13 @@
           "label": "/facts/3/key",
           "ref": "/facts/3/key",
           "style": "code",
-          "value": "loophole:bucket.policy_write"
+          "value": "member:ChecksumAlgorithm"
         },
         {
           "doc": "change",
           "section": "Also signed",
           "label": "/facts/3/label",
           "ref": "/facts/3/label",
-          "style": "code",
-          "value": "Loophole warning: bucket.policy_write"
-        },
-        {
-          "doc": "change",
-          "section": "Also signed",
-          "label": "/facts/4/code",
-          "ref": "/facts/4/code",
-          "style": "code",
-          "value": "true"
-        },
-        {
-          "doc": "change",
-          "section": "Also signed",
-          "label": "/facts/4/key",
-          "ref": "/facts/4/key",
-          "style": "code",
-          "value": "member:ChecksumAlgorithm"
-        },
-        {
-          "doc": "change",
-          "section": "Also signed",
-          "label": "/facts/4/label",
-          "ref": "/facts/4/label",
           "style": "code",
           "value": "ChecksumAlgorithm"
         },
@@ -8449,7 +8412,7 @@
         "ceremony": "approval",
         "request_id": "req_MediaDoc94sQ0eR5tY2uIA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"object.put\",\"facts\":{\"createsOnly\":false},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/fixture.txt\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:PutObject, s3:PutObject, s3:PutObjectAcl, s3:PutObjectLegalHold, s3:PutObjectRetention, s3:PutObjectTagging\"},{\"code\":false,\"key\":\"finding:0:may-replace-object\",\"label\":\"Finding: May replace an object\",\"value\":\"the put has no If-None-Match: *, so it replaces any object at \\\"s3://team-reports/reports/fixture.txt\\\"\"},{\"code\":true,\"key\":\"member:ContentType\",\"label\":\"ContentType\",\"value\":\"text/plain\"},{\"code\":true,\"key\":\"member:Metadata\",\"label\":\"Metadata\",\"value\":\"{\\\"__proto__\\\":\\\"fixture marker\\\",\\\"format\\\":\\\"text\\\"}\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"48f77cfe74a4a87a1acf0ed631ae3dd16675b0dca52dc41f3aa9b4859ffd8942\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/fixture.txt\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/fixture.txt\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"object.put\",\"facts\":{\"createsOnly\":false},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/fixture.txt\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:PutObject, s3:PutObject, s3:PutObjectAcl, s3:PutObjectLegalHold, s3:PutObjectRetention, s3:PutObjectTagging\"},{\"code\":false,\"key\":\"finding:0:may-replace-object\",\"label\":\"Finding: May replace an object\",\"value\":\"The put has no If-None-Match: *, so it replaces any object at \\\"s3://team-reports/reports/fixture.txt\\\"\"},{\"code\":true,\"key\":\"member:ContentType\",\"label\":\"ContentType\",\"value\":\"text/plain\"},{\"code\":true,\"key\":\"member:Metadata\",\"label\":\"Metadata\",\"value\":\"{\\\"__proto__\\\":\\\"fixture marker\\\",\\\"format\\\":\\\"text\\\"}\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"48f77cfe74a4a87a1acf0ed631ae3dd16675b0dca52dc41f3aa9b4859ffd8942\",\"bodyTruncated\":false,\"method\":\"PUT\",\"operation\":\"PutObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/fixture.txt\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/fixture.txt\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
           "nonce": "Bw4VHCMqMTg_Rk1UW2JpcHd-hYyTmqGor7a9xMvS2eA"
         },
         "view": [
@@ -8627,7 +8590,7 @@
           },
           {
             "label": "Finding: May replace an object",
-            "text": "the put has no If-None-Match: *, so it replaces any object at \"s3://team-reports/reports/fixture.txt\"",
+            "text": "The put has no If-None-Match: *, so it replaces any object at \"s3://team-reports/reports/fixture.txt\"",
             "tone": "danger"
           },
           {
@@ -8815,7 +8778,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "_JP3T3JjawXFu9aijrw2yCG6d4lKEIxYdv2vdODhWRI",
+      "challenge": "Kg8BMwTOME1NfsnyJ86yr2J-Ot-1dVBljhUpqJNzm1g",
       "rows": [
         {
           "doc": "change",
@@ -8967,7 +8930,7 @@
           "label": "Finding: May replace an object",
           "ref": "/facts/1/value",
           "style": "plain",
-          "value": "the put has no If-None-Match: *, so it replaces any object at \"s3://team-reports/reports/fixture.txt\""
+          "value": "The put has no If-None-Match: *, so it replaces any object at \"s3://team-reports/reports/fixture.txt\""
         },
         {
           "doc": "change",
@@ -11567,7 +11530,7 @@
         "ceremony": "approval",
         "request_id": "req_Bypass3nP8sQ0eR5tY2uAg",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"object.delete\",\"facts\":{\"bypassesGovernance\":true},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q2.csv\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:DeleteObject, s3:BypassGovernanceRetention, s3:DeleteObject, s3:DeleteObjectVersion\"},{\"code\":false,\"key\":\"finding:0:bypasses-governance\",\"label\":\"Finding: Bypasses governance retention\",\"value\":\"the request also deletes, or shortens the retention of, an object version under governance retention\"},{\"code\":true,\"key\":\"member:BypassGovernanceRetention\",\"label\":\"BypassGovernanceRetention\",\"value\":\"true\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"operation\":\"DeleteObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/2026/q2.csv\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/2026/q2.csv\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"object.delete\",\"facts\":{\"bypassesGovernance\":true},\"mode\":\"ask\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q2.csv\",\"region\":\"us-east-1\"}}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"account\":\"111122223333\",\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"documents\":[],\"facts\":[{\"code\":true,\"key\":\"aws:iam-actions\",\"label\":\"IAM actions\",\"value\":\"s3-object-lambda:DeleteObject, s3:BypassGovernanceRetention, s3:DeleteObject, s3:DeleteObjectVersion\"},{\"code\":false,\"key\":\"finding:0:bypasses-governance\",\"label\":\"Finding: Bypasses governance retention\",\"value\":\"The request also deletes, or shortens the retention of, an object version under governance retention\"},{\"code\":true,\"key\":\"member:BypassGovernanceRetention\",\"label\":\"BypassGovernanceRetention\",\"value\":\"true\"},{\"code\":true,\"key\":\"member:ExpectedBucketOwner\",\"label\":\"ExpectedBucketOwner\",\"value\":\"111122223333\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"operation\":\"DeleteObject\",\"sentUrl\":\"https://team-reports.s3.amazonaws.com/reports/2026/q2.csv\",\"signing\":{\"region\":\"us-east-1\",\"service\":\"s3\",\"service_model\":\"s3\"},\"url\":\"https://team-reports.s3.amazonaws.com/reports/2026/q2.csv\",\"userAgent\":\"Botocore/1.43.123 ua/2.1 os/linux\"},\"version\":3}",
           "nonce": "ydDX3uXs8_oBCA8WHSQrMjlAR05VXGNqcXh_ho2Um6I"
         },
         "view": [
@@ -11730,7 +11693,7 @@
         "context": [
           {
             "label": "Finding: Bypasses governance retention",
-            "text": "the request also deletes, or shortens the retention of, an object version under governance retention",
+            "text": "The request also deletes, or shortens the retention of, an object version under governance retention",
             "tone": "danger"
           },
           {
@@ -11748,7 +11711,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "WEOH9EUTENu0R-bN2WirXZWc3WOshWEcyiWAkqSW1-8",
+      "challenge": "rul2fask-TKsHlzrOt0cXAMnVt_s79kz5CLWMKkjaBw",
       "rows": [
         {
           "doc": "change",
@@ -11892,7 +11855,7 @@
           "label": "Finding: Bypasses governance retention",
           "ref": "/facts/1/value",
           "style": "plain",
-          "value": "the request also deletes, or shortens the retention of, an object version under governance retention"
+          "value": "The request also deletes, or shortens the retention of, an object version under governance retention"
         },
         {
           "doc": "change",

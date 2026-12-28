@@ -15,7 +15,7 @@ import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
 import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
-import { truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
+import { truncatedContext, truncatedItem, unshownContext, unshownItem, unshownKey, wholeBody } from "../unshown"
 import {
   approvalTitle,
   boundText,
@@ -26,14 +26,17 @@ import {
   operationWords,
   renderBounds,
   requestBodyItem,
+  type Tone,
   type ViewItem,
   type ViewSection,
 } from "../render-model"
+import { quoteSuppliedText } from "../intent-schema"
 import { anyOperation, anySentence, modelSentence, namedTarget, sentenceLabel, sentenceVerbs } from "../sentence"
 import { teardownWidth } from "../teardown"
 import { cloudflareActions } from "./actions"
+import { type CloudflareBinding, cloudflareSecretBindingTypes, cloudflareStoreBindingTypes } from "./classify"
 import { type CloudflareGrant, cloudflareGrantIssue, type CloudflareGrantScope, cloudflareGrantScopeOf, type CloudflareGrantWidth, cloudflareGrantWidthsFor, cloudflareTeardownMode, cloudflareWidthCapFor } from "./grant"
-import { cloudflareD1NameFactKey, type CloudflareIntent, type CloudflareIntentAction, cloudflareIntentAction } from "./intent"
+import { cloudflareBindingTypeLabel, cloudflareD1NameFactKey, type CloudflareIntent, type CloudflareIntentAction, cloudflareIntentAction } from "./intent"
 import type { CloudflareActionName } from "./actions"
 import type { CloudflareCallAction, CloudflareResolver } from "./lookup"
 import { type CloudflareCredential, cloudflareGrantCapFor, type CloudflarePolicy, type CloudflareRule, type CloudflareTargetKey } from "./policy"
@@ -552,14 +555,288 @@ export const cloudflareNoGrantReason = (policy: CloudflarePolicy, intent: Cloudf
   return cloudflareGrantIssue(action)
 }
 
+const maxGroupedBindingsShown = 5
+const maxUnknownTypeLabelLength = 40
+const truncatedUploadMessage = "Part of this upload was too large for scro to read. The code may reach more than is listed."
+
+/**
+ * Binding types that stay out of the calm `info` Stores line and render at
+ * `tone: "warning"` so they cannot be buried behind routine stores: Hyperdrive
+ * database credentials/connections and AI / memory bindings.
+ */
+const elevatedBindingTypes: ReadonlySet<string> = new Set([
+  "hyperdrive",
+  "ai",
+  "ai_search",
+  "ai_search_namespace",
+  "agent_memory",
+])
+
+/** Maps already-humanized binding labels (case-insensitive) to their canonical display form. */
+const knownHumanBindingLabels: ReadonlyMap<string, string> = new Map(
+  [
+    ["kv", "KV"],
+    ["durable object", "Durable Object"],
+    ["r2", "R2"],
+    ["d1", "D1"],
+    ["queue", "Queue"],
+    ["agent memory", "Agent Memory"],
+    ["ai", "AI"],
+    ["ai search", "AI Search"],
+    ["ai search namespace", "AI Search namespace"],
+    ["analytics", "Analytics"],
+    ["analytics engine", "Analytics Engine"],
+    ["artifacts", "Artifacts"],
+    ["hyperdrive", "Hyperdrive"],
+    ["images", "Images"],
+    ["k2", "K2"],
+    ["media", "Media"],
+    ["pipelines", "Pipelines"],
+    ["stream", "Stream"],
+    ["vectorize", "Vectorize"],
+    ["workflow", "Workflow"],
+  ],
+)
+
+const isStoreBindingFact = (label: string): boolean =>
+  label === "Finding: Store binding" || label === "Finding: Kept store binding"
+
+const isSecretBindingFact = (label: string): boolean =>
+  label === "Finding: Secret binding" || label === "Finding: Kept secret binding"
+
+const isBindingsNotReadFact = (label: string): boolean =>
+  label === "Finding: Bindings not read"
+
+const isBodyNotReadFact = (label: string): boolean =>
+  label.startsWith("Finding: Body not read")
+
+/** Severity tier for a Cloudflare finding label; unknown labels fail closed to `danger`. */
+const cloudflareFindingTone = (label: string): Tone => {
+  if (isStoreBindingFact(label)) return "info"
+  if (isSecretBindingFact(label) || isBindingsNotReadFact(label) || isBodyNotReadFact(label)) return "warning"
+  return "danger"
+}
+
+/** Extracts the trailing quoted name (and optional legacy quoted type or humanized label) from a stored binding finding fact. */
+const parseBindingFactFallback = (value: string): CloudflareBinding | undefined => {
+  const match = /(?:^|\s)"((?:[^"\\]|\\.)*)"$/.exec(value)
+  if (match?.[1] === undefined) return undefined
+  const nameRaw = match[1]
+  let name: string
+  try {
+    const parsed: unknown = JSON.parse(`"${nameRaw}"`)
+    if (typeof parsed !== "string") return undefined
+    name = parsed
+  } catch {
+    return undefined
+  }
+  const before = value.slice(0, match.index).trimEnd()
+  const typeMatch = /"((?:[^"\\]|\\.)*)"$/.exec(before)
+  if (typeMatch?.[1] !== undefined) {
+    try {
+      const parsedType: unknown = JSON.parse(`"${typeMatch[1]}"`)
+      if (typeof parsedType === "string") return { type: parsedType, name }
+    } catch {
+      // Fall through to humanized phrase token lookup below.
+    }
+  }
+  const tailType = /(?:the|Worker's)\s+(.+)$/.exec(before)?.[1]?.trim()
+  return { type: tailType ?? "", name }
+}
+
+const displayTypeLabel = (type: string): string => {
+  if (type === "") return "store"
+  const human = knownHumanBindingLabels.get(type.toLowerCase())
+  if (human !== undefined) return human
+  const raw = cloudflareBindingTypeLabel(type)
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    return quoteSuppliedText(boundText(type, maxUnknownTypeLabelLength))
+  }
+  return boundText(raw, maxUnknownTypeLabelLength)
+}
+
+const isElevatedLabelOrType = (type: string): boolean => {
+  if (elevatedBindingTypes.has(type)) return true
+  const low = type.toLowerCase()
+  return low === "hyperdrive" || low === "ai" || low === "ai search" || low === "ai search namespace" || low === "agent memory"
+}
+
+const formatBindingEntry = (binding: CloudflareBinding, includeType: boolean, maxNameLength?: number): string => {
+  const rawName = binding.name === "" ? "(unnamed)" : maxNameLength === undefined ? binding.name : boundText(binding.name, maxNameLength)
+  const quoted = binding.name === "" ? "(unnamed)" : quoteSuppliedText(rawName)
+  if (!includeType) return quoted
+  return `${quoted} (${displayTypeLabel(binding.type)})`
+}
+
+/**
+ * Formats up to 5 bindings into one bounded summary line (`<= renderBounds.text`),
+ * appending `, and N more` when more exist. Shrinks displayed names cleanly
+ * and progressively reduces inline count below 5 if needed so `, and N more`
+ * and every quote always stay intact within `renderBounds.text`.
+ */
+const formatGroupedBindings = (
+  prefix: string,
+  bindings: ReadonlyArray<CloudflareBinding>,
+  includeType: boolean,
+): string => {
+  const maxShown = Math.min(bindings.length, maxGroupedBindingsShown)
+  for (let count = maxShown; count >= 1; count--) {
+    const shown = bindings.slice(0, count)
+    const rest = bindings.length - count
+    const suffix = rest > 0 ? `, and ${rest} more` : ""
+    const full = `${prefix}${shown.map((b) => formatBindingEntry(b, includeType)).join(", ")}${suffix}`
+    if (full.length <= renderBounds.text) return full
+    const longestName = shown.reduce((max, b) => Math.max(max, b.name.length), 1)
+    let lo = 1
+    let hi = longestName
+    let best: string | undefined
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      const candidate = `${prefix}${shown.map((b) => formatBindingEntry(b, includeType, mid)).join(", ")}${suffix}`
+      if (candidate.length <= renderBounds.text) {
+        best = candidate
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    if (best !== undefined) return best
+  }
+  const restSuffix = bindings.length > 0 ? `, and ${bindings.length} more` : ""
+  return boundText(`${prefix.trimEnd().replace(/:$/, "")}${restSuffix}`, renderBounds.text)
+}
+
+const structuredBindingsOf = (intent: CloudflareIntent, types: ReadonlySet<string>): ReadonlyArray<CloudflareBinding> => [
+  ...intent.actions.flatMap((a) => (a.worker?.bindings ?? []).filter((b) => types.has(b.type))),
+  ...intent.actions.flatMap((a) => (a.kept ?? []).filter((b) => types.has(b.type))),
+]
+
+const renderGroupedLine = (
+  label: string,
+  bindings: ReadonlyArray<CloudflareBinding>,
+  includeType: boolean,
+  tone: Tone,
+  verb: (count: number) => string,
+): ReadonlyArray<ContextLine> =>
+  bindings.length === 0 ? [] : [contextLine(label, formatGroupedBindings(verb(bindings.length), bindings, includeType), tone)]
+
+const buildGroupedStoreLines = (
+  intent: CloudflareIntent,
+  facts: ReadonlyArray<{ readonly label: string; readonly value: string }>,
+): ReadonlyArray<ContextLine> => {
+  const structuredStores = structuredBindingsOf(intent, cloudflareStoreBindingTypes)
+  const structuredAi = structuredBindingsOf(intent, new Set(["ai"]))
+  let routine: Array<CloudflareBinding> = []
+  let elevated: Array<CloudflareBinding> = []
+  const fallback: Array<ContextLine> = []
+
+  if (facts.length > 0 && structuredStores.length === facts.length) {
+    routine = structuredStores.filter((b) => !elevatedBindingTypes.has(b.type))
+    elevated = [...structuredStores.filter((b) => elevatedBindingTypes.has(b.type)), ...structuredAi]
+  } else {
+    for (const fact of facts) {
+      const entry = parseBindingFactFallback(fact.value)
+      if (entry === undefined) fallback.push(contextLine(fact.label, fact.value, "info"))
+      else if (isElevatedLabelOrType(entry.type)) elevated.push(entry)
+      else routine.push(entry)
+    }
+    elevated.push(...structuredAi)
+  }
+
+  return [
+    ...renderGroupedLine(
+      "Hyperdrive & AI",
+      elevated,
+      true,
+      "warning",
+      (n) => `The code can use ${n} elevated ${n === 1 ? "binding" : "bindings"}: `,
+    ),
+    ...renderGroupedLine(
+      "Stores",
+      routine,
+      true,
+      "info",
+      (n) => `The code can reach ${n} ${n === 1 ? "store" : "stores"}: `,
+    ),
+    ...fallback,
+  ]
+}
+
+const buildGroupedSecretLines = (
+  intent: CloudflareIntent,
+  facts: ReadonlyArray<{ readonly label: string; readonly value: string }>,
+): ReadonlyArray<ContextLine> => {
+  if (facts.length === 0) return []
+  const structured = structuredBindingsOf(intent, cloudflareSecretBindingTypes)
+  if (structured.length === facts.length) {
+    return renderGroupedLine(
+      "Secrets",
+      structured,
+      false,
+      "warning",
+      (n) => `The code can read ${n} ${n === 1 ? "secret" : "secrets"}: `,
+    )
+  }
+  const parsed: Array<CloudflareBinding> = []
+  const fallback: Array<ContextLine> = []
+  for (const fact of facts) {
+    const entry = parseBindingFactFallback(fact.value)
+    if (entry === undefined) fallback.push(contextLine(fact.label, fact.value, "warning"))
+    else parsed.push(entry)
+  }
+  return [
+    ...renderGroupedLine(
+      "Secrets",
+      parsed,
+      false,
+      "warning",
+      (n) => `The code can read ${n} ${n === 1 ? "secret" : "secrets"}: `,
+    ),
+    ...fallback,
+  ]
+}
+
 /** The Cloudflare lines of an approval's unsigned context, before the generic ones. */
 export const cloudflareApprovalContext = (policy: CloudflarePolicy, intent: CloudflareIntent, offer: GrantOffer | null): ReadonlyArray<ContextLine> => {
-  const findings = intent.facts.flatMap((f) => (f.key.startsWith("finding:") ? [contextLine(f.label, f.value, "danger")] : []))
+  const findingFacts = intent.facts.filter((f) => f.key.startsWith("finding:"))
+  const wholeBodyUnshown = intent.facts.some((f) => f.key === unshownKey && f.value === wholeBody)
+  const hasBindingsNotRead = findingFacts.some((f) => isBindingsNotReadFact(f.label))
+  const truncationCausedBindings =
+    intent.request.bodyTruncated &&
+    intent.actions.some((a) => a.worker?.metadata === "partial" || a.worker?.metadata === "unread")
+  // Merge unseen-body + incomplete-metadata ONLY when both fire for the >64 KiB truncation cause.
+  const mergeTruncatedUpload = hasBindingsNotRead && truncationCausedBindings && wholeBodyUnshown
+
+  const unshownLines = mergeTruncatedUpload
+    ? [contextLine("Upload cut", truncatedUploadMessage, "warning")]
+    : unshownContext(intent.facts)
+
+  const storeFacts = findingFacts.filter((f) => isStoreBindingFact(f.label))
+  const secretFacts = findingFacts.filter((f) => isSecretBindingFact(f.label))
+  const otherFindings = findingFacts
+    .filter(
+      (f) =>
+        !isStoreBindingFact(f.label) &&
+        !isSecretBindingFact(f.label) &&
+        !(mergeTruncatedUpload && isBindingsNotReadFact(f.label)),
+    )
+    .map((f) => contextLine(f.label, f.value, cloudflareFindingTone(f.label)))
+
+  const dangerFindings = otherFindings.filter((l) => l.tone === "danger")
+  const warningFindings = otherFindings.filter((l) => l.tone === "warning")
+  const storeLines = buildGroupedStoreLines(intent, storeFacts)
+  const elevatedLines = storeLines.filter((l) => l.tone === "warning")
+  const routineStoreLines = storeLines.filter((l) => l.tone !== "warning")
+  const secretLines = buildGroupedSecretLines(intent, secretFacts)
   const reason = offer === null ? cloudflareNoGrantReason(policy, intent) : undefined
   return [
-    ...unshownContext(intent.facts),
+    ...unshownLines,
     ...truncatedContext(intent.facts),
-    ...findings,
+    ...dangerFindings,
+    ...secretLines,
+    ...elevatedLines,
+    ...warningFindings,
+    ...routineStoreLines,
     ...(reason === undefined ? [] : [contextLine("No grant", reason, "info")]),
   ].slice(0, renderBounds.context)
 }

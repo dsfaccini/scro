@@ -434,12 +434,20 @@ export {
 } from "./proposal"
 export { type RecheckRules, recheckDifferenceWith, type SignedShape, standingDenyKeyWith } from "./recheck"
 export {
+  approvalActionSummary,
   choice,
+  type DecidedActionInput,
+  decidedTitle,
   fact,
+  maxReachChipLength,
+  maxReachChipWords,
   modelSentence,
   operationSentence,
   quotedName,
   type OperationWords,
+  type ReachChip,
+  type ReachChipVariant,
+  reachChipOf,
   reachSentence,
   ruleSentence,
   scopeAxisId,

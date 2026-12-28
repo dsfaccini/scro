@@ -6,8 +6,7 @@
  *   row, and `request.userAgent`, the client's `user-agent`, a hint the agent
  *   sets;
  * - each action's org, app, resource and the kinds it leaves unknown;
- * - `facts`: the operation, each finding and each loophole warning of an
- *   action the request carries.
+ * - `facts`: the operation and each finding.
  *
  * No secret reaches the intent: the classifier reads names, an exec's
  * command and an image reference, never a secret's value, and the body stays
@@ -29,7 +28,7 @@ import { isJsonObject, parseStrictJson } from "../github/classify/json"
 import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, revealInvisible } from "../intent-schema"
 import { Mode } from "../mode"
-import { boundText, loopholeText } from "../render-model"
+import { boundText } from "../render-model"
 import { type Unshown, unshownFact, unshownMembers, unshownOfBody } from "../unshown"
 import { type FlyActionName, flyActions } from "./actions"
 import { classifyFlyCall, type FlyFinding, flyTargetKinds } from "./classify"
@@ -95,21 +94,17 @@ export const triggeredLoopholes = (actions: ReadonlyArray<FlyActionName>): Reado
 
 // ---------------------------------------------------------------- gather and build
 
-/** The facts a Fly approval signs: the operation, the findings and the loophole warnings. */
+/** The facts a Fly approval signs: the operation and the findings. */
 export const flyFacts = (
   operationId: string,
   findings: ReadonlyArray<FlyFinding>,
-  actions: ReadonlyArray<FlyCallAction>,
+  _actions: ReadonlyArray<FlyCallAction>,
   previewLimit: number = bodyPreviewLimitOf("fly"),
 ): ReadonlyArray<IntentFact> => [
   { key: "fly:operation", label: "Fly.io operation", value: operationId, code: true },
   ...findings
     .map((finding) => findingText(finding, previewLimit))
     .map(({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: signedFindingText(text), code: false })),
-  ...triggeredLoopholes(actions.map((a) => a.action)).flatMap((action): ReadonlyArray<IntentFact> => {
-    const loophole = flyActions[action].loophole
-    return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-  }),
 ]
 
 const unshownBody = (call: AuthorizeRequest, action: FlyCallAction | undefined): Unshown => {

@@ -472,7 +472,7 @@ describe("the approval", () => {
       assert.strictEqual(shown?.value, quoteSuppliedText(exactKey))
       assert.match(keys?.value ?? "", /…$/u)
       assert.match(image?.value ?? "", /⟨U\+202E⟩.*…$/u)
-      assert.strictEqual(short?.value, `the Machines run ${quoteSuppliedText(shortImage)}`)
+      assert.strictEqual(short?.value, `The Machines run ${quoteSuppliedText(shortImage)}`)
       const unshown = intent.facts.find((fact) => fact.key === "request:unshown")?.value.split(", ") ?? []
       assert.include(unshown, "2. unsetSecrets.input.keys")
       assert.include(unshown, "3. createRelease.input.image")

@@ -25,9 +25,8 @@ import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, revealInvisible } from "../intent-schema"
 import { extractDirectLlmPayload, type PayloadVisibility, payloadVisibilityMaxChars } from "../llm-payload"
 import { Mode } from "../mode"
-import { boundText, loopholeText } from "../render-model"
+import { boundText } from "../render-model"
 import { truncatedAndUnshownFacts, unshownFact, wholeBody } from "../unshown"
-import { llmActions } from "./actions"
 import { classifyLlmCall, type LlmCallAction, type LlmClassification, type LlmFinding, llmTargetKinds } from "./classify"
 import { LlmProvider } from "./model"
 import { LlmActionNameSchema, LlmCredential, type LlmDecision, llmPayloadVisibilityOf, type LlmPolicy } from "./policy"
@@ -126,16 +125,11 @@ export const llmFacts = (
     { key: "llm:operation", label: "Operation", value: classification.operationId, code: true },
     ...(otherPath === undefined ? [] : [{ key: "llm:path", label: "Path", value: otherPath, code: true }]),
   ]
-  const appendFindingsAndLoopholes = (findings: ReadonlyArray<LlmFinding>): ReadonlyArray<IntentFact> => [
-    ...findings.map((finding, i): IntentFact => {
+  const appendFindingsAndLoopholes = (findings: ReadonlyArray<LlmFinding>): ReadonlyArray<IntentFact> =>
+    findings.map((finding, i): IntentFact => {
       const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
       return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
-    }),
-    ...[...new Set(classification.actions.map((a) => a.action))].flatMap((action): ReadonlyArray<IntentFact> => {
-      const loophole = llmActions[action].loophole
-      return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-    }),
-  ]
+    })
 
   if (classification.promptBearing) {
     const bytes = authorizeRequestBody(call)

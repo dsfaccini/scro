@@ -933,7 +933,7 @@ const otherAccountPolicy = JSON.stringify({
   Version: "2012-10-17",
   Statement: [{ Effect: "Allow", Principal: { AWS: "arn:aws:iam::210987654321:root" }, Action: "s3:GetObject", Resource: "arn:aws:s3:::team-reports/*" }],
 })
-// A bucket policy that shares the bucket with another account: the document, the findings and the loophole warning they trigger.
+// A bucket policy that shares the bucket with another account: the document and its findings.
 const awsPolicyModel = await awsApproval(
   {
     requestId: "req_P0licyDoc2mT5vX0bN7cKA",
@@ -1546,7 +1546,7 @@ const cases = [
   await valid("bundle-template-v2", "Updated grant bundle template (v1 → v2) over a verifiable base assertion.", bundleTemplateV2Model),
   await valid("bundle-activate", "Group-scoped grant bundle activation with one already_allowed member and one high-impact mint member.", bundleActivateModel),
   await valid("markup-is-text", "Markup in labels, titles and context is valid and renders as literal text.", markupModel),
-  await valid("aws-approval-policy-document", "An AWS bucket policy shared with another account: the policy as a document, its findings, and the loophole warning they trigger, signed; each finding also a danger context line. No grant.", awsPolicyModel),
+  await valid("aws-approval-policy-document", "An AWS bucket policy shared with another account: the policy as a document and its findings, signed; each finding also a danger context line. No grant.", awsPolicyModel),
   await valid("aws-approval-media", "An AWS upload shows its request metadata and the warning about the omitted body.", awsMediaModel),
   await valid("route-approval-post", "POST to a generic route with an opaque body.", await routeApproval("POST", `req_${"P".repeat(22)}`, nonceOf(32, 26))),
   await valid("route-approval-delete", "DELETE to the same generic route with an opaque body.", await routeApproval("DELETE", `req_${"D".repeat(22)}`, nonceOf(32, 27))),

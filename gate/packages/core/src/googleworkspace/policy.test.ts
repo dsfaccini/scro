@@ -370,14 +370,14 @@ describe("the approval", () => {
     }
     const trash = first(realRequests["mail.trash"])
     assert.include(trash.labels, "Message ID")
-    assert.deepStrictEqual(trash.findings, ["scro cannot tell which message this is: the request gives only its ID"])
+    assert.deepStrictEqual(trash.findings, ["Only an ID was sent, so scro cannot tell which message this is"])
     assert.include(trash.context, "warning")
     const deleted = first(realRequests["mail.delete"])
     assert.include(deleted.labels, "Message IDs")
-    assert.deepStrictEqual(deleted.findings, ["scro cannot tell which 2 messages these are: the request gives only their IDs"])
+    assert.deepStrictEqual(deleted.findings, ["Only IDs were sent, so scro cannot tell which 2 messages these are"])
     const unshare = first(realRequests["file.unshare"])
     assert.include(unshare.labels, "Permission ID")
-    assert.deepStrictEqual(unshare.findings, ["scro cannot tell whose access this takes away: the request gives only an ID"])
+    assert.deepStrictEqual(unshare.findings, ["Only an ID was sent, so scro cannot tell whose access this takes away"])
     const link = intentOf(base, { method: "DELETE", url: `${D}/files/f1/permissions/anyoneWithLink` })
     assert.include(shown(link), "Removes access of: anyone")
   })
@@ -431,21 +431,21 @@ describe("the approval", () => {
     assert.include(shown(intentOf(base, realRequests.watch)), "Notifies: https://hooks.example/x")
   })
 
-  it("warns of an internal group only when a recipient is internal, and of a narrower rule only where one can be picked", () => {
+  it("omits loophole facts from single-request intents even when a recipient is internal", () => {
     const loophole = (sent: Sent) => intentOf(base, sent).facts.find((f) => f.key.startsWith("loophole:"))?.value
     const outside = [{ address: "eve@evil.example" }]
     assert.isUndefined(loophole(send({ to: outside })))
-    assert.include(loophole(send()) ?? "", "Narrower: Scope the rule")
-    assert.notInclude(loophole(send({ bcc: outside })) ?? "Narrower", "Narrower")
+    assert.isUndefined(loophole(send()))
+    assert.isUndefined(loophole(send({ bcc: outside })))
     assert.isUndefined(loophole(realRequests["event.invite"]))
     const colleague = { ...realRequests["event.invite"], body: { summary: "Sync", attendees: [{ email: "ana@example.com" }] } }
-    assert.strictEqual(loophole(colleague), "An internal guest can be a group with members outside the organization. Narrower: Scope the rule to one person's address on one calendar.")
+    assert.isUndefined(loophole(colleague))
   })
 
-  it("shows a finding before the message, and the message before the request", () => {
+  it("shows a finding before the message, and omits empty findings sections", () => {
     const titles = (sent: Sent) => workspacePresenter.approval(intentOf(base, sent)).map((s) => s.title)
     assert.deepStrictEqual(titles(send({ text: "a\u200bb" })), ["Send mail", "What scro found in the request", "Message", "Request"])
-    assert.deepStrictEqual(titles(send()), ["Send mail", "Message", "What scro found in the request", "Request"])
+    assert.deepStrictEqual(titles(send()), ["Send mail", "Message", "Request"])
   })
 
   it("counts recipients, not actions, where a mail needs several yeses", () => {
