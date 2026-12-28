@@ -8,7 +8,8 @@ It builds `get-snp-report`, `azmount`, and `remotefs` from
 (`13512be5f66d631887a06a64d2940d75687b18c5`), with `encfs-v2.16.patch` verified
 by SHA-256 and applied cleanly before compiling. Upstream source tarball, patch,
 and container base image digests are pinned in `upstream.conf`; Azure Linux
-runtime RPMs are updated with `tdnf` at image build time.
+runtime RPMs are updated with `tdnf` at image build time. The image also carries
+`scro-config`, built from this repo's `image/` module.
 
 ## What `encfs-v2.16.patch` changes
 
@@ -44,6 +45,33 @@ non-zero if the mount disappears or `azmount` stops running. On
 `SIGTERM`/`SIGINT` it disarms signal traps, syncs, retries unmounting
 `/mnt/remote/.filesystem-0` in a bounded loop until it succeeds, and then closes
 `remote-crypt-0`.
+
+### Public files for the proxy
+
+`caddy` stays `root:root 0700`, because Caddy keeps each TLS private key beside its
+certificate. The entrypoint publishes what `scro-proxy` (UID and GID `65532`)
+attests to in two directories of mode `0750`, owner `root:65532`:
+
+- `tls-public/vault.crt` and `tls-public/ui.crt`, on the sealed disk: Caddy's current public leaf
+  certificates. `scro-config export-public-certs` writes them and never opens a
+  `.key` file. Set `ENCFS_VAULT_HOST` and `ENCFS_UI_HOST` to turn the export on;
+  the entrypoint refuses to start when only one is set. It retries every 5 seconds
+  until Caddy has both certificates, then exports every 30 seconds.
+- `/mnt/remote/attest-public/security-policy-base64`, on the volume the
+  containers share: the container group's CCE policy, published before the disk
+  is mounted, because the proxy reads it once, when the disk appears. The
+  utility VM writes it to `$UVM_SECURITY_CONTEXT_DIR/security-policy-base64`, in
+  a directory whose random name changes on each container start, so no template
+  can name that path. Point `SCRO_PROXY_ATTESTATION_AZURE_CCE_POLICY_FILE` at
+  the published copy. The proxy checks its digest against the report's
+  `HOST_DATA`.
+
+| Variable | Default | Use |
+|---|---|---|
+| `ENCFS_VAULT_HOST`, `ENCFS_UI_HOST` | unset | hosts whose certificates are exported |
+| `ENCFS_SCRO_CONFIG_BIN` | `/usr/local/bin/scro-config` | exporter binary |
+| `ENCFS_CERT_SYNC_INTERVAL` | `30` | seconds between exports |
+| `ENCFS_CERT_RETRY_INTERVAL` | `5` | seconds between tries while a certificate is missing |
 
 ## Build and test
 

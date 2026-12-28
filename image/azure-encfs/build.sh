@@ -48,4 +48,5 @@ exec docker build \
   --build-arg "CSC_TARBALL_SHA256=${CSC_TARBALL_SHA256}" \
   --build-arg "PATCH_SHA256=${PATCH_SHA256}" \
   --tag "$TAG" \
-  "$HERE"
+  --file "$HERE/Dockerfile" \
+  "$HERE/.."

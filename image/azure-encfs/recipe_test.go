@@ -3,9 +3,16 @@ package azureencfs_test
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,9 +189,24 @@ func TestUpstreamPinsAndDockerfile(t *testing.T) {
 		"-trimpath",
 		`-ldflags="-s -w"`,
 		`CMD ["/encfs-init.sh"]`,
+		"COPY cmd/scro-config ./cmd/scro-config",
+		`RUN CGO_ENABLED=0 GOOS=linux GOPROXY=off GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /scro-config ./cmd/scro-config`,
+		"COPY --from=build /scro-config /usr/local/bin/scro-config",
 	} {
 		if !strings.Contains(df, required) {
 			t.Errorf("Dockerfile missing %q", required)
+		}
+	}
+	// The build context is image/, so every COPY source must exist there.
+	for _, line := range strings.Split(df, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "COPY" || strings.HasPrefix(fields[1], "--from=") {
+			continue
+		}
+		for _, src := range fields[1 : len(fields)-1] {
+			if _, err := os.Stat(filepath.Join("..", src)); err != nil {
+				t.Errorf("COPY source %s is missing from the image/ build context: %v", src, err)
+			}
 		}
 	}
 	if strings.Contains(df, "--build-context") {
@@ -469,6 +491,7 @@ func TestEncfsInit_FirstBootAndIdempotency(t *testing.T) {
 		"caddy":        0o700,
 		"caddy/data":   0o700,
 		"caddy/config": 0o700,
+		"tls-public":   0o750,
 		"seam":         0o755,
 		"seam/proxy":   0o600,
 		"seam/gate":    0o600,
@@ -509,6 +532,7 @@ func TestEncfsInit_FirstBootAndIdempotency(t *testing.T) {
 	for _, want := range []string{
 		"65532:65532 " + filepath.Join(e.share, "proxy"),
 		"1000:1000 " + filepath.Join(e.share, "gate"),
+		"0:65532 " + filepath.Join(e.share, "tls-public"),
 		"65532:65532 " + filepath.Join(e.share, "seam/.proxy.tmp."),
 		"1000:1000 " + filepath.Join(e.share, "seam/.gate.tmp."),
 	} {
@@ -843,5 +867,410 @@ func TestEncfsInit_AzmountAliveThroughSymlinkedBin(t *testing.T) {
 	}
 	if strings.TrimSpace(string(rawTicks)) != "2" {
 		t.Fatalf("expected 2 keepalive ticks through symlinked bin, got %q", strings.TrimSpace(string(rawTicks)))
+	}
+}
+
+const (
+	testVaultHost = "vault.scro.example"
+	testUIHost    = "ui.scro.example"
+)
+
+// writeCaddyCert stores a certificate as Caddy does, beside a key file that
+// nobody can read, and returns the leaf PEM.
+func writeCaddyCert(t *testing.T, certDir, host string) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		DNSNames:     []string{host},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crt := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	dir := filepath.Join(certDir, "test-ca", host)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, host+".key"), []byte("private"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, host+".crt"), crt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return crt
+}
+
+type exportRun struct {
+	cmd    *exec.Cmd
+	exits  *bufio.Reader
+	stderr *bytes.Buffer
+}
+
+// startExport runs encfs-init.sh with the real scro-config behind a wrapper that
+// reports each exit code on file descriptor 3.
+func startExport(t *testing.T, e initTestEnv, vaultHost string) exportRun {
+	t.Helper()
+	realBin := filepath.Join(e.binDir, "scro-config-real")
+	if out, err := exec.Command("go", "build", "-o", realBin, "../cmd/scro-config").CombinedOutput(); err != nil {
+		t.Fatalf("build scro-config: %v\n%s", err, out)
+	}
+	wrapper := filepath.Join(e.binDir, "scro-config")
+	script := "#!/bin/bash\nrc=0\n'" + realBin + "' \"$@\" || rc=$?\necho \"$rc\" >&3\nexit \"$rc\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	if err := r.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	var stderr bytes.Buffer
+	cmd := exec.Command("bash", "./encfs-init.sh")
+	cmd.Env = e.env(
+		"EncfsSideCarArgs=dGVzdA==",
+		"ENCFS_VAULT_HOST="+vaultHost,
+		"ENCFS_UI_HOST="+testUIHost,
+		"ENCFS_SCRO_CONFIG_BIN="+wrapper,
+		"ENCFS_CERT_SYNC_INTERVAL=1",
+		"ENCFS_CERT_RETRY_INTERVAL=1",
+	)
+	cmd.Stderr = &stderr
+	cmd.ExtraFiles = []*os.File{w}
+	// The keepalive's last "sleep 1" outlives the script and holds stderr open.
+	cmd.WaitDelay = 5 * time.Second
+	err = cmd.Start()
+	w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	return exportRun{cmd: cmd, exits: bufio.NewReader(r), stderr: &stderr}
+}
+
+func (r exportRun) nextExit(t *testing.T) string {
+	t.Helper()
+	line, err := r.exits.ReadString('\n')
+	if err != nil {
+		t.Fatalf("waiting for a certificate export: %v", err)
+	}
+	return strings.TrimSpace(line)
+}
+
+func (r exportRun) terminate(t *testing.T) {
+	t.Helper()
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.cmd.Wait(); err != nil {
+		t.Fatalf("encfs-init.sh did not exit cleanly on SIGTERM: %v\nstderr:\n%s", err, r.stderr.String())
+	}
+}
+
+func TestEncfsInit_InvalidCertExportConfigFailsClosed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  []string
+		want string
+	}{
+		"vault host only":  {[]string{"ENCFS_VAULT_HOST=" + testVaultHost}, "must be set together"},
+		"ui host only":     {[]string{"ENCFS_UI_HOST=" + testUIHost}, "must be set together"},
+		"missing exporter": {[]string{"ENCFS_VAULT_HOST=" + testVaultHost, "ENCFS_UI_HOST=" + testUIHost, "ENCFS_SCRO_CONFIG_BIN=/nonexistent"}, "not executable"},
+		"zero interval":    {[]string{"ENCFS_VAULT_HOST=" + testVaultHost, "ENCFS_UI_HOST=" + testUIHost, "ENCFS_SCRO_CONFIG_BIN=/bin/true", "ENCFS_CERT_SYNC_INTERVAL=0"}, "whole seconds"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newInitTestEnv(t, "0")
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "bash", "./encfs-init.sh")
+			cmd.WaitDelay = 5 * time.Second
+			cmd.Env = e.env(append(tc.env, "EncfsSideCarArgs=dGVzdA==")...)
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("err = %v, want a failure naming %q; output:\n%s", err, tc.want, out)
+			}
+			if _, err := os.Stat(filepath.Join(e.root, "remotefs.log")); err == nil {
+				t.Fatalf("remotefs must not run with an invalid certificate export configuration")
+			}
+		})
+	}
+}
+
+func TestEncfsInit_ExportsPublicCertsOnceIssued(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	run := startExport(t, e, testVaultHost)
+
+	if got := run.nextExit(t); got != "3" {
+		t.Fatalf("export before issuance exited with %s, want 3", got)
+	}
+	certDir := filepath.Join(e.share, "caddy/data/caddy/certificates")
+	want := map[string][]byte{
+		"vault.crt": writeCaddyCert(t, certDir, testVaultHost),
+		"ui.crt":    writeCaddyCert(t, certDir, testUIHost),
+	}
+	for got := run.nextExit(t); got != "0"; got = run.nextExit(t) {
+		if got != "3" {
+			t.Fatalf("export exited with %s, want 3 or 0", got)
+		}
+	}
+	run.terminate(t)
+
+	public := filepath.Join(e.share, "tls-public")
+	entries, err := os.ReadDir(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(want) {
+		t.Errorf("tls-public holds %v, want only vault.crt and ui.crt", entries)
+	}
+	for name, crt := range want {
+		got, err := os.ReadFile(filepath.Join(public, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, crt) {
+			t.Errorf("%s is not Caddy's leaf certificate", name)
+		}
+		info, err := os.Stat(filepath.Join(public, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o640 {
+			t.Errorf("%s mode = %04o, want 0640", name, got)
+		}
+	}
+	for rel, mode := range map[string]os.FileMode{"tls-public": 0o750, "caddy": 0o700} {
+		info, err := os.Stat(filepath.Join(e.share, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != mode {
+			t.Errorf("%s mode = %04o, want %04o", rel, got, mode)
+		}
+	}
+	if strings.Contains(run.stderr.String(), "export-public-certs") {
+		t.Errorf("a certificate not issued yet must not be logged as an error:\n%s", run.stderr.String())
+	}
+	raw, err := os.ReadFile(e.shutdownLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "cryptsetup close remote-crypt-0") {
+		t.Errorf("SIGTERM did not close the sealed disk:\n%s", raw)
+	}
+}
+
+func TestEncfsInit_CertExportErrorKeepsDiskMounted(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	run := startExport(t, e, "not a hostname")
+	for range 2 {
+		if got := run.nextExit(t); got != "1" {
+			t.Fatalf("export with an invalid host exited with %s, want 1", got)
+		}
+	}
+	run.terminate(t)
+	if !strings.Contains(run.stderr.String(), "export-public-certs exited with 1") {
+		t.Fatalf("expected the export failure on stderr, got:\n%s", run.stderr.String())
+	}
+}
+
+func TestEncfsInit_PublishesCCEPolicyBeforeMount(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	contextDir := filepath.Join(e.root, "security-context-123")
+	if err := os.Mkdir(contextDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(contextDir, "security-policy-base64")
+	dst := filepath.Join(e.root, "attest-public/security-policy-base64")
+	// remotefs records the policy the proxy would find when the disk appears.
+	atMount := filepath.Join(e.root, "policy-at-mount")
+	stub := "#!/bin/bash\ncat '" + dst + "' > '" + atMount + "'\n"
+	if err := os.WriteFile(filepath.Join(e.binDir, "remotefs"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// The second boot opens a disk that already holds the seam secret.
+	for _, policy := range []string{"Zmlyc3Q=", "c2Vjb25k"} {
+		if err := os.WriteFile(src, []byte(policy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+contextDir)
+		got, err := os.ReadFile(atMount)
+		if err != nil || string(got) != policy {
+			t.Fatalf("policy at mount = %q, err = %v, want %q", got, err, policy)
+		}
+	}
+	for path, mode := range map[string]os.FileMode{dst: 0o640, filepath.Dir(dst): 0o750} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != mode {
+			t.Errorf("%s mode = %04o, want %04o", path, got, mode)
+		}
+	}
+	chownLog, err := os.ReadFile(e.chownLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Dir(dst), filepath.Join(filepath.Dir(dst), ".security-policy-base64.tmp")} {
+		if !strings.Contains(string(chownLog), "0:65532 "+path+"\n") {
+			t.Errorf("chown log missing %s:\n%s", path, chownLog)
+		}
+	}
+}
+
+func TestEncfsInit_MissingCCEPolicyRemovesOldCopy(t *testing.T) {
+	for name, contextDir := range map[string]string{"unset": "", "no policy": t.TempDir()} {
+		t.Run(name, func(t *testing.T) {
+			e := newInitTestEnv(t, "0")
+			dst := filepath.Join(e.root, "attest-public/security-policy-base64")
+			if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dst, []byte("b2xk"), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+contextDir)
+			if _, err := os.Stat(dst); !os.IsNotExist(err) {
+				t.Fatalf("old policy still published: %v", err)
+			}
+		})
+	}
+}
+
+func TestEncfsInit_RejectsSymlinkAndNonAbsoluteCCEPolicy(t *testing.T) {
+	t.Run("symlink policy file", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		secret := filepath.Join(e.root, "root-secret")
+		if err := os.WriteFile(secret, []byte("c2VjcmV0"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		contextDir := filepath.Join(e.root, "security-context-sym")
+		if err := os.Mkdir(contextDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(secret, filepath.Join(contextDir, "security-policy-base64")); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(e.root, "attest-public/security-policy-base64")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("b2xk"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+contextDir)
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			t.Fatalf("symlink policy was published or stale copy remained: %v", err)
+		}
+	})
+
+	t.Run("symlink context dir", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		realDir := filepath.Join(e.root, "real-ctx")
+		if err := os.Mkdir(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(realDir, "security-policy-base64"), []byte("cG9saWN5"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := filepath.Join(e.root, "link-ctx")
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(e.root, "attest-public/security-policy-base64")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("b2xk"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+linkDir+"/")
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			t.Fatalf("symlink context dir (with trailing slash) was published or kept stale copy: %v", err)
+		}
+	})
+
+	t.Run("symlink policy dir", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		targetDir := filepath.Join(e.root, "real-attest-target")
+		if err := os.Mkdir(targetDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(targetDir, "security-policy-base64")
+		if err := os.WriteFile(sentinel, []byte("a2VlcA=="), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(targetDir, filepath.Join(e.root, "attest-public")); err != nil {
+			t.Fatal(err)
+		}
+		contextDir := filepath.Join(e.root, "security-context-ok")
+		if err := os.Mkdir(contextDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(contextDir, "security-policy-base64"), []byte("bmV3"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+contextDir)
+		got, err := os.ReadFile(sentinel)
+		if err != nil || string(got) != "a2VlcA==" {
+			t.Fatalf("symlink policy dir target was modified: got %q err=%v", got, err)
+		}
+	})
+
+	t.Run("relative context dir", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		dst := filepath.Join(e.root, "attest-public/security-policy-base64")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("b2xk"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR=relative/ctx")
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			t.Fatalf("relative context dir kept stale policy: %v", err)
+		}
+	})
+}
+
+func TestEncfsInit_RejectsOversizedCCEPolicy(t *testing.T) {
+	e := newInitTestEnv(t, "0")
+	contextDir := filepath.Join(e.root, "security-context-big")
+	if err := os.Mkdir(contextDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := make([]byte, 174769)
+	for i := range big {
+		big[i] = 'A'
+	}
+	if err := os.WriteFile(filepath.Join(contextDir, "security-policy-base64"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(e.root, "attest-public/security-policy-base64")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("b2xk"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+contextDir)
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("oversized policy was published or stale copy remained: %v", err)
 	}
 }

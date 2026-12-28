@@ -3,6 +3,10 @@
 # remotefs mounts the sealed disk (formatting a blank blob inside the TEE first).
 # On first boot, this script creates scro's data directories and writes the shared
 # seam secret once. Other containers wait for <share>/.scro-init.
+# It also publishes what scro-proxy (UID/GID 65532) attests to: Caddy's public leaf
+# certificates in <share>/tls-public, and the CCE policy in attest-public beside the
+# mount point, on the volume the containers share.
+# scro-proxy never gets access to <share>/caddy, which holds the TLS private keys.
 set -euo pipefail
 
 share="${ENCFS_SHARE:-/mnt/remote/share}"
@@ -14,6 +18,16 @@ azmount_bin="${AZMOUNT_BIN:-/bin/azmount}"
 azmount_bin_real=$(readlink -f "$azmount_bin" 2>/dev/null || printf '%s' "$azmount_bin")
 umount_interval="${ENCFS_UMOUNT_INTERVAL:-0.5}"
 umount_attempts=40
+proxy_gid=65532
+policy_dir="$(dirname "$mount_dir")/attest-public"
+vault_host="${ENCFS_VAULT_HOST:-}"
+ui_host="${ENCFS_UI_HOST:-}"
+scro_config_bin="${ENCFS_SCRO_CONFIG_BIN:-/usr/local/bin/scro-config}"
+cert_sync_interval="${ENCFS_CERT_SYNC_INTERVAL:-30}"
+cert_retry_interval="${ENCFS_CERT_RETRY_INTERVAL:-5}"
+next_cert_export=0
+cce_policy_max_bytes=174768
+bg_pid=""
 
 azmount_alive() {
   local proc_dir comm_name target
@@ -29,8 +43,88 @@ azmount_alive() {
   return 1
 }
 
+# The UVM writes the group's CCE policy to a directory with a random name in each
+# container's root file system and names it only in UVM_SECURITY_CONTEXT_DIR. A
+# template cannot know that path, so publish the policy at a fixed one. scro-proxy
+# checks its digest against HOST_DATA in the signed report.
+publish_cce_policy() {
+  local ctx_dir="${UVM_SECURITY_CONTEXT_DIR:-}"
+  while [ "${#ctx_dir}" -gt 1 ] && [ "${ctx_dir%/}" != "$ctx_dir" ]; do
+    ctx_dir="${ctx_dir%/}"
+  done
+  local src="$ctx_dir/security-policy-base64"
+  local dst="$policy_dir/security-policy-base64" tmp="$policy_dir/.security-policy-base64.tmp"
+  if [ -L "$policy_dir" ]; then
+    echo "encfs-init: warning: refusing symlink policy directory $policy_dir" >&2
+    return 0
+  fi
+  if [ -z "$ctx_dir" ]; then
+    echo "encfs-init: warning: the UVM security context holds no CCE policy" >&2
+    rm -f "$dst"
+    return 0
+  fi
+  case "$ctx_dir" in
+    /*) ;;
+    *)
+      echo "encfs-init: warning: refusing non-absolute UVM_SECURITY_CONTEXT_DIR" >&2
+      rm -f "$dst"
+      return 0
+      ;;
+  esac
+  if [ -L "$ctx_dir" ] || [ -L "$src" ]; then
+    echo "encfs-init: warning: refusing symlink CCE policy source" >&2
+    rm -f "$dst"
+    return 0
+  fi
+  if [ ! -f "$src" ] || [ ! -s "$src" ]; then
+    echo "encfs-init: warning: the UVM security context holds no CCE policy" >&2
+    rm -f "$dst"
+    return 0
+  fi
+  mkdir -p "$policy_dir"
+  chmod 0750 "$policy_dir"
+  chown "0:$proxy_gid" "$policy_dir"
+  rm -f "$tmp"
+  (umask 077; head -c "$((cce_policy_max_bytes + 1))" "$src" > "$tmp")
+  local nbytes
+  nbytes=$(wc -c < "$tmp" | tr -d '[:space:]')
+  if [ "$nbytes" -eq 0 ] || [ "$nbytes" -gt "$cce_policy_max_bytes" ]; then
+    echo "encfs-init: warning: refusing CCE policy outside 1..${cce_policy_max_bytes} byte limit" >&2
+    rm -f "$tmp" "$dst"
+    return 0
+  fi
+  chmod 0640 "$tmp"
+  chown "0:$proxy_gid" "$tmp"
+  mv -f "$tmp" "$dst"
+}
+
+# Exports Caddy's public leaf certificates and schedules the next export. It runs the
+# exporter in the background so that SIGTERM interrupts the wait.
+export_public_certs() {
+  local rc=0
+  timeout 20 "$scro_config_bin" export-public-certs \
+    "$share/caddy/data/caddy/certificates" "$vault_host" "$ui_host" "$share/tls-public" "$proxy_gid" &
+  bg_pid=$!
+  wait "$bg_pid" || rc=$?
+  bg_pid=""
+  if [ "$rc" -eq 3 ]; then
+    # Caddy holds no valid certificate for both hosts yet.
+    next_cert_export=$((SECONDS + cert_retry_interval))
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "encfs-init: export-public-certs exited with $rc" >&2
+  fi
+  next_cert_export=$((SECONDS + cert_sync_interval))
+}
+
 cleanup() {
   trap '' SIGTERM SIGINT
+  if [ -n "${bg_pid:-}" ]; then
+    kill "$bg_pid" 2>/dev/null || true
+    wait "$bg_pid" 2>/dev/null || true
+    bg_pid=""
+  fi
   sync 2>/dev/null || true
 
   local unmounted=0 attempt
@@ -66,6 +160,27 @@ if [ -z "${EncfsSideCarArgs:-}" ]; then
   exit 1
 fi
 
+if { [ -n "$vault_host" ] && [ -z "$ui_host" ]; } || { [ -z "$vault_host" ] && [ -n "$ui_host" ]; }; then
+  echo "encfs-init: ENCFS_VAULT_HOST and ENCFS_UI_HOST must be set together" >&2
+  exit 1
+fi
+if [ -n "$vault_host" ]; then
+  if [ ! -x "$scro_config_bin" ]; then
+    echo "encfs-init: $scro_config_bin is not executable" >&2
+    exit 1
+  fi
+  for interval in "$cert_sync_interval" "$cert_retry_interval"; do
+    if [[ ! "$interval" =~ ^[1-9][0-9]{0,4}$ ]]; then
+      echo "encfs-init: certificate export intervals must be whole seconds from 1 to 99999" >&2
+      exit 1
+    fi
+  done
+fi
+
+# scro-proxy reads the policy once, as soon as the sealed disk is mounted. The disk can
+# already hold everything else it waits for, so publish the policy before mounting.
+publish_cce_policy
+
 if ! "$remotefs_bin" -base64 "$EncfsSideCarArgs" -loglevel "${LogLevel:-info}"; then
   echo "encfs-init: remotefs failed" >&2
   exit 1
@@ -86,6 +201,12 @@ mount_real=$(readlink -f "$mount_dir")
 if [ -z "$share_real" ] || [ "$share_real" != "$mount_real" ]; then
   echo "encfs-init: $share ($share_real) does not resolve to $mount_dir ($mount_real)" >&2
   exit 1
+fi
+
+if [ ! -d "$share/tls-public" ]; then
+  mkdir "$share/tls-public"
+  chmod 0750 "$share/tls-public"
+  chown "0:$proxy_gid" "$share/tls-public"
 fi
 
 if [ ! -f "$share/.scro-init" ]; then
@@ -137,6 +258,11 @@ while true; do
     echo "encfs-init: azmount is no longer running" >&2
     exit 1
   fi
+  if [ -n "$vault_host" ] && (( SECONDS >= next_cert_export )); then
+    export_public_certs
+  fi
   sleep 1 &
-  wait $! || true
+  bg_pid=$!
+  wait "$bg_pid" || true
+  bg_pid=""
 done
