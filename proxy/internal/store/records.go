@@ -51,6 +51,9 @@ const (
 	// SchemePGPassword marks a vaulted PostgreSQL password credential opened
 	// only by pgbroker after action.v1 authorization. It never attaches to HTTP.
 	SchemePGPassword Scheme = "pg_password"
+	// SchemeFields attaches the named fields of a credential with several by
+	// the injection's placements (fields.go).
+	SchemeFields Scheme = "fields"
 )
 
 // MCPOAuth binds an OAuth 2.1 MCP credential to its immutable enrollment
@@ -87,6 +90,8 @@ type Injection struct {
 	Host   string `json:"host"`
 	Scheme Scheme `json:"scheme"`
 	Name   string `json:"name,omitempty"`
+	// Place are the placements of the scheme fields, absent for any other.
+	Place []Placement `json:"place,omitempty"`
 }
 
 // Credential is one stored secret and the rules for using it.
@@ -101,6 +106,11 @@ type Credential struct {
 	Ask    []allowlist.Rule `json:"ask,omitempty"`
 	Deny   []allowlist.Rule `json:"deny"`
 	Inject []Injection      `json:"inject"`
+	// Fields are the named fields of a credential with several values, whose
+	// Ciphertext seals the secret ones as one JSON object (docs/formats.md,
+	// "Credential fields"). Empty is absent from state.json, so a credential
+	// with one secret keeps its record MAC.
+	Fields []Field `json:"fields,omitempty"`
 	// Gate is the gate the credential was stored with, from its preset (C4):
 	// a gate id by ValidateGate. Empty means none and is absent from
 	// state.json.

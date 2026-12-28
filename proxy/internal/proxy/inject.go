@@ -301,8 +301,12 @@ func Inject(r *http.Request, inj store.Injection, secret []byte, now time.Time) 
 }
 
 // injectedHeader is the header Inject puts inj's secret in: the injection's
-// own for header, Authorization for every other scheme.
+// own for header, the first a placement fills for fields, Authorization for
+// every other scheme.
 func injectedHeader(inj store.Injection) string {
+	if names := inj.Headers(); inj.Scheme == store.SchemeFields && len(names) > 0 {
+		return names[0]
+	}
 	if inj.Scheme == store.SchemeHeader {
 		return inj.Name
 	}

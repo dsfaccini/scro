@@ -3150,6 +3150,69 @@ expect("store a Custom key: one tap stores it with the offer's own host, rule, i
   && cuStored && JSON.stringify(cuStored.allow) === JSON.stringify(custom.allow) && JSON.stringify(cuStored.inject) === JSON.stringify(custom.inject),
   [cuResult, cuStored]);
 await page.click('#key-done button:has-text("Done")');
+// A Custom offer whose key has fields (C-multifield-custom-credentials): the
+// fields, each placement and what goes in a URL show in red before the tap.
+const twoKeys = { hosts: ["search.example.test"], allow: [{ host: "search.example.test", methods: ["GET"], path: "/api/**" }],
+  inject: [{ host: "search.example.test", scheme: "fields", place: [{ in: "header", name: "X-Client-Id", value: "{client_id}" }, { in: "query", name: "apikey", value: "{app_key}" }] }],
+  fields: [{ name: "client_id", kind: "identifier", value: "abc.access", env: "SEARCH_CLIENT_ID" }, { name: "app_key", kind: "secret", env: "SEARCH_APP_KEY" }],
+  env: ["SEARCH_APP_KEY", "SEARCH_CLIENT_ID"] };
+const fieldsOffer = await sendOffer("custom", JSON.stringify({ app_key: "fields_browser_check_0000" }), twoKeys);
+await openLink(`#offer=${fieldsOffer.id}`);
+await keyAt("ready");
+checks.keyFields = await page.evaluate(() => ({
+  rows: [...document.querySelectorAll("#key-main .tap-danger dt")].map((dt) => [dt.textContent, [...dt.nextElementSibling.querySelectorAll("li")].map((li) => li.textContent)]),
+  held: document.getElementById("key-store").disabled,
+}));
+expect("store a key with fields: its fields, its placements and the one in the URL show in red, and the button waits for the second confirmation",
+  fieldsOffer.sent.status === 201 && checks.keyFields.held && JSON.stringify(checks.keyFields.rows) === JSON.stringify([["Hosts", ["search.example.test"]],
+    ["Allow rules", ["GET search.example.test/api/**"]], ["Sent in the URL", ["search.example.test ?apikey="]],
+    ["Fields", ["client_id identifier abc.access env=SEARCH_CLIENT_ID", "app_key secret env=SEARCH_APP_KEY"]],
+    ["How the key is sent", ["search.example.test: header X-Client-Id <- client_id; query apikey <- app_key"]],
+    ["Placeholder names", ["SEARCH_APP_KEY", "SEARCH_CLIENT_ID"]]]), [fieldsOffer.sent, checks.keyFields]);
+await capture("key-offer-fields");
+await page.check("#key-widen");
+await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
+await page.click("#key-store");
+await keyAt("done");
+const fieldsResult = await agentJSON("/v1/credential-offers/result", { offer_id: fieldsOffer.id });
+const fieldsStored = await storedCredential(fieldsResult.body.credential_id);
+expect("store a key with fields: one tap stores the fields and placements, and no secret value", fieldsStored && JSON.stringify(fieldsStored.fields) === JSON.stringify(twoKeys.fields)
+  && JSON.stringify(fieldsStored.inject) === JSON.stringify(twoKeys.inject) && !JSON.stringify(fieldsStored).includes("fields_browser_check"), [fieldsResult, fieldsStored]);
+await page.click('#key-done button:has-text("Done")');
+// The Custom form takes the same: a box per secret field in place of the
+// secret and the placeholder names, and no draft of a line that holds a secret.
+await page.goto("about:blank");
+await page.goto("https://broker.test/#credentials");
+await page.waitForSelector("#credential-list li");
+if (await visible("#credential-drafts")) await page.click("#credential-drafts button:has-text('Discard')");
+await page.click("#credential-add");
+await page.click("#credential-choices [data-choice=custom]");
+await page.waitForSelector("#credential-form:not([hidden])");
+await page.fill("#cred-label", "two keys");
+await page.fill("#cred-env", "1invalid");
+await page.fill("#cred-allow", "GET forms.example.test/v1/**");
+await page.fill("#cred-fields", "app_key secret typed_in_the_wrong_box");
+checks.fieldsWrongBox = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes("typed_in_the_wrong_box"));
+await page.fill("#cred-fields", "app_id identifier 1234 env=FORM_APP_ID\napp_key secret env=FORM_APP_KEY\npin secret");
+await page.fill("#cred-inject", "forms.example.test basic app_id:pin\nforms.example.test query key <- app_key");
+checks.fieldsForm = { labels: await text("#cred-field-secrets label"), secret: await visible("#cred-secret"), env: await visible("#cred-env") };
+expect("credential form: fields show one box per secret field in place of the secret and the placeholder names, and a secret on a field's line is in no draft",
+  JSON.stringify(checks.fieldsForm.labels) === '["app_key","pin"]' && !checks.fieldsForm.secret && !checks.fieldsForm.env && !checks.fieldsWrongBox, [checks.fieldsForm, checks.fieldsWrongBox]);
+await page.fill("#cred-field-app_key", "form_app_key_browser_check");
+await page.fill("#cred-field-pin", "form_pin_browser_check");
+await page.locator("#cred-inject").scrollIntoViewIfNeeded();
+await capture("credential-fields");
+const formId = await page.inputValue("#cred-id");
+await page.click("#credential-form button[type=submit]");
+await page.waitForSelector("#tap[open]");
+checks.fieldsTap = { held: await page.isDisabled("#tap-approve"), danger: await text("#tap .tap-danger dt") };
+await capture("credential-fields-tap");
+await page.check("#tap .tap-danger input[type=checkbox]");
+await page.click("#tap-approve");
+const formStored = await settle(() => storedCredential(formId), (c) => Boolean(c));
+expect("credential form: a field sent in the URL waits for the second confirmation, then one tap stores it",
+  checks.fieldsTap.held && JSON.stringify(checks.fieldsTap.danger) === '["Sent in the URL"]' && formStored.ok
+  && JSON.stringify(formStored.last.env) === '["FORM_APP_ID","FORM_APP_KEY"]' && formStored.last.inject.length === 1 && formStored.last.inject[0].place.length === 2, [checks.fieldsTap, formStored, await text("#error")]);
 // A batch (scro key add-batch, C-batch-key-add): one screen shows every
 // credential in full, one tap stores them all, and a key two of them share is
 // stored for each as a credential of its own.

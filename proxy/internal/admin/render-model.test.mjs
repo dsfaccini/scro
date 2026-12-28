@@ -960,3 +960,29 @@ test("analyzeRulesProposal computes canonical diff and warns on host widening, a
   );
   assert.equal(sameOffset.warnings.some((w) => w.kind === "stale_base"), false);
 });
+
+test("analyzeRulesProposal shows a changed placement, and a new query placement in red", () => {
+  const rules = (...place) => ({
+    allow: [{ host: "api.example.com", methods: ["GET"], path: "/v1/**" }], ask: [], deny: [],
+    inject: [{ host: "api.example.com", scheme: "fields", place }],
+  });
+  const header = { in: "header", name: "X-App-Key", value: "{app_key}" };
+  const query = { in: "query", name: "apikey", value: "{app_key}" };
+  assert.equal(rm.analyzeRulesProposal(rules(header), rules(header)).changed, false);
+  const moved = rm.analyzeRulesProposal(rules(header), rules({ ...header, name: "X-Other" }));
+  assert.equal(moved.changed, true);
+  assert.equal(moved.widens, false);
+  assert.deepEqual(moved.warnings.map((w) => w.text), ["Changes how the secret is sent: api.example.com header X-Other <- app_key."]);
+  const url = rm.analyzeRulesProposal(rules(header), rules(header, query));
+  assert.equal(url.widens, true);
+  assert.deepEqual(url.warnings.map((w) => [w.kind, w.tone]), [["inject_change", "warn"], ["query_placement", "danger"]]);
+  assert.match(url.warnings[1].text, /apikey on api\.example\.com\. The service's logs may keep it/);
+  assert.deepEqual(rm.analyzeRulesProposal(rules(query), rules(query, header)).warnings.map((w) => w.kind), ["inject_change"]);
+  // The same parameter that starts to carry a secret field needs the second
+  // confirmation too; one that turns to an identifier does not.
+  const fields = [{ name: "client_id", kind: "identifier", value: "abc" }, { name: "app_key", kind: "secret" }];
+  const ident = { ...query, value: "{client_id}" };
+  const swapped = rm.analyzeRulesProposal({ ...rules(ident, header), fields }, rules(query, header));
+  assert.deepEqual([swapped.widens, swapped.warnings.at(-1).kind], [true, "query_placement"]);
+  assert.equal(rm.analyzeRulesProposal({ ...rules(query, header), fields }, rules(ident, header)).widens, false);
+});

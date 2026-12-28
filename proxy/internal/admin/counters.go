@@ -42,12 +42,13 @@ func CounterInventory(st store.State) counters.Inventory {
 	inv := counters.Inventory{
 		Credentials:       uint64(len(st.Credentials)),
 		CredentialsByGate: counters.Counts{}, CredentialsSkippingGate: counters.Counts{}, CredentialsByPreset: counters.Counts{},
-		GoogleWorkspaceAccess: counters.Counts{},
-		Tokens:                uint64(len(st.Tokens)),
-		TokensByKeyTier:       counters.Counts{},
-		JWTTrusts:             uint64(len(st.JWTTrusts)),
-		JWTTrustsByProfile:    counters.Counts{},
-		Passkeys:              counters.Counts{},
+		CredentialFieldPlacements: counters.Counts{},
+		GoogleWorkspaceAccess:     counters.Counts{},
+		Tokens:                    uint64(len(st.Tokens)),
+		TokensByKeyTier:           counters.Counts{},
+		JWTTrusts:                 uint64(len(st.JWTTrusts)),
+		JWTTrustsByProfile:        counters.Counts{},
+		Passkeys:                  counters.Counts{},
 	}
 	for _, c := range st.Credentials {
 		inv.CredentialsByPreset[presets.CounterName(c)]++
@@ -59,6 +60,15 @@ func CounterInventory(st store.State) counters.Inventory {
 			}
 		} else {
 			inv.CredentialsByGate.Add(gates, c.Gate)
+		}
+		placed := map[store.PlaceIn]bool{}
+		for _, inj := range c.Inject {
+			for _, p := range inj.Place {
+				placed[p.In] = true
+			}
+		}
+		for in := range placed {
+			inv.CredentialFieldPlacements.Add(counters.FieldPlacements, string(in))
 		}
 		if c.GoogleGrant != nil {
 			for _, scope := range c.GoogleGrant.Scopes {

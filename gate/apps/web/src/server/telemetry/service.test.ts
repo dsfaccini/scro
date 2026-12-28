@@ -174,6 +174,7 @@ describe("telemetry", () => {
         credentials_by_gate: { github: 2, llm: 1, none: 4 },
         credentials_skipping_gate: { hetzner: 1 },
         credentials_by_preset: { custom: 2, github: 2, openai: 2 },
+        credential_field_placements: { header: 1, query: 1 },
         google_workspace_access: { "gmail.readonly": 1 },
         tokens: 8,
         tokens_by_key_tier: { bearer: 8, tpm2: 1 },

@@ -8,11 +8,18 @@
   runs `scro key add google-workspace --client FILE --label LABEL --for AGENT`
   on their own computer. Give them that command with this machine's name.
 - When no preset covers the service, scro still holds its key as a custom
-  credential, for any key the service takes in a header: a bearer token,
-  `token`, Basic auth or a header of its own name. `scro key request` takes
+  credential, however the service takes it: as a bearer token, `token`,
+  Basic auth, a header of its own name or a query parameter, and as several
+  values, such as an API key and an app key. `scro key request` takes
   presets only, so give the person the `scro key add custom` command for
   their computer (`references/commands.md`), with the hosts, the narrowest allow rules
   and the placeholder name the task needs.
+- For a service that needs several values, or takes its key in the URL, name
+  each value with `--field` and each place with `--inject`:
+  `scro key add custom --label search --host api.example.com --allow 'GET api.example.com/v1/**' --field 'app_key secret env=EXAMPLE_APP_KEY' --inject 'query apikey <- app_key'`.
+  Use a header when the service takes one: a URL reaches the service's logs,
+  so the vault page asks the person to confirm a query parameter. Never write
+  a secret into `--field`; the command asks for it at a hidden prompt.
 - When this machine already has a key of the preset and the task needs a
   second one, such as a narrower Cloudflare token, ask under a name of its
   own: `scro key request cloudflare --env CLOUDFLARE_WORKERS_AI_API_TOKEN`.
@@ -26,7 +33,9 @@
   credential has them. Give the person the link, and never write them steps
   for the vault page. The credential id is the one `scro key request`
   printed, or the end of the name's placeholder value: `cloudflare-ypaaqvqu`
-  in `scro-cloudflare-ypaaqvqu`.
+  in `scro-cloudflare-ypaaqvqu`. A credential with fields refuses it
+  (`has_fields`): its names change only when the person stores it again with
+  other `env=NAME` parts.
 - When the person has several keys to add, write them the file of
   `scro key add-batch` with each credential's preset, label, machines and
   names, and never a key. They save it on the computer where they watch the
@@ -57,7 +66,7 @@
   `scro key list`), not `scro key add`. A `google-workspace` credential also
   takes `--client FILE`, and a `gcp` one `--stdin < FILE`. One passkey tap replaces the secret in
   place, so nothing changes on machines.
-- When a credential this machine uses needs route-rule changes (such as a missing `allow` route on a `custom` credential, moving a route to `ask`, or widening a `custom` credential to another `--host`), run `scro key rules propose CREDENTIAL_ID --allow "METHODS host/path" ...` (supports `--allow`, `--ask`, `--deny`, `--remove-allow`, `--remove-ask`, `--remove-deny`, `--replace`, and `--host` / `--inject` for `custom` credentials). It validates rule syntax and host forms locally, prints the vault page link that opens **Edit rules** prefilled with the proposed diff and widening warnings, and waits up to 100 s for the person's passkey tap (`credential.set_rules`). Exit 0 once applied, 2 still pending. Give the person the link instead of typing manual Edit rules instructions.
+- When a credential this machine uses needs route-rule changes (such as a missing `allow` route on a `custom` credential, moving a route to `ask`, or widening a `custom` credential to another `--host`), run `scro key rules propose CREDENTIAL_ID --allow "METHODS host/path" ...` (supports `--allow`, `--ask`, `--deny`, `--remove-allow`, `--remove-ask`, `--remove-deny`, `--replace`, and `--host` / `--inject` for `custom` credentials; one with fields takes lines such as `api.example.com header X-App-Key <- app_key`). It validates rule syntax and host forms locally, prints the vault page link that opens **Edit rules** prefilled with the proposed diff and widening warnings, and waits up to 100 s for the person's passkey tap (`credential.set_rules`). Exit 0 once applied, 2 still pending. Give the person the link instead of typing manual Edit rules instructions.
 - Never write the person step-by-step instructions for clicking through the
   vault page to tick or untick credentials: run `scro key release` to drop
   them, or `scro key request` to send a one-tap prompt.

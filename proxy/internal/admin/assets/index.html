@@ -422,6 +422,9 @@
         <p class="field-error" id="cred-secret-error" aria-live="polite"></p>
       </div>
 
+      <!-- One box per secret field of a credential with several (syncFields). -->
+      <div id="cred-field-secrets"></div>
+
       <!-- Google Cloud and Google Workspace: the Google root, a JSON file, sealed as it is. -->
       <div class="field" id="google-root-fields" hidden>
         <label for="cred-google-root">Google credential file</label>
@@ -481,7 +484,7 @@
         </div>
       </div>
 
-      <div class="field">
+      <div class="field" id="cred-env-field">
         <label for="cred-env">Placeholder names <span class="optional">optional</span></label>
         <input id="cred-env" name="env" class="mono" spellcheck="false" autocapitalize="none" autocorrect="off" autocomplete="off" placeholder="e.g. OPENAI_API_KEY" aria-describedby="cred-env-hint cred-env-error">
         <p class="hint" id="cred-env-hint">The variables a CLI or SDK on the machine reads this key from, separated by spaces, at most 8. The setup lines set each to a placeholder; the proxy process attaches the real key.</p>
@@ -558,10 +561,16 @@
               <p class="hint" id="cred-deny-hint">Requests that never get it, even when an allow rule matches.</p>
               <p class="field-error" id="cred-deny-error" aria-live="polite"></p>
             </div>
+            <div class="field" id="cred-fields-field">
+              <label for="cred-fields">Fields <span class="optional">optional</span></label>
+              <textarea id="cred-fields" name="fields" rows="2" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="app_key secret env=APP_KEY" aria-describedby="cred-fields-hint cred-fields-error"></textarea>
+              <p class="hint" id="cred-fields-hint">For a key with several values, one per line: <code>app_key secret</code>, or <code>client_id identifier VALUE</code> for one that is no secret. Add <code>env=NAME</code> to set a variable.</p>
+              <p class="field-error" id="cred-fields-error" aria-live="polite"></p>
+            </div>
             <div class="field">
               <label for="cred-inject">How the secret is sent</label>
               <textarea id="cred-inject" name="inject" rows="2" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="api.example.com bearer" aria-describedby="cred-inject-hint cred-inject-error"></textarea>
-              <p class="hint" id="cred-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>key</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name, e.g. <code>api.anthropic.com header x-api-key</code>.</p>
+              <p class="hint" id="cred-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>key</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name, e.g. <code>api.anthropic.com header x-api-key</code>. With fields: <code>header X-App-Key &lt;- app_key</code>, <code>basic user:password</code> or <code>query key &lt;- app_key</code>.</p>
               <p class="field-error" id="cred-inject-error" aria-live="polite"></p>
             </div>
           </div>
@@ -971,7 +980,7 @@
       <div class="field">
         <label for="rules-inject">How the secret is sent</label>
         <textarea id="rules-inject" name="inject" rows="2" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="rules-inject-hint rules-inject-error"></textarea>
-        <p class="hint" id="rules-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>key</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name.</p>
+        <p class="hint" id="rules-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>key</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name. With fields: <code>header X-App-Key &lt;- app_key</code>, <code>basic user:password</code> or <code>query key &lt;- app_key</code>.</p>
         <p class="field-error" id="rules-inject-error" aria-live="polite"></p>
       </div>
       <p class="hint needs-unlock">Changing a credential needs an unlocked vault. <a href="#vault" data-close>Unlock</a></p>

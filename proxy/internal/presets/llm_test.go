@@ -99,7 +99,7 @@ func TestLLMInjections(t *testing.T) {
 			continue
 		}
 		for i := range w {
-			if p.Inject[i] != w[i] {
+			if p.Inject[i].Host != w[i].Host || !store.SameInjection(p.Inject[i], w[i]) {
 				t.Errorf("%s injections %+v, want %+v", p.Name, p.Inject, w)
 			}
 		}

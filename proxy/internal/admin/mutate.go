@@ -980,7 +980,7 @@ func (h *Handler) newCredential(f credentialFields, ciphertext []byte, readBy ti
 	cred := f.credential()
 	var secretErr error
 	var grantErr error
-	check, want := secretCheck(f.Gate, f.Placeholder, f.Inject, &secretErr)
+	check, want := secretCheck(cred, &secretErr)
 	withHint := func(secret []byte) error {
 		if check != nil {
 			if err := check(secret); err != nil {
@@ -1344,6 +1344,9 @@ func setRules(st store.State, body *credentialSetRulesAction) (store.Credential,
 		return store.Credential{}, badRequest(err.Error())
 	}
 	c.Allow, c.Ask, c.Deny, c.Inject = body.Allow, body.Ask, body.Deny, body.Inject
+	if err := store.ValidateFields(c); err != nil {
+		return store.Credential{}, badRequest(err.Error())
+	}
 	if body.Gate != "" {
 		if err := store.CheckGroups(putCredentials(st.Credentials, c)); err != nil {
 			return store.Credential{}, badRequest(err.Error())
@@ -1398,6 +1401,9 @@ func setEnv(st store.State, body *credentialSetEnvAction) (store.Credential, err
 		return store.Credential{}, &apiError{http.StatusNotFound, "not_found", "no credential with this id"}
 	}
 	c := st.Credentials[i]
+	if len(c.Fields) > 0 {
+		return store.Credential{}, badRequest("each placeholder name of this credential belongs to one of its fields; store the credential again to change them")
+	}
 	c.Env = slices.Clone(body.Env)
 	if err := checkNamesOnce(st.Tokens, putCredentials(st.Credentials, c), c.ID); err != nil {
 		return store.Credential{}, err

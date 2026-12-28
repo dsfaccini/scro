@@ -324,9 +324,7 @@ func (p *Proxy) configuredSchemeHeaders() []string {
 	var out []string
 	for _, c := range p.cfg.Credentials.Credentials() {
 		for _, inj := range c.Inject {
-			if inj.Scheme == store.SchemeHeader && inj.Name != "" {
-				out = append(out, inj.Name)
-			}
+			out = append(out, inj.Headers()...)
 		}
 	}
 	return out

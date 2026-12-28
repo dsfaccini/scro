@@ -11,7 +11,7 @@ import { UsageError } from "../operations"
 import { hostNameValid } from "../setup/mint-request"
 import { escapeTerminal as e } from "../terminal"
 import { sentence, waitAnswered } from "./request-key"
-import { type Injection, keyPaths, parseInjection, parseRule, RequestReply, type Rule } from "./wire"
+import { type Injection, keyPaths, mergePlacements, parseInjection, parseRule, RequestReply, type Rule } from "./wire"
 
 const RulesProposalReply = Schema.Struct({ ...RequestReply.fields, url: Schema.String })
 
@@ -24,6 +24,7 @@ const basicUserPattern = /^[\x20-\x39\x3b-\x7e]{1,64}$/
 const forbiddenPathChars = new Set(["%", "\\", "?", "#", ";"])
 const maxRulesPerList = 128
 const maxProposalHosts = 16
+const maxPlacementsPerHost = 8
 
 export type HostValidation =
   | { readonly ok: true; readonly host: string; readonly canonical: string }
@@ -126,6 +127,9 @@ const validateInjection = (inj: Injection): string | undefined => {
     case "basic":
       if (!basicUserPattern.test(name)) return "--inject: basic requires a user name (1 to 64 printable ASCII characters without ':')"
       return undefined
+    // The agent host checks the placements against the credential's fields.
+    case "fields":
+      return undefined
     case "header":
       if (!httpTokenPattern.test(name)) return "--inject: header requires a valid HTTP header name, such as x-api-key"
       return undefined
@@ -209,7 +213,7 @@ export const validateRulesProposalInput = (input: RulesProposalRawInput): Effect
     if (input.hosts.length > maxProposalHosts) {
       return yield* new UsageError({ message: `--host takes at most ${maxProposalHosts} hosts` })
     }
-    if (input.inject.length > maxProposalHosts) {
+    if (input.inject.length > maxProposalHosts * maxPlacementsPerHost) {
       return yield* new UsageError({ message: `--inject takes at most ${maxProposalHosts} injections` })
     }
 
@@ -249,6 +253,7 @@ export const validateRulesProposalInput = (input: RulesProposalRawInput): Effect
 
     const inject: Array<Injection> = []
     const seenInjectHosts = new Set<string>()
+    const lines: Array<Injection> = []
     for (const line of input.inject) {
       const parsed = parseInjection(line, hosts)
       if (typeof parsed === "string") return yield* new UsageError({ message: parsed })
@@ -257,17 +262,22 @@ export const validateRulesProposalInput = (input: RulesProposalRawInput): Effect
           message: '--inject without a host requires --host; otherwise write "host scheme [name]"',
         })
       }
-      for (const item of parsed) {
-        const err = validateInjection(item)
-        if (err !== undefined) return yield* new UsageError({ message: err })
-        const hostCheck = validateHostForm(item.host)
-        if (!hostCheck.ok) return yield* new UsageError({ message: `--inject: ${hostCheck.message}` })
-        if (seenInjectHosts.has(hostCheck.canonical)) {
-          return yield* new UsageError({ message: `--inject names host ${item.host} more than once` })
-        }
-        seenInjectHosts.add(hostCheck.canonical)
-        inject.push({ host: hostCheck.host, scheme: item.scheme, ...(item.name === undefined ? {} : { name: item.name }) })
+      lines.push(...parsed)
+    }
+    const merged = mergePlacements(lines)
+    if (merged.length > maxProposalHosts) {
+      return yield* new UsageError({ message: `--inject takes at most ${maxProposalHosts} injections` })
+    }
+    for (const item of merged) {
+      const err = validateInjection(item)
+      if (err !== undefined) return yield* new UsageError({ message: err })
+      const hostCheck = validateHostForm(item.host)
+      if (!hostCheck.ok) return yield* new UsageError({ message: `--inject: ${hostCheck.message}` })
+      if (seenInjectHosts.has(hostCheck.canonical)) {
+        return yield* new UsageError({ message: `--inject names host ${item.host} more than once` })
       }
+      seenInjectHosts.add(hostCheck.canonical)
+      inject.push({ ...item, host: hostCheck.host })
     }
 
     return {

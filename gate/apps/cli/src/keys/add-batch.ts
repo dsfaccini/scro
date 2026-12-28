@@ -123,6 +123,7 @@ const readEntry = (raw: FileEntry, value: number, at: string) =>
     for (const line of raw.inject ?? []) {
       const parsed = parseInjection(line, hosts)
       if (typeof parsed === "string") return yield* usage(`${at}: ${parsed}`)
+      if (parsed.some((item) => item.place !== undefined)) return yield* usage(`${at}: a batch takes no credential with fields; send it with scro key add custom --field`)
       inject.push(...parsed)
     }
     return {

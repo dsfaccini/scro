@@ -457,6 +457,9 @@ func (p *Proxy) askNames(id string, env []string, tok store.Token, sender keybox
 		return refuse(intakeRefusal{http.StatusNotFound, "unknown_credential", "this token uses no credential with this id; name one it uses, such as the id in a placeholder of the env file"}, "")
 	}
 	c := presets.TokenCredentials(tok, creds)[i]
+	if len(c.Fields) > 0 {
+		return refuse(intakeRefusal{http.StatusConflict, "has_fields", "each placeholder name of " + c.ID + " belongs to one of its fields, so they change only when the credential is stored again"}, "")
+	}
 	if slices.Equal(c.Env, env) {
 		return refuse(intakeRefusal{http.StatusConflict, "has_names", "the credential " + c.ID + " already has these placeholder names. If the env file lacks them, run scro setup env"}, "")
 	}
@@ -480,7 +483,7 @@ const (
 
 func isCustomInjectScheme(s store.Scheme) bool {
 	switch s {
-	case store.SchemeBearer, store.SchemeToken, store.SchemeKey, store.SchemeBasic, store.SchemeHeader:
+	case store.SchemeBearer, store.SchemeToken, store.SchemeKey, store.SchemeBasic, store.SchemeHeader, store.SchemeFields:
 		return true
 	}
 	return false
@@ -589,7 +592,7 @@ func (p *Proxy) askRules(id string, in rulesAskBody, tok store.Token, sender key
 			return bad("inject host: " + err.Error())
 		}
 		if !isCustomInjectScheme(inj.Scheme) {
-			return bad("inject supports bearer, token, key, basic or header only")
+			return bad("inject supports bearer, token, key, basic, header or fields only")
 		}
 		if _, dup := injectByHost[canon]; dup {
 			return bad("inject names host " + safeName(inj.Host) + " more than once")
@@ -681,8 +684,7 @@ func (p *Proxy) askRules(id string, in rulesAskBody, tok store.Token, sender key
 	// custom overrides, drop hosts no longer in allow/ask, and infer the
 	// shared custom scheme for new --host entries when unambiguous.
 	existingInject := map[string]store.Injection{}
-	var sharedScheme store.Scheme
-	var sharedName string
+	var shared store.Injection
 	sharedOK := len(c.Inject) > 0
 	for idx, inj := range c.Inject {
 		if canon, err := allowlist.CanonicalHost(inj.Host); err == nil {
@@ -691,8 +693,8 @@ func (p *Proxy) askRules(id string, in rulesAskBody, tok store.Token, sender key
 		if !isCustomInjectScheme(inj.Scheme) {
 			sharedOK = false
 		} else if idx == 0 {
-			sharedScheme, sharedName = inj.Scheme, inj.Name
-		} else if inj.Scheme != sharedScheme || inj.Name != sharedName {
+			shared = inj
+		} else if !store.SameInjection(inj, shared) {
 			sharedOK = false
 		}
 	}
@@ -703,7 +705,7 @@ func (p *Proxy) askRules(id string, in rulesAskBody, tok store.Token, sender key
 		} else if inj, ok := existingInject[canon]; ok {
 			nextInject = append(nextInject, inj)
 		} else if sharedOK {
-			nextInject = append(nextInject, store.Injection{Host: coveredHosts[canon], Scheme: sharedScheme, Name: sharedName})
+			nextInject = append(nextInject, store.Injection{Host: coveredHosts[canon], Scheme: shared.Scheme, Name: shared.Name, Place: slices.Clone(shared.Place)})
 		} else {
 			display := coveredHosts[canon]
 			return bad("host " + display + " needs --inject (e.g. --inject \"" + display + " bearer\") because " + c.ID + " uses more than one injection scheme")

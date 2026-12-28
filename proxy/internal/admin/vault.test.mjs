@@ -426,6 +426,19 @@ test("openManualKeyEntry prefills template fields (aws, gcp, azure) and refuses 
   assert.equal(mcpOpened, 0);
 });
 
+test("queryAdded finds each secret a URL newly carries", () => {
+  const at = (value, host = "api.example.com") => [{ host, scheme: "fields", place: [{ in: "query", name: "key", value }] }];
+  const fields = (kind) => [{ name: "app_id", kind }, { name: "app_key", kind: "secret" }];
+  const added = (stored, inject, next) => v.queryAdded(stored, inject, next, (x) => x.toLowerCase()).map((q) => q.field);
+  const stored = { inject: at("{app_id}"), fields: fields("identifier") };
+  assert.deepEqual(added(null, at("{app_id}"), fields("identifier")), ["app_id"]);
+  assert.deepEqual(added(stored, at("{app_id}", "API.example.com"), fields("identifier")), []);
+  assert.deepEqual(added(stored, at("{app_key}"), fields("identifier")), ["app_key"]);
+  assert.deepEqual(added(stored, at("{app_id}"), fields("secret")), ["app_id"]);
+  assert.deepEqual(added({ ...stored, fields: fields("secret") }, at("{app_id}"), fields("secret")), []);
+  assert.deepEqual(added({ inject: at("{app_id}") }, at("{app_key}"), undefined), ["app_key"]);
+});
+
 test("custom credential offers preserve ask rules in keyRules and show Ask rules in red widenings", () => {
   const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
   const keyRulesFn = app.match(/function keyRules\(k\)\s*\{[\s\S]*?\n\}/);
@@ -433,9 +446,13 @@ test("custom credential offers preserve ask rules in keyRules and show Ask rules
   assert.ok(keyRulesFn, "keyRules found in app.js");
   assert.ok(wideningsFn, "widenings found in app.js");
   const h = (tag, attrs, children) => ({ tag, attrs, children });
-  const ctx = runInNewContext(`${keyRulesFn[0]}\n${wideningsFn[0]}\n({ keyRules, widenings })`, {
+  const queryRowsFn = app.match(/function queryRows\(stored, inject, fields\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(queryRowsFn, "queryRows found in app.js");
+  const ctx = runInNewContext(`${queryRowsFn[0]}\n${keyRulesFn[0]}\n${wideningsFn[0]}\n({ keyRules, widenings })`, {
     CUSTOM_PRESET: "custom",
     h,
+    v,
+    pageHost: (x) => x,
     mono: (x) => x,
     ruleText: (r) => `${r.methods.join(",")} ${r.host}${r.path}`,
     injectText: (i) => `${i.host} ${i.scheme}`,
@@ -938,3 +955,70 @@ async function pairOf(sk, pk) {
     publicKey: await crypto.subtle.importKey("jwk", jwk, alg, true, []),
   };
 }
+
+test("a custom offer with fields shows them and its query placement in red, and signs them", () => {
+  const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const fn = (name) => app.match(new RegExp(`function ${name}\\([^\\n]*\\{[\\s\\S]*?\\n\\}`))[0];
+  const ctx = runInNewContext(`${["queryRows", "keyRules", "widenings", "addAction"].map(fn).join("\n")}\n({ keyRules, widenings, addAction })`, {
+    CUSTOM_PRESET: "custom",
+    h: (tag, attrs, ...children) => ({ tag, attrs, children }),
+    v,
+    pageHost: (x) => x,
+    mono: (x) => x,
+    ruleText: (r) => r.path,
+    injectText: (i) => i.host,
+  });
+  const fields = [{ name: "app_key", kind: "secret", env: "APP_KEY" }];
+  const inject = [{ host: "api.example.com", scheme: "fields", place: [{ in: "query", name: "apikey", value: "{app_key}" }] }];
+  const offer = { preset: "custom", hosts: ["api.example.com"], allow: [], ask: [], deny: [], inject, env: ["APP_KEY"], fields };
+  const rows = JSON.parse(JSON.stringify(ctx.widenings(offer)));
+  assert.deepEqual(rows.map(([label]) => label), ["Hosts", "Sent in the URL", "Fields", "How the key is sent", "Placeholder names"]);
+  assert.match(JSON.stringify(rows[1]), /api\.example\.com \?apikey=/);
+  const rules = ctx.keyRules({ preset: { name: "custom" }, offer });
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.addAction({ id: "custom-x", ...rules }).fields)), fields);
+});
+
+test("field lines round-trip, and a secret typed beside its name is refused without being repeated", () => {
+  const text = "client_id identifier abc.access env=CLIENT_ID\napp_key secret env=APP_KEY\npin secret";
+  const fields = v.parseFieldLines(`\n${text}\n`);
+  assert.deepEqual(fields, [
+    { name: "client_id", kind: "identifier", value: "abc.access", env: "CLIENT_ID" },
+    { name: "app_key", kind: "secret", env: "APP_KEY" },
+    { name: "pin", kind: "secret" },
+  ]);
+  assert.equal(v.fieldLines(fields), text);
+  assert.deepEqual(v.fieldsEnv(fields), ["APP_KEY", "CLIENT_ID"]);
+  assert.deepEqual(v.parseFieldLines(""), []);
+  for (const bad of ["app_key", "App secret", "app_key secret hunter2", "app_key secret hunter2 env=A", "app_key secret env=1A", "id identifier", "id identifier a b", "a secret\na secret", "a public x"]) {
+    assert.throws(() => v.parseFieldLines(bad), (err) => err instanceof v.FieldError && !err.message.includes("hunter2"), bad);
+  }
+});
+
+test("placement lines round-trip and leave the single-secret lines alone", () => {
+  for (const [line, place] of [
+    ["header X-App-Key <- app_key", { in: "header", name: "X-App-Key", value: "{app_key}" }],
+    ["header Authorization <- Key {id}:{app_key}", { in: "header", name: "Authorization", value: "Key {id}:{app_key}" }],
+    ["basic id:app_key", { in: "basic", value: "{id}:{app_key}" }],
+    ["query apikey <- app_key", { in: "query", name: "apikey", value: "{app_key}" }],
+  ]) {
+    assert.deepEqual(v.parsePlace(`api.example.com ${line}`), { host: "api.example.com", place });
+    assert.equal(v.placeText(place), line);
+  }
+  for (const line of ["api.example.com bearer", "api.example.com header x-api-key", "api.example.com basic x-access-token", "api.example.com query apikey"]) assert.equal(v.parsePlace(line), null);
+});
+
+test("checkFields and fieldsSecret refuse what the proxy process would", () => {
+  const fields = [{ name: "id", kind: "identifier", value: "a" }, { name: "key", kind: "secret" }, { name: "pin", kind: "secret" }];
+  const inject = (...values) => [{ host: "a.example.com", scheme: "fields", place: values.map((value, i) => ({ in: "header", name: `X-${i}`, value })) }];
+  assert.equal(v.checkFields(fields, inject("{id}", "{key}", "{pin}")), "");
+  assert.equal(v.checkFields([], [{ host: "a.example.com", scheme: "bearer" }]), "");
+  assert.match(v.checkFields([], inject("{key}")), /name the fields/);
+  assert.match(v.checkFields(fields, [{ host: "a.example.com", scheme: "bearer" }]), /what sends each one/);
+  assert.match(v.checkFields(fields, inject("{key}")), /nothing sends the field pin/);
+  assert.match(v.checkFields(fields, inject("{key}", "{pin}", "{other}")), /no field is named other/);
+  assert.match(v.checkFields(fields.slice(0, 1), inject("{id}")), /at least one secret/);
+  assert.equal(v.fieldsSecret(fields, new Map([["key", "a\"b"], ["pin", "1"]])), '{"key":"a\\"b","pin":"1"}');
+  for (const bad of ["", "secret value ", "secret\nvalue", "s".repeat(4097), "sécret"]) {
+    assert.throws(() => v.fieldsSecret(fields, new Map([["key", bad], ["pin", "1"]])), (err) => err instanceof v.FieldError && (!bad || !err.message.includes(bad)));
+  }
+});

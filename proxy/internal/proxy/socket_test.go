@@ -1109,8 +1109,8 @@ func TestSocketGatedHosts(t *testing.T) {
 
 func TestSocketCarriesKeyScheme(t *testing.T) {
 	t.Parallel()
-	if !socketScheme(store.SchemeKey) {
-		t.Fatal("socketScheme(SchemeKey) = false, want true")
+	if !socketInjection(store.Injection{Scheme: store.SchemeKey}) {
+		t.Fatal("socketInjection(key) = false, want true")
 	}
 	h := newHarness(t)
 	h.socketRoute("github-main", "/socket/**")

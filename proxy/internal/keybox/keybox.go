@@ -143,6 +143,8 @@ type Offer struct {
 	Deny   []allowlist.Rule
 	Inject []store.Injection
 	Env    []string
+	// Fields are the named fields of a Custom offer whose key has several.
+	Fields []store.Field
 	// GoogleRoot is what an offer of the preset gcp or google-workspace names
 	// of its key, nil for none.
 	GoogleRoot *GoogleRoot
@@ -400,7 +402,8 @@ func copyOffer(o *Offer) Offer {
 	c.Enc, c.Ciphertext = bytes.Clone(o.Enc), bytes.Clone(o.Ciphertext)
 	c.For, c.Regions = slices.Clone(o.For), slices.Clone(o.Regions)
 	c.Allow, c.Ask, c.DropDeny = slices.Clone(o.Allow), slices.Clone(o.Ask), slices.Clone(o.DropDeny)
-	c.Hosts, c.Deny, c.Inject, c.Env = slices.Clone(o.Hosts), slices.Clone(o.Deny), slices.Clone(o.Inject), slices.Clone(o.Env)
+	c.Hosts, c.Deny, c.Inject, c.Env = slices.Clone(o.Hosts), slices.Clone(o.Deny), store.CloneInjections(o.Inject), slices.Clone(o.Env)
+	c.Fields = slices.Clone(o.Fields)
 	if o.GoogleRoot != nil {
 		r := *o.GoogleRoot
 		r.Scopes = slices.Clone(r.Scopes)

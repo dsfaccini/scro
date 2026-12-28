@@ -197,6 +197,7 @@ describe("scro key add-batch", () => {
         [[{ ...other, key_name: "sk-LIVE0123456789" }, other], /never the key itself/],
         [[{ ...other, key_name: "sk-live0123456789" }, other], /no other credential has its key_name/],
         [[other, { ...other, host: ["a.example.com"] }], /credentials\[1\]: host goes with the preset custom/],
+        [[other, { preset: "custom", label: "x", host: ["a.example.com"], allow: ["GET a.example.com/**"], inject: ["header X-Key <- api_key"] }], /credentials\[1\]: a batch takes no credential with fields/],
         [[other, { ...other, allow: ["api.openai.com"] }], /credentials\[1\]: allow takes a rule/],
         [[other, { ...other, gate: "github" }], /credentials\[1\]: --gate accepts "llm" only/],
       ] satisfies ReadonlyArray<readonly [ReadonlyArray<unknown>, RegExp]>) {

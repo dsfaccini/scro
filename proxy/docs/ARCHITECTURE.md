@@ -188,8 +188,10 @@ For each HTTP request inside a terminated connection:
    tunnel. Its login
    headers are `Authorization`, read as the Basic password or the value after
    the scheme, and each header a preset or a credential on the host injects
-   into, such as `x-api-key` on `api.anthropic.com`; one holds a value, and
-   none holds a placeholder: a value with `scro`, or `cram` from before the
+   into, such as `x-api-key` on `api.anthropic.com`; one holds a value other
+   than a stored credential's identifier field, and neither they, nor a Basic
+   user, nor a query parameter such a credential fills hold a
+   placeholder: a value with `scro`, or `cram` from before the
    rename, as a word (with no letter or digit beside it), as every
    placeholder the vault page builds or a preset sets has it, or a
    stored credential's placeholder. A stale placeholder, or one of another
@@ -351,6 +353,9 @@ For each HTTP request inside a terminated connection:
    and decodes none, so the proxy relays the bytes S3 sends (C63).
 9. **Scrub.** Replace any occurrence of the plaintext credential, and of the
    value the injection sent (`token …`, `Bearer …`, the Basic base64 value;
+   for `fields`, each secret field, each placement that sends one, and their
+   JSON-escaped, base64 (for Basic) and URL-encoded forms, as the common
+   encoders write them;
    for `sigv4`, the signature, the secret access key and the access key id), in
    response headers and body with `[scro:redacted]`. A response body
    that still carries a `Content-Encoding` after the transport → `502`: the
@@ -666,6 +671,7 @@ Each credential has one injection per credentialed host:
 | `basic` | `Authorization: Basic base64({name}:{secret})` |
 | `flyv1` | `Authorization: FlyV1 {secret}`: a Fly.io token, whose secret is its macaroons without the scheme word. A credential with a `flyv1` injection stores only such a secret (`fly.CheckToken`): its `basic` injection on `registry.fly.io` sends it as it is, as flyctl does. The placeholder is read after `FlyV1` or `Bearer`, since flyctl sends a token that is no macaroon as a bearer token (`docs/design/fly.md` §5.1). The scrub also takes each macaroon of the comma-separated secret. |
 | `header` | `{name}: {secret}` |
+| `fields` | A credential with fields only: each of its placements puts credential fields in a header, in `Authorization: Basic` or in a query parameter (`formats.md`, "Credential fields"). The request's own `Authorization`, `Proxy-Authorization` and `Cookie`, and every header and query parameter a placement fills, are dropped first; a parameter name counts in any case, and a query that hides one behind a bad escape or a `;` is refused (`could not be attached`). A carried socket takes no injection with a query placement. |
 | `google_oauth` | `Authorization: Bearer {access token}`: the secret is a Google root, which the proxy process exchanges for an access token at Google and never sends to the host. Only on a host of the Google host table (`docs/design/google-cloud.md`), Google Workspace, Google Search Console (`searchconsole.googleapis.com`), and their shared token host. |
 | `sigv4` | `Authorization: AWS4-HMAC-SHA256 …` and `X-Amz-Date`, plus `X-Amz-Content-Sha256` on S3: the request signed as sent, after the gate's `allow`, with the client's `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256` dropped. It signs every header sent but `User-Agent`, the URL as sent and the SHA-256 of the body, at one reading of the proxy process's clock (`docs/design/aws-proxy.md` §4, §5, C51). The secret is `{access key id}:{secret access key}`, a long-term `AKIA` key (C33). Only on a host of the sigv4 host table; the read-through fetch refuses it until the AWS fetch is built (C51). |
 
@@ -1361,7 +1367,7 @@ credential offers and credential requests in memory only.
   `certificate`, and both ids are lowercase GUIDs, none a secret. The vault
   page shows them, and the tap stores the key only if it is that service
   principal's. A Custom offer (preset `custom`, C297) names no preset:
-  it carries `hosts`, `deny`, `inject` and `env` too, each absent when
+  it carries `hosts`, `deny`, `inject`, `env` and `fields` too, each absent when
   empty, and `admin.CheckCustomOffer` checks them by the credential form's
   rules (`400 bad_request`, "this custom key is refused: …"); `check` takes
   the same members without the key and answers `200 {}`, so `scro key add
@@ -1549,7 +1555,13 @@ credential offers and credential requests in memory only.
   says that an Edit secret puts it in the group. The rule
   editor holds one rule per line as the tap dialog shows it
   (`GET POST api.example.com/v1/**`) and one injection per line
-  (`api.anthropic.com header x-api-key`). The credential carries the preset's
+  (`api.anthropic.com header x-api-key`). For Custom, a Fields box takes one
+  credential field per line, `app_key secret env=EXAMPLE_APP_KEY` or
+  `client_id identifier VALUE`, and the form then shows one secret input per
+  secret field and takes one placement per injection line
+  (`api.example.com header X-App-Key <- app_key`, `basic user:password`,
+  `query key <- app_key`). A query placement needs the second confirmation.
+  The credential carries the preset's
   gate: `github` for the GitHub preset, `aws` for the preset `aws`, none for
   the others (C4, D144). A preset with `host_params` adds its fields: for
   `aws`, the regions, the services and optional bucket names, which fill the
@@ -2143,7 +2155,7 @@ no `/.well-known/webauthn` (`404`), so no other origin can claim the RP ID (C3).
 |---|---|---|
 | `GET /v1/status` | — | `{vault, window_ends_at, locked_by, locked_since, upgrade_version, build, started_at, setup_needed, max_window_s, max_token_ttl_s, gates, passkeys: [{credential_id, name, alg, kind, backup_eligible, sign_count, created_at, app, recovery}], security_changes: [{id, kind, target, target_name, signer, signer_name, started_at, earliest_finish_at, latest_finish_at}], passkeys_verified, state_seq, token_set_credentials, ui_origin, passkey_offers, breach_canaries_enabled, proxy_port, ca_hash, ca_curve, ca_sha256, no_proxy}` (`locked_by` and `locked_since`: omitted unless locked; `upgrade_version`: present only while `locked_by` is `"upgrade"`; `build` and `started_at`: binary build id and UTC start time; `gates`: the gate ids some preset names while a gate process is configured, sorted, else `[]`; `kind`: `"unlocks"` or `"approves only"`; `backup_eligible`: the BE flag, absent for a passkey stored before it was read; `app`: `true` for a scro app passkey, else absent; `recovery`: the optional verified activation time (`docs/formats.md`, "Record MAC"); `passkeys_verified`: whether the passkey read serves a list, false from the start and after `vault.setup` until the first unlock, C178; `token_set_credentials`: `"on"` or `"off"`, D135; `ui_origin`: `SCRO_PROXY_UI_ORIGIN`, `""` when unset; `passkey_offers`: `true` with `SCRO_PROXY_PASSKEY_OFFERS=on`, else `false`; `breach_canaries_enabled`: `true` with `SCRO_PROXY_BREACH_CANARIES=on`, else `false`; `proxy_port`: the port of `SCRO_PROXY_PROXY_ADDR`, which the setup lines print, C98; `ca_hash`: the proxy CA's subject hash as OpenSSL names it in a certificate directory, 8 lowercase hex digits, which the setup command names its copy by, `""` for none, C202; `ca_curve` and `ca_sha256`: the active proxy CA's ECDSA curve (`"P-384"` or `"P-256"`) and lowercase hex DER SHA-256, C521; `no_proxy`: `localhost`, `::1`, every IPv4 address the network guard refuses as prefixes, and `release-assets.githubusercontent.com` (omitted when any stored credential overlaps it under curl's `NO_PROXY` suffix rules), which the setup lines put in `NO_PROXY`, C137, C-public-github-release-assets) |
 | `GET /v1/wrapped-vault-keys` | — | `{wrapped_vault_keys: [{credential_id, prf_salt, unwrap_key, wrapped_vault_key}]}`, one per passkey that unlocks; `prf_salt` for a PRF passkey, `unwrap_key` for a scro app passkey, whose `wrapped_vault_key` is the sealed vault key |
-| `GET /v1/credentials` | — | read cookie; `{credentials: [{id, allow, deny, inject, gate, group, env, placeholder, folder, label, hint, azure, updated_at}], retired_credential_ids: [...]}` (`gate`, `placeholder`, `folder` and `label` are `""` and `env` and `retired_credential_ids` are `[]` for none; `hint` is the key hint, `{last4, provider_id}`, each absent for none, C472; `azure` is `{tenant_id, client_id}`, which the setup lines print, or `null`) |
+| `GET /v1/credentials` | — | read cookie; `{credentials: [{id, allow, deny, inject, gate, group, env, placeholder, folder, label, hint, azure, fields, updated_at}], retired_credential_ids: [...]}` (`gate`, `placeholder`, `folder` and `label` are `""` and `env` and `retired_credential_ids` are `[]` for none; `hint` is the key hint, `{last4, provider_id}`, each absent for none, C472; `azure` is `{tenant_id, client_id}`, which the setup lines print, or `null`; `fields` is absent for a single secret, and a secret field has no `value`) |
 | `GET /v1/tokens` | — | read cookie; `{tokens: [{id, agent_id, label, credentials, source_cidrs, bind_first_use, bound_at, alerts_s, created_at, expires_at, stamp}]}` (`stamp` is the token stamp, which `credential.set_tokens` names the token with; `label` is `""` for none; `bound_at` only once a first use bound the token, C159; `alerts_s` `[]` for none, C179) |
 | `GET /v1/audit?limit=n&fetch=f&before=b` | — | read cookie; `{records: [...], next_before: idx \| null}`, up to `n` (default 100, at most 1000) matching records, oldest first; `fetch=exclude` counts every record but `fetch.get` and `fetch.call`, `fetch=only` only those, no `fetch` all records (D127); `before` is a non-negative 0-based line index (`0` returns `[]` and `next_before: null`), and `next_before` is the oldest returned record's 0-based index when an older matching record exists |
 | `GET /v1/ca.pem` | — | the proxy CA certificate, PEM |

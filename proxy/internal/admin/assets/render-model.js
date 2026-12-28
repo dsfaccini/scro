@@ -4,7 +4,7 @@
 // its checks against what the proxy process holds (docs/seam.md §5). Shared by
 // the vault page and internal/admin/render-model.test.mjs, so it uses only Web
 // Crypto and no DOM.
-import { b64u, canonicalize, fromB64u, RETURN_PATH, sha256 } from "./vault.js";
+import { b64u, canonicalize, fromB64u, placeText, queryAdded as addedQuery, RETURN_PATH, sha256 } from "./vault.js";
 
 const utf8 = new TextEncoder();
 const utf8Size = (s) => utf8.encode(s).length;
@@ -1047,7 +1047,7 @@ function ruleSetKey(r) {
 }
 
 function injectSetKey(i) {
-  return canonicalize({ host: canonicalRuleHost(i.host), scheme: String(i.scheme || "").toLowerCase(), name: i.name || "" });
+  return canonicalize({ host: canonicalRuleHost(i.host), scheme: String(i.scheme || "").toLowerCase(), name: i.name || "", place: i.place || [] });
 }
 
 function formatRuleBrief(r) {
@@ -1055,6 +1055,7 @@ function formatRuleBrief(r) {
 }
 
 function formatInjectBrief(i) {
+  if (i.place) return `${displayRuleHost(i.host)} ${i.place.map(placeText).join("; ")}`;
   return [displayRuleHost(i.host), i.scheme, i.name].filter(Boolean).join(" ");
 }
 
@@ -1145,9 +1146,18 @@ export function analyzeRulesProposal(stored, proposed, { replace = false, baseUp
     });
   }
 
+  const queryAdded = addedQuery({ inject: storedInject, fields: stored.fields }, nextInject, stored.fields, canonicalRuleHost);
+  if (queryAdded.length > 0) {
+    warnings.push({
+      kind: "query_placement",
+      tone: "danger",
+      text: `Sends a field in the URL: ${queryAdded.map((q) => `${q.name} on ${displayRuleHost(q.host)}`).join(", ")}. The service's logs may keep it.`,
+    });
+  }
+
   const changed = [allowAdded, allowRemoved, askAdded, askRemoved, denyAdded, denyRemoved, injectAdded, injectRemoved]
     .some((x) => x.length > 0);
-  const widens = hostsAdded.length > 0 || allowAdded.length > 0 || askRemoved.length > 0 || denyRemoved.length > 0;
+  const widens = hostsAdded.length > 0 || allowAdded.length > 0 || askRemoved.length > 0 || denyRemoved.length > 0 || queryAdded.length > 0;
 
   return {
     replace: Boolean(replace),

@@ -122,7 +122,17 @@ func buildSetupLinesFile() setupLinesFile {
 	}
 	azureOne := azureCred("azure-k3n9x2ab", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "my-vault")
 	azureTwo := azureCred("azure-x8k2m4pq", "ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee")
+	fields := store.Credential{ID: "custom-k3n9x2ab", Allow: []allowlist.Rule{rule("api.example.com", anyMethod, "/**")}, Deny: []allowlist.Rule{},
+		Inject: []store.Injection{{Host: "api.example.com", Scheme: store.SchemeFields, Place: []store.Placement{
+			{In: store.PlaceHeader, Name: "X-Client-Id", Value: "{client_id}"}, {In: store.PlaceHeader, Name: "X-App-Key", Value: "{app_key}"}}}},
+		Fields: []store.Field{{Name: "client_id", Kind: store.FieldIdentifier, Value: "abc.access", Env: "EXAMPLE_CLIENT_ID"},
+			{Name: "app_key", Kind: store.FieldSecret, Env: "EXAMPLE_APP_KEY"}},
+		Env: []string{"EXAMPLE_APP_KEY", "EXAMPLE_CLIENT_ID"}, Placeholder: "scro-custom-k3n9x2ab"}
 	cases := []setupLinesCase{
+		{Name: "a credential with fields: an identifier's own value beside a placeholder", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{fields}},
+		{Name: "a credential with fields and no placeholder names", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{{ID: "custom-x8k2m4pq", Allow: fields.Allow, Deny: fields.Deny,
+			Inject: []store.Injection{{Host: "api.example.com", Scheme: store.SchemeFields, Place: []store.Placement{{In: store.PlaceHeader, Name: "X-App-Key", Value: "{app_key}"}}}},
+			Fields: []store.Field{{Name: "app_key", Kind: store.FieldSecret}}, Placeholder: "scro-custom-x8k2m4pq"}}},
 		{Name: "GitHub and OpenAI", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
 			cred("github-k3n9x2ab", GitHub(), []string{"GH_TOKEN"}, "scro-github-k3n9x2ab"),
 			cred("openai-x8k2m4pq", OpenAI(), []string{"OPENAI_API_KEY"}, "scro-openai-x8k2m4pq"),

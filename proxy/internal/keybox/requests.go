@@ -88,7 +88,7 @@ func (p *RulesProposal) copy() *RulesProposal {
 		Allow:         cloneRules(p.Allow),
 		Ask:           cloneRules(p.Ask),
 		Deny:          cloneRules(p.Deny),
-		Inject:        slices.Clone(p.Inject),
+		Inject:        store.CloneInjections(p.Inject),
 		AddedHosts:    slices.Clone(p.AddedHosts),
 		BaseUpdatedAt: p.BaseUpdatedAt,
 		AddAllow:      cloneRules(p.AddAllow),
@@ -150,7 +150,7 @@ func InjectionsEqual(a, b []store.Injection) bool {
 				continue
 			}
 			bh, errB := allowlist.CanonicalHost(ib.Host)
-			if errA == nil && errB == nil && ah == bh && ia.Scheme == ib.Scheme && ia.Name == ib.Name {
+			if errA == nil && errB == nil && ah == bh && store.SameInjection(ia, ib) {
 				used[j] = true
 				found = true
 				break
