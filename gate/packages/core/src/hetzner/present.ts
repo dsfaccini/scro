@@ -3,7 +3,7 @@
  */
 import { Result, Schema } from "effect"
 import type { GatePresenter } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { intentRequestBodyHmac, revealInvisible } from "../intent-schema"
 import {
@@ -73,7 +73,7 @@ const grantLabel = (scope: HetznerGrantScope): string => {
 const bodyHmacItem: ViewItem = { label: "Body HMAC", ref: "/bodyHmac", style: "code" }
 const bodyNoNameHmacItem: ViewItem = { label: "Body HMAC (without name)", ref: "/bodyNoNameHmac", style: "code" }
 
-const grantView = (scope: HetznerGrantScope): { readonly label: string; readonly tone: "info" | "warning" | "danger"; readonly items: ReadonlyArray<ViewItem> } => {
+const grantView = (intent: object, scope: HetznerGrantScope): { readonly label: string; readonly tone: "info" | "warning" | "danger"; readonly items: ReadonlyArray<ViewItem> } => {
   if (scope.width === "namePrefix") {
     return {
       label: grantLabel(scope),
@@ -86,7 +86,7 @@ const grantView = (scope: HetznerGrantScope): { readonly label: string; readonly
         ...(scope.location === undefined ? [] : [{ label: scope.locationKind === "datacenter" ? "Pinned datacenter" : "Pinned location", ref: "/location", style: "code" as const }]),
         ...(scope.bodyNoNameHmac === undefined ? [] : [bodyNoNameHmacItem]),
         { label: "Approved server", ref: "/server", style: "code" },
-        { label: "Machine name", ref: "/agentId", style: "code" },
+        { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
         { label: "Width", ref: "/width", style: "code" },
         { label: "Minutes", ref: "/limit/minutes", style: "plain" },
         { label: "Uses (creates)", ref: "/limit/uses", style: "plain" },
@@ -101,7 +101,7 @@ const grantView = (scope: HetznerGrantScope): { readonly label: string; readonly
       { label: "Server", ref: "/server", style: "code" },
       ...(scope.bodyHmac === undefined ? [] : [bodyHmacItem]),
       ...(scope.deletes === undefined ? [] : [{ label: "Deletes what the create made, by", ref: "/deletes", style: "code" as const }]),
-      { label: "Machine name", ref: "/agentId", style: "code" },
+      { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
       { label: "Width", ref: "/width", style: "code" },
       { label: "Minutes", ref: "/limit/minutes", style: "plain" },
       { label: "Uses", ref: "/limit/uses", style: "plain" },
@@ -144,7 +144,7 @@ export const hetznerPresenter: GatePresenter<HetznerGateTypes> = {
       {
         title: "Request",
         items: [
-          { label: "Machine name", ref: "/agentId", style: "code" },
+          { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
           { label: "Credential", ref: "/credential/id", style: "code" },
           { label: "Method", ref: "/request/method", style: "code" },
           ...(query ? [] : [url]),
@@ -153,7 +153,7 @@ export const hetznerPresenter: GatePresenter<HetznerGateTypes> = {
       },
     ]
   },
-  grant: (_intent, _width, scope) => grantView(scope),
+  grant: (intent, _width, scope) => grantView(intent, scope),
   policyChange: hetznerPolicyChangePresentation,
   changes: {},
 }
@@ -182,7 +182,7 @@ export const hetznerGrantOffer = (
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
-    const shown = grantView(scope)
+    const shown = grantView(intent, scope)
     return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: widthCap }]
   })
   return offerWithChoiceCaps({

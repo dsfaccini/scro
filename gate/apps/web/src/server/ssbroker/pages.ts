@@ -118,6 +118,7 @@ const ssbrokerOptions = (policy: SsbrokerPolicy, intent: SsbrokerIntent) => {
     agentId: intent.agentId,
     action: action.action,
     offer: ssbrokerGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: ssbrokerActions[action.action].capReason,
     width: () => {
       const granted = ssbrokerGrantScopeFor(policy, { agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 } })

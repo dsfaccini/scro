@@ -131,7 +131,7 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     left. The buttons that open the vault page are `ui-flows/resolve.ts`
     (`useResolve` and `ResolveStatus` in `Resolve.tsx`), built as a lift;
     Unfreeze and the person's Unlock are lifts.
-  - `Activity`: `HistoryFilterBar` (compact single-row search, time window select, collapsible `Filters` toggle for `Machine`, `Gate`, and tab-specific select; custom `datetime-local` range inputs stacked on narrow screens), `HistoryList` (`outcomeWords`), `EndedList` (`endedWords`), `AuditLog`. Each list renders separately below the shared filter bar, distinguishes unfiltered vs filtered empty states with `Clear filters`, announces loaded counts politely (`role="status"`), and paginates with `Show older`.
+  - `Activity`: `HistoryFilterBar` (compact single-row search, time window select, collapsible `Filters` toggle for `Machine or cloud job`, `Gate`, and tab-specific select; custom `datetime-local` range inputs stacked on narrow screens), `HistoryList` (`outcomeWords`), `EndedList` (`endedWords`), `AuditLog`. Each list renders separately below the shared filter bar, distinguishes unfiltered vs filtered empty states with `Clear filters`, announces loaded counts politely (`role="status"`), and paginates with `Show older`.
   - `Onboarding`: `CredentialRows` (an id per owner, prefilled by
     `prefilledId` from the ids scro has seen, those ids as suggestions, the
     check's result), `Adoption` (the defaults a first version adopts, by mode and

@@ -76,17 +76,13 @@ const applyEdit = (draft: Draft, edit: AwsPolicyEdit): string | undefined => {
  * action. The credential map stays the policy's.
  */
 export const applyAwsEdits = (policy: AwsPolicy, edits: ReadonlyArray<AwsPolicyEdit>): Result.Result<AwsPolicy, EditConflict> => {
-  const draft: Draft = { rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
+  const draft = { ...policy, rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
   for (const [index, edit] of edits.entries()) {
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(AwsPolicy)({
-      ...draft,
-      ...(policy.credentials === undefined ? {} : { credentials: policy.credentials }),
-      ...(policy.payloadVisibility === undefined ? {} : { payloadVisibility: policy.payloadVisibility }),
-    }),
+    Schema.decodeUnknownResult(AwsPolicy)(draft),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
 }

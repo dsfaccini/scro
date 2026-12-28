@@ -3,7 +3,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup, isCloudJobInstance } from "../grant"
 import { canonicalJson } from "../intent"
 import {
   boundText,
@@ -37,15 +37,15 @@ const digestFactKeys = new Set([
 export const isPgProductionEnvironment = (env: string | undefined): boolean =>
   env !== undefined && /^prod(?:uction)?$/i.test(env.trim())
 
-const grantView = (scope: PgGrantScope): GrantPresentation => ({
+const grantView = (intent: object, scope: PgGrantScope): GrantPresentation => ({
   label: boundText(`${pgGrantReach(scope).charAt(0).toUpperCase()}${pgGrantReach(scope).slice(1)}`, renderBounds.label),
   tone: "info",
   items: [
     { label: "Action", ref: "/action", style: "code" },
     { label: "Target", ref: "/targetId", style: "code" },
     { label: "Operation", ref: "/operationId", style: "code" },
-    ...(scope.groupId === undefined ? [] : [{ label: "Session group", ref: "/groupId", style: "code" as const }]),
-    { label: "Machine name", ref: "/agentId", style: "code" },
+    ...(scope.groupId === undefined ? [] : [{ label: isCloudJobInstance(scope.groupId) ? "Run" : "Session group", ref: "/groupId", style: "code" } satisfies ViewItem]),
+    { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
     { label: "Minutes", ref: "/limit/minutes", style: "plain" },
     { label: "Uses", ref: "/limit/uses", style: "plain" },
   ],
@@ -71,7 +71,7 @@ export const pgPresenter: GatePresenter<PgGateTypes> = {
     }
     return sections
   },
-  grant: (_intent, _width, scope) => grantView(scope),
+  grant: (intent, _width, scope) => grantView(intent, scope),
   policyChange: pgPolicyChangePresentation,
   changes: {},
 }
@@ -86,7 +86,7 @@ export const pgGrantOffer = (policy: PgPolicy, intent: PgIntent): GrantOffer | n
   const { limit: _limit, ...withoutLimit } = scope
   const text = canonicalJson(withoutLimit)
   if (Result.isFailure(text)) return null
-  const shown = grantView(scope)
+  const shown = grantView(intent, scope)
   const group = grantOfferGroup(intent.instanceId)
   return {
     action: "pg.read",

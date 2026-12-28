@@ -23,6 +23,17 @@ export interface UnchangedFieldCheck {
   readonly message?: string
 }
 
+/** `grantDurations` is owner-only: no proposal edit sets it (C-policy-grant-durations). */
+export const grantDurationsUnchanged = (
+  base: { readonly grantDurations?: ReadonlyArray<number> },
+  desired: { readonly grantDurations?: ReadonlyArray<number> },
+) => ({
+  name: "grantDurations",
+  base: base.grantDurations ?? null,
+  desired: desired.grantDurations ?? null,
+  message: "grantDurations changes cannot be proposed; only the owner can change them on the policy page",
+})
+
 /** Standard 4-variant rule + grant-cap edit union shared by non-GitHub, non-pg gates. */
 export type RuleGrantCapEdit<R, A extends string, G extends { readonly action: A }> =
   | { readonly _tag: "AddRule"; readonly rule: R }
@@ -130,22 +141,24 @@ export const diffGrantCaps = <G extends { readonly action: string }>(
 
 /**
  * Lowers a desired policy of a gate whose edits are `AddRule`, `RemoveRule`,
- * `SetGrantCap`, and `RemoveGrantCap`. Any field listed in `unchangedFields`
- * that differs from `base` is refused.
+ * `SetGrantCap`, and `RemoveGrantCap`. Any field listed in `ownerFields`,
+ * and `grantDurations`, is refused when it differs from `base`.
  */
 export const lowerRuleAndGrantCapPolicy = <
   P extends {
     readonly rules: ReadonlyArray<unknown>
     readonly grantCaps: ReadonlyArray<{ readonly action: string }>
+    readonly grantDurations?: ReadonlyArray<number>
   },
 >(
   base: P,
   desired: P,
-  unchangedFields: ReadonlyArray<UnchangedFieldCheck> = [],
+  ownerFields: ReadonlyArray<UnchangedFieldCheck> = [],
 ): Result.Result<
   ReadonlyArray<RuleGrantCapEdit<P["rules"][number], P["grantCaps"][number]["action"], P["grantCaps"][number]>>,
   string
 > => {
+  const unchangedFields = [...ownerFields, grantDurationsUnchanged(base, desired)]
   const knownKeys = new Set<string>(["rules", "grantCaps", ...unchangedFields.map((field) => field.name)])
   for (const key of new Set([...Object.keys(base), ...Object.keys(desired)])) {
     if (!knownKeys.has(key)) {

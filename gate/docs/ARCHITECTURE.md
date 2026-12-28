@@ -159,6 +159,12 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
 - Gate labels are a list of label patterns. Adding or removing a gate label is
   `ask`; other labels are `allow`.
 - Grant cap overrides in a policy only tighten the cap in `docs/actions.md`.
+- A policy may set `grantDurations`, the times in minutes the approval page
+  offers for a grant: 1 to 8 whole numbers from 1 to 1440, ascending, each
+  once. Absent, it offers 15 min, 1 h, 4 h, 8 h and 24 h. Each approval offers
+  those under its grant cap and the cap itself, so the field raises no limit
+  and the evaluator ignores it. Only the person sets it, on the policy page:
+  no proposal can change it (C-policy-grant-durations).
 - Chatops commands are texts like `bors r+`. A comment, issue body or PR body
   that contains one is classified as the action that posts it plus the action
   the bot performs. The match folds both sides with `fold`

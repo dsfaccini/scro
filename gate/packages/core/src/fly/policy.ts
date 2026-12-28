@@ -16,6 +16,7 @@
 import { Schema } from "effect"
 import { CredentialId } from "../credential"
 import { GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { Mode } from "../mode"
 import { Glob, globMatches, globRank } from "../pattern"
 import {
@@ -68,6 +69,8 @@ export const FlyPolicy = Schema.Struct({
   rules: Schema.Array(FlyRule),
   /** Per-action grant caps. An override can only tighten the cap in `flyActions`. */
   grantCaps: Schema.Array(FlyGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type FlyPolicy = typeof FlyPolicy.Type
 

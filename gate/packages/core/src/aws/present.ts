@@ -11,7 +11,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { policyRedactedContext, policyRedactedItem, truncatedContext, truncatedItem, unshownContext, unshownItem } from "../unshown"
 import {
@@ -227,7 +227,7 @@ const approval = (intent: AwsIntent): ReadonlyArray<ViewSection> => {
     {
       title: "Request",
       items: [
-        { ref: "/agentId", label: "Machine name", style: "code" },
+        { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
         ...(intent.request.userAgent === undefined
           ? []
           : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
@@ -310,7 +310,7 @@ const grant = (intent: AwsIntent, width: string, scope: AwsGrantScope): GrantPre
       ...(scope.modelMatch === undefined ? [] : [{ ref: "/modelMatch", label: "Model match", style: "code" } satisfies ViewItem]),
       ...(scope.baseModel === undefined ? [] : [{ ref: "/baseModel", label: "Base model", style: "code" } satisfies ViewItem]),
       ...(scope.regionMatch === undefined ? [] : [{ ref: "/regionMatch", label: "Region match", style: "code" } satisfies ViewItem]),
-      { ref: "/agentId", label: "Machine name", style: "code" },
+      { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
       { ref: "/account", label: "Credential's account, which every bucket owner must be", style: "code" },
       { ref: "/width", label: "Width", style: "code" },
       ...(prefix === undefined ? [] : [{ ref: "/keyPrefix", label: "Any key under", style: "code" } satisfies ViewItem]),

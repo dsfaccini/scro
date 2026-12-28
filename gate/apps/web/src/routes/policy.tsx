@@ -83,7 +83,7 @@ function PolicyPage() {
   /** "Always allow this bot command on this repo", from an approval page (persona-03 §4). */
   const [wanted, setWanted] = useState<string | null>(null)
   const handledWanted = useRef(false)
-  const flushPendingRef = useRef<(() => Policy) | null>(null)
+  const flushPendingRef = useRef<(() => Policy | null) | null>(null)
 
   useEffect(() => {
     if (inForce === null || gate !== "github" || window.location.hash !== "#read-credential") return
@@ -235,7 +235,8 @@ function PolicyPage() {
   )
 
   const review = (draft: Policy) => {
-    const flushed = flushPendingRef.current?.() ?? draft
+    const flushed = flushPendingRef.current === null ? draft : flushPendingRef.current()
+    if (flushed === null) return
     if (flushed !== draft) send({ _tag: "Edit", draft: flushed })
     return run(async () => {
       const result = await postJson("/api/policy/review", { base: inForce.version, policy: flushed }, PolicyReview)

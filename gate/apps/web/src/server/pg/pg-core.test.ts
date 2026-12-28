@@ -426,4 +426,40 @@ describe("action.v1 and pg gate", () => {
     assert.strictEqual(loosePres.summary.tightening_count, 0)
     assert.strictEqual(loosePres.summary.loosening.length, 2)
   })
+
+  it("labels a cloud job's pg grant as Cloud job and Run, and a forwarder session group as Machine name and Session group", () => {
+    const vectorPath = resolve(import.meta.dirname, "../../../../../../proxy/docs/testdata/action_v1.json")
+    const vec = Schema.decodeUnknownSync(VectorSchema)(JSON.parse(readFileSync(vectorPath, "utf8")))
+    const call = classifyPgActionV1(vec.action)
+    const labels = (instanceId: string) => {
+      const intent = buildPgIntentFromAction({
+        agentId: "ci-hello",
+        instanceId,
+        requestId: "req_abcdefghijklmnopqrstuy",
+        url: `https://pg.scro.agent/mcp/${call.targetId}`,
+        bodyHmac: "c".repeat(64),
+        action: call,
+        credential: { id: call.credentialId },
+      })
+      return pgPresenter
+        .grant(intent, "operation", {
+          action: "pg.read",
+          agentId: "ci-hello",
+          groupId: instanceId,
+          targetId: call.targetId,
+          operationId: call.operationId,
+          limit: { minutes: 60, uses: 10 },
+        })
+        .items.filter((item) => item.ref === "/agentId" || item.ref === "/groupId")
+        .map((item) => [item.ref, item.label])
+    }
+    assert.deepStrictEqual(labels("jwt:ci:repo:octo/hello:run:42"), [
+      ["/groupId", "Run"],
+      ["/agentId", "Cloud job"],
+    ])
+    assert.deepStrictEqual(labels("fw:AAECAwQFBgc:g_sess01"), [
+      ["/groupId", "Session group"],
+      ["/agentId", "Machine name"],
+    ])
+  })
 })

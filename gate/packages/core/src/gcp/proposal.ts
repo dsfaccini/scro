@@ -70,16 +70,13 @@ const applyEdit = (draft: Draft, edit: GcpPolicyEdit): string | undefined => {
 
 /** The policy `edits` make of `policy`, or the conflict: an edit that does not apply, or an invalid result. */
 export const applyGcpEdits = (policy: GcpPolicy, edits: ReadonlyArray<GcpPolicyEdit>): Result.Result<GcpPolicy, EditConflict> => {
-  const draft: Draft = { rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
+  const draft = { ...policy, rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
   for (const [index, edit] of edits.entries()) {
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(GcpPolicy)({
-      ...draft,
-      ...(policy.payloadVisibility === undefined ? {} : { payloadVisibility: policy.payloadVisibility }),
-    }),
+    Schema.decodeUnknownResult(GcpPolicy)(draft),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
 }

@@ -312,6 +312,7 @@ const cloudflareOptions = (policy: CloudflarePolicy, intent: CloudflareIntent) =
     action: action.action,
     phrase: cloudflareReachPhrase(action.action, action.resource),
     offer: cloudflareGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: cloudflareActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, operationIn(intent), width),
     preselected: opensOn(action),

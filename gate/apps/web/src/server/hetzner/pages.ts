@@ -188,7 +188,7 @@ const widthWords = (
       reach: grantReach(scope),
       parts: grantSentence(scope),
       cap: widthCap,
-      durations: durationsUnder(widthCap.minutes),
+      durations: durationsUnder(widthCap.minutes, policy.grantDurations),
       uses: widthCap.uses,
       tone: "warning" as const,
       prefixDefault: scope.prefix,
@@ -202,7 +202,7 @@ const widthWords = (
       reach: grantReach(scope),
       parts: teardownSentence(oneServer("create", scope.server), "server"),
       cap: widthCap,
-      durations: durationsUnder(widthCap.minutes),
+      durations: durationsUnder(widthCap.minutes, policy.grantDurations),
       uses: widthCap.uses,
     }
   }
@@ -212,7 +212,7 @@ const widthWords = (
     reach: grantReach(scope),
     parts: grantSentence(scope),
     cap: widthCap,
-    durations: durationsUnder(widthCap.minutes),
+    durations: durationsUnder(widthCap.minutes, policy.grantDurations),
     uses: widthCap.uses,
   }
 }
@@ -272,6 +272,7 @@ const hetznerOptions = (policy: HetznerPolicy, intent: HetznerIntent) => {
     agentId: intent.agentId,
     action: action.action,
     offer,
+    grantDurations: policy.grantDurations,
     capReason: hetznerActions[action.action].capReason,
     ...(action.action === "server.create" ? { grantLabel: "Create servers" } : {}),
     width: (width) => widthWords(policy, intent.agentId, action, width, bodyHmac, bodyNoNameHmac),

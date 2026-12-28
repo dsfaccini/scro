@@ -69,7 +69,7 @@ const applyEdit = (draft: Draft, edit: CloudflarePolicyEdit): string | undefined
 
 /** The policy `edits` make of `policy`, or the conflict: an edit that does not apply, or an invalid result. */
 export const applyCloudflareEdits = (policy: CloudflarePolicy, edits: ReadonlyArray<CloudflarePolicyEdit>): Result.Result<CloudflarePolicy, EditConflict> => {
-  const draft: Draft = { rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
+  const draft = { ...policy, rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
   for (const [index, edit] of edits.entries()) {
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))

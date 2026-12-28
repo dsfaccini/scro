@@ -7,19 +7,20 @@
  * classified action, never from the agent's text. GitHub's are
  * `../github/approval-options.ts`.
  */
-import { actionLabel, canScopeRuleToAgent, type GrantLimit, type GrantOffer, namedTarget, operationSentence, type OperationWords, type ReachPhrase, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, type TeardownCreate, teardownSentence, teardownStillAsks, teardownWidth, titleSentence, titleWords, type ViewSection } from "@scro/core"
+import { actionLabel, canScopeRuleToAgent, grantDurationsOf, type GrantLimit, type GrantOffer, namedTarget, operationSentence, type OperationWords, type ReachPhrase, revealInvisible, ruleSentence, type ScopeAxis, type Sentence, type TeardownCreate, teardownSentence, teardownStillAsks, teardownWidth, titleSentence, titleWords, type ViewSection } from "@scro/core"
 import type { ApprovalOptions, StopAskingMachineOption, StopAskingReach } from "../../lib/approval-api"
 import { formatCapLimit, formatCapReason } from "../../lib/cap-reason"
 
 /**
- * 15 min, 1 h, 4 h, 8 h and 24 h, those under the cap, and the cap itself
- * (approval-options §6.3, C-grant-duration-choices). The first is the one the
- * page picks: 4 h when it is one of them, else 1 h, else the cap; 15 min only
- * when it is the cap.
+ * The policy's grant durations (15 min, 1 h, 4 h, 8 h and 24 h unless it sets
+ * its own), those under the cap, and the cap itself (approval-options §6.3,
+ * C-grant-duration-choices, C-policy-grant-durations). The first is the one
+ * the page picks: 4 h when it is one of them, else 1 h, else the longest up to
+ * 4 h, else the shortest.
  */
-export const durationsUnder = (cap: number): ReadonlyArray<number> => {
-  const offered = [...[15, 60, 240, 480, 1440].filter((m) => m < cap), cap]
-  const first = offered.includes(240) ? 240 : offered.includes(60) ? 60 : cap
+export const durationsUnder = (cap: number, grantDurations: ReadonlyArray<number> | undefined): ReadonlyArray<number> => {
+  const offered = [...grantDurationsOf(grantDurations === undefined ? {} : { grantDurations }).filter((m) => m < cap), cap]
+  const first = [240, 60].find((m) => offered.includes(m)) ?? offered.findLast((m) => m <= 240) ?? Math.min(...offered)
   return [first, ...offered.filter((m) => m !== first)]
 }
 
@@ -78,6 +79,8 @@ export const gateApprovalOptions = (input: {
   /** What a yes to any request of the action lets the agent do. */
   readonly phrase?: ReachPhrase | undefined
   readonly offer: GrantOffer | null
+  /** The policy's own grant durations; `undefined` for the defaults. */
+  readonly grantDurations: ReadonlyArray<number> | undefined
   readonly grantLabel?: string
   readonly capReason?: string | undefined
   readonly width: (width: string) => { readonly chip: string; readonly reach: string; readonly parts?: Sentence; readonly cap?: GrantLimit; readonly tone?: "info" | "warning" | "danger" } | undefined
@@ -119,7 +122,8 @@ export const gateApprovalOptions = (input: {
       : {
           label: input.grantLabel ?? "Requests like this",
           widths,
-          durations: durationsUnder(offer.cap.minutes),
+          durations: durationsUnder(offer.cap.minutes, input.grantDurations),
+          ...(input.grantDurations === undefined ? {} : { grantDurations: input.grantDurations }),
           uses: offer.cap.uses,
           usesNoun: "uses",
           ...(input.capReason === undefined ? {} : { capReason: formatCapReason(input.capReason, offer.cap) }),

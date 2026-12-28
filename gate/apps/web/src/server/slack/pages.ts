@@ -257,6 +257,7 @@ const options = (policy: SlackPolicy, intent: SlackIntent): ApprovalOptions | nu
     agentId: intent.agentId,
     action: action.action,
     offer: slackGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: slackActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, width),
     preselected: undefined,
@@ -284,7 +285,7 @@ const options = (policy: SlackPolicy, intent: SlackIntent): ApprovalOptions | nu
       ...(sendsMessages(action) ? { usesNoun: "messages" } : {}),
       widths: base.forAWhile.widths.map((width) => ({
         ...width,
-        ...(width.cap === undefined ? {} : { durations: durationsUnder(width.cap.minutes), uses: width.cap.uses }),
+        ...(width.cap === undefined ? {} : { durations: durationsUnder(width.cap.minutes, policy.grantDurations), uses: width.cap.uses }),
         stillAsks: asksAnyway,
       })),
     },

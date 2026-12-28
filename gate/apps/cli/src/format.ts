@@ -197,6 +197,7 @@ export const formatPolicy = (reply: PolicyReply): ReadonlyArray<string> => {
     `gate labels: ${list(policy.gateLabels)}`,
     `merge labels (adding one that is a gate label freezes the PR's head branch): ${list([...builtInMergeLabels, ...(policy.mergeLabels ?? [])])}`,
     `grant caps: ${policy.grantCaps.length === 0 ? "built-in" : policy.grantCaps.map((c) => `${c.action} ${capText(c.cap)}`).join(", ")}`,
+    `grant durations: ${policy.grantDurations === undefined ? "built-in" : policy.grantDurations.map((m) => `${m} min`).join(", ")}`,
     `chatops: ${
       policy.chatops.length === 0
         ? "none"

@@ -4,7 +4,7 @@
  */
 import { Result, Schema } from "effect"
 import type { GatePresenter } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import {
@@ -48,7 +48,7 @@ const grantLabel = (scope: McpGrantScope): string => {
   return boundText(`Prompt ${target} on ${cred}`, renderBounds.label)
 }
 
-const grantView = (scope: McpGrantScope) => ({
+const grantView = (intent: object, scope: McpGrantScope) => ({
   label: grantLabel(scope),
   tone: "warning" as const,
   items: [
@@ -56,7 +56,7 @@ const grantView = (scope: McpGrantScope) => ({
     { label: "Server credential", ref: "/credential", style: "code" as const },
     { label: scope.width === "tool" ? "Tool" : scope.width === "prompt" ? "Prompt" : "URI", ref: "/target", style: "code" as const },
     ...(scope.schemaSha256 === undefined ? [] : [{ label: "Schema SHA-256", ref: "/schemaSha256", style: "code" as const }]),
-    { label: "Machine name", ref: "/agentId", style: "code" as const },
+    { label: agentIdLabel(intent), ref: "/agentId", style: "code" as const },
     { label: "Width", ref: "/width", style: "code" as const },
     { label: "Minutes", ref: "/limit/minutes", style: "plain" as const },
     { label: "Uses", ref: "/limit/uses", style: "plain" as const },
@@ -86,14 +86,14 @@ export const mcpPresenter: GatePresenter<McpGateTypes> = {
       {
         title: "Details",
         items: [
-          { label: "Machine name", ref: "/agentId", style: "code" },
+          { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
           { label: "Credential", ref: "/credential/id", style: "code" },
           ...detailItems,
         ],
       },
     ]
   },
-  grant: (_intent, _width, scope) => grantView(scope),
+  grant: (intent, _width, scope) => grantView(intent, scope),
   policyChange: mcpPolicyChangePresentation,
   changes: {},
 }
@@ -109,7 +109,7 @@ export const mcpGrantOffer = (policy: McpPolicy, intent: McpIntent): GrantOffer 
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
     if (Result.isFailure(text)) return []
-    const shown = grantView(scope)
+    const shown = grantView(intent, scope)
     return [{ width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }]
   })
   const group = grantOfferGroup("instanceId" in intent ? intent.instanceId : undefined)

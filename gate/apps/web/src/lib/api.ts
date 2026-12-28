@@ -1,4 +1,4 @@
-import { EmptyDiffReason, ShadowedRule, ShadowWarning } from "@scro/core"
+import { EmptyDiffReason, GrantDurationsChange, ShadowedRule, ShadowWarning } from "@scro/core"
 import {
   ActionName,
   ChatopsFinding,
@@ -170,6 +170,8 @@ export const PolicyReview = Schema.Struct({
   standingDenies: Schema.Array(StandingDeny),
   /** Incomparable stricter-rule shadow warnings in the draft policy. */
   shadowWarnings: Schema.optionalKey(Schema.Array(ShadowWarning)),
+  /** The grant durations the policy offers, when they change: no access changes. */
+  grantDurations: Schema.optionalKey(GrantDurationsChange),
 })
 export type PolicyReview = typeof PolicyReview.Type
 
@@ -283,6 +285,8 @@ export const GateReview = Schema.Struct({
   /** Added/edited rules shadowed by a stricter covering rule when not already listed in `shadowWarnings`. */
   shadowedRules: Schema.optionalKey(Schema.Array(ShadowedRule)),
   beyondDefaults: Schema.optionalKey(Schema.Boolean),
+  /** The grant durations the policy offers, when they change: no access changes. */
+  grantDurations: Schema.optionalKey(GrantDurationsChange),
 })
 export type GateReview = typeof GateReview.Type
 

@@ -1,10 +1,11 @@
+import { defaultGrantDurations } from "@scro/core"
 import { clockTime } from "./time"
 
 /** Quick duration presets shared across Gate and Vault approval pickers, in minutes. */
 export const APPROVAL_DURATION_PRESETS: ReadonlyArray<number> = [15, 60, 240]
 
 /** All standard preset chips that may appear on an approval Time row (including locked over-cap chips). */
-export const APPROVAL_DISPLAY_PRESETS: ReadonlyArray<number> = [15, 60, 240, 480, 1440]
+export const APPROVAL_DISPLAY_PRESETS: ReadonlyArray<number> = defaultGrantDurations
 
 /** Unit multipliers for human duration strings, in minutes. */
 const DURATION_UNITS: ReadonlyMap<string, number> = new Map([
@@ -53,12 +54,13 @@ export const hasCustomDuration = (cap: number, presets: ReadonlyArray<number> = 
 }
 
 /**
- * Build the ordered list of preset chips for an approval Time row.
- * Includes standard chips above `cap` so over-cap options stay visible as dashed/locked chips.
- * Always includes `cap` itself when it is not already in the standard list (e.g. `90 min`).
+ * Build the ordered list of preset chips for an approval Time row, from the
+ * grant durations the policy sets, or the standard ones when it sets none.
+ * Includes chips above `cap` so over-cap options stay visible as dashed/locked chips.
+ * Always includes `cap` itself when it is not already in the list (e.g. `90 min`).
  */
-export const timeRowPresets = (cap: number, _offered: ReadonlyArray<number> = []): ReadonlyArray<number> => {
-  const set = new Set<number>(APPROVAL_DISPLAY_PRESETS)
+export const timeRowPresets = (cap: number, grantDurations: ReadonlyArray<number> = APPROVAL_DISPLAY_PRESETS): ReadonlyArray<number> => {
+  const set = new Set<number>(grantDurations)
   if (cap >= 1) set.add(cap)
   return [...set].sort((a, b) => a - b)
 }

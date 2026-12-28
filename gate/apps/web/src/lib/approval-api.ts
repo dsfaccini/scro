@@ -242,6 +242,8 @@ export const ApprovalOptions = Schema.Struct({
       widths: Schema.Array(ForAWhileWidth),
       /** The durations to pick from, in minutes, 4 h first when it fits. */
       durations: Schema.Array(Schema.Int),
+      /** The policy's own grant durations, those over the grant cap too; absent when the policy sets none. */
+      grantDurations: Schema.optionalKey(Schema.Array(Schema.Int)),
       /** The grant's uses: the cap's, a runaway bound the details state. */
       uses: Schema.Int,
       /** What the uses count: `pushes`. */

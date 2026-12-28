@@ -96,6 +96,8 @@ export interface PolicyShape<R extends RuleShape = RuleShape> {
   readonly rules: ReadonlyArray<R>
   /** Per-action grant caps. An override can only tighten the action's built-in cap. */
   readonly grantCaps: ReadonlyArray<{ readonly action: string; readonly cap: GrantCap }>
+  /** The minutes the approval page offers for a grant (`grant-durations.ts`); absent: the defaults. The evaluator ignores it. */
+  readonly grantDurations?: ReadonlyArray<number>
 }
 
 export type RuleMatchOf<K> =

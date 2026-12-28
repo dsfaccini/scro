@@ -132,7 +132,8 @@ const forAWhile = (policy: Policy, action: IntentAction, offer: GrantOffer): App
   return {
     label: kindLabel(action),
     widths,
-    durations: durationsUnder(offer.cap.minutes),
+    durations: durationsUnder(offer.cap.minutes, policy.grantDurations),
+    ...(policy.grantDurations === undefined ? {} : { grantDurations: policy.grantDurations }),
     uses: offer.cap.uses,
     usesNoun: usesNoun(action.action),
     ...(capReason === undefined ? {} : { capReason }),
