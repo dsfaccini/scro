@@ -50,6 +50,7 @@ func TestCounterLists(t *testing.T) {
 		"jwt_profiles":          counters.JWTProfiles,
 		"passkey_kinds":         counters.PasskeyKinds,
 		"google_scopes":         counters.GoogleWorkspaceScopes,
+		"field_placements":      counters.FieldPlacements,
 		"incidents":             counters.IncidentKinds,
 		"recovery_roles":        counters.RecoveryTransitions,
 		"credential_requests":   counters.RequestKinds,
@@ -94,6 +95,10 @@ func TestCountersHoldNoRecordText(t *testing.T) {
 		Credentials: []store.Credential{
 			{ID: "github-" + marker, Gate: "github", Allow: rule("api.github.com"), Label: marker, Folder: marker, Env: []string{"ACME_INTERNAL_KEY"}},
 			{ID: marker, Allow: rule(marker + ".example.com"), Placeholder: "scro-" + marker},
+			{ID: "custom-x1", Allow: rule(marker + ".example.com"), Fields: []store.Field{{Name: "acme", Kind: store.FieldSecret, Env: "ACME_INTERNAL_KEY"}},
+				Inject: []store.Injection{{Host: marker + ".example.com", Scheme: store.SchemeFields, Place: []store.Placement{
+					{In: store.PlaceHeader, Name: marker, Value: "{acme}"}, {In: store.PlaceHeader, Name: "X-" + marker, Value: "{acme}"}, {In: store.PlaceQuery, Name: marker, Value: "{acme}"},
+					{In: marker, Value: "{acme}"}}}}},
 			{ID: "old-" + marker, Allow: rule("api.hetzner.cloud")},
 			{ID: "zai-coding-plan-x1", Allow: rule("api.z.ai")},
 			{ID: "openai-x1", Gate: "llm", Allow: rule("api.openai.com")},
@@ -112,12 +117,13 @@ func TestCountersHoldNoRecordText(t *testing.T) {
 	}
 	inv := admin.CounterInventory(state)
 	want := counters.Inventory{
-		Credentials:             7,
-		CredentialsByGate:       counters.Counts{"github": 1, "llm": 1, "googleworkspace": 1, "none": 3},
-		CredentialsSkippingGate: counters.Counts{"hetzner": 1},
-		CredentialsByPreset:     counters.Counts{"github": 1, "custom": 2, "hetzner-cloud": 1, "zai-coding-plan": 1, "openai": 1, "google-workspace": 1},
-		GoogleWorkspaceAccess:   counters.Counts{"gmail.readonly": 1},
-		Tokens:                  4, TokensByKeyTier: counters.Counts{"tpm2": 1, "bearer": 2}, TokensWide: 1, TokensWithAlerts: 1,
+		Credentials:               8,
+		CredentialsByGate:         counters.Counts{"github": 1, "llm": 1, "googleworkspace": 1, "none": 4},
+		CredentialsSkippingGate:   counters.Counts{"hetzner": 1},
+		CredentialsByPreset:       counters.Counts{"github": 1, "custom": 3, "hetzner-cloud": 1, "zai-coding-plan": 1, "openai": 1, "google-workspace": 1},
+		CredentialFieldPlacements: counters.Counts{"header": 1, "query": 1},
+		GoogleWorkspaceAccess:     counters.Counts{"gmail.readonly": 1},
+		Tokens:                    4, TokensByKeyTier: counters.Counts{"tpm2": 1, "bearer": 2}, TokensWide: 1, TokensWithAlerts: 1,
 		JWTTrusts: 2, JWTTrustsByProfile: counters.Counts{"oidc": 1}, Passkeys: counters.Counts{"approves only": 1},
 	}
 	if !reflect.DeepEqual(inv, want) {

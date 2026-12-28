@@ -162,6 +162,8 @@ export const presetNames = [
 ] as const
 
 export const googleScopes = ["gmail.readonly", "gmail.modify", "gmail.send", "drive.readonly", "drive.file", "drive", "calendar.readonly", "calendar.events"] as const
+/** Where a credential's fields go in a request. */
+export const fieldPlacements = ["header", "basic", "query"] as const
 export const keyTiers = ["secure_enclave", "tpm2", "forwarder", "bearer"] as const
 export const jwtProfiles = ["oidc", "wag", "github-actions", "claude-tag"] as const
 export const passkeyKinds = ["unlocks", "approves only"] as const

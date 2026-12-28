@@ -51,10 +51,11 @@ func filledCounters() *fakeCounters {
 	return &fakeCounters{
 		inventory: &counters.Inventory{
 			Credentials: 8, CredentialsByGate: n(map[string]uint64{"github": 2, "llm": 1, "none": 5}),
-			CredentialsSkippingGate: n(map[string]uint64{"hetzner": 1}),
-			CredentialsByPreset:     n(map[string]uint64{"github": 2, "openai": 3, "custom": 3}),
-			GoogleWorkspaceAccess:   n(map[string]uint64{"gmail.readonly": 1}),
-			Tokens:                  9, TokensByKeyTier: n(map[string]uint64{"tpm2": 1, "bearer": 8}), TokensWide: 1, TokensWithAlerts: 4,
+			CredentialsSkippingGate:   n(map[string]uint64{"hetzner": 1}),
+			CredentialsByPreset:       n(map[string]uint64{"github": 2, "openai": 3, "custom": 3}),
+			CredentialFieldPlacements: n(map[string]uint64{"header": 1, "query": 1}),
+			GoogleWorkspaceAccess:     n(map[string]uint64{"gmail.readonly": 1}),
+			Tokens:                    9, TokensByKeyTier: n(map[string]uint64{"tpm2": 1, "bearer": 8}), TokensWide: 1, TokensWithAlerts: 4,
 			JWTTrusts: 1, JWTTrustsByProfile: n(map[string]uint64{"github-actions": 1}),
 			Passkeys: n(map[string]uint64{"unlocks": 2, "approves only": 1}),
 		},

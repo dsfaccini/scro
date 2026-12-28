@@ -89,6 +89,8 @@ var (
 	// GoogleWorkspaceScopes are the scopes scro key add google-workspace
 	// offers, without their common prefix.
 	GoogleWorkspaceScopes = []string{"gmail.readonly", "gmail.modify", "gmail.send", "drive.readonly", "drive.file", "drive", "calendar.readonly", "calendar.events"}
+	// FieldPlacements are where a credential's fields go in a request.
+	FieldPlacements = []string{"header", "basic", "query"}
 	// Windows are the window chips, shortest first; Window rounds up to one.
 	Windows = []string{"15m", "1h", "4h", "12h", "24h", "3d", "7d", "longer"}
 	// RefusalKinds are the proxy process's own refusals, sorted.
@@ -262,14 +264,17 @@ type Inventory struct {
 	CredentialsByGate       Counts `json:"credentials_by_gate"`
 	CredentialsSkippingGate Counts `json:"credentials_skipping_gate"`
 	CredentialsByPreset     Counts `json:"credentials_by_preset"`
-	GoogleWorkspaceAccess   Counts `json:"google_workspace_access"`
-	Tokens                  uint64 `json:"tokens"`
-	TokensByKeyTier         Counts `json:"tokens_by_key_tier"`
-	TokensWide              uint64 `json:"tokens_wide"`
-	TokensWithAlerts        uint64 `json:"tokens_with_alerts"`
-	JWTTrusts               uint64 `json:"jwt_trusts"`
-	JWTTrustsByProfile      Counts `json:"jwt_trusts_by_profile"`
-	Passkeys                Counts `json:"passkeys"`
+	// CredentialFieldPlacements counts each credential once for each kind of
+	// placement it has.
+	CredentialFieldPlacements Counts `json:"credential_field_placements"`
+	GoogleWorkspaceAccess     Counts `json:"google_workspace_access"`
+	Tokens                    uint64 `json:"tokens"`
+	TokensByKeyTier           Counts `json:"tokens_by_key_tier"`
+	TokensWide                uint64 `json:"tokens_wide"`
+	TokensWithAlerts          uint64 `json:"tokens_with_alerts"`
+	JWTTrusts                 uint64 `json:"jwt_trusts"`
+	JWTTrustsByProfile        Counts `json:"jwt_trusts_by_profile"`
+	Passkeys                  Counts `json:"passkeys"`
 }
 
 // Settings are the proxy settings telemetry counts: flags only, with no size,

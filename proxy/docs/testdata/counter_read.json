@@ -3,6 +3,7 @@
     "batch_offers": ["stored", "rejected", "closed"],
     "credential_gates": ["aws", "azure", "cloudflare", "fly", "gcp", "github", "googleworkspace", "hetzner", "llm", "mcp", "polar", "railway", "slack", "ssbroker", "none"],
     "credential_requests": ["plain", "secret_page", "named", "change", "names", "rules"],
+    "field_placements": ["header", "basic", "query"],
     "gates": ["aws", "azure", "cloudflare", "fly", "gcp", "github", "googleworkspace", "hetzner", "llm", "mcp", "polar", "railway", "slack", "ssbroker"],
     "google_scopes": ["gmail.readonly", "gmail.modify", "gmail.send", "drive.readonly", "drive.file", "drive", "calendar.readonly", "calendar.events"],
     "incidents": ["anomaly.key_proof", "anomaly.source_cidr", "canary.forwarder_token", "canary.proxy_token", "canary.placeholder"],
@@ -34,6 +35,10 @@
           "custom": 3,
           "github": 2,
           "openai": 3
+        },
+        "credential_field_placements": {
+          "header": 1,
+          "query": 1
         },
         "google_workspace_access": {
           "gmail.readonly": 1
