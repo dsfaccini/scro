@@ -260,6 +260,45 @@ SH
   echo "ok: upgrade --finish restores the agent route once the selected services answer, before the unlock"
 )
 
+# set-telemetry writes one closed value and restarts the gate process only; telemetry prints the log escaped.
+# shellcheck disable=SC2034,SC2317,SC2329
+telemetry_controls() (
+  local kit=$1 fixture=$2 out bad proxy_changed=1 log_text=''
+  # shellcheck source=/dev/null
+  source "$kit"
+  mkdir -p "$fixture"
+  DEPLOY=$fixture
+  printf 'SCRO_GATE_HOST=scro.example.com\nSCRO_GATE_SEAM_SECRET=kept\n' >"$DEPLOY/.env"
+  service_needs_recreate() { [[ $1 != proxy || $proxy_changed == 1 ]] && echo "its image changed"; }
+  apply_restart() { echo restarted; }
+  compose() { [[ $1 == exec ]] || return 1; printf '%s' "$log_text"; }
+
+  for bad in '' yes 'on
+CF_API_TOKEN=x'; do
+    if out=$(cmd_set_telemetry "$bad" 2>&1); then fail "set-telemetry accepted a value off its list: $bad"; fi
+  done
+  if out=$(cmd_set_telemetry local 2>&1); then fail "set-telemetry would have restarted the proxy process: $out"; fi
+  [[ $(cat "$DEPLOY/.env") == $'SCRO_GATE_HOST=scro.example.com\nSCRO_GATE_SEAM_SECRET=kept' ]] ||
+    fail "a refused set-telemetry changed deploy/.env"
+  [[ $(cmd_telemetry) == $'setting: off\nno report yet' ]] || fail "telemetry before any report: $(cmd_telemetry)"
+
+  proxy_changed=0
+  out=$(cmd_set_telemetry local) || fail "set-telemetry local failed: $out"
+  [[ $out == *restarted* && $(env_get SCRO_GATE_TELEMETRY) == local && $(env_get SCRO_GATE_SEAM_SECRET) == kept ]] ||
+    fail "set-telemetry did not save and restart: $out"
+  [[ " ${HOST_KEYS[*]} " == *" SCRO_GATE_TELEMETRY "* ]] || fail "reset would drop the telemetry setting"
+
+  log_text='{"week":"2026-W47","outcome":"failed","status":503,"body":"{\"agents\":1}"}
+{"week":"2026-W48","outcome":"local\u001b[2J","status":null,"body":"{\"agents\":2}"}
+'
+  out=$(cmd_telemetry) || fail "telemetry failed: $out"
+  [[ $out == $'setting: local\n2026-W47: failed (HTTP 503)\n2026-W48: local\\u001b[2J\nlatest report:\n{\n  "agents": 2\n}' ]] ||
+    fail "telemetry printed: $out"
+  log_text='not json'
+  if out=$(cmd_telemetry 2>&1); then fail "telemetry hid a log that does not read: $out"; fi
+  echo "ok: set-telemetry takes four values and restarts only the gate process, and telemetry prints the log"
+)
+
 # Exercise each inspect label lookup with real Docker metadata and inert callers.
 # The sourced kit calls the stubs below.
 # shellcheck disable=SC2034,SC2317,SC2329
@@ -1224,6 +1263,7 @@ r21_bridge_controls "$kit"
 r21_admission_controls "$kit" "$t/r21-admission"
 upgrade_finish_controls "$kit" "$t/upgrade-finish"
 inspect_label_controls "$kit" "$t/inspect-labels"
+telemetry_controls "$kit" "$t/telemetry"
 (
   staged=$t/scro.new/gate/deploy
   mkdir -p "$staged/host" "$staged/admission-fence"

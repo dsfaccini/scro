@@ -170,7 +170,7 @@ export function McpStoreChoice({ credentialId }: { readonly credentialId: string
             signLabel="Sign on the vault page"
             onSign={() =>
               handOff(async () => {
-                await signOnVault("/api/policy/drafts", { gate: "mcp", base: reviewing.review.base, policy: reviewing.review.policy })
+                await signOnVault("/api/policy/drafts", { gate: "mcp", base: reviewing.review.base, policy: reviewing.review.policy, storeChoice: true })
                 return true
               })
             }

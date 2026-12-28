@@ -262,6 +262,8 @@ type Cache struct {
 	// stamp in state.json. Returns false after credential.replace or delete.
 	CurrentStamp func(credID, credStamp string) bool
 	Now          func() time.Time
+	// Refreshed, when set, runs once for each upstream refresh persisted.
+	Refreshed func()
 
 	mu      sync.Mutex
 	fileMu  sync.Mutex
@@ -509,6 +511,9 @@ func (c *Cache) AccessToken(
 		}
 		e.failed, e.failure = now, err
 		return nil, err
+	}
+	if c.Refreshed != nil {
+		c.Refreshed()
 	}
 	// Re-check after disk write in case Vault.OnClose or credential.replace raced with fsync.
 	if c.clearedSince(epoch) {

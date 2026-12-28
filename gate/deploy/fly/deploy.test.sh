@@ -83,6 +83,7 @@ good=(--prefix you --region fra --gate-host scro.example.com --vault-host vault.
 for bad in "--prefix you --region fra --gate-host scro.example.com" \
   "--prefix you --region fra --gate-host vault.example.com --vault-host vault.example.com" \
   "--prefix you --region fra --gate-host a.vault.example.com --vault-host vault.example.com" \
+  "--prefix you --region fra --gate-host scro.example.com --vault-host vault.example.com --telemetry yes" \
   "--prefix You --region fra --gate-host scro.example.com --vault-host vault.example.com"; do
   # shellcheck disable=SC2086 # the flags split on purpose
   if run $bad 2>/dev/null; then fail "accepted: $bad"; fi
@@ -118,6 +119,8 @@ gate -c fly.caddy.toml --ha=false --no-public-ips --yes --buildkit-addr tcp://12
 
 grep -qx '  SCRO_GATE_ORIGIN = "https://scro.example.com"' "$t/scro/gate/fly.gate.toml" || fail "gate config"
 grep -qx '  SCRO_GATE_PROXY_FETCH_URL = "http://you-proxy.internal:8082"' "$t/scro/gate/fly.gate.toml" || fail "gate fetch URL"
+grep -qx '  SCRO_GATE_TELEMETRY = "off"' "$t/scro/gate/fly.gate.toml" || fail "telemetry is not off by default"
+grep -qx '  SCRO_GATE_DEPLOYMENT = "fly"' "$t/scro/gate/fly.gate.toml" || fail "gate deployment"
 grep -qx '  SCRO_PROXY_SELF_ADDRS = "203.0.113.1,2001:db8::2"' "$t/scro/proxy/fly.proxy.toml" || fail "proxy self addresses"
 grep -qx '  SCRO_PROXY_VAULT_ORIGIN = "https://vault.example.com"' "$t/scro/proxy/fly.proxy.toml" || fail "vault origin"
 [[ $(grep -c '^\[\[services\]\]' "$t/scro/gate/fly.caddy.toml") == 2 ]] || fail "Caddy services"
@@ -126,7 +129,8 @@ grep -qx '  scro.example.com A 203.0.113.3' <<<"$out" || fail "DNS records: $out
 grep -qx '  vault.example.com AAAA 2001:db8::4' <<<"$out" || fail "DNS records: $out"
 
 cp "$t/state/apps" "$t/apps.1"
-run "${good[@]}" >/dev/null
+run "${good[@]}" --telemetry local >/dev/null
+grep -qx '  SCRO_GATE_TELEMETRY = "local"' "$t/scro/gate/fly.gate.toml" || fail "--telemetry was not written"
 [[ $(cat "$t/state/apps") == $(cat "$t/apps.1") && $(wc -l <"$t/state/volumes") -eq 3 && $(wc -l <"$t/state/ips") -eq 4 ]] ||
   fail "the second run created again"
 [[ $(grep -c '^SCRO_GATE_SEAM_SECRET=' "$t/state/secrets-you-gate") == 1 ]] || fail "the second run set a new seam secret"

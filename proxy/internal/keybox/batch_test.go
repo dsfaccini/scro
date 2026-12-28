@@ -2,6 +2,7 @@ package keybox
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -79,5 +80,33 @@ func TestBatch(t *testing.T) {
 	}
 	if err := e.box.Reject(id(3)); !errors.Is(err, ErrNotBatch) {
 		t.Fatalf("rejected an offer of one key: %v", err)
+	}
+}
+
+// Each batch offer reports its end once: stored, rejected, or closed by its
+// time or a lock while it waited. Another offer reports none.
+func TestBatchEnded(t *testing.T) {
+	e := newEnv(t)
+	var ended []OfferState
+	e.box.o.BatchEnded = func(s OfferState) { ended = append(ended, s) }
+	for n := byte(1); n <= 4; n++ {
+		o := batch(n)
+		if n == 4 {
+			o = Offer{ID: id(4), Preset: "openai", Sender: mac, Ciphertext: []byte("one")}
+		}
+		if _, err := e.box.Send(o, code); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.box.StoreBatch(id(1), make([]StoredResult, 3)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.box.Reject(id(2)); err != nil {
+		t.Fatal(err)
+	}
+	e.box.Close()
+	e.box.Close()
+	if !slices.Equal(ended, []OfferState{Stored, Rejected, OfferClosed}) {
+		t.Fatalf("ended = %v", ended)
 	}
 }

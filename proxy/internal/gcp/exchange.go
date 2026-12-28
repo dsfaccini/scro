@@ -80,6 +80,12 @@ func NewExchanger(client *http.Client, now func() time.Time) *Exchanger {
 // for Scope with a service account and names none with an authorized_user. The
 // caller clears the copy when the request is done.
 func (x *Exchanger) Token(ctx context.Context, key string, root Root, scopes []string) ([]byte, error) {
+	return x.CountedToken(ctx, key, root, scopes, func() {})
+}
+
+// CountedToken is Token, and calls exchanged once for each exchange Google
+// answered, never for a cached token.
+func (x *Exchanger) CountedToken(ctx context.Context, key string, root Root, scopes []string, exchanged func()) ([]byte, error) {
 	return x.sf.GetWithClock(ctx, key, x.Now, func(ctx context.Context, now time.Time) ([]byte, time.Duration, error) {
 		token, ttl, g, err := x.exchange(ctx, root, scopes, now)
 		if err != nil {
@@ -89,6 +95,7 @@ func (x *Exchanger) Token(ctx context.Context, key string, root Root, scopes []s
 			clear(token)
 			return nil, 0, fmt.Errorf("%w: the answer grants a scope the credential's record does not hold", ErrExchange)
 		}
+		exchanged()
 		return token, ttl, nil
 	})
 }

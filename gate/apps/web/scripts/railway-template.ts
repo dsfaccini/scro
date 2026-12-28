@@ -91,6 +91,7 @@ export const railwayTemplate = () => ({
       SCRO_GATE_VAULT_URL: set(origin("SCRO_VAULT_HOST"), "The vault page's origin."),
       SCRO_GATE_SEAM_SECRET: set("${{proxy.SCRO_PROXY_SEAM_SECRET}}", "The seam secret, from the proxy service."),
       SCRO_GATE_PROXY_FETCH_URL: set("http://${{proxy.RAILWAY_PRIVATE_DOMAIN}}:8082", "The read-through fetch, over Railway's private network."),
+      SCRO_GATE_DEPLOYMENT: set("railway", "How scro was deployed, a value of the optional usage counts, which are off by default."),
     }),
     ...service(
       "21a65a26-772a-4f10-b682-fdef4db2f9b9",

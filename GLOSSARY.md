@@ -27,7 +27,7 @@ term to its scro term.
 | demo vault | A dedicated vault for App Review that runs the `scrodemo` build with both demo switches on and holds only inert credentials. |
 | `scrodemo` build | A build of the proxy process with the `scrodemo` tag that can accept app passkey offers on the demo vault. Release builds exclude the demo implementation. |
 | canned agent | A timer that sends a request once a minute using the demo vault's custom credential, whose ask rule opens an approval for App Review. |
-| seam | The internal API between the proxy process and the gate process: the authorize call, the read-through fetch, the agent host's forwarding, the passkey read, the vault state read, the credential read, the token expiry read, the notice read and the relay (C2, C3). Specified in `proxy/docs/seam.md`. |
+| seam | The internal API between the proxy process and the gate process: the authorize call, the read-through fetch, the agent host's forwarding, the passkey read, the vault state read, the credential read, the token expiry read, the notice read, the counter read and the relay (C2, C3). Specified in `proxy/docs/seam.md`. |
 | seam secret | The shared secret that authenticates calls between the proxy process and gate process. Each process reads it from `SCRO_PROXY_SEAM_SECRET` or `SCRO_GATE_SEAM_SECRET` respectively, or from the file named by the corresponding `_FILE` setting. The proxy process sends it as the bearer of the authorize call and each relayed call. The gate process sends it on each read-through fetch, passkey read and vault state read. The agent signature key derives from it. |
 | person | The human who owns the vault. |
 | canary | A recorded run of the plan in `gate/scripts/canary/` against the real GitHub, in scratch repos of one owner, through the proxy process: every action and every reachable review `[verify]` tag, each checked for whether the mode the gate gives and the effect GitHub reports agree with the plan (`gate/agent_docs/canary.md`). |
@@ -411,6 +411,19 @@ term to its scro term.
 | build id | The hash of a proxy process's build inputs (`go.mod`, non-test Go files, the embedded vault page) baked into its binary (`-X main.build=…`). It changes when those inputs do, so two releases with the same inputs share it, although each binary also carries its release's version (`docs/design/upgrade-robustness.md` §3.3). |
 | gate status read | `GET /v1/status` on the gate process, with the seam secret: its version, pending approval count and held call count (`docs/design/upgrade-robustness.md` §3.4). |
 | small-VM layer | `gate/deploy/small-vm.yml`: the opt-in compose layer for a VM with little memory. It sets `GOMEMLIMIT` on the proxy process, and a capped Node heap and `MALLOC_ARENA_MAX` on the gate process. Not the defaults; the host kit takes it as `deploy/compose.local.yml` (C418). |
+
+## Telemetry
+
+| Term | Meaning |
+|---|---|
+| telemetry | Weekly usage counts of one install, off unless `SCRO_GATE_TELEMETRY` turns them on. No build of scro sends them today: the gate process only writes them to the telemetry log (C-telemetry-dark-default, `docs/design/telemetry.md`). |
+| telemetry report | One week's counts of one install, as buckets under closed lists of names, with the install id, the week and scro's version. It never holds a secret, an address, or the name of a repo, an owner, a host or a person. |
+| counter list | Every value a telemetry report may hold, each with its type, its source and why it is safe: §2 of `docs/design/telemetry.md`. |
+| bucket | A count written as the largest power of two at most it, capped at 65536, so a telemetry report never shows an exact number. |
+| install id | 16 random bytes that tell one install's telemetry reports apart from another's. The gate process makes it when telemetry goes on and deletes it when telemetry goes off. It is tied to no account. |
+| telemetry log | `/data/telemetry.jsonl` in the gate's data volume: the telemetry report of each of the last 52 weeks and its outcome. `sudo scro-host telemetry` shows it. |
+| telemetry question | The question on the overview whether scro may send weekly usage counts. It shows only under `SCRO_GATE_TELEMETRY=ask`, or under `on` while the install counts as in the EU, until a person answers **Send** or **Don't send**. |
+| counter read | `GET /v1/counters` on the fetch listener, with the seam secret: the proxy process's exact counts for telemetry, under closed lists of names, with no id, label or host (`proxy/docs/seam.md`, "Counter read"). The gate process reads it once an hour while telemetry is on. |
 
 <!-- repo-only -->
 ## Former terms

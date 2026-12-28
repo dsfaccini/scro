@@ -118,10 +118,10 @@ describe("sqlite", () => {
     }).pipe(Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true }))))
   })
 
-  it.effect("0057 keeps the Workers the person already signed for, and none a request only asked about", () =>
+  it.effect("0058 keeps the Workers the person already signed for, and none a request only asked about", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id < 57)) })
+      yield* SqliteMigrator.run({ loader: SqliteMigrator.fromGlob(only((id) => id < 58)) })
       const account = "a".repeat(32)
       const approval = (id: string, resource: string, approvedAt: number | null, action = "worker.deploy", gate = "cloudflare") => {
         const intent = JSON.stringify({ actions: [{ action, mode: "ask", account, resource }] })

@@ -220,7 +220,7 @@ const finish = <T extends GateTypes>(
     )
     const applyEffect = Effect.gen(function* () {
       const version = yield* storePolicyVersion(gate, { change, base, policy, proposal, signer, signature: signatureText })
-      yield* (yield* PolicyDrafts).remove(draftId)
+      yield* (yield* PolicyDrafts).signed(draftId)
       return { ok: true as const, version }
     })
     return yield* linearizeRelayFinish({

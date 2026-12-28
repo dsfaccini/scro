@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
@@ -328,11 +329,34 @@ type askedView struct {
 	Release     []string           `json:"release,omitempty"`
 }
 
+// countRequest counts an opened request by kind. A preset request with a
+// secret page and placeholder names counts under both.
+func (p *Proxy) countRequest(r keybox.Request) {
+	switch {
+	case r.IsChange():
+		p.cfg.Counters.CredentialRequest(counters.RequestChange)
+	case r.IsRules():
+		p.cfg.Counters.CredentialRequest(counters.RequestRules)
+	case r.NamesOf != "":
+		p.cfg.Counters.CredentialRequest(counters.RequestNames)
+	case r.SecretPage == "" && len(r.Env) == 0:
+		p.cfg.Counters.CredentialRequest(counters.RequestPlain)
+	default:
+		if r.SecretPage != "" {
+			p.cfg.Counters.CredentialRequest(counters.RequestSecretPage)
+		}
+		if len(r.Env) > 0 {
+			p.cfg.Counters.CredentialRequest(counters.RequestNamed)
+		}
+	}
+}
+
 // asked is the status and answer of request r, 201 when the ask opened it.
 func (p *Proxy) asked(r keybox.Request, created bool) (int, askedView) {
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
+		p.countRequest(r)
 	}
 	url := ""
 	if p.cfg.VaultOrigin != "" {

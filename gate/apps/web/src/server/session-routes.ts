@@ -46,6 +46,7 @@ import {
   sessionBindingOf,
   Sessions,
 } from "./sessions"
+import { Telemetry } from "./telemetry/service"
 
 const Empty = Schema.Struct({})
 
@@ -64,6 +65,11 @@ export const sessionStatus = (request: Request) =>
         { concurrency: 3 },
       )
       const session = yield* currentSession(request)
+      const nothingAsked = { wantsPlace: false, question: false }
+      // A failed telemetry read asks nothing: it never keeps a person out of the app.
+      const telemetry = Option.isSome(session)
+        ? yield* (yield* Telemetry).view.pipe(Effect.catchCause((cause) => Effect.as(Effect.logWarning("telemetry state unread", cause), nothingAsked)))
+        : nothingAsked
       const proxyBuild = Option.match(vault, { onNone: () => undefined, onSome: (state) => state.build })
       const proxyStartedAt = Option.match(vault, { onNone: () => undefined, onSome: (state) => state.started_at })
       const sessionBinding = Option.match(session, {
@@ -87,6 +93,7 @@ export const sessionStatus = (request: Request) =>
             : {}),
           ...(proxyBuild === undefined ? {} : { proxyBuild }),
           ...(proxyStartedAt === undefined ? {} : { proxyStartedAt }),
+          ...(telemetry.wantsPlace || telemetry.question ? { telemetry } : {}),
         },
         {
           headers: {
@@ -773,7 +780,7 @@ export const createGateStartupCallbacks = (options?: {
                   inForce.signature === data.signature
                 ) {
                   if (mode === "apply") {
-                    yield* (yield* PolicyDrafts).remove(data.draft_id)
+                    yield* (yield* PolicyDrafts).signed(data.draft_id)
                   }
                   return
                 }
@@ -802,7 +809,7 @@ export const createGateStartupCallbacks = (options?: {
                     redoApplyFailed(`Failed to apply policy redo ${entry.commit_id}: ${err.message}`),
                   ),
                 )
-                yield* (yield* PolicyDrafts).remove(data.draft_id)
+                yield* (yield* PolicyDrafts).signed(data.draft_id)
               }),
             )
           }).pipe(Effect.provide(redoServices))

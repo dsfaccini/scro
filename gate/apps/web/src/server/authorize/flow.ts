@@ -58,6 +58,7 @@ import {
   unshownProblem,
   withRequestBodyHmac,
 } from "@scro/core"
+import type { DenyReasonCode } from "@scro/core/telemetry"
 import { Clock, Deferred, Effect, Option, Redacted, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { hasActiveApprovalReservation } from "../approvals/approvals"
@@ -109,7 +110,7 @@ export type Outcome =
       readonly _tag: "Deny"
       readonly status: number
       readonly message: string
-      readonly reason: string
+      readonly reason: DenyReasonCode
       readonly approvalId?: string
       /** The deny names a pending approval this call opened or joined. */
       readonly pendingApproval: boolean
@@ -127,7 +128,7 @@ const allow = (
 })
 
 /** A deny that names no pending approval of this call. */
-export const deny = (status: number, reason: string, message: string, approvalId?: string): Outcome => ({
+export const deny = (status: number, reason: DenyReasonCode, message: string, approvalId?: string): Outcome => ({
   _tag: "Deny",
   status,
   reason,
@@ -140,7 +141,7 @@ const authorityRefusal = () =>
   deny(503, "start-over-uncertain", "scro could not confirm vault identity; the request was not sent")
 
 /** A deny that names the pending approval this call opened or joined. */
-const pendingDeny = (status: number, reason: string, message: string, approvalId: string): Outcome => ({
+const pendingDeny = (status: number, reason: DenyReasonCode, message: string, approvalId: string): Outcome => ({
   _tag: "Deny",
   status,
   reason,
@@ -190,12 +191,19 @@ class Unreviewable extends Schema.TaggedError<Unreviewable>()("Unreviewable", { 
 /** Durable Gate authority changed before the approval could be created or joined. */
 class AuthorityChanged extends Schema.TaggedError<AuthorityChanged>()("AuthorityChanged", {}) {}
 
+/** What one call came to: the outcome, each action with its target in one line, and the actions' names, each once. */
+export interface Decided {
+  readonly outcome: Outcome
+  readonly actions: ReadonlyArray<string>
+  readonly actionNames: ReadonlyArray<string>
+}
+
 /** One gate's flow: the decision for a call, and the answer the proxy process reads. */
 export interface GateHandler<R> {
   readonly decide: (
     call: AuthorizeRequest,
     signal: AbortSignal,
-  ) => Effect.Effect<{ readonly outcome: Outcome; readonly actions: ReadonlyArray<string> }, never, R>
+  ) => Effect.Effect<Decided, never, R>
   readonly answer: (call: AuthorizeRequest, outcome: Outcome) => Effect.Effect<AuthorizeResponse, never, R>
 }
 
@@ -805,7 +813,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
     Effect.gen(function* () {
       const current = gate.policyFor === undefined ? Result.succeed(inForce) : yield* Effect.result(gate.policyFor(call, inForce))
       if (Result.isFailure(current)) {
-        return { outcome: deny(403, current.failure.reason, current.failure.message), actions: [] }
+        return { outcome: deny(403, current.failure.reason, current.failure.message), actions: [], actionNames: [] }
       }
       const policy = current.success
       const classified = yield* Effect.result(
@@ -816,7 +824,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       )
       if (Result.isFailure(classified)) {
         const { status, message } = module.unclassified(call, classified.failure)
-        return { outcome: deny(status, "unclassified", message), actions: [] }
+        return { outcome: deny(status, "unclassified", message), actions: [], actionNames: [] }
       }
       const { url, actions } = classified.success
       const first = evaluateWith(module.rules, policy, { agentId: call.agent_id, actions })
@@ -827,17 +835,18 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           : first
       // The audit row names each action's target, so a write shows where it went.
       const described = actions.map(module.describe)
+      const actionNames = [...new Set(actions.map((action) => action.action))]
       if (decision.mode === "deny") {
-        return { outcome: deny(403, "policy", yield* module.policyDenied(decision, call)), actions: described }
+        return { outcome: deny(403, "policy", yield* module.policyDenied(decision, call)), actions: described, actionNames }
       }
       const choice = module.chooseCredential(call, classified.success, policy, {
         signed: yield* gate.signed,
         origin: (yield* WebConfig).origin,
       })
-      if (choice._tag === "Refused") return { outcome: deny(403, "credential", choice.message), actions: described }
+      if (choice._tag === "Refused") return { outcome: deny(403, "credential", choice.message), actions: described, actionNames }
       const { credential } = choice
       const held = yield* gate.holdBack(policy, actions, call.agent_id)
-      if (Result.isFailure(held)) return { outcome: deny(403, held.failure.reason, held.failure.message), actions: described }
+      if (Result.isFailure(held)) return { outcome: deny(403, held.failure.reason, held.failure.message), actions: described, actionNames }
       if (decision.mode === "allow") {
         const sql = yield* SqlClient.SqlClient
         const outcome = yield* Effect.gen(function* () {
@@ -846,10 +855,10 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           yield* held.success
           return allow("policy", credential)
         }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
-        return { outcome, actions: described }
+        return { outcome, actions: described, actionNames }
       }
       const outcome = yield* ask(call, url, policy, capturedVersion, decision, credential, signal, held.success)
-      return { outcome, actions: described }
+      return { outcome, actions: described, actionNames }
     })
 
   /**
@@ -867,11 +876,11 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           const capturedVersion = yield* policyVersion
           return { capturedVersion, policy: yield* gate.policy }
         }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
-        const { outcome, actions } = yield* gate.withLookups(decideOnce(call, signal, policy, capturedVersion), call, policy)
-        if (outcome._tag !== "Settled") return { outcome, actions }
+        const { outcome, actions, actionNames } = yield* gate.withLookups(decideOnce(call, signal, policy, capturedVersion), call, policy)
+        if (outcome._tag !== "Settled") return { outcome, actions, actionNames }
         if (start === maxStarts) {
           const message = "scro: the person's grants and policy changes settled this request's approval several times while it waited\nSend the same request again."
-          return { outcome: deny(409, "settled", message), actions }
+          return { outcome: deny(409, "settled", message), actions, actionNames }
         }
       }
     })

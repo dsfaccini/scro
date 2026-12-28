@@ -26,6 +26,7 @@ import {
   verifyOrdinaryDispatchAllow,
 } from "./notifier"
 import { relayOutcome, sendBackgroundRequest } from "./push-relay"
+import { countUsage } from "../telemetry/usage"
 import {
   apnsV1DestinationSha256,
   buildSettlementPlaintextJson,
@@ -481,6 +482,7 @@ export class SilentSettlementEmitter extends Context.Service<
                 Effect.flatMap(relayOutcome),
                 Effect.catchCause(() => Effect.succeed("unreachable" as const)),
               )
+              if (outcome !== "sent") yield* countUsage("push_relay_failures", outcome)
 
               if (outcome === "sent") {
                 summary.sent += 1

@@ -166,6 +166,11 @@
           "isOptional": false,
           "description": "The read-through fetch, over Railway's private network.",
           "defaultValue": "http://${{proxy.RAILWAY_PRIVATE_DOMAIN}}:8082"
+        },
+        "SCRO_GATE_DEPLOYMENT": {
+          "isOptional": false,
+          "description": "How scro was deployed, a value of the optional usage counts, which are off by default.",
+          "defaultValue": "railway"
         }
       }
     },

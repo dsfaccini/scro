@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { agentPaths } from "@scro/core/github"
 import { McpAgentAuthorizeResponse } from "@scro/core/mcp"
 import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
 import { TestAgent } from "../../../test/agent"
 import { decode, newAuthenticator, setUp, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
 import { AgentBlocks } from "../approvals/agent-blocks"
@@ -32,6 +33,8 @@ describe("POST /v1/agent/mcp/authorize", () => {
       assert.strictEqual(listReply.status, 200, JSON.stringify(listReply.body))
       const listDecoded = yield* decode(McpAgentAuthorizeResponse)(listReply)
       assert.strictEqual(listDecoded.decision, "allow")
+      const [row] = yield* (yield* SqlClient.SqlClient)`SELECT json_array_length(data, '$.actionNames') AS names FROM audit WHERE kind = 'decision'`
+      assert.deepStrictEqual({ ...row }, { names: 1 }, "the decision record names its action, which telemetry counts")
 
       const batchReply = yield* laptop.post(agentPaths.mcpAuthorize, {
         serverName: "local-fs",

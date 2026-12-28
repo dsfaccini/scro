@@ -23,6 +23,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/e2b"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
@@ -233,7 +234,7 @@ func (p *Proxy) rejectWith(bw *bufio.Writer, req *http.Request, s *session, kind
 		reason += " (" + detail + ")"
 	}
 	p.logRequest(*l, spec.logAs, spec.status, reason)
-	writeRefusal(bw, req, kind, msg, s)
+	p.writeRefusal(bw, req, kind, msg, s)
 	return false
 }
 
@@ -1182,7 +1183,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if msg, why := lifetimeCapMessage(req, r, body); msg != "" {
 			spec := refusals[refLifetimeCap]
 			p.logRequest(l, spec.logAs, spec.status, why)
-			writeRefusal(bw, req, refLifetimeCap, msg, s)
+			p.writeRefusal(bw, req, refLifetimeCap, msg, s)
 			return false
 		}
 	}
@@ -1192,7 +1193,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if msg, why := sipCallMessage(req, r, body); msg != "" {
 			spec := refusals[refSIPCall]
 			p.logRequest(l, spec.logAs, spec.status, why)
-			writeRefusal(bw, req, refSIPCall, msg, s)
+			p.writeRefusal(bw, req, refSIPCall, msg, s)
 			return false
 		}
 	}
@@ -1203,7 +1204,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if msg, why := e2bCreateMessage(req, r, body); msg != "" {
 			spec := refusals[refE2BSandboxCreate]
 			p.logRequest(l, spec.logAs, spec.status, why)
-			writeRefusal(bw, req, refE2BSandboxCreate, msg, s)
+			p.writeRefusal(bw, req, refE2BSandboxCreate, msg, s)
 			return false
 		}
 	}
@@ -1525,7 +1526,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		msg := refGitHubTokenPermission.messageWith(req, "{credential}", cred.ID, "{permissions}", perms)
 		spec := refusals[refGitHubTokenPermission]
 		p.logRequest(l, spec.logAs, spec.status, "github token missing permission")
-		writeRefusal(bw, req, refGitHubTokenPermission, msg, s)
+		p.writeRefusal(bw, req, refGitHubTokenPermission, msg, s)
 		return false
 	}
 	if effectiveGate == mcp.Gate && mcpObserve && resp.StatusCode == http.StatusOK && len(candidates) == 1 {
@@ -1714,7 +1715,10 @@ func (p *Proxy) googleTokenFor(ctx context.Context, cred store.Credential, secre
 		return nil, nil, "", refCredentialUnavailable
 	}
 	var scopes []string
-	cacheKey := googleTokenKey(cred)
+	cacheKey, mode := googleTokenKey(cred), ""
+	if searchConsole && root.Kind == gcp.KindAuthorizedUser {
+		mode = counters.SearchConsoleAuthorizedUser
+	}
 	switch {
 	case cred.Gate == workspace.Gate:
 		if cred.GoogleGrant == nil {
@@ -1726,12 +1730,14 @@ func (p *Proxy) googleTokenFor(ctx context.Context, cred store.Credential, secre
 		case http.MethodGet, http.MethodHead, http.MethodPost:
 			scopes = []string{gcp.ScopeWebmastersReadOnly}
 			cacheKey += ":webmasters.readonly"
+			mode = counters.SearchConsoleRead
 		default:
 			scopes = []string{gcp.ScopeWebmasters}
 			cacheKey += ":webmasters"
+			mode = counters.SearchConsoleWrite
 		}
 	}
-	token, err := p.google.Token(ctx, cacheKey, root, scopes)
+	token, err := p.google.CountedToken(ctx, cacheKey, root, scopes, func() { p.cfg.Counters.SearchConsoleToken(mode) })
 	switch {
 	case errors.Is(err, gcp.ErrRootRefused) && cred.Gate == workspace.Gate:
 		return nil, nil, "", refWorkspaceRootRefused
@@ -2146,6 +2152,9 @@ func authorizationValue(v string) string {
 	return password
 }
 
+// ownLoginReason is the request log reason of an own login sent upstream.
+const ownLoginReason = "own login"
+
 // serveOwnLogin sends a request that carries the agent machine's own login
 // upstream with every header the client sent but those for this hop, and no
 // credential and no gate call, as a blind tunnel would carry it. The token is
@@ -2172,7 +2181,7 @@ func (p *Proxy) serveOwnLogin(ctx context.Context, bw *bufio.Writer, req *http.R
 	if _, ok := h["User-Agent"]; !ok {
 		h["User-Agent"] = []string{""}
 	}
-	return p.forwardBare(ctx, bw, req, s, l, h, "own login")
+	return p.forwardBare(ctx, bw, req, s, l, h, ownLoginReason)
 }
 
 // serveOwnUpgrade relays a non-placeholder bodyless GET HTTP/1.1 Upgrade
@@ -2298,6 +2307,7 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 	}
 	resp.Header.Del("Scro-Approval-Id")
 	resp.Header.Del("Scro-Approval-Url")
+	p.cfg.Counters.OwnLoginRequest(presets.CounterNameOfHost(s.host))
 	p.logRequest(l, "allow", resp.StatusCode, "own login upgrade")
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		defer resp.Body.Close()
@@ -2385,6 +2395,9 @@ func (p *Proxy) forwardBare(ctx context.Context, bw *bufio.Writer, req *http.Req
 		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
 	}
 	defer resp.Body.Close()
+	if why == ownLoginReason {
+		p.cfg.Counters.OwnLoginRequest(presets.CounterNameOfHost(s.host))
+	}
 	if undecodedEncoding(req, resp) {
 		return p.reject(bw, req, s, refUpstreamEncoding, "", &l)
 	}

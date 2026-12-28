@@ -230,7 +230,7 @@ export function CloudflareStoreChoice({ credential }: { readonly credential: str
             signLabel="Sign on the vault page"
             onSign={() =>
               handOff(async () => {
-                await signOnVault("/api/policy/drafts", { gate: "cloudflare", base: reviewing.review.base, policy: reviewing.review.policy })
+                await signOnVault("/api/policy/drafts", { gate: "cloudflare", base: reviewing.review.base, policy: reviewing.review.policy, storeChoice: true })
                 return true
               })
             }

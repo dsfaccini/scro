@@ -348,6 +348,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 		p.logRequest(l, "abandoned", 0, errClientGone.Error())
 		return false
 	}
+	p.cfg.Counters.CarriedSocket(presets.CounterName(cred))
 	p.logRequest(l, "socket", http.StatusSwitchingProtocols, "")
 	p.carry(sock, s, req, tok, cred, up, forms, l)
 	return false

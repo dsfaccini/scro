@@ -297,6 +297,9 @@ type Options struct {
 	// Unlocked reports whether the vault is unlocked: offers and requests
 	// live only while it is.
 	Unlocked func() bool
+	// BatchEnded, when set, runs once when a batch offer leaves Waiting, with
+	// the state it entered. It must not call the Box.
+	BatchEnded func(OfferState)
 	// Rand draws request ids; nil means crypto/rand.
 	Rand io.Reader
 }
@@ -333,15 +336,23 @@ func (b *Box) sweepLocked() {
 		if unlocked && now.Before(o.ExpiresAt) {
 			return false
 		}
-		closeOffer(o)
+		b.closeOffer(o)
 		return true
 	})
 	b.sweepRequestsLocked(now, unlocked)
 	b.sweepReleasesLocked(now)
 }
 
-func closeOffer(o *Offer) {
+// batchEnded reports a batch offer that leaves Waiting for next.
+func (b *Box) batchEnded(o *Offer, next OfferState) {
+	if o.Batch != nil && o.State == Waiting && b.o.BatchEnded != nil {
+		b.o.BatchEnded(next)
+	}
+}
+
+func (b *Box) closeOffer(o *Offer) {
 	if next, err := Transition(o.State, EventClose); err == nil {
+		b.batchEnded(o, next)
 		o.State = next
 	}
 	dropSealed(o)
@@ -363,7 +374,7 @@ func (b *Box) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, o := range b.offers {
-		closeOffer(o)
+		b.closeOffer(o)
 	}
 	b.offers = nil
 	b.closeRequestsLocked()

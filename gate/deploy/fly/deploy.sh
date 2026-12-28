@@ -8,7 +8,7 @@
 # images; from a checkout it builds both.
 #
 #   gate/deploy/fly/deploy.sh --prefix you --region fra --gate-host scro.example.com \
-#     --vault-host vault.example.com [--org personal] [-- <more fly deploy flags>]
+#     --vault-host vault.example.com [--org personal] [--telemetry off|local|ask|on] [-- <more fly deploy flags>]
 #
 # Needs bash, curl, openssl, jq, flyctl and FLY_API_TOKEN for the organization. Flags after -- go to each fly
 # deploy, such as --buildkit-addr.
@@ -19,7 +19,7 @@ usage() {
   exit 2
 }
 
-org=personal prefix='' region='' gate_host='' vault_host=''
+org=personal prefix='' region='' gate_host='' vault_host='' telemetry=off
 while (($#)); do
   case $1 in
     --prefix) prefix=${2-}; shift 2 ;;
@@ -27,13 +27,14 @@ while (($#)); do
     --org) org=${2-}; shift 2 ;;
     --gate-host) gate_host=${2-}; shift 2 ;;
     --vault-host) vault_host=${2-}; shift 2 ;;
+    --telemetry) telemetry=${2-}; shift 2 ;;
     --) shift; break ;;
     *) usage ;;
   esac
 done
 host='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 [[ $prefix =~ ^[a-z0-9][a-z0-9-]*$ && $region =~ ^[a-z]{3}$ && -n $org &&
-  $gate_host =~ $host && $vault_host =~ $host ]] || usage
+  $gate_host =~ $host && $vault_host =~ $host && $telemetry =~ ^(off|local|ask|on)$ ]] || usage
 [[ $gate_host != "$vault_host" && $gate_host != *".$vault_host" ]] ||
   { echo "The gate host must differ from the vault host and not be below it." >&2; exit 2; }
 
@@ -170,6 +171,8 @@ $gate_build
   SCRO_GATE_ORIGIN = "https://$gate_host"
   SCRO_GATE_VAULT_URL = "https://$vault_host"
   SCRO_GATE_PROXY_FETCH_URL = "http://$p.internal:8082"
+  SCRO_GATE_TELEMETRY = "$telemetry"
+  SCRO_GATE_DEPLOYMENT = "fly"
 
 [[mounts]]
   source = "gate_data"

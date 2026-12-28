@@ -14,6 +14,7 @@ import { CredentialId, CredentialStamp, GateId } from "@scro/core"
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
 import { fetchListenerUrl } from "./fetch-listener"
+import { countUsage } from "./telemetry/usage"
 
 const AwsRegion = Schema.String.check(Schema.isPattern(/^(us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-[0-9]+$/))
 
@@ -45,9 +46,10 @@ export type ProxyCredential = typeof ProxyCredential.Type
 const CredentialList = Schema.fromJsonString(Schema.Struct({ credentials: Schema.Array(ProxyCredential) }))
 const strict: SchemaAST.ParseOptions = { onExcessProperty: "error" }
 
-/** The gate could not read the list. `detail` goes to the log only; it never holds the secret. */
+/** The gate could not read the list. `detail` goes to the log only; it never holds the secret. `locked`: a locked vault answers no list, which is no failure of the seam. */
 export class CredentialsUnavailable extends Schema.TaggedError<CredentialsUnavailable>()("CredentialsUnavailable", {
   detail: Schema.String,
+  locked: Schema.optionalKey(Schema.Boolean),
 }) {}
 
 /** Bound on one credential read, from sending the request to the last byte of the answer. */
@@ -96,9 +98,10 @@ export class ProxyCredentials extends Context.Service<
                 Effect.map((body) => body.credentials),
                 Effect.mapError(() => new CredentialsUnavailable({ detail: "the credential list does not decode" })),
               )
-            : Effect.fail(new CredentialsUnavailable({ detail: `the credential read answered ${reply.status}` })),
+            : Effect.fail(new CredentialsUnavailable({ detail: `the credential read answered ${reply.status}`, locked: reply.status === 503 })),
         ),
         Effect.tapError((error) => Effect.logWarning(`credential read failed: ${error.detail}`)),
+        Effect.tapError((error) => (error.locked === true ? Effect.void : countUsage("seam_failures", "credentials"))),
       )
       return ProxyCredentials.of({ list: read })
     }),

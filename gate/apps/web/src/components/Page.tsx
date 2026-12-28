@@ -3,6 +3,7 @@ import type { ReactNode } from "react"
 import { scroVersion } from "../lib/version"
 import { Menu, Nav } from "./Nav"
 import { NotificationBell } from "./Notifications"
+import { PlaceReport } from "./Telemetry"
 import { Hint } from "./ui"
 
 /**
@@ -51,6 +52,7 @@ export function Page({
             <span>© 2026 David Sanchez</span>
           </p>
           {nav && <NotificationBell />}
+          {nav && <PlaceReport />}
           {nav && tabs && <Nav />}
         </div>
       </header>

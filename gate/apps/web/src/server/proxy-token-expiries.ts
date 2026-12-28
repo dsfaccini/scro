@@ -9,6 +9,7 @@ import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type Schema
 import { WebConfig } from "./config"
 import { fetchListenerUrl } from "./fetch-listener"
 import { UtcSeconds } from "./proxy-vault-state"
+import { countUsage } from "./telemetry/usage"
 
 /**
  * One token with its alerts, as the proxy process serves it: alerts in
@@ -83,7 +84,7 @@ export class ProxyTokenExpiries extends Context.Service<
               )
             : Effect.fail(new TokenExpiriesUnavailable({ detail: reply.status === 503 ? lockedDetail : `the token expiry read answered ${reply.status}` })),
         ),
-        Effect.tapError((error) => (error.detail === lockedDetail ? Effect.void : Effect.logWarning(`token expiry read failed: ${error.detail}`))),
+        Effect.tapError((error) => (error.detail === lockedDetail ? Effect.void : Effect.logWarning(`token expiry read failed: ${error.detail}`).pipe(Effect.andThen(countUsage("seam_failures", "token_expiries"))))),
       )
       return ProxyTokenExpiries.of({ read })
     }),

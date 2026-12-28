@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url"
 import handler, { createServerEntry } from "@tanstack/react-start/server-entry"
 import { staticMiddleware } from "srvx/static"
-import { textSizeOf } from "./lib/text-size"
+import { textSizeOf } from "./lib/text-size-cookie"
 import { runtime } from "./server/runtime"
 import { createNonce, robotsResponse, withSecurityHeaders } from "./server/security-headers"
 import { stopOnSignal } from "./server/shutdown"

@@ -74,6 +74,11 @@ services:
       SCRO_GATE_NTFY_URL:
       SCRO_GATE_NTFY_TOKEN:
       SCRO_GATE_PUSH_RELAY_URL:
+      # Weekly usage counts, off unless deploy/.env sets it. No build sends them today
+      # (docs/design/telemetry.md). The other two are values of that report.
+      SCRO_GATE_TELEMETRY: ${SCRO_GATE_TELEMETRY:-off}
+      SCRO_GATE_DEPLOYMENT: ${SCRO_GATE_DEPLOYMENT:-compose}
+      SCRO_HOST_NETWORK: ${SCRO_HOST_NETWORK:-}
     volumes:
       - gate-data:/data
 
