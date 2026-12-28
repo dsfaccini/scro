@@ -779,10 +779,13 @@ sed -i '/^SCRO_GATE_SEAM_SECRET=/d' deploy/.env
 printf 'SCRO_GATE_SEAM_SECRET=%s\n' "$(openssl rand -hex 32)" >> deploy/.env
 ```
 
-Base Compose bind-mounts `deploy/proxy-gate.env.example`. The Proxy runs
-as UID 65532 and must be able to read that file. If you unpacked with
-`umask 077`, run `chmod 644 deploy/proxy-gate.env.example` before
-`docker compose up`.
+Base Compose bind-mounts `deploy/proxy-gate.env.example` and
+`deploy/Caddyfile`. The Proxy runs as UID 65532, and Caddy's container
+cannot read past file permissions, so everyone must be able to read both
+files. If you unpacked with `umask 077`, run
+`chmod 644 deploy/proxy-gate.env.example deploy/Caddyfile` before each
+`docker compose up`, after an upgrade too. The tailnet overlay also mounts
+`deploy/caddy-dns/Caddyfile`: give it the same mode.
 
 For an unfenced install, start with `deploy/compose.yml` alone:
 

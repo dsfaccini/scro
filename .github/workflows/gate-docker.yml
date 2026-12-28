@@ -221,8 +221,14 @@ jobs:
                   (has("SCRO_PROXY_FENCE_PATH") or has("SCRO_PROXY_ADMISSION_KEY_FILE") or has("SCRO_GATE_ADMISSION_KEY_FILE")) | not))
             '
 
+      # Under the service's own user, capabilities and read-only root.
+      - name: Compose's Caddy reads and accepts its Caddyfile
+        run: |
+          docker compose --env-file /dev/null -f deploy/compose.yml run --rm --no-deps -T caddy \
+            caddy validate --config /etc/caddy/Caddyfile
+
       # The two healthchecks probe the actual listeners. Caddy needs public DNS
-      # and ACME for these names and is covered by the config check above.
+      # and ACME for these names, so the step above only validates it.
       - name: Start both backends and wait for their healthchecks
         run: |
           unset SCRO_PROXY_FENCE_PATH SCRO_PROXY_ADMISSION_KEY_FILE SCRO_GATE_ADMISSION_KEY_FILE

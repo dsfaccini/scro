@@ -2,7 +2,7 @@ name: image Docker
 
 # Builds the Dockerfiles under image/, and tests the Azure sidecar's patched
 # upstream source. Runs on a change to a file one of them copies or a step
-# reads, or to this file; a change to image/'s other Go code runs image-ci.yml
+# reads, or to this file. A change to the module's Go code runs image-ci.yml
 # only. When a Dockerfile copies another file, add its path here in the same
 # commit.
 on:
@@ -11,6 +11,9 @@ on:
       - .github/workflows/image-docker.yml
       - image/.dockerignore
       - image/Dockerfile
+      - image/build.sh
+      - image/initrd/**
+      - image/rootfs/**
       - image/test/Dockerfile.qemu
       - image/azure-encfs/**
       - image/go.mod
