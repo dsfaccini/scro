@@ -221,49 +221,68 @@ export const hetznerPolicyDiff = (
   let tooLargeToCompare = false
 
   outer: for (const action of hetznerActionNames) {
-    const matches = (r: HetznerRule) => actionPatternMatches("api.call", r.action, action, undefined)
+    const matches = (r: HetznerRule) =>
+      actionPatternMatches("api.call", r.action, action, undefined) ||
+      (action === "api.call" && r.action.startsWith("api.call:"))
     const was = before.rules.filter(matches)
     const now = after.rules.filter(matches)
     if (!rulesDiffer(was, now)) continue
     const relevant = [...was, ...now]
-    const servers = sampleGlobCells(relevant.flatMap((r) => (r.server === undefined ? [] : [r.server])))
+    const sampledServers = sampleGlobCells(relevant.flatMap((r) => (r.server === undefined ? [] : [r.server])))
     const agents = sampleGlobCells(
       relevant.flatMap((r) => (r.when?.agent === undefined ? [] : [r.when.agent])),
       { caseFold: true },
     )
-    if (servers === undefined || agents === undefined) {
+    if (sampledServers === undefined || agents === undefined) {
       tooLargeToCompare = true
       break outer
     }
+    const servers: ReadonlyArray<{ readonly label: string; readonly value: string; readonly isOther?: true; readonly isUnresolved?: true }> =
+      relevant.some((r) => r.server !== undefined && r.server !== "*")
+        ? [...sampledServers, { label: "(unresolved)", value: "", isUnresolved: true }]
+        : sampledServers
+    const distinctOps =
+      action === "api.call"
+        ? [...new Set(relevant.flatMap((r) => (r.action.startsWith("api.call:") ? [r.action.slice("api.call:".length)] : [])))]
+        : []
+    const ops: ReadonlyArray<{ readonly label: string; readonly value: string | undefined }> = [
+      { label: distinctOps.length > 0 ? "(other)" : "(any)", value: undefined },
+      ...distinctOps.map((op) => ({ label: op, value: op })),
+    ]
     for (const s of servers) {
       for (const a of agents) {
-        left -= 1
-        if (left < 0) {
-          tooLargeToCompare = true
-          break outer
-        }
-        const call: HetznerCallAction = {
-          action,
-          targets: s.isOther === true ? {} : { server: s.value },
-          unresolved: [],
-          server: s.value,
-        }
-        const b = evaluateActionWorkWith(hetznerPolicyRules, before, a.value, call)
-        const n = evaluateActionWorkWith(hetznerPolicyRules, after, a.value, call)
-        left -= b.work + n.work
-        if (left < 0) {
-          tooLargeToCompare = true
-          break outer
-        }
-        if (b.decision.mode !== n.decision.mode) {
-          modes.push({
+        for (const op of ops) {
+          left -= 1
+          if (left < 0) {
+            tooLargeToCompare = true
+            break outer
+          }
+          const call: HetznerCallAction = {
             action,
-            server: s.label,
-            agent: a.label,
-            before: b.decision.mode,
-            after: n.decision.mode,
-            loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
-          })
+            ...(op.value === undefined ? {} : { operation: op.value }),
+            targets: s.isOther === true || s.isUnresolved === true ? {} : { server: s.value },
+            // Real lookup-failed Hetzner actions carry `unresolved: []` and `server: undefined`,
+            // which hits `serverMatches`'s doubt branch instead of short-circuiting to deny.
+            unresolved: [],
+            ...(s.isUnresolved === true ? {} : { server: s.value }),
+          }
+          const b = evaluateActionWorkWith(hetznerPolicyRules, before, a.value, call)
+          const n = evaluateActionWorkWith(hetznerPolicyRules, after, a.value, call)
+          left -= b.work + n.work
+          if (left < 0) {
+            tooLargeToCompare = true
+            break outer
+          }
+          if (b.decision.mode !== n.decision.mode) {
+            modes.push({
+              action,
+              server: op.value !== undefined ? `${action}:${op.value}` : s.label,
+              agent: a.label,
+              before: b.decision.mode,
+              after: n.decision.mode,
+              loosens: strictness[n.decision.mode] < strictness[b.decision.mode],
+            })
+          }
         }
       }
     }

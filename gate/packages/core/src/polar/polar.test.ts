@@ -28,6 +28,7 @@ import {
   polarDefaultPolicy,
   type PolarGrant,
   polarGrantContains,
+  polarGrantCovers,
   polarGrantOffer,
   polarGrantReach,
   type PolarGrantScope,
@@ -261,6 +262,14 @@ describe("classifyPolar", () => {
     assert.include(refusal(sent(`{"order_id":"${orderId}","am\\u006funt":1,"amount":5000,"reason":"other"}`)), "a key twice")
     assert.include(refusal(sent("{}", true)), "too large")
     assert.include(refusal({ ...samples["subscription.cancel"], body: "{}" }), "nothing to change")
+    const deepArray50 = `${"[".repeat(50)}0${"]".repeat(50)}`
+    const deepArray4000 = `${"[".repeat(4000)}0${"]".repeat(4000)}`
+    const deepObj50 = `${'{"a":'.repeat(50)}0${"}".repeat(50)}`
+    const deepObj4000 = `${'{"a":'.repeat(4000)}0${"}".repeat(4000)}`
+    assert.include(refusal(sent(deepArray50)), "one JSON object")
+    assert.include(refusal(sent(deepArray4000)), "one JSON object")
+    assert.include(refusal(sent(deepObj50)), "a key twice")
+    assert.include(refusal(sent(deepObj4000)), "a key twice")
   })
 
   it("refuses an unknown key on a refund, a charge and a subscription change", () => {
@@ -511,6 +520,78 @@ describe("grants", () => {
     assert.isNull(polarGrantOffer(polarDefaultPolicy, resume))
     assert.deepStrictEqual(polarGrantWidthsFor(one(patch({ resume: true }))), [])
     assert.isTrue(polarApprovalContext(polarDefaultPolicy, resume, null).some((line) => line.text === "Resuming charges the customer."))
+  })
+
+  it("binds revoke_benefits on refund.create grants", () => {
+    const keepAction = one(refundOf({ revoke_benefits: false }))
+    const revokeAction = one(refundOf({ revoke_benefits: true }))
+    const omittedAction = one(refundOf())
+    const keepScope = scopeOf(refundOf({ revoke_benefits: false }), "customer")
+    const revokeScope = scopeOf(refundOf({ revoke_benefits: true }), "customer")
+    const { revokeBenefits: _drop, ...legacyScope } = keepScope
+
+    assert.strictEqual(keepAction.targets.revokeBenefits, false)
+    assert.strictEqual(omittedAction.targets.revokeBenefits, false)
+    assert.strictEqual(revokeAction.targets.revokeBenefits, true)
+    assert.strictEqual(keepScope.revokeBenefits, false)
+    assert.strictEqual(revokeScope.revokeBenefits, true)
+
+    assert.isTrue(polarGrantCovers(polarDefaultPolicy, grantOf(keepScope), { agentId: "zeppelin-claude", action: keepAction, now }))
+    assert.isTrue(polarGrantCovers(polarDefaultPolicy, grantOf(keepScope), { agentId: "zeppelin-claude", action: omittedAction, now }))
+    assert.isFalse(polarGrantCovers(polarDefaultPolicy, grantOf(keepScope), { agentId: "zeppelin-claude", action: revokeAction, now }))
+    assert.isTrue(polarGrantCovers(polarDefaultPolicy, grantOf(revokeScope), { agentId: "zeppelin-claude", action: revokeAction, now }))
+    assert.isFalse(polarGrantCovers(polarDefaultPolicy, grantOf(revokeScope), { agentId: "zeppelin-claude", action: keepAction, now }))
+    assert.isFalse(polarGrantCovers(polarDefaultPolicy, grantOf(legacyScope), { agentId: "zeppelin-claude", action: keepAction, now }))
+    assert.isFalse(polarGrantCovers(polarDefaultPolicy, grantOf(legacyScope), { agentId: "zeppelin-claude", action: revokeAction, now }))
+
+    assert.isTrue(polarGrantContains(keepScope, keepScope))
+    assert.isTrue(polarGrantContains(revokeScope, revokeScope))
+    assert.isFalse(polarGrantContains(keepScope, revokeScope))
+    assert.isFalse(polarGrantContains(revokeScope, keepScope))
+    assert.isFalse(polarGrantContains(legacyScope, keepScope))
+    assert.isFalse(polarGrantContains(legacyScope, revokeScope))
+
+    const canonical = (s: PolarGrantScope) => JSON.stringify(Object.fromEntries(Object.entries(s).toSorted(([a], [b]) => (a < b ? -1 : 1))))
+    assert.isTrue(Result.isSuccess(checkedPolarGrant(polarDefaultPolicy, { agentId: "zeppelin-claude", action: keepAction }, keepScope, canonical(keepScope))))
+    assert.isTrue(Result.isFailure(checkedPolarGrant(polarDefaultPolicy, { agentId: "zeppelin-claude", action: revokeAction }, keepScope, canonical(keepScope))))
+    assert.isTrue(Result.isFailure(checkedPolarGrant(polarDefaultPolicy, { agentId: "zeppelin-claude", action: keepAction }, revokeScope, canonical(revokeScope))))
+    assert.isTrue(Result.isFailure(checkedPolarGrant(polarDefaultPolicy, { agentId: "zeppelin-claude", action: keepAction }, legacyScope, canonical(legacyScope))))
+    const { revokeBenefits: _noRevokeTarget, ...targetsWithoutRevoke } = keepAction.targets
+    assert.isUndefined(polarGrantScopeOf({ agentId: "zeppelin-claude", action: { ...keepAction, targets: targetsWithoutRevoke }, width: "customer", limit }))
+  })
+
+  it("binds payment_method_id on order.charge grants", () => {
+    const otherMethodId = id(42)
+    const defaultAction = one(samples["order.charge"])
+    const explicitAction = one(post(`/v1/orders/${draftId}/finalize`, { payment_method_id: itemId }))
+    const otherAction = one(post(`/v1/orders/${draftId}/finalize`, { payment_method_id: otherMethodId }))
+    const defaultScope = scopeOf(samples["order.charge"], "customer")
+    const explicitScope = scopeOf(post(`/v1/orders/${draftId}/finalize`, { payment_method_id: itemId }), "customer")
+    const otherScope = scopeOf(post(`/v1/orders/${draftId}/finalize`, { payment_method_id: otherMethodId }), "customer")
+
+    assert.isUndefined(defaultAction.targets.paymentMethodId)
+    assert.strictEqual(explicitAction.targets.paymentMethodId, itemId)
+    assert.isUndefined(defaultScope.paymentMethodId)
+    assert.strictEqual(explicitScope.paymentMethodId, itemId)
+
+    assert.isTrue(polarGrantCovers(polarDefaultPolicy, grantOf(defaultScope), { agentId: "zeppelin-claude", action: defaultAction, now }))
+    assert.isFalse(polarGrantCovers(polarDefaultPolicy, grantOf(defaultScope), { agentId: "zeppelin-claude", action: explicitAction, now }))
+    assert.isTrue(polarGrantCovers(polarDefaultPolicy, grantOf(explicitScope), { agentId: "zeppelin-claude", action: explicitAction, now }))
+    assert.isFalse(polarGrantCovers(polarDefaultPolicy, grantOf(explicitScope), { agentId: "zeppelin-claude", action: defaultAction, now }))
+    assert.isFalse(polarGrantCovers(polarDefaultPolicy, grantOf(explicitScope), { agentId: "zeppelin-claude", action: otherAction, now }))
+
+    assert.isTrue(polarGrantContains(defaultScope, defaultScope))
+    assert.isTrue(polarGrantContains(explicitScope, explicitScope))
+    assert.isFalse(polarGrantContains(defaultScope, explicitScope))
+    assert.isFalse(polarGrantContains(explicitScope, defaultScope))
+    assert.isFalse(polarGrantContains(explicitScope, otherScope))
+
+    const canonical = (s: PolarGrantScope) => JSON.stringify(Object.fromEntries(Object.entries(s).toSorted(([a], [b]) => (a < b ? -1 : 1))))
+    assert.isTrue(Result.isSuccess(checkedPolarGrant(polarDefaultPolicy, { agentId: "zeppelin-claude", action: defaultAction }, defaultScope, canonical(defaultScope))))
+    assert.isTrue(Result.isSuccess(checkedPolarGrant(polarDefaultPolicy, { agentId: "zeppelin-claude", action: explicitAction }, explicitScope, canonical(explicitScope))))
+    assert.isTrue(Result.isFailure(checkedPolarGrant(polarDefaultPolicy, { agentId: "zeppelin-claude", action: explicitAction }, defaultScope, canonical(defaultScope))))
+    assert.isTrue(Result.isFailure(checkedPolarGrant(polarDefaultPolicy, { agentId: "zeppelin-claude", action: defaultAction }, explicitScope, canonical(explicitScope))))
+    assert.isTrue(Result.isFailure(checkedPolarGrant(polarDefaultPolicy, { agentId: "zeppelin-claude", action: otherAction }, explicitScope, canonical(explicitScope))))
   })
 
   it("signs only the scope the policy offers", () => {

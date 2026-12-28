@@ -95,6 +95,8 @@ const grantView = (intent: object, scope: PolarGrantScope, names: Names): GrantP
       ...(scope.benefit === undefined ? [] : [item("Benefit ID", "/benefit")]),
       ...(scope.item === undefined ? [] : [item("Item ID", "/item")]),
       ...(scope.change === undefined ? [] : [item("Only this change", "/change")]),
+      ...(scope.revokeBenefits === undefined ? [] : [item("Revoke benefits", "/revokeBenefits", "plain")]),
+      ...(scope.paymentMethodId === undefined ? [] : [item("Payment method ID", "/paymentMethodId")]),
       item("Credential", "/credential"),
       item(agentIdLabel(intent), "/agentId"),
       item("Width", "/width"),

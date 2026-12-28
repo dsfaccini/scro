@@ -832,4 +832,21 @@ describe("the approval", () => {
       "post messages and files that notify no group to Sam Lee while it is a direct message",
     )
   })
+
+  it("refuses deeply nested JSON bodies without throwing RangeError", () => {
+    for (const payload of [
+      `${"[".repeat(50)}0${"]".repeat(50)}`,
+      `${"[".repeat(4000)}0${"]".repeat(4000)}`,
+      `${'{"a":'.repeat(50)}0${"}".repeat(50)}`,
+      `${'{"a":'.repeat(4000)}0${"}".repeat(4000)}`,
+    ]) {
+      const res = Effect.runSync(
+        Effect.result(classifySlack(callOf("POST", api("chat.postMessage"), payload, json))).pipe(
+          Effect.provideService(SlackResolver, SlackResolver.of({ fetch: () => Effect.die("no lookup") })),
+        ),
+      )
+      assert.isTrue(Result.isFailure(res))
+      if (Result.isFailure(res)) assert.strictEqual(res.failure.code, "bad_body")
+    }
+  })
 })

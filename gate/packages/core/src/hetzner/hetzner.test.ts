@@ -538,6 +538,10 @@ describe("Hetzner Cloud gate core", () => {
       assert.isFalse(hasDuplicateJsonKeys('{"name":"bltest-1","labels":{"name":"nested"}}'))
       assert.isTrue(hasDuplicateJsonKeys('{"name":"bltest-1","server_type":"cx23","server_type":"cx99"}'))
       assert.isTrue(hasDuplicateJsonKeys('{"name":"bltest-1","labels":{"env":"a","env":"b"}}'))
+      assert.isTrue(hasDuplicateJsonKeys(`${"[".repeat(50)}0${"]".repeat(50)}`))
+      assert.isTrue(hasDuplicateJsonKeys(`${"[".repeat(4000)}0${"]".repeat(4000)}`))
+      assert.isTrue(hasDuplicateJsonKeys(`${'{"a":'.repeat(50)}0${"}".repeat(50)}`))
+      assert.isTrue(hasDuplicateJsonKeys(`${'{"a":'.repeat(4000)}0${"}".repeat(4000)}`))
 
       const canon = canonicalBodyWithoutName({ name: "bltest-1", server_type: "cx23", labels: { name: "keep-nested" } })
       assert.isTrue(Result.isSuccess(canon))
@@ -887,6 +891,54 @@ describe("Hetzner Cloud gate core", () => {
       assert.isTrue(alphaDiff.tooLargeToCompare)
       assert.isTrue(hetznerDiffLoosens(alphaDiff))
       assert.deepStrictEqual(hetznerAgentProposalIssue(hetznerDefaultPolicy, exhausted), { _tag: "TooLarge" })
+    })
+
+    it("detects HighImpact loosening when removing a scoped rule shadowing wildcard allow on unresolved server", () => {
+      const scopedAsk: HetznerRule = { action: "server.delete", server: "prod-*", mode: "ask" }
+      const wildcardAllow: HetznerRule = { action: "server.delete", server: "*", mode: "allow" }
+      const before: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, wildcardAllow, scopedAsk],
+      }
+      const after: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, wildcardAllow],
+      }
+      const diff = hetznerPolicyDiff(before, after)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(hetznerDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some(
+          (m) => m.action === "server.delete" && m.server === "(unresolved)" && m.before === "ask" && m.after === "allow" && m.loosens,
+        ),
+      )
+      const issue = hetznerAgentProposalIssue(before, after)
+      assert.strictEqual(issue?._tag, "HighImpact")
+      if (issue?._tag === "HighImpact") assert.strictEqual(issue.kind, "allow")
+
+      const scopedDeny: HetznerRule = { action: "server.delete", server: "prod-*", mode: "deny" }
+      const beforeDeny: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, wildcardAllow, scopedDeny],
+      }
+      const denyIssue = hetznerAgentProposalIssue(beforeDeny, after)
+      assert.strictEqual(denyIssue?._tag, "HighImpact")
+    })
+
+    it("detects api.call:<op> operation-qualified rule diffs", () => {
+      const before: HetznerPolicy = {
+        ...hetznerDefaultPolicy,
+        rules: [...hetznerDefaultPolicy.rules, { action: "api.call:volumes.delete", mode: "deny" }],
+      }
+      const after: HetznerPolicy = { ...hetznerDefaultPolicy }
+      const diff = hetznerPolicyDiff(before, after)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(hetznerDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some(
+          (m) => m.action === "api.call" && m.server === "api.call:volumes.delete" && m.before === "deny" && m.after === "allow" && m.loosens,
+        ),
+      )
     })
   })
 })
