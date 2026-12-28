@@ -4,5 +4,5 @@
 - **Offer:** `durationsUnder` keeps those under each width's effective cap and appends the cap. The first is the page's pick: 4 h, else 1 h, else the longest up to 4 h, else the shortest. A typed time is always on offer beside a policy's own list, since the list may hold nothing under a short cap.
 - **Person-only:** `lowerRuleAndGrantCapPolicy` and the GitHub and pg lowerings refuse a change, as `payloadVisibility` does. Every edit applier starts from the whole policy, so a signed proposal keeps the field.
 - **Review:** the policy page shows a change as its own line, under "Changes no access". It neither loosens nor tightens, so the vault page's summary does not count it; the signed policy there holds the field.
-- **Vault page:** its sentence keeps the default ladder, plus the duration picked on the approval page and a typed time. The render model carries no durations, and a new member needs a seam change with capability negotiation.
+- **Vault page:** its sentence keeps the default ladder, plus the duration picked on the approval page and a typed time. The render model carries no durations, and a new member needs a seam change with capability negotiation (#300).
 - **GitHub's policy page** edits the list in Grant caps, under "Times offered", and sorts and dedupes what the person types (`setGrantDurations`). The other gates edit it in the policy's JSON.
