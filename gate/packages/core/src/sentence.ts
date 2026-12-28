@@ -96,6 +96,22 @@ export const reachSentence = (reach: string): Sentence => [choice(scopeAxisId, r
  */
 export type ReachPhrase = string | readonly [named: string, anywhere: string]
 
+/**
+ * Short inline verb chip and optional always-visible scope subtitle for a
+ * reach phrase. The chip stays concise (at most 3 words and 36 characters),
+ * and `chip` + `scopeDetail` together cover the full scope of the action.
+ */
+export interface ReachChip {
+  readonly chip: string
+  readonly scopeDetail?: string | undefined
+}
+
+/** Maximum UTF-16 code units allowed in an inline `ReachChip.chip`. */
+export const maxReachChipLength = 36
+
+/** Maximum whitespace-separated words allowed in an inline `ReachChip.chip`. */
+export const maxReachChipWords = 3
+
 /** What a yes to any request of `action` lets the agent do, and what joins its target: ` to`, ` of` or nothing. */
 export const anyOperation = (action: string, phrase: ReachPhrase | undefined): { readonly operation: string; readonly joins: string } => {
   const named = phrase === undefined ? `run any ${action} operation on` : typeof phrase === "string" ? phrase : phrase[0]
@@ -104,6 +120,79 @@ export const anyOperation = (action: string, phrase: ReachPhrase | undefined): {
   const [, operation = trimmed, joins = ""] = /^(.+?)( (?:at|from|in|for|of|on|over|to|with))?$/.exec(trimmed) ?? []
   return { operation: operation.replace(/,+$/, ""), joins }
 }
+
+/**
+ * Short inline chip + optional always-visible scope subtitle for an action's
+ * reach phrase. Uses an explicit chip override when provided; otherwise uses
+ * `anyOperation`'s phrase verbatim when it already fits within 3 words and 36
+ * characters.
+ */
+export const reachChipOf = (
+  action: string,
+  phrase: ReachPhrase | undefined,
+  override?: ReachChip,
+): ReachChip => {
+  if (override !== undefined) return override
+  const { operation } = anyOperation(action, phrase)
+  const clean = operation.trim()
+  if (clean.length <= maxReachChipLength && clean.split(/\s+/).filter(Boolean).length <= maxReachChipWords) {
+    return { chip: clean }
+  }
+  const short = clean.split(/\s+/).slice(0, maxReachChipWords).join(" ").replace(/[,;]+$/, "")
+  return {
+    chip: short.length <= maxReachChipLength ? short : boundText(short, maxReachChipLength),
+    scopeDetail: `Covers ${clean}.`,
+  }
+}
+
+/** Structured input for `decidedTitle` (never regex-parses `summary`). */
+export interface DecidedActionInput {
+  /** The gate's action id, such as `worker.deploy`. */
+  readonly action?: string | undefined
+  /** Short plain-English verb override, such as `deploy`. */
+  readonly operation?: string | undefined
+  /** Humanized target name (never raw `worker/...`), such as `api-staging`. */
+  readonly target?: string | undefined
+  /** Optional pre-resolved reach chip for the action. */
+  readonly chip?: ReachChip | undefined
+  /** Optional reach phrase for the action. */
+  readonly phrase?: ReachPhrase | undefined
+  /** Structured sentence parts when available (e.g. `ApprovalDetail.parts`). */
+  readonly parts?: Sentence | undefined
+  /** Fallback summary text used only when no structured phrase or parts exist. */
+  readonly summary: string
+}
+
+/**
+ * Plain-English wording for "Last approved: ..." / "Last denied: ..." built
+ * from structured action fields or sentence parts — never by regex-parsing
+ * `summary`. Falls back to `summary` only when no structured phrase or parts
+ * are available.
+ */
+export const decidedTitle = (input: DecidedActionInput): string => {
+  const target = input.target === undefined ? "" : revealInvisible(input.target.trim())
+  if (input.operation !== undefined && input.operation.trim() !== "") {
+    const op = revealInvisible(input.operation.trim())
+    return target === "" ? op : `${op} ${target}`
+  }
+  if (input.chip !== undefined && input.chip.chip.trim() !== "") {
+    const op = revealInvisible(input.chip.chip.trim())
+    return target === "" ? op : `${op} ${target}`
+  }
+  if (input.phrase !== undefined && input.action !== undefined) {
+    const { operation, joins } = anyOperation(input.action, input.phrase)
+    const op = revealInvisible(operation.trim())
+    if (op !== "") return target === "" ? op : `${op}${joins} ${target}`
+  }
+  if (input.parts !== undefined && input.parts.length > 0) {
+    const text = sentenceText(input.parts).trim()
+    if (text !== "") return text
+  }
+  return revealInvisible(input.summary)
+}
+
+/** Alias of `decidedTitle` for approval action summary callers. */
+export const approvalActionSummary = decidedTitle
 
 /** `text` with the kind before its first slash in words: `the Worker api` for `worker/api`. */
 export const namedTarget = (names: Readonly<Partial<Record<string, string>>>, text: string): string => {

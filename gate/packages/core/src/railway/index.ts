@@ -167,4 +167,4 @@ export {
   railwayStopAskingDrafts,
   type RailwayStopAskingReach,
 } from "./stop-asking"
-export { railwayReachWords, railwayTargetNames } from "./reach-words"
+export { railwayReachChips, railwayReachWords, railwayTargetNames } from "./reach-words"

@@ -5,7 +5,7 @@
  * the action's description: the words must never say less than the yes allows.
  * A pair adds the words for a yes with no one target. An action with none reads `run any <action> operation on`.
  */
-import type { ReachPhrase } from "../sentence"
+import type { ReachChip, ReachPhrase } from "../sentence"
 import type { GcpActionName } from "./actions"
 
 export const gcpReachWords: Partial<Readonly<Record<GcpActionName, ReachPhrase>>> = {
@@ -16,4 +16,16 @@ export const gcpReachWords: Partial<Readonly<Record<GcpActionName, ReachPhrase>>
   "speech.recognize": "run speech recognition on",
   "object.read": ["read", "read any object, file or artifact"],
   "object.write": ["write, restore or change the metadata, hold or retention of", "write, restore or change the metadata, hold or retention of any object"],
+}
+
+/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles for wide GCP reach phrases. */
+export const gcpReachChips: Partial<Readonly<Record<GcpActionName, ReachChip>>> = {
+  "vertex.cache_write": {
+    chip: "manage cache",
+    scopeDetail: "Covers creating, changing or deleting any context cache.",
+  },
+  "object.write": {
+    chip: "write or restore",
+    scopeDetail: "Covers writing, restoring or changing the metadata, hold or retention of any object.",
+  },
 }

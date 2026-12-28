@@ -246,8 +246,6 @@ describe("the intent and the approval view", () => {
         [
           "finding:0:Redeploys",
           "finding:1:Variable reference",
-          "loophole:variable.write",
-          "loophole:secret.read",
           "request:unshown",
         ],
       )
@@ -363,7 +361,7 @@ describe("sandboxCreate publicDomains policy and facts", () => {
       assert.include(domainFact?.value ?? "", '"demo"')
       assert.include(domainFact?.value ?? "", "8080")
       assert.include(domainFact?.value ?? "", "port 3000")
-      assert.isTrue(intent.facts.some((f) => f.key === "loophole:network.expose"))
+      assert.isFalse(intent.facts.some((f) => f.key === "loophole:network.expose"))
       assert.deepStrictEqual(railwayGrantCapFor(railwayDefaultPolicy, "network.expose"), { minutes: 15, uses: 5 })
       const expose = only(yield* classified(req), "network.expose")
       assert.deepStrictEqual(railwayGrantWidthsFor(expose), ["exact"])

@@ -11,19 +11,19 @@ export const findingText = (
 ): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
     case "exec-command":
-      return { label: "Command", text: `runs ${quoteSuppliedText(finding.command)}` }
+      return { label: "Command", text: `Runs ${quoteSuppliedText(finding.command)}` }
     case "image":
-      return { label: "Image", text: `the Machines run ${quoteSuppliedText(finding.image)}` }
+      return { label: "Image", text: `The Machines run ${quoteSuppliedText(finding.image)}` }
     case "secret-names":
-      return { label: "Secrets", text: finding.names.length === 0 ? "names no secret scro could read" : finding.names.map(quoteSuppliedText).join(", ") }
+      return { label: "Secrets", text: finding.names.length === 0 ? "Names no secret scro could read" : finding.names.map(quoteSuppliedText).join(", ") }
     case "public-ip":
-      return { label: "Public address", text: `allocates a public ${finding.type} address: the app is reachable from the internet` }
+      return { label: "Public address", text: `Allocates a public ${finding.type} address: the app is reachable from the internet` }
     case "body-not-read": {
       const cap = formatBodyPreviewLimit(previewLimit)
-      return { label: `Body not read past ${cap}`, text: `the body is longer than the ${cap} scro reads, so what it names past the cut is unseen` }
+      return { label: `Body not read past ${cap}`, text: `The body is longer than the ${cap} scro reads, so what it names past the cut is unseen` }
     }
     case "no-snapshots":
-      return { label: "No snapshots", text: "the volume keeps no snapshot, so nothing restores it" }
+      return { label: "No snapshots", text: "The volume keeps no snapshot, so nothing restores it" }
     case "app-snapshots":
       return { label: "Snapshots", text: "Fly.io deletes every volume snapshot of the app too, so nothing restores a volume deleted earlier" }
   }

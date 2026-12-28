@@ -18,17 +18,17 @@ import { queryValue } from "../gcp/query"
 import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, quoteSuppliedText, revealInvisible, stripInvisible } from "../intent-schema"
 import { Mode } from "../mode"
-import { boundText, loopholeText } from "../render-model"
+import { boundText } from "../render-model"
 import { quotedName } from "../sentence"
 import { unshownFact } from "../unshown"
 import { type WorkspaceActionName, workspaceActions } from "./actions"
 import { type WorkspaceAction, type WorkspaceClassification, type WorkspaceFinding, workspaceTargetKinds } from "./classify"
 import { workspaceBodyFacts, workspaceFact, workspaceIdFacts, workspaceShown } from "./facts"
 import { workspaceFindingText } from "./findings"
-import { workspaceGrantIssue, WorkspaceTargetsSchema } from "./grant"
+import { WorkspaceTargetsSchema } from "./grant"
 import { classifyWorkspaceCall, lookUpWorkspaceFile, type WorkspaceResolver } from "./lookup"
 import { workspaceDocumentNames } from "./model"
-import { WorkspaceActionNameSchema, WorkspaceCredential, type WorkspaceDecision, workspaceGrantCapFor, type WorkspacePolicy } from "./policy"
+import { WorkspaceActionNameSchema, WorkspaceCredential, type WorkspaceDecision, type WorkspacePolicy } from "./policy"
 import { readWorkspaceLine } from "./read"
 import { type WorkspaceSignedAction, workspaceSignedAction } from "./recheck"
 
@@ -159,14 +159,11 @@ const loopholeFindings: Readonly<Partial<Record<WorkspaceActionName, ReadonlyArr
   "calendar.share": ["public"],
 }
 
-/** The actions whose warning is about an internal recipient, with the risk an approval names; the rest of the policy page's text is a finding here. */
+/** The actions whose warning is about an internal recipient. */
 const internalRisks: Readonly<Partial<Record<WorkspaceActionName, string>>> = {
   "mail.send": "An internal address can be a group with members outside the organization, or can forward its mail outside it.",
   "event.invite": "An internal guest can be a group with members outside the organization.",
 }
-
-/** The actions whose narrower alternative is a narrower rule. */
-const narrowerRules: ReadonlySet<WorkspaceActionName> = new Set(["mail.send", "file.write", "file.share", "event.invite"])
 
 /** The loophole warnings that apply: a send's or an invitation's only when it reaches an internal recipient. */
 export const triggeredWorkspaceLoopholes = (
@@ -179,20 +176,6 @@ export const triggeredWorkspaceLoopholes = (
     const when = loopholeFindings[action]
     return when === undefined || findings.some((f) => when.includes(f.kind))
   })
-
-/** Whether the approval can offer a rule or a grant: only for one asked action that can get one. */
-const offersScope = (decision: WorkspaceDecision, policy: WorkspacePolicy): boolean => {
-  const [only, ...rest] = decision.actions.filter((d) => d.mode === "ask")
-  return only !== undefined && rest.length === 0 && workspaceGrantCapFor(policy, only.action.action) !== "none" && workspaceGrantIssue(only.action) === undefined
-}
-
-const loopholeFact = (action: WorkspaceActionName, scoped: boolean): ReadonlyArray<IntentFact> => {
-  const { loophole } = workspaceActions[action]
-  if (loophole === undefined) return []
-  const { narrower } = loophole
-  const told = { risk: internalRisks[action] ?? loophole.risk, ...(narrower === undefined || (narrowerRules.has(action) && !scoped) ? {} : { narrower }) }
-  return [fact(`loophole:${action}`, `Loophole warning: ${action}`, loopholeText(told))]
-}
 
 /** The actions whose approval needs the file's name: nobody can judge a share by a file id. */
 const needsFileName: ReadonlySet<WorkspaceActionName> = new Set(["file.share", "file.unshare", "file.share_public", "file.transfer"])
@@ -212,7 +195,7 @@ const fileFacts = (call: AuthorizeRequest, decision: WorkspaceDecision): Effect.
     onFailure: ({ detail }) => {
       const strict = asked.find((d) => needsFileName.has(d.action.action))
       return strict === undefined
-        ? { facts: [fact("finding:file-unread", "Finding: File not named", `scro could not read the file's name: ${detail}`)], unreviewable: [] }
+        ? { facts: [fact("finding:file-unread", "Finding: File not named", `Scro could not read the file's name: ${detail}`)], unreviewable: [] }
         : {
             facts: [],
             unreviewable: [
@@ -227,13 +210,12 @@ const fileFacts = (call: AuthorizeRequest, decision: WorkspaceDecision): Effect.
 export const workspaceFacts = (
   call: AuthorizeRequest,
   classification: WorkspaceClassification,
-  decision: WorkspaceDecision,
-  policy: WorkspacePolicy,
+  _decision: WorkspaceDecision,
+  _policy: WorkspacePolicy,
 ): Pick<GatheredIntent, "facts" | "agentText"> => {
   const line = Result.getOrUndefined(readWorkspaceLine(call))
   const body = call.mail === undefined ? workspaceBodyFacts(call, classification) : { facts: [], agentText: [], unshown: [] }
   const mail = call.mail === undefined ? { facts: [], agentText: body.agentText } : mailFacts(call.mail, call.google_account?.toLowerCase())
-  const scoped = offersScope(decision, policy)
   return {
     facts: [
       ...mail.facts,
@@ -245,10 +227,6 @@ export const workspaceFacts = (
         const { label, text } = workspaceFindingText(finding)
         return fact(`finding:${i}:${finding.kind}`, `Finding: ${label}`, boundText(text, maxValue))
       }),
-      ...triggeredWorkspaceLoopholes(
-        decision.actions.map((d) => d.action),
-        classification.findings,
-      ).flatMap((action) => loopholeFact(action, scoped)),
     ],
     agentText: mail.agentText,
   }

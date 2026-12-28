@@ -5,7 +5,7 @@
  * the action's description: the words must never say less than the yes allows.
  * A pair adds the words for a yes with no one target. An action with none reads `run any <action> operation on`.
  */
-import type { ReachPhrase } from "../sentence"
+import type { ReachChip, ReachPhrase } from "../sentence"
 import type { AzureActionName } from "./actions"
 
 export const azureReachWords: Partial<Readonly<Record<AzureActionName, ReachPhrase>>> = {
@@ -18,4 +18,24 @@ export const azureReachWords: Partial<Readonly<Record<AzureActionName, ReachPhra
   "secret.purge": ["delete for good", "delete for good any secret, key, certificate or Key Vault"],
   "shell.open": "open any shell on",
   "subscription.cancel": ["cancel", "cancel any subscription"],
+}
+
+/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles for wide Azure reach phrases. */
+export const azureReachChips: Partial<Readonly<Record<AzureActionName, ReachChip>>> = {
+  read: {
+    chip: "read metadata",
+    scopeDetail: "Covers reading any metadata or log.",
+  },
+  "compute.power": {
+    chip: "change power state",
+    scopeDetail: "Covers starting, stopping, restarting or deallocating the resource.",
+  },
+  "secret.write": {
+    chip: "manage secrets",
+    scopeDetail: "Covers setting, importing, restoring, rotating, recovering or soft-deleting any secret, key or certificate.",
+  },
+  "key.use": {
+    chip: "use key",
+    scopeDetail: "Covers encrypting, decrypting, signing, verifying, wrapping or unwrapping anything with the key.",
+  },
 }

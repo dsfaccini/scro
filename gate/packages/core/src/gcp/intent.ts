@@ -7,8 +7,7 @@
  * - `request.userAgent`: the client's `user-agent`, a hint the agent sets;
  * - each action's `method`, `resource` and the kinds it leaves `unknown`;
  * - `facts`: the quota project the request bills (`x-goog-user-project`),
- *   the body's top-level member names, the findings, and the loophole
- *   warnings that apply.
+ *   the body's top-level member names, and the findings.
  *
  * No body value reaches the intent: a Vertex AI body can carry an API key or
  * a token for a tool, so the intent signs the member names and the body
@@ -31,7 +30,7 @@ import { isJsonObject, parseStrictJson } from "../github/classify/json"
 import { extractVertexLlmPayload, isLlmVertexMethod, type PayloadVisibility, payloadVisibilityMaxChars } from "../llm-payload"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, revealInvisible } from "../intent-schema"
 import { Mode } from "../mode"
-import { boundText, loopholeText } from "../render-model"
+import { boundText } from "../render-model"
 import { type Unshown, truncatedAndUnshownFacts, unshownFact, unshownOfBody, wholeBody } from "../unshown"
 import { type GcpActionName, gcpActions } from "./actions"
 import { type GcpAction, type GcpClassification, classifyGcpCall, type GcpFinding, type GcpTargetKind, gcpTargetKinds } from "./classify"
@@ -95,6 +94,8 @@ export const gcpRetryRequest = (call: Pick<AuthorizeRequest, "headers">): RetryR
 
 // ---------------------------------------------------------------- findings and loophole warnings
 
+const capitalize = (text: string): string => (text === "" ? "" : `${text.charAt(0).toUpperCase()}${text.slice(1)}`)
+
 export const findingText = (
   finding: GcpFinding,
   previewLimit: number = bodyPreviewLimitOf("gcp"),
@@ -102,14 +103,14 @@ export const findingText = (
   switch (finding.kind) {
     case "body-not-read": {
       const cap = formatBodyPreviewLimit(previewLimit)
-      return { label: `Body not read past ${cap}`, text: `the body is longer than the ${cap} scro reads, so a gs:// URI or service account past the cut is unseen` }
+      return { label: `Body not read past ${cap}`, text: `The body is longer than the ${cap} scro reads, so a gs:// URI or service account past the cut is unseen` }
     }
     case "body-not-json":
-      return { label: "Body not JSON", text: "the body is not strict JSON, so scro cannot see what it names" }
+      return { label: "Body not JSON", text: "The body is not strict JSON, so scro cannot see what it names" }
     case "no-object-name":
-      return { label: "No object name", text: "the upload names no object scro can read" }
+      return { label: "No object name", text: "The upload names no object scro can read" }
     case "public":
-      return { label: "Public", text: `${finding.where} names allUsers or allAuthenticatedUsers, or a public ACL: anyone gets access` }
+      return { label: "Public", text: capitalize(`${finding.where} names allUsers or allAuthenticatedUsers, or a public ACL: anyone gets access`) }
     case "llm-high-risk-tool":
       return {
         label: "High-risk model tools",
@@ -154,7 +155,7 @@ const unshownBody = (call: AuthorizeRequest, classification: GcpClassification):
 export const gcpFacts = (
   call: AuthorizeRequest,
   classification: GcpClassification,
-  actions: ReadonlyArray<GcpActionName>,
+  _actions: ReadonlyArray<GcpActionName>,
   visibility: PayloadVisibility,
 ): ReadonlyArray<IntentFact> => {
   const baseFacts: ReadonlyArray<IntentFact> = [
@@ -173,10 +174,6 @@ export const gcpFacts = (
           const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
           return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
         }),
-        ...triggeredLoopholes(actions, classification.findings).flatMap((action): ReadonlyArray<IntentFact> => {
-          const loophole = gcpActions[action].loophole
-          return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-        }),
       ]
     }
     if (bytes.length > 0) {
@@ -188,10 +185,6 @@ export const gcpFacts = (
           ...classification.findings.map((finding, i): IntentFact => {
             const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
             return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
-          }),
-          ...triggeredLoopholes(actions, classification.findings).flatMap((action): ReadonlyArray<IntentFact> => {
-            const loophole = gcpActions[action].loophole
-            return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
           }),
         ]
       }
@@ -206,10 +199,6 @@ export const gcpFacts = (
           const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
           return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
         }),
-        ...triggeredLoopholes(actions, allFindings).flatMap((action): ReadonlyArray<IntentFact> => {
-          const loophole = gcpActions[action].loophole
-          return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-        }),
       ]
     }
   }
@@ -222,10 +211,6 @@ export const gcpFacts = (
     ...classification.findings.map((finding, i): IntentFact => {
       const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
       return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
-    }),
-    ...triggeredLoopholes(actions, classification.findings).flatMap((action): ReadonlyArray<IntentFact> => {
-      const loophole = gcpActions[action].loophole
-      return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
     }),
   ]
 }

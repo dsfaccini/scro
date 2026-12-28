@@ -5,7 +5,7 @@
  * the action's description: the words must never say less than the yes allows.
  * A pair adds the words for a yes with no one target. An action with none reads `run any <action> operation on`.
  */
-import type { ReachPhrase } from "../sentence"
+import type { ReachChip, ReachPhrase } from "../sentence"
 import type { AwsActionName } from "./actions"
 
 export const awsReachWords: Partial<Readonly<Record<AwsActionName, ReachPhrase>>> = {
@@ -42,4 +42,48 @@ export const awsReachWords: Partial<Readonly<Record<AwsActionName, ReachPhrase>>
     "share with anyone, or stop sharing,",
     "share with anyone, the public included, or stop sharing any machine image, snapshot, network interface or endpoint service, change any machine image's settings, or turn the block on public images or snapshots on or off",
   ],
+}
+
+/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles for wide AWS reach phrases. */
+export const awsReachChips: Partial<Readonly<Record<AwsActionName, ReachChip>>> = {
+  "bedrock.async_invoke": {
+    chip: "start async request",
+    scopeDetail: "Covers starting any asynchronous Bedrock request.",
+  },
+  "object.put": {
+    chip: "put or update",
+    scopeDetail: "Covers putting, replacing, restoring, or changing the tags or annotations of any object.",
+  },
+  "object.delete": {
+    chip: "delete or retain",
+    scopeDetail: "Covers deleting, or setting the retention or legal hold of any object.",
+  },
+  "ec2.data_read": {
+    chip: "read instance data",
+    scopeDetail: "Covers reading, secrets included, any password, console, startup script, launch settings or firmware data.",
+  },
+  "ec2.instance_write": {
+    chip: "manage instances",
+    scopeDetail: "Covers starting, stopping, rebooting, terminating, monitoring or copying the disk of, or changing any setting, startup script, security group or IAM role.",
+  },
+  "ec2.network_write": {
+    chip: "manage networking",
+    scopeDetail: "Covers attaching any IP address (public included) or network interface, or routing any traffic.",
+  },
+  "ec2.storage_write": {
+    chip: "manage storage",
+    scopeDetail: "Covers attaching, detaching or failing over volumes, or rebooting and creating any machine image.",
+  },
+  "ec2.key_pair_mint": {
+    chip: "mint key pair",
+    scopeDetail: "Covers creating a key pair and reading its private key.",
+  },
+  "ec2.tag_write": {
+    chip: "manage tags",
+    scopeDetail: "Covers adding, changing or removing any tag.",
+  },
+  "ec2.policy_write": {
+    chip: "change sharing",
+    scopeDetail: "Covers sharing with anyone (the public included) or stopping sharing.",
+  },
 }

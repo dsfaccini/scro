@@ -6,7 +6,7 @@
  * less than the yes allows. A pair adds the words for a yes with no one
  * target. An action with none reads `run any <action> operation on`.
  */
-import type { ReachPhrase } from "../sentence"
+import type { ReachChip, ReachPhrase } from "../sentence"
 import type { WorkspaceActionName } from "./actions"
 
 export const workspaceReachWords: Partial<Readonly<Record<WorkspaceActionName, ReachPhrase>>> = {
@@ -46,4 +46,64 @@ export const workspaceReachWords: Partial<Readonly<Record<WorkspaceActionName, R
     "move any event to any calendar from",
     "move any event to any calendar",
   ],
+}
+
+/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles for wide Google Workspace reach phrases. */
+export const workspaceReachChips: Partial<Readonly<Record<WorkspaceActionName, ReachChip>>> = {
+  "mail.read": {
+    chip: "read mail",
+    scopeDetail: "Covers reading any mail, labels or mail settings.",
+  },
+  "mail.draft": {
+    chip: "write drafts",
+    scopeDetail: "Covers creating or changing any mail draft.",
+  },
+  "mail.organize": {
+    chip: "organize mail",
+    scopeDetail: "Covers changing labels on, archiving, untrashing or managing labels for any mail.",
+  },
+  "mail.trash": {
+    chip: "trash mail",
+    scopeDetail: "Covers moving any mail to the trash or spam.",
+  },
+  "mail.insert": {
+    chip: "insert mail",
+    scopeDetail: "Covers putting any message in the mailbox without sending it.",
+  },
+  "file.read": {
+    chip: "read file",
+    scopeDetail: "Covers reading metadata, content, comments or sharing.",
+  },
+  "file.create": {
+    chip: "create file",
+    scopeDetail: "Covers creating any file outside a named folder.",
+  },
+  "file.write": {
+    chip: "edit file",
+    scopeDetail: "Covers editing, renaming, copying, relabeling or changing revisions.",
+  },
+  "file.comment": {
+    chip: "manage comments",
+    scopeDetail: "Covers adding, changing or deleting any comment or reply.",
+  },
+  "file.unshare": {
+    chip: "revoke access",
+    scopeDetail: "Covers taking away anyone's access to the file.",
+  },
+  "event.read": {
+    chip: "read calendar",
+    scopeDetail: "Covers reading any event, calendar or free/busy time.",
+  },
+  "event.write": {
+    chip: "edit events",
+    scopeDetail: "Covers creating or changing any guestless event.",
+  },
+  "event.delete": {
+    chip: "delete events",
+    scopeDetail: "Covers deleting any event or series of events.",
+  },
+  "event.move": {
+    chip: "move events",
+    scopeDetail: "Covers moving any event to any calendar.",
+  },
 }

@@ -652,7 +652,7 @@ describe("the intent and the approval view", () => {
     }),
   )
 
-  it.effect("signs the record before and after, the findings and the loophole warning", () =>
+  it.effect("signs the record before and after and omits loophole facts from single-request intents", () =>
     Effect.gen(function* () {
       const intent = yield* intentOf(authorize({ method: "PATCH", url: `${Z}/dns_records/372e67954025e0ba6aaa6d586b9e0b59`, body: { name: "www", content: "203.0.113.9", ttl: 300 } }))
       assert.strictEqual(cloudflareIntentSummary(intent), "dns.record_write on record/www.example.com (example.com)")
@@ -660,7 +660,7 @@ describe("the intent and the approval view", () => {
       assert.deepInclude(intent.actions[0] ?? {}, { before: { id: "372e67954025e0ba6aaa6d586b9e0b59", name: "api.example.com", type: "A", content: "198.51.100.4", proxied: true } })
       assert.deepStrictEqual(
         intent.facts.map((f) => f.key),
-        ["cloudflare:operation", "loophole:dns.record_write", "request:unshown"],
+        ["cloudflare:operation", "request:unshown"],
       )
       assert.strictEqual(intent.facts.at(-1)?.value, "ttl")
       assert.strictEqual(cloudflarePresenter.approval(intent)[0]?.items.find((item) => item.ref === "/actions/0/record/content")?.style, "agent")
@@ -670,7 +670,7 @@ describe("the intent and the approval view", () => {
     }),
   )
 
-  it.effect("warns of a charge on the requests of spend.commit, and on no Smart Shield change that is not one", () =>
+  it.effect("classifies spend.commit charges for policy warnings without emitting loophole facts on single-request intents", () =>
     Effect.gen(function* () {
       const shield = (body: object) => ({ method: "PATCH", url: `${Z}/smart_shield`, body })
       const registration = { method: "POST", url: `${A}/registrar/registrations`, body: { domain_name: "example.dev" } }
@@ -682,8 +682,9 @@ describe("the intent and the approval view", () => {
         [registration, true],
         [shield({ smart_tiered_cache: { value: "on" } }), false],
       ] as const) {
-        const shown = cloudflarePresenter.approval(yield* intentOf(authorize(sent))).flatMap((section) => section.items).map((item) => item.label)
-        assert.strictEqual(shown.includes("Loophole warning: spend.commit"), warns, JSON.stringify(sent))
+        const intent = yield* intentOf(authorize(sent))
+        assert.strictEqual(intent.actions.some((a) => a.action === "spend.commit"), warns, JSON.stringify(sent))
+        assert.isFalse(intent.facts.some((f) => f.key.startsWith("loophole:")), JSON.stringify(sent))
       }
       // The narrower rule the warning names.
       const oneZone = withRules([{ action: "spend.commit", zone: "example.com", mode: "allow" }])

@@ -5,7 +5,7 @@
  * the action's description: the words must never say less than the yes allows.
  * A pair adds the words for a yes with no one target. An action with none reads `run any <action> operation on`.
  */
-import type { ReachPhrase } from "../sentence"
+import type { ReachChip, ReachPhrase } from "../sentence"
 import type { RailwayActionName } from "./actions"
 
 export const railwayReachWords: Partial<Readonly<Record<RailwayActionName, ReachPhrase>>> = {
@@ -50,6 +50,134 @@ export const railwayReachWords: Partial<Readonly<Record<RailwayActionName, Reach
   "credential.revoke": ["delete", "delete any token, SSH key or session"],
   "access.revoke": ["remove any member, access group, invitation, trusted domain or chat binding of, or leave,", "remove any member, access group, invitation, trusted domain or chat binding, or leave any project or workspace,"],
   "shell.service": ["open any shell on", "open any shell on any service"],
+}
+
+/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles for wide Railway reach phrases. */
+export const railwayReachChips: Partial<Readonly<Record<RailwayActionName, ReachChip>>> = {
+  "telemetry.send": {
+    chip: "send telemetry",
+    scopeDetail: "Covers sending any CLI usage event.",
+  },
+  "account.activity": {
+    chip: "mark activity",
+    scopeDetail: "Covers marking anything read or starred.",
+  },
+  "secret.read": {
+    chip: "read secrets",
+    scopeDetail: "Covers reading any variable or secret.",
+  },
+  "data.read": {
+    chip: "read data",
+    scopeDetail: "Covers reading any log, trace, metric, usage or output.",
+  },
+  "variable.write": {
+    chip: "manage variables",
+    scopeDetail: "Covers setting or deleting any variable.",
+  },
+  "service.deploy": {
+    chip: "deploy service",
+    scopeDetail: "Covers deploying, redeploying, rolling back or changing the kind of anything on the service.",
+  },
+  "deployment.control": {
+    chip: "control deployments",
+    scopeDetail: "Covers restarting, stopping, sleeping, canceling or removing any deployment, or running any cron.",
+  },
+  "service.source_write": {
+    chip: "change source",
+    scopeDetail: "Covers changing any code source or command.",
+  },
+  "service.settings_write": {
+    chip: "change settings",
+    scopeDetail: "Covers changing any setting or disconnecting the code source.",
+  },
+  "environment.write": {
+    chip: "manage environment",
+    scopeDetail: "Covers creating, copying, renaming or changing the environment.",
+  },
+  "network.expose": {
+    chip: "expose network",
+    scopeDetail: "Covers opening any port or public URL to the internet.",
+  },
+  "domain.write": {
+    chip: "manage domains",
+    scopeDetail: "Covers deleting any domain or TCP proxy, or reissuing any certificate.",
+  },
+  "network.write": {
+    chip: "manage network",
+    scopeDetail: "Covers changing any private networking or static outbound IP.",
+  },
+  "edge.cache_write": {
+    chip: "manage cache",
+    scopeDetail: "Covers changing or purging any CDN cache.",
+  },
+  "edge.security_write": {
+    chip: "manage edge",
+    scopeDetail: "Covers changing any edge rule or authentication.",
+  },
+  "volume.write": {
+    chip: "manage volume",
+    scopeDetail: "Covers creating, attaching, detaching, resizing, changing or backing up any volume, or changing any backup schedule.",
+  },
+  "bucket.write": {
+    chip: "manage bucket",
+    scopeDetail: "Covers creating or changing any bucket, or setting prefix expiry rules that delete its files.",
+  },
+  "volume.restore": {
+    chip: "restore volume",
+    scopeDetail: "Covers restoring any volume backup or point in time.",
+  },
+  "backup.delete": {
+    chip: "delete backup",
+    scopeDetail: "Covers deleting any volume backup.",
+  },
+  "database.write": {
+    chip: "manage database",
+    scopeDetail: "Covers changing any managed database or cluster.",
+  },
+  "project.write": {
+    chip: "manage project",
+    scopeDetail: "Covers creating or changing any project setting.",
+  },
+  "template.write": {
+    chip: "manage template",
+    scopeDetail: "Covers changing, cloning, unpublishing or deleting the template.",
+  },
+  "sandbox.write": {
+    chip: "manage sandbox",
+    scopeDetail: "Covers copying, changing, checkpointing or destroying the sandbox.",
+  },
+  "cloud_agent.write": {
+    chip: "manage agent",
+    scopeDetail: "Covers changing, checkpointing, archiving, sleeping, waking or deleting, or canceling any task.",
+  },
+  "cloud_agent.dispatch": {
+    chip: "dispatch agent",
+    scopeDetail: "Covers giving any task to, answering, forking, deploying or publishing the work.",
+  },
+  "signal.write": {
+    chip: "manage flags",
+    scopeDetail: "Covers creating, changing or deleting any runtime flag.",
+  },
+  "observability.write": {
+    chip: "manage monitoring",
+    scopeDetail: "Covers creating, changing or removing any dashboard or monitor.",
+  },
+  "notification.write": {
+    chip: "manage alerts",
+    scopeDetail: "Covers creating, changing, deleting or testing any notification rule.",
+  },
+  "dns.settings_write": {
+    chip: "change DNS settings",
+    scopeDetail: "Covers changing any nameserver or renewal.",
+  },
+  "email.routing_write": {
+    chip: "manage email",
+    scopeDetail: "Covers changing or removing any email forwarding.",
+  },
+  "access.revoke": {
+    chip: "revoke access",
+    scopeDetail: "Covers removing any member, access group, invitation, trusted domain or chat binding, or leaving.",
+  },
 }
 
 /** The kinds of resource a target names, in words. */

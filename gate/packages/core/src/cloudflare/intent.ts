@@ -7,8 +7,7 @@
  * - each action's account, zone, resource, the DNS record after (the body)
  *   and before (the lookup), the Worker code's bindings and what it keeps
  *   of the live Worker, the KV keys, and the kinds it leaves unknown;
- * - `facts`: the operation, each finding of §8.6 and each loophole warning
- *   of an action the request carries.
+ * - `facts`: the operation and each finding of §8.6.
  *
  * No secret reaches the intent: the classifier reads names, types, record
  * contents and destinations' hosts, never a secret's value, and the body
@@ -34,7 +33,7 @@ import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classif
 import { canonicalJson } from "../intent"
 import { actionLabel, AgentText, IntentFact, IntentRequestV3, intentVersion, parseIntentWith, quoteSuppliedText, revealInvisible } from "../intent-schema"
 import { Mode } from "../mode"
-import { boundText, loopholeText } from "../render-model"
+import { boundText } from "../render-model"
 import { shownName } from "../sentence"
 import { type Unshown, truncatedAndUnshownFacts, unshownMembers, wholeBody } from "../unshown"
 import { type CloudflareActionName, cloudflareActions } from "./actions"
@@ -175,6 +174,40 @@ export const cloudflareRetryRequest = (call: AuthorizeRequest): RetryRequest | u
 
 const named = (name: string | undefined) => (name === undefined ? "" : ` ${quoteSuppliedText(name)}`)
 
+/** Human-readable labels for known Cloudflare binding types. Unknown types show quoted as sent. */
+export const cloudflareBindingTypeLabels: Readonly<Record<string, string>> = {
+  kv_namespace: "KV",
+  durable_object_namespace: "Durable Object",
+  r2_bucket: "R2",
+  d1: "D1",
+  queue: "Queue",
+  agent_memory: "Agent Memory",
+  ai_search: "AI Search",
+  ai_search_namespace: "AI Search namespace",
+  analytics: "Analytics",
+  analytics_engine: "Analytics Engine",
+  artifacts: "Artifacts",
+  hyperdrive: "Hyperdrive",
+  images: "Images",
+  k2: "K2",
+  media: "Media",
+  pipelines: "Pipelines",
+  stream: "Stream",
+  vectorize: "Vectorize",
+  workflow: "Workflow",
+  secret_text: "secret",
+  secret_key: "secret key",
+  secrets_store_secret: "Secrets Store secret",
+  mtls_certificate: "mTLS certificate",
+  oidc_token: "OIDC token",
+}
+
+/** Human label for a binding type, or the supplied type quoted with invisible characters revealed when unknown. */
+export const cloudflareBindingTypeLabel = (type: string): string => {
+  const mapped = Object.hasOwn(cloudflareBindingTypeLabels, type) ? cloudflareBindingTypeLabels[type] : undefined
+  return mapped ?? quoteSuppliedText(type)
+}
+
 export const findingText = (
   finding: CloudflareFinding,
   previewLimit: number = bodyPreviewLimitOf("cloudflare"),
@@ -182,50 +215,50 @@ export const findingText = (
   switch (finding.kind) {
     case "body-not-read": {
       const cap = formatBodyPreviewLimit(previewLimit)
-      return { label: `Body not read past ${cap}`, text: `the body is longer than the ${cap} scro reads, so what it names past the cut is unseen` }
+      return { label: `Body not read past ${cap}`, text: `The body is longer than the ${cap} scro reads, so what it names past the cut is unseen` }
     }
     case "bindings-not-read":
-      return { label: "Bindings not read", text: "scro could not read the Worker's metadata whole, so the code may read secrets and stores scro does not list" }
+      return { label: "Bindings not read", text: "Scro could not read the Worker's metadata whole, so the code may read secrets and stores scro does not list" }
     case "secret-binding":
-      return { label: "Secret binding", text: `the code can read the ${quoteSuppliedText(finding.type)} ${quoteSuppliedText(finding.name)}` }
+      return { label: "Secret binding", text: `The code can read the ${cloudflareBindingTypeLabel(finding.type)} ${quoteSuppliedText(finding.name)}` }
     case "store-binding":
-      return { label: "Store binding", text: `the code can reach the ${quoteSuppliedText(finding.type)} ${quoteSuppliedText(finding.name)}` }
+      return { label: "Store binding", text: `The code can reach the ${cloudflareBindingTypeLabel(finding.type)} ${quoteSuppliedText(finding.name)}` }
     case "dns-record-type":
       return {
         label: `${finding.type} record`,
         text:
           finding.type === "NS"
-            ? `hands${named(finding.name)} to other nameservers`
+            ? `Hands${named(finding.name)} to other nameservers`
             : finding.type === "MX"
-              ? `receives the mail of${named(finding.name) || " the domain"}`
-              : `decides who may issue certificates for${named(finding.name) || " the domain"}`,
+              ? `Receives the mail of${named(finding.name) || " the domain"}`
+              : `Decides who may issue certificates for${named(finding.name) || " the domain"}`,
       }
     case "dns-apex":
-      return { label: "Zone apex", text: "the record is the zone's own name" }
+      return { label: "Zone apex", text: "The record is the zone's own name" }
     case "dns-wildcard":
       return { label: "Wildcard record", text: `${quoteSuppliedText(finding.name)} answers for every name under it` }
     case "dns-unproxied":
-      return { label: "Not proxied", text: `${finding.name === undefined ? "the record" : quoteSuppliedText(finding.name)} shows the origin's address` }
+      return { label: "Not proxied", text: `${finding.name === undefined ? "The record" : quoteSuppliedText(finding.name)} shows the origin's address` }
     case "dns-traffic":
-      return { label: "Traffic", text: `traffic for ${finding.name === undefined ? "the record" : quoteSuppliedText(finding.name)} goes to ${quoteSuppliedText(finding.content)}` }
+      return { label: "Traffic", text: `Traffic for ${finding.name === undefined ? "the record" : quoteSuppliedText(finding.name)} goes to ${quoteSuppliedText(finding.content)}` }
     case "r2-lifecycle-delete":
-      return { label: "Lifecycle deletes objects", text: `the lifecycle rule${named(finding.rule)} deletes objects` }
+      return { label: "Lifecycle deletes objects", text: `The lifecycle rule${named(finding.rule)} deletes objects` }
     case "r2-public":
-      return { label: "Public bucket", text: "anyone can read the bucket" }
+      return { label: "Public bucket", text: "Anyone can read the bucket" }
     case "d1-restore":
-      return { label: "Restore overwrites", text: "the restore overwrites the database" }
+      return { label: "Restore overwrites", text: "The restore overwrites the database" }
     case "access-include":
-      return { label: "Broad Access include", text: `a policy includes ${quoteSuppliedText(finding.include)}, which lets many in` }
+      return { label: "Broad Access include", text: `A policy includes ${quoteSuppliedText(finding.include)}, which lets many in` }
     case "twofactor-off":
-      return { label: "Two-factor off", text: "the account stops requiring two-factor authentication" }
+      return { label: "Two-factor off", text: "The account stops requiring two-factor authentication" }
     case "logpush-destination":
-      return { label: "Logpush destination", text: `request logs go to ${quoteSuppliedText(`${finding.scheme}://${finding.host}`)}` }
+      return { label: "Logpush destination", text: `Request logs go to ${quoteSuppliedText(`${finding.scheme}://${finding.host}`)}` }
     case "email-forward":
-      return { label: "Email forward", text: `mail goes to ${quoteSuppliedText(finding.address)}` }
+      return { label: "Email forward", text: `Mail goes to ${quoteSuppliedText(finding.address)}` }
     case "tunnel-ingress":
-      return { label: "Tunnel ingress", text: `${finding.hostname === undefined ? "a hostname" : quoteSuppliedText(finding.hostname)} reaches ${quoteSuppliedText(finding.service)}` }
+      return { label: "Tunnel ingress", text: `${finding.hostname === undefined ? "A hostname" : quoteSuppliedText(finding.hostname)} reaches ${quoteSuppliedText(finding.service)}` }
     case "route-whole-zone":
-      return { label: "Route takes the zone", text: `the pattern ${quoteSuppliedText(finding.pattern)} takes the whole zone` }
+      return { label: "Route takes the zone", text: `The pattern ${quoteSuppliedText(finding.pattern)} takes the whole zone` }
   }
 }
 
@@ -233,9 +266,9 @@ export const findingText = (
 const keptFindings = (kept: ReadonlyArray<CloudflareBinding>): ReadonlyArray<{ readonly label: string; readonly text: string }> =>
   kept.flatMap((b) =>
     cloudflareSecretBindingTypes.has(b.type)
-      ? [{ label: "Kept secret binding", text: `the code keeps the live Worker's ${quoteSuppliedText(b.type)} ${quoteSuppliedText(b.name)}` }]
+      ? [{ label: "Kept secret binding", text: `The code keeps the live Worker's ${cloudflareBindingTypeLabel(b.type)} ${quoteSuppliedText(b.name)}` }]
       : cloudflareStoreBindingTypes.has(b.type)
-        ? [{ label: "Kept store binding", text: `the code keeps the live Worker's ${quoteSuppliedText(b.type)} ${quoteSuppliedText(b.name)}` }]
+        ? [{ label: "Kept store binding", text: `The code keeps the live Worker's ${cloudflareBindingTypeLabel(b.type)} ${quoteSuppliedText(b.name)}` }]
         : [],
   )
 
@@ -436,10 +469,6 @@ export const cloudflareFacts = (
     ...[...classification.findings.map((finding) => findingText(finding, previewLimit)), ...actions.flatMap((a) => keptFindings(a.kept ?? []))].map(
       ({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: boundText(text, 4096), code: false }),
     ),
-    ...triggeredLoopholes(actions.map((a) => a.action)).flatMap((action): ReadonlyArray<IntentFact> => {
-      const loophole = cloudflareActions[action].loophole
-      return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
-    }),
   ]
 }
 

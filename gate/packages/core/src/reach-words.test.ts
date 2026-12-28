@@ -9,22 +9,24 @@
 import { describe, it } from "@effect/vitest"
 import { expect } from "vitest"
 import { operationActions } from "./aws/operation-actions"
-import { awsReachWords } from "./aws/reach-words"
+import { awsReachChips, awsReachWords } from "./aws/reach-words"
+import { azureReachChips, azureReachWords } from "./azure/reach-words"
 import { handRows } from "./cloudflare/hand-rows"
 import { cloudflareModel } from "./cloudflare/models.gen"
 import { operationAction } from "./cloudflare/operation-actions"
-import { cloudflareReachPhrase, cloudflareReachWords } from "./cloudflare/reach-words"
+import { cloudflareReachChips, cloudflareReachPhrase, cloudflareReachWords } from "./cloudflare/reach-words"
 import { machinesRows, mutationRows as flyMutations, registryRows, restRows, webRows } from "./fly/operation-actions"
-import { flyReachWords } from "./fly/reach-words"
+import { flyReachChips, flyReachWords } from "./fly/reach-words"
 import { methodAction } from "./gcp/method-actions"
 import { gcpDocuments } from "./gcp/models.gen"
-import { gcpReachWords } from "./gcp/reach-words"
+import { gcpReachChips, gcpReachWords } from "./gcp/reach-words"
 import { workspaceMethodAction } from "./googleworkspace/method-actions"
 import { workspaceDocuments } from "./googleworkspace/models.gen"
-import { workspaceReachWords } from "./googleworkspace/reach-words"
+import { workspaceReachChips, workspaceReachWords } from "./googleworkspace/reach-words"
+import { llmReachChips, llmReachWords } from "./llm/reach-words"
 import { mutationRows as railwayMutations } from "./railway/mutation-actions"
-import { railwayReachWords } from "./railway/reach-words"
-import type { ReachPhrase } from "./sentence"
+import { railwayReachChips, railwayReachWords } from "./railway/reach-words"
+import { anyOperation, maxReachChipLength, maxReachChipWords, reachChipOf, type ReachChip, type ReachPhrase } from "./sentence"
 
 /** An operation, as a person reads it, and the actions the tables place it in. */
 type Placed = readonly [operation: string, actions: ReadonlyArray<string>]
@@ -85,5 +87,34 @@ describe("the words of an action", () => {
       ...reviewed("railway", railwayReachWords, railway),
     ].join("\n")
     await expect(text, `An action's words or operations changed. ${steps}`).toMatchFileSnapshot("./reach-words.reviewed.txt")
+  })
+
+  it("keeps every ReachChip <= 36 chars and <= 3 words with explicit scopeDetail for wide verbs", () => {
+    const all: ReadonlyArray<readonly [string, Partial<Readonly<Record<string, ReachPhrase>>>, Partial<Readonly<Record<string, ReachChip>>>]> = [
+      ["aws", awsReachWords, awsReachChips],
+      ["azure", azureReachWords, azureReachChips],
+      ["cloudflare", cloudflareReachWords, cloudflareReachChips],
+      ["fly", flyReachWords, flyReachChips],
+      ["gcp", gcpReachWords, gcpReachChips],
+      ["googleworkspace", workspaceReachWords, workspaceReachChips],
+      ["llm", llmReachWords, llmReachChips],
+      ["railway", railwayReachWords, railwayReachChips],
+    ]
+    for (const [gate, words, chips] of all) {
+      for (const [action, phrase] of Object.entries(words)) {
+        const override = chips[action]
+        const { operation } = anyOperation(action, phrase)
+        const wide = operation.trim().length > maxReachChipLength || operation.trim().split(/\s+/).filter(Boolean).length > maxReachChipWords
+        if (wide) {
+          expect(override, `${gate} ${action} must define an explicit ReachChip`).toBeDefined()
+          expect(override?.scopeDetail, `${gate} ${action} must define scopeDetail`).toBeTruthy()
+          expect(override?.scopeDetail?.endsWith("."), `${gate} ${action} scopeDetail must end with period`).toBe(true)
+        }
+        const resolved = reachChipOf(action, phrase, override)
+        expect(resolved.chip.length).toBeGreaterThan(0)
+        expect(resolved.chip.length, `${gate} ${action}: "${resolved.chip}"`).toBeLessThanOrEqual(maxReachChipLength)
+        expect(resolved.chip.trim().split(/\s+/).filter(Boolean).length, `${gate} ${action}: "${resolved.chip}"`).toBeLessThanOrEqual(maxReachChipWords)
+      }
+    }
   })
 })

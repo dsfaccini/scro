@@ -169,6 +169,7 @@ export {
   workspaceShadowWarnings,
 } from "./proposal"
 export {
+  workspaceReachChips,
   workspaceReachWords,
 } from "./reach-words"
 export {

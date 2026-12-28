@@ -58,7 +58,7 @@ import {
   revealInvisible,
 } from "../intent-schema"
 import { Mode } from "../mode"
-import { boundText, loopholeText, renderBounds } from "../render-model"
+import { boundText, renderBounds } from "../render-model"
 import { type Unshown, truncatedAndUnshownFacts, wholeBody } from "../unshown"
 import { type AwsActionName, awsActions } from "./actions"
 import {
@@ -205,6 +205,8 @@ export const awsRetryRequest = (call: ReadableCall): RetryRequest | undefined =>
 
 // ---------------------------------------------------------------- findings and loophole warnings
 
+const capitalize = (text: string): string => (text === "" ? "" : `${text.charAt(0).toUpperCase()}${text.slice(1)}`)
+
 /** A finding as the approval shows it. */
 export const findingText = (
   finding: AwsFinding,
@@ -212,36 +214,36 @@ export const findingText = (
 ): { readonly label: string; readonly text: string } => {
   switch (finding.kind) {
     case "other-account":
-      return { label: "Another account", text: `${finding.where} names account ${finding.account}, not the credential's` }
+      return { label: "Another account", text: capitalize(`${finding.where} names account ${finding.account}, not the credential's`) }
     case "any-principal":
-      return { label: "Any principal", text: `${finding.where} allows any principal (*), or every principal but those it names` }
+      return { label: "Any principal", text: capitalize(`${finding.where} allows any principal (*), or every principal but those it names`) }
     case "unread-document":
-      return { label: "Unread policy document", text: `scro could not read the policy document in ${finding.where}, so it may name anyone` }
+      return { label: "Unread policy document", text: `Scro could not read the policy document in ${finding.where}, so it may name anyone` }
     case "no-bucket-owner":
-      return { label: "No bucket owner", text: `bucket ${quoteSuppliedText(finding.bucket)} (${finding.where}) has no expected owner, so it may be any account's` }
+      return { label: "No bucket owner", text: `Bucket ${quoteSuppliedText(finding.bucket)} (${finding.where}) has no expected owner, so it may be any account's` }
     case "named-grantee":
-      return { label: "Named grantee", text: `${finding.where} grants to ${quoteSuppliedText(finding.grantee)}, which scro cannot map to an account` }
+      return { label: "Named grantee", text: capitalize(`${finding.where} grants to ${quoteSuppliedText(finding.grantee)}, which scro cannot map to an account`) }
     case "public-grant":
-      return { label: "Public grant", text: `${finding.where} grants to ${quoteSuppliedText(finding.grantee)}` }
+      return { label: "Public grant", text: capitalize(`${finding.where} grants to ${quoteSuppliedText(finding.grantee)}`) }
     case "public-document":
-      return { label: "Public document", text: `${finding.where} shares the document with All accounts` }
+      return { label: "Public document", text: capitalize(`${finding.where} shares the document with All accounts`) }
     case "public-access-block-off":
-      return { label: "Public access block off", text: `the request turns off ${finding.flags.join(", ")}` }
+      return { label: "Public access block off", text: `The request turns off ${finding.flags.join(", ")}` }
     case "body-may-name-s3-object":
-      return { label: "Body may name an S3 object", text: `${finding.where} may name an S3 object, which the model reads with this credential` }
+      return { label: "Body may name an S3 object", text: capitalize(`${finding.where} may name an S3 object, which the model reads with this credential`) }
     case "body-not-read": {
       const cap = formatBodyPreviewLimit(previewLimit)
-      return { label: "Body not read", text: `the body is longer than the ${cap} scro reads, so an S3 object it names past the cut is unseen` }
+      return { label: "Body not read", text: `The body is longer than the ${cap} scro reads, so an S3 object it names past the cut is unseen` }
     }
     case "body-not-json":
-      return { label: "Body not JSON", text: `${finding.where} is not strict JSON, so scro cannot see whether it names an S3 object` }
+      return { label: "Body not JSON", text: capitalize(`${finding.where} is not strict JSON, so scro cannot see whether it names an S3 object`) }
     case "bypasses-governance":
       return {
         label: "Bypasses governance retention",
-        text: "the request also deletes, or shortens the retention of, an object version under governance retention",
+        text: "The request also deletes, or shortens the retention of, an object version under governance retention",
       }
     case "may-replace-object":
-      return { label: "May replace an object", text: `the put has no If-None-Match: *, so it replaces any object at ${quoteSuppliedText(`s3://${finding.bucket}/${finding.key}`)}` }
+      return { label: "May replace an object", text: `The put has no If-None-Match: *, so it replaces any object at ${quoteSuppliedText(`s3://${finding.bucket}/${finding.key}`)}` }
     case "llm-high-risk-tool":
       return {
         label: "High-risk model tools",
@@ -257,28 +259,28 @@ export const findingText = (
             : ` port ${finding.fromPort}`
       return {
         label: "Public ingress",
-        text: `${finding.where} allows ${finding.cidr}${proto}${ports}`,
+        text: capitalize(`${finding.where} allows ${finding.cidr}${proto}${ports}`),
       }
     }
     case "user-data-present":
       return {
         label: "UserData present",
-        text: `${finding.where} carries ${finding.bytes} bytes of UserData (not shown)`,
+        text: capitalize(`${finding.where} carries ${finding.bytes} bytes of UserData (not shown)`),
       }
     case "delete-on-termination":
       return {
         label: "DeleteOnTermination",
-        text: `${finding.where} sets DeleteOnTermination=${finding.enabled}`,
+        text: capitalize(`${finding.where} sets DeleteOnTermination=${finding.enabled}`),
       }
     case "imds-v1-allowed":
       return {
         label: "IMDSv1 allowed",
-        text: `${finding.where} sets HttpTokens=optional, allowing IMDSv1`,
+        text: capitalize(`${finding.where} sets HttpTokens=optional, allowing IMDSv1`),
       }
     case "public-ami-or-snapshot":
       return {
         label: "Public AMI or snapshot",
-        text: `${finding.where} grants public AMI or snapshot access, or disables public access block`,
+        text: capitalize(`${finding.where} grants public AMI or snapshot access, or disables public access block`),
       }
   }
 }
@@ -575,10 +577,6 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
     const hidesBody = call.body_streamed === true || read.success.opaqueBody === true
     const allFindings = [...classification.findings, ...llmFindings]
     const omitted = hidesBody && unshown !== wholeBody ? (unshown.length === 0 ? wholeBody : ["Body", ...unshown]) : unshown
-    const loopholes = triggeredLoopholes(
-      decision.actions.map((d) => d.action.action),
-      allFindings,
-    )
     const facts: ReadonlyArray<IntentFact> = [
       {
         key: "aws:iam-actions",
@@ -589,10 +587,6 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
       ...allFindings.map((finding, i): IntentFact => {
         const { label, text } = findingText(finding, effectiveBodyPreviewLimit(call))
         return { key: `finding:${i}:${finding.kind}`, label: `Finding: ${label}`, value: text, code: false }
-      }),
-      ...loopholes.flatMap((action): ReadonlyArray<IntentFact> => {
-        const loophole = awsActions[action].loophole
-        return loophole === undefined ? [] : [{ key: `loophole:${action}`, label: `Loophole warning: ${action}`, value: loopholeText(loophole), code: false }]
       }),
       ...members,
       ...truncatedAndUnshownFacts(omitted, truncated, truncatedBound, policyRedacted, visibility),

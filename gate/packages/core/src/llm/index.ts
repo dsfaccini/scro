@@ -134,4 +134,4 @@ export {
   llmStopAskingDrafts,
   type LlmStopAskingReach,
 } from "./stop-asking"
-export { llmReachWords } from "./reach-words"
+export { llmReachChips, llmReachWords } from "./reach-words"

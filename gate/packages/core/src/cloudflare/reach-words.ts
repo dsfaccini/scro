@@ -6,7 +6,7 @@
  * A pair adds the words for a yes with no one target. An action with none reads `run any <action> operation on`.
  */
 import { severalValues } from "../observed"
-import type { ReachPhrase } from "../sentence"
+import type { ReachChip, ReachPhrase } from "../sentence"
 import type { CloudflareActionName } from "./actions"
 
 export const cloudflareReachWords: Partial<Readonly<Record<CloudflareActionName, ReachPhrase>>> = {
@@ -62,6 +62,178 @@ export const cloudflareReachWords: Partial<Readonly<Record<CloudflareActionName,
   "access.app_delete": ["delete", "delete any Access app"],
   "spend.commit": ["buy, transfer or change the registration of, order any certificate for, change the plan of, or turn Argo or Cache Reserve on or off for,", "buy, transfer or change any domain registration, order any certificate, change any zone's plan, or turn Argo or Cache Reserve on or off,"],
   "billing.write": "start, change, cancel, delete, pay or top up any billing or subscription of",
+}
+
+/** Short inline chips (`<= 3` words, `<= 36` chars) with full `scopeDetail` subtitles for wide Cloudflare reach phrases. */
+export const cloudflareReachChips: Partial<Readonly<Record<CloudflareActionName, ReachChip>>> = {
+  "ai.invoke": {
+    chip: "run AI",
+    scopeDetail: "Covers sending any AI or browser request.",
+  },
+  "cache.purge": {
+    chip: "purge cache",
+    scopeDetail: "Covers purging any cached file or tag.",
+  },
+  "cache.purge_broad": {
+    chip: "purge all cache",
+    scopeDetail: "Covers purging any or all of the cache.",
+  },
+  "secret.read": {
+    chip: "read secrets",
+    scopeDetail: "Covers reading any configuration that holds a secret.",
+  },
+  "data.read": {
+    chip: "read data",
+    scopeDetail: "Covers reading or pulling any stored data, message or log, or asking any AI search.",
+  },
+  "d1.query": {
+    chip: "query D1",
+    scopeDetail: "Covers running any SQL (reads and writes).",
+  },
+  "d1.write": {
+    chip: "manage D1",
+    scopeDetail: "Covers changing, importing into, restoring or undeleting the D1 database.",
+  },
+  "kv.write": {
+    chip: "write KV",
+    scopeDetail: "Covers writing any value or renaming the KV namespace.",
+  },
+  "r2.object_write": {
+    chip: "write objects",
+    scopeDetail: "Covers putting or replacing any object in the bucket.",
+  },
+  "r2.bucket_write": {
+    chip: "manage R2 bucket",
+    scopeDetail: "Covers creating, starting any storage job on, or changing or removing any setting, lock or migration.",
+  },
+  "r2.lifecycle_write": {
+    chip: "change lifecycle",
+    scopeDetail: "Covers changing any lifecycle rule (which can delete objects).",
+  },
+  "queue.write": {
+    chip: "manage queue",
+    scopeDetail: "Covers changing or deleting, changing any consumer, or sending, acknowledging or purging any message.",
+  },
+  "worker.deploy": {
+    chip: "deploy and manage",
+    scopeDetail: "Covers code, settings, triggers, and deleting versions, deployments and previews.",
+  },
+  "worker.preview": {
+    chip: "upload preview",
+    scopeDetail: "Covers uploading any preview (which runs with the Worker's bindings).",
+  },
+  "worker.settings_write": {
+    chip: "change settings",
+    scopeDetail: "Covers changing any setting or binding.",
+  },
+  "secret.write": {
+    chip: "manage secrets",
+    scopeDetail: "Covers putting or deleting any secret.",
+  },
+  "worker.route_write": {
+    chip: "manage routes",
+    scopeDetail: "Covers making any change to routes and domains.",
+  },
+  "worker.tail": {
+    chip: "tail logs",
+    scopeDetail: "Covers opening or closing any live log stream.",
+  },
+  "pages.deploy": {
+    chip: "deploy Pages",
+    scopeDetail: "Covers deploying, retrying or rolling back anything on the Pages project.",
+  },
+  "pages.write": {
+    chip: "manage Pages",
+    scopeDetail: "Covers changing settings, variables, domains, build cache and code source.",
+  },
+  "pages.delete": {
+    chip: "delete Pages",
+    scopeDetail: "Covers deleting the Pages project or any of its deployments.",
+  },
+  "build.trigger": {
+    chip: "trigger build",
+    scopeDetail: "Covers triggering any build (which may deploy).",
+  },
+  "zone.code_write": {
+    chip: "change zone code",
+    scopeDetail: "Covers changing any code or HTML on every page, or minting any preview token.",
+  },
+  "dns.record_write": {
+    chip: "write DNS",
+    scopeDetail: "Covers creating or changing any DNS record.",
+  },
+  "dns.record_delete": {
+    chip: "delete DNS",
+    scopeDetail: "Covers deleting any DNS record.",
+  },
+  "dns.settings_write": {
+    chip: "change DNS settings",
+    scopeDetail: "Covers changing or deleting any DNS setting (nameservers included).",
+  },
+  "zone.write": {
+    chip: "manage zone",
+    scopeDetail: "Covers adding, pausing, holding, releasing, or changing the type or nameservers.",
+  },
+  "security.write": {
+    chip: "manage security",
+    scopeDetail: "Covers creating, changing or deleting protections, rulesets, firewall rules or Smart Shield health checks.",
+  },
+  "ssl.write": {
+    chip: "manage TLS",
+    scopeDetail: "Covers creating, changing or deleting any certificate, custom hostname or TLS setting.",
+  },
+  "traffic.write": {
+    chip: "manage traffic",
+    scopeDetail: "Covers creating, changing or deleting any redirect, load balancer, IP list or other traffic rule.",
+  },
+  "email.routing_write": {
+    chip: "manage email routing",
+    scopeDetail: "Covers changing or deleting any email routing rule.",
+  },
+  "logs.export_write": {
+    chip: "manage log exports",
+    scopeDetail: "Covers creating, changing or deleting any log export.",
+  },
+  "tunnel.write": {
+    chip: "manage tunnel",
+    scopeDetail: "Covers making any change to, or deleting, the tunnel or its routes.",
+  },
+  "access.app_write": {
+    chip: "manage Access",
+    scopeDetail: "Covers making any change to the Access settings and policies.",
+  },
+  "access.revoke": {
+    chip: "revoke access",
+    scopeDetail: "Covers taking away any access, or deleting any user, MFA device or passkey.",
+  },
+  "zerotrust.write": {
+    chip: "manage Zero Trust",
+    scopeDetail: "Covers changing or deleting any Zero Trust setting or device, moving, releasing or previewing any email, exporting or fixing any finding, or running any device command.",
+  },
+  "network.write": {
+    chip: "manage network",
+    scopeDetail: "Covers creating, changing, deleting or restarting any route, tunnel, IP prefix, interconnect, connector, site, target, protection, monitoring rule, DNS firewall or capture.",
+  },
+  "account.write": {
+    chip: "manage account",
+    scopeDetail: "Covers changing any setting, or creating, changing or deleting any alert.",
+  },
+  "app.secret_mint": {
+    chip: "mint app secrets",
+    scopeDetail: "Covers minting or rotating any end-user secret, or creating, changing, starting or deleting any widget, call app, live stream, relay, participant or webhook.",
+  },
+  "assets.upload": {
+    chip: "upload assets",
+    scopeDetail: "Covers starting any asset upload and getting its token.",
+  },
+  "spend.commit": {
+    chip: "commit spend",
+    scopeDetail: "Covers buying, transferring or changing domain registration, ordering certificates, changing plan, or toggling Argo or Cache Reserve.",
+  },
+  "billing.write": {
+    chip: "manage billing",
+    scopeDetail: "Covers starting, changing, canceling, deleting, paying or topping up any billing or subscription.",
+  },
 }
 
 /** Several Workers as a target, in words: `the Workers api and web`. */
