@@ -93,7 +93,7 @@ export const DEFAULT_BASELINES = {
     ["gate/apps/web/src/server/security-headers.test.ts", 1],
     ["gate/e2e/src/stack.ts", 1],
   ]),
-  duplicateJsonKeysParser: new Map([["gate/packages/core/src/hetzner/classify.ts", 1]]),
+  duplicateJsonKeysParser: new Map(),
 }
 
 const BINARY_EXTENSIONS = new Set([
