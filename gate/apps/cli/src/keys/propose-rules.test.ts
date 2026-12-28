@@ -94,6 +94,24 @@ describe("scro key rules propose", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("counts merged per-host field injections against the 16-host limit instead of raw --inject lines", () =>
+    Effect.gen(function* () {
+      const args = ["custom-abc12345"]
+      for (let h = 1; h <= 3; h++) {
+        args.push("--host", `h${h}.example.com`, "--allow", `GET h${h}.example.com/**`)
+        for (let p = 1; p <= 6; p++) {
+          args.push("--inject", `h${h}.example.com header X-K-${p} <- k${p}`)
+        }
+      }
+      const { r, world } = yield* runPropose(
+        { request: { status: 201, body: { request_id: id, expires_at: expiresAt, url } }, requestResult: () => applied },
+        ...args,
+      )
+      assert.strictEqual(r.code, 0, printed(r))
+      assert.strictEqual(Array.isArray(world.request?.["rules"] && typeof world.request["rules"] === "object" && "inject" in world.request["rules"] ? world.request["rules"].inject : undefined), true)
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("supports --replace and notes when the person adjusted the rules before signing", () =>
     Effect.gen(function* () {
       const { r, world } = yield* runPropose(

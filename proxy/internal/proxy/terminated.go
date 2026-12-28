@@ -2101,7 +2101,11 @@ func (p *Proxy) carriesOwnLogin(req *http.Request, host string) bool {
 	for _, name := range names {
 		for _, v := range h.Values(name) {
 			if strings.EqualFold(name, "Authorization") {
-				v = authorizationValue(v)
+				var user string
+				user, v = authorizationValues(v)
+				if p.isPlaceholder(user) {
+					return false
+				}
 			}
 			if p.isPlaceholder(v) {
 				return false
@@ -2150,20 +2154,28 @@ var presetKeyHeaders = func() map[string][]string {
 // authorizationValue is the secret an Authorization value carries: the
 // password of Basic, what follows any other scheme word, or the whole value.
 func authorizationValue(v string) string {
+	_, value := authorizationValues(v)
+	return value
+}
+
+// authorizationValues is the user and secret an Authorization value carries:
+// the user and password of Basic, or "" and what follows any other scheme
+// word (or the whole value).
+func authorizationValues(v string) (string, string) {
 	word, rest, ok := strings.Cut(v, " ")
 	if !ok {
-		return v
+		return "", v
 	}
 	rest = strings.TrimLeft(rest, " ")
 	if !strings.EqualFold(word, "Basic") {
-		return rest
+		return "", rest
 	}
 	pair, err := base64.StdEncoding.DecodeString(rest)
 	if err != nil {
-		return rest
+		return "", rest
 	}
-	_, password, _ := strings.Cut(string(pair), ":")
-	return password
+	user, password, _ := strings.Cut(string(pair), ":")
+	return user, password
 }
 
 // ownLoginReason is the request log reason of an own login sent upstream.

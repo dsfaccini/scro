@@ -2806,8 +2806,6 @@ async function putCredential(ev) {
   markField(form.secret, "cred-secret-error", "");
   markField(form.secret_key, "cred-secret-key-error", "");
   $("cred-services-error").textContent = "";
-  checkEnvField(true);
-  let env = parseEnv(form.env.value);
   if (credentialTemplate) checkTemplateFields();
   for (const f of ["fields", "allow", "ask", "deny", "inject"]) if (form[f]) markField(form[f], `cred-${f}-error`, "");
   let rules;
@@ -2819,6 +2817,13 @@ async function putCredential(ev) {
       markField(form[err.field], `cred-${err.field}-error`, err.message, true);
     }
     throw err;
+  }
+  let env;
+  if (rules.fields) {
+    markField($("cred-env"), "cred-env-error", "");
+  } else {
+    checkEnvField(true);
+    env = parseEnv(form.env.value);
   }
   const gateProblem = gateRefusal(rules.allow.concat(rules.ask || []), gate);
   if (gateProblem) {
@@ -3589,9 +3594,10 @@ async function readRootFile(root, file) {
   field.focus();
 }
 
-// secretInput is the form's first secret field: the access key ID for a key
-// pair, the root's field for a root preset.
-const secretInput = (form) => (keyPairPreset(credentialTemplate) ? form.key_id : form[rootPreset(credentialTemplate)?.field || "secret"]);
+// secretInput is the form's first secret field: the first secret field box for
+// a credential with fields, the access key ID for a key pair, the root's field
+// for a root preset.
+const secretInput = (form) => fieldInputs().values().next().value || (keyPairPreset(credentialTemplate) ? form.key_id : form[rootPreset(credentialTemplate)?.field || "secret"]);
 
 // ---- the credential chooser ----
 

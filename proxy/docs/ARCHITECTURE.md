@@ -188,8 +188,9 @@ For each HTTP request inside a terminated connection:
    tunnel. Its login
    headers are `Authorization`, read as the Basic password or the value after
    the scheme, and each header a preset or a credential on the host injects
-   into, such as `x-api-key` on `api.anthropic.com`; one holds a value, and
-   neither they nor a query parameter such a credential fills hold a
+   into, such as `x-api-key` on `api.anthropic.com`; one holds a value other
+   than a stored credential's identifier field, and neither they, nor a Basic
+   user, nor a query parameter such a credential fills hold a
    placeholder: a value with `scro`, or `cram` from before the
    rename, as a word (with no letter or digit beside it), as every
    placeholder the vault page builds or a preset sets has it, or a

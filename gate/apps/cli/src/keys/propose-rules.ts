@@ -24,6 +24,7 @@ const basicUserPattern = /^[\x20-\x39\x3b-\x7e]{1,64}$/
 const forbiddenPathChars = new Set(["%", "\\", "?", "#", ";"])
 const maxRulesPerList = 128
 const maxProposalHosts = 16
+const maxPlacementsPerHost = 8
 
 export type HostValidation =
   | { readonly ok: true; readonly host: string; readonly canonical: string }
@@ -212,7 +213,7 @@ export const validateRulesProposalInput = (input: RulesProposalRawInput): Effect
     if (input.hosts.length > maxProposalHosts) {
       return yield* new UsageError({ message: `--host takes at most ${maxProposalHosts} hosts` })
     }
-    if (input.inject.length > maxProposalHosts) {
+    if (input.inject.length > maxProposalHosts * maxPlacementsPerHost) {
       return yield* new UsageError({ message: `--inject takes at most ${maxProposalHosts} injections` })
     }
 
@@ -263,7 +264,11 @@ export const validateRulesProposalInput = (input: RulesProposalRawInput): Effect
       }
       lines.push(...parsed)
     }
-    for (const item of mergePlacements(lines)) {
+    const merged = mergePlacements(lines)
+    if (merged.length > maxProposalHosts) {
+      return yield* new UsageError({ message: `--inject takes at most ${maxProposalHosts} injections` })
+    }
+    for (const item of merged) {
       const err = validateInjection(item)
       if (err !== undefined) return yield* new UsageError({ message: err })
       const hostCheck = validateHostForm(item.host)

@@ -96,8 +96,10 @@ func TestFieldsScrubbed(t *testing.T) {
 		"app key as HTML-safe JSON": `s3cr/et+va lue\"\u0026x`, "app key in a query": url.QueryEscape(appKey), "app key in a path": url.PathEscape(appKey),
 		"app key by quote": "s3cr/et%2Bva%20lue%22%26x", "app key by encodeURI": "s3cr/et+va%20lue%22&x",
 		"app key by URLSearchParams, lowercase": "s3cr%2fet%2bva+lue%22%26x", "pin": pin, "pin in a query": url.QueryEscape(pin), "pin in a query, lowercase": lowerHex(url.QueryEscape(pin)),
-		"pair": pair, "pair in base64": base64.StdEncoding.EncodeToString([]byte(pair)), "pair in URL base64": base64.URLEncoding.EncodeToString([]byte(pair)),
-		"pair in raw base64": base64.RawStdEncoding.EncodeToString([]byte(pair)), "pair in raw URL base64": base64.RawURLEncoding.EncodeToString([]byte(pair)),
+		"pair": pair, "pair in base64": base64.StdEncoding.EncodeToString([]byte(pair)),
+		"pair in base64 as JSON with an escaped slash": strings.ReplaceAll(base64.StdEncoding.EncodeToString([]byte(pair)), "/", `\/`),
+		"pair in URL base64":                           base64.URLEncoding.EncodeToString([]byte(pair)),
+		"pair in raw base64":                           base64.RawStdEncoding.EncodeToString([]byte(pair)), "pair in raw URL base64": base64.RawURLEncoding.EncodeToString([]byte(pair)),
 	} {
 		h.mu.Lock()
 		h.upstream = func(w http.ResponseWriter, r *http.Request) {
@@ -162,6 +164,23 @@ func TestFieldsRefuseAmbiguousQuery(t *testing.T) {
 	if r := h.get("/svc?a=1;apikey=mine", nil); r.status == http.StatusOK || len(h.hits()) != 0 {
 		t.Fatalf("%d, %d upstream requests", r.status, len(h.hits()))
 	}
+	// Remove gated credentials on h.ghHost so carriesOwnLogin evaluates on this host.
+	h.state.mu.Lock()
+	h.state.creds = slices.DeleteFunc(h.state.creds, func(c store.Credential) bool { return c.ID != "two-keys" })
+	h.state.mu.Unlock()
+	// A semicolon-separated placeholder beside an own-login header must not bypass
+	// the ambiguous-query refusal by being treated as an own login.
+	if r := h.get("/svc?a=1;apikey="+fieldsPlaceholder, http.Header{"Authorization": {"Bearer own"}}); r.status == http.StatusOK || len(h.hits()) != 0 {
+		t.Fatalf("semicolon placeholder beside own login: %d, %d upstream requests", r.status, len(h.hits()))
+	}
+	// A Basic placeholder in the username must not be misclassified as an own login
+	// when the password is not an identifier.
+	if r := h.get("/svc", http.Header{"Authorization": {basicAuth(fieldsPlaceholder, "x")}}); r.status != http.StatusOK {
+		t.Fatalf("basic username placeholder: %d %s", r.status, r.body)
+	}
+	if len(h.hits()) != 1 || h.hits()[0].header.Get("X-App-Key") != appKey {
+		t.Fatalf("basic username placeholder did not attach fields: %+v", h.hits())
+	}
 }
 
 // TestFieldsPlaceholderPicks: beside another credential on the host, the
@@ -177,6 +196,7 @@ func TestFieldsPlaceholderPicks(t *testing.T) {
 		"a header":                              {"/repos/o/r", http.Header{"X-App-Key": {fieldsPlaceholder}}, true},
 		"a templated header":                    {"/repos/o/r", http.Header{"X-App-Key": {"Key " + fieldsPlaceholder}}, true},
 		"a Basic password":                      {"/repos/o/r", http.Header{"Authorization": {basicAuth("client.access", fieldsPlaceholder)}}, true},
+		"a Basic username":                      {"/repos/o/r", http.Header{"Authorization": {basicAuth(fieldsPlaceholder, "x")}}, true},
 		"a query parameter":                     {"/repos/o/r?apikey=" + fieldsPlaceholder, nil, true},
 		"a query parameter beside an own login": {"/repos/o/r?apikey=" + fieldsPlaceholder, http.Header{"Authorization": {"Bearer own"}}, true},
 		"another parameter":                     {"/repos/o/r?other=" + fieldsPlaceholder, nil, false},

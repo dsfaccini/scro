@@ -174,12 +174,12 @@ func textForms(s string) [][]byte {
 }
 
 // base64Forms are the base64 encodings of s, in both alphabets, with and
-// without padding, and each as a URL encodes it.
+// without padding, each with JSON-escaped slashes and as a URL encodes it.
 func base64Forms(s string) [][]byte {
 	var out []string
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
 		e := enc.EncodeToString([]byte(s))
-		out = append(append(out, e), urlForms(e)...)
+		out = append(append(out, e, strings.ReplaceAll(e, "/", `\/`)), urlForms(e)...)
 	}
 	return uniqueForms(out)
 }
@@ -235,18 +235,23 @@ func carriesFields(req *http.Request, c store.Credential, inj store.Injection) b
 }
 
 // placedInQuery are the values req itself puts in the query parameters inj
-// fills.
+// fills, splitting on both '&' and ';' as setQuery does.
 func placedInQuery(req *http.Request, inj store.Injection) []string {
 	var out []string
 	_, query, _ := strings.Cut(req.RequestURI, "?")
+	if query == "" && req.URL != nil {
+		query = req.URL.RawQuery
+	}
 	for part := range strings.SplitSeq(query, "&") {
-		key, value, _ := strings.Cut(part, "=")
-		k, errK := url.QueryUnescape(key)
-		v, errV := url.QueryUnescape(value)
-		if errK == nil && errV == nil && slices.ContainsFunc(inj.Place, func(p store.Placement) bool {
-			return p.In == store.PlaceQuery && strings.EqualFold(k, p.Name)
-		}) {
-			out = append(out, v)
+		for sub := range strings.SplitSeq(part, ";") {
+			key, value, _ := strings.Cut(sub, "=")
+			k, errK := url.QueryUnescape(key)
+			v, errV := url.QueryUnescape(value)
+			if errK == nil && errV == nil && slices.ContainsFunc(inj.Place, func(p store.Placement) bool {
+				return p.In == store.PlaceQuery && strings.EqualFold(k, p.Name)
+			}) {
+				out = append(out, v)
+			}
 		}
 	}
 	return out

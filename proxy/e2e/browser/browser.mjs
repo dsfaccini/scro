@@ -3189,6 +3189,7 @@ await page.click("#credential-add");
 await page.click("#credential-choices [data-choice=custom]");
 await page.waitForSelector("#credential-form:not([hidden])");
 await page.fill("#cred-label", "two keys");
+await page.fill("#cred-env", "1invalid");
 await page.fill("#cred-allow", "GET forms.example.test/v1/**");
 await page.fill("#cred-fields", "app_key secret typed_in_the_wrong_box");
 checks.fieldsWrongBox = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes("typed_in_the_wrong_box"));
