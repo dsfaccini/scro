@@ -248,7 +248,29 @@ const freezeVaultStateSnapshot = (state: VaultState): VaultState => {
   return Object.freeze(copy)
 }
 
-const sameAuthorityForConcurrentWitness = (a: VaultState, b: VaultState): boolean => {
+const blocksCoveredBy = (
+  aBlocks: NonNullable<VaultState["blocks"]>,
+  bBlocks: NonNullable<VaultState["blocks"]>,
+): boolean => {
+  const maxEndsByKey = new Map<string, number>()
+  for (const blk of bBlocks) {
+    const endsAt = Date.parse(blk.ends_at)
+    if (!Number.isFinite(endsAt)) return false
+    const key = `${blk.agent_id.toLowerCase()}\0${blk.instance_id}`
+    const prev = maxEndsByKey.get(key)
+    if (prev === undefined || endsAt > prev) maxEndsByKey.set(key, endsAt)
+  }
+  for (const blk of aBlocks) {
+    const endsAt = Date.parse(blk.ends_at)
+    if (!Number.isFinite(endsAt)) return false
+    const key = `${blk.agent_id.toLowerCase()}\0${blk.instance_id}`
+    const coveredUntil = maxEndsByKey.get(key)
+    if (coveredUntil === undefined || coveredUntil < endsAt) return false
+  }
+  return true
+}
+
+export const sameAuthorityForConcurrentWitness = (a: VaultState, b: VaultState): boolean => {
   if (
     !isConfirmableSameVaultState(a) ||
     !isConfirmableSameVaultState(b) ||
@@ -260,11 +282,16 @@ const sameAuthorityForConcurrentWitness = (a: VaultState, b: VaultState): boolea
   ) {
     return false
   }
+  if (a.state_seq !== undefined && b.state_seq !== undefined && b.state_seq < a.state_seq) return false
+  if (a.audit_records !== undefined && b.audit_records !== undefined && b.audit_records < a.audit_records) return false
   if ((a.blocks_rev === undefined) !== (b.blocks_rev === undefined)) return false
   if (a.blocks_rev !== undefined && b.blocks_rev !== undefined) {
     const revA = parseUint64Decimal(a.blocks_rev)
     const revB = parseUint64Decimal(b.blocks_rev)
     if (revA === undefined || revB === undefined || revB < revA) return false
+  } else {
+    if ((a.blocks === undefined) !== (b.blocks === undefined)) return false
+    if (a.blocks !== undefined && b.blocks !== undefined && !blocksCoveredBy(a.blocks, b.blocks)) return false
   }
   return true
 }

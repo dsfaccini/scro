@@ -302,7 +302,10 @@ const approvedCreate = (c: Case, browser: TestBrowser, phone: ReturnType<typeof 
     const call = c.call(c.create)
     const held = yield* Effect.forkChild(c.decide(call, new AbortController().signal))
     const [id = ""] = yield* pendingApprovals(browser)
-    const approved = yield* approve(browser, phone, id, teardown ? { minutes: c.minutes, uses: 1, width: "teardown" } : undefined, { supportsChoiceCap: true })
+    const approved = yield* approve(browser, phone, id, teardown ? { minutes: c.minutes, uses: 1, width: "teardown" } : undefined, {
+      supportsChoiceCap: true,
+      clientCapabilities: ["choice_cap_v1", "teardown_v1"],
+    })
     assert.strictEqual(approved.status, 200, JSON.stringify(approved.body))
     const answer = yield* Fiber.join(held)
     if (answer.decision !== "allow") return assert.fail(answer.body)
@@ -361,7 +364,11 @@ describe.each(cases)("a teardown grant: $name", (c) => {
       assert.deepStrictEqual([pick.key, pick.minutes], ["teardown", c.minutes])
       const width = detail.options?.forAWhile?.widths.find((w) => w.key === "teardown")
       assert.include(sentenceText(width?.parts ?? []), c.says)
-      const begun = yield* begin("approval.begin", { approval_id: id, supports_choice_cap: true })
+      const begun = yield* begin("approval.begin", {
+        approval_id: id,
+        supports_choice_cap: true,
+        client_capabilities: ["choice_cap_v1", "teardown_v1"],
+      })
       if (begun._tag !== "Success") return assert.fail("approval.begin refused")
       const choice = begun.success.model.grant?.choices.find((x) => x.width === "teardown")
       assert.include(choice?.label ?? "", c.says)
@@ -481,7 +488,7 @@ describe.each(cases)("a teardown grant: $name", (c) => {
     }).pipe(Effect.provide(layer())),
   )
 
-  it.effect("is left out for a vault page that cannot read a width's own cap", () =>
+  it.effect("is left out for a vault page that does not advertise teardown_v1", () =>
     Effect.gen(function* () {
       const { browser } = yield* signedIn
       yield* asks(c, c.call(c.create), "the create")
@@ -490,7 +497,8 @@ describe.each(cases)("a teardown grant: $name", (c) => {
         begin("approval.begin", { approval_id: id, ...supports }).pipe(
           Effect.map((begun) => Result.getOrThrow(begun).model.grant?.choices.map((choice) => choice.width) ?? []),
         )
-      assert.include(yield* widths({ supports_choice_cap: true }), "teardown")
+      assert.include(yield* widths({ supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1"] }), "teardown")
+      assert.notInclude(yield* widths({ supports_choice_cap: true }), "teardown")
       assert.notInclude(yield* widths({}), "teardown")
     }).pipe(Effect.provide(layer())),
   )
@@ -575,7 +583,11 @@ describe.each(cases)("a teardown grant: $name", (c) => {
       const beginTeardown = Effect.gen(function* () {
         yield* asks(c, c.call(c.create), "the create")
         const [id = ""] = yield* pendingApprovals(browser)
-        const begun = yield* begin("approval.begin", { approval_id: id, supports_choice_cap: true })
+        const begun = yield* begin("approval.begin", {
+          approval_id: id,
+          supports_choice_cap: true,
+          client_capabilities: ["choice_cap_v1", "teardown_v1"],
+        })
         if (begun._tag !== "Success") return assert.fail("approval.begin refused")
         const choice = begun.success.model.grant?.choices.find((x) => x.width === "teardown")
         if (choice === undefined) return assert.fail("expected teardown choice")

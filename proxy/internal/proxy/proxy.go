@@ -1100,10 +1100,11 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// blind-tunnel rate limiting and any pre-dial host check
 	// (Config.CheckTunnelHost) run before TLS termination or DNS resolution
 	// (Resolver.LookupNetIP), so refused CONNECTs emit zero DNS queries.
-	// Wildcard unnamed Azure Key Vaults (s.unnamedVault) and pending MCP OAuth
-	// enrollment hosts (routeMCPEnroll) can resolve arbitrary hostnames and
-	// share the same per-caller budget.
-	if s.route == routeTunnel || s.unnamedVault || s.route == routeMCPEnroll {
+	// Wildcard unnamed Azure Key Vaults (s.unnamedVault), unlisted Google API
+	// hosts (s.unlistedGoogle), and pending MCP OAuth enrollment hosts
+	// (routeMCPEnroll) can resolve arbitrary hostnames and share the same
+	// per-caller budget.
+	if s.route == routeTunnel || s.unnamedVault || s.unlistedGoogle || s.route == routeMCPEnroll {
 		if allowed, retryAfter := p.tunnelLimits.allow(s.tunnelLimitKey()); !allowed {
 			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusTooManyRequests, "reason", "tunnel_rate_limit")
 			p.cfg.Counters.Refusal(counters.RefusalTunnelRateLimit)
@@ -1112,7 +1113,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.unnamedVault {
+	if s.unnamedVault || s.unlistedGoogle {
 		if err := p.checkTunnelHost(s.name, s.host); err != nil {
 			p.cfg.Counters.Refusal(counters.RefusalTunnelHost)
 			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusForbidden, "reason", err.Error())

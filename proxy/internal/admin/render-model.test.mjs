@@ -149,9 +149,12 @@ test("Vault chosenGrant enforces per-width cap and preserves chosen.uses without
   assert.deepEqual(grantUseCounts(1, 1), [1]);
 });
 
-test("Vault beginHandoff sends supports_choice_cap on approval.begin and retries once without it on bad_request", () => {
+test("Vault beginHandoff sends client_capabilities on approval.begin and falls back cleanly on bad_request", () => {
   const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
-  assert.match(appSource, /if\s*\(ho0\.ceremony === "approval"\)\s*\{[\s\S]*?relayCall\(ho0\.begin,\s*\{\s*\.\.\.ho0\.body,\s*supports_choice_cap:\s*true\s*\}\)[\s\S]*?err instanceof Refusal && err\.code === "bad_request"[\s\S]*?relayCall\(ho0\.begin,\s*ho0\.body\)/);
+  assert.match(
+    appSource,
+    /if\s*\(ho0\.ceremony === "approval"\)\s*\{[\s\S]*?relayCall\(ho0\.begin,\s*\{\s*\.\.\.ho0\.body,\s*supports_choice_cap:\s*true,\s*client_capabilities:\s*\["choice_cap_v1",\s*"teardown_v1"\],?\s*\}\)[\s\S]*?err instanceof Refusal && err\.code === "bad_request"[\s\S]*?relayCall\(ho0\.begin,\s*\{\s*\.\.\.ho0\.body,\s*supports_choice_cap:\s*true\s*\}\)[\s\S]*?err2 instanceof Refusal && err2\.code === "bad_request"[\s\S]*?relayCall\(ho0\.begin,\s*ho0\.body\)/,
+  );
 });
 
 test("hand-offs", () => {
