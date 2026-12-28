@@ -110,7 +110,7 @@
         "SCRO_PROXY_GATE_FLY_FETCH_PATHS": {
           "isOptional": false,
           "description": "What the gate may read through the proxy process, from `gate/deploy/proxy-gate.env.example`. Set it again on each upgrade.",
-          "defaultValue": "/v1/apps/*,/v1/apps/*/volumes/*,/v1/tokens/current"
+          "defaultValue": "/v1/apps/*,/v1/apps/*/volumes,/v1/apps/*/volumes/*,/v1/tokens/current"
         }
       }
     },

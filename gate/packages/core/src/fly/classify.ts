@@ -9,7 +9,9 @@
  *   or Postgres cluster as the resource; a build's or release's `app_name`.
  * - **Splits:** `show_secrets` other than `false` reads the values,
  *   `secret.read`; a volume destroy waits for the `volume` lookup, which
- *   makes it `store.destroy` when the volume's snapshots are off.
+ *   makes it `store.destroy` when the volume's snapshots are off; an app
+ *   delete waits for the `app-volumes` lookup, which makes it
+ *   `store.destroy` when the app holds a volume.
  * - **Bodies** are read only where a row reads a member, as strict JSON. A
  *   body cut at 64 KiB leaves what it would name unknown on a row that asks,
  *   with the finding `body-not-read`; a GraphQL document cut there is
@@ -22,7 +24,7 @@ import { authorizeRequestBody, bodyPreviewLimitOf, formatBodyPreviewLimit } from
 import type { ClassifiedCall, Unclassified } from "../gate-module"
 import { isJsonObject, type JsonValue, parseStrictJson } from "../github/classify/json"
 import type { FlyActionName } from "./actions"
-import { checkedName, type FlyAction, flyAction, type FlyFinding, type FlyLookup, targetsFor, type Targets } from "./classified"
+import { appDeleteTargets, checkedName, type FlyAction, flyAction, type FlyFinding, type FlyLookup, targetsFor, type Targets } from "./classified"
 import { readFlyGraphql } from "./graphql"
 import { machinesRows } from "./operation-actions"
 import { caught, type FlyCall, type FlyMatch, readFlyRequest, refuse } from "./read"
@@ -99,6 +101,7 @@ const classifyMachines = (call: FlyCall, request: ReturnType<typeof readFlyReque
     const image = stringMember(member(body, "config"), "image")
     if (image !== undefined) findings.push({ kind: "image", image })
   }
+  if (action === "app.delete") findings.push({ kind: "app-snapshots" })
   const resource = machinesResource(m.params)
   const base: Targets = targetsFor(action, {
     ...(org === undefined ? {} : { org }),
@@ -113,7 +116,9 @@ const classifyMachines = (call: FlyCall, request: ReturnType<typeof readFlyReque
           unresolved: [...base.unresolved, "snapshots"],
           lookups: [...base.lookups, { kind: "volume", app, volumeId: checkedName(volumeId, "volume_id") }],
         }
-      : base
+      : action === "app.delete"
+        ? appDeleteTargets(base)
+        : base
   return done(request.url, [flyAction(action, op.id, targets)], findings)
 }
 

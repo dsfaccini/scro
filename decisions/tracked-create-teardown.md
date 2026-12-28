@@ -55,8 +55,8 @@ The rules a later change must keep:
 
 What it leaves out, and why:
 
-- Cloudflare KV namespaces, Fly apps: their delete is locked.
-- Cloudflare Workers and R2 buckets: they are named, not given an id. An upload
+- Cloudflare KV namespaces: their delete is locked.
+- Cloudflare Workers and R2 buckets, and Fly apps: they are named, not given an id. An upload
   can replace a Worker that was there, and a bucket's name can come to mean
   another bucket, so a name would not prove what the create made.
 - Railway projects: their delete takes no grant.

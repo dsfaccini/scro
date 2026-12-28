@@ -45,6 +45,7 @@ export const realRequests: Readonly<Record<FlyActionName, Sent>> = {
   "logs.read": { method: "GET", url: `${F}/api/v1/apps/${app}/logs?instance=&next_token=&region=` },
   "secret.read": { method: "GET", url: `${M}/apps/${app}/secrets?show_secrets=true` },
   "app.write": { method: "POST", url: `${M}/apps`, body: { name: app, org_slug: "personal", network: "", app_role_id: "" } },
+  "app.delete": { method: "DELETE", url: `${M}/apps/${app}` },
   "machine.write": {
     method: "POST",
     url: `${M}/apps/${app}/machines/${machine}`,
@@ -79,7 +80,7 @@ export const realRequests: Readonly<Record<FlyActionName, Sent>> = {
   "access.grant": gql("mutation($input: CreateOrganizationInvitationInput!) { createOrganizationInvitation(input: $input) { invitation { id } } }", {
     input: { organizationId: "o1", email: "a@example.com" },
   }),
-  "store.destroy": { method: "DELETE", url: `${M}/apps/${app}` },
+  "store.destroy": { method: "DELETE", url: `${M}/postgres/mpg-123` },
   "spend.commit": gql("mutation($input: CreateAddOnInput!) { createAddOn(input: $input) { addOn { name } } }", {
     input: { organizationId: "o1", type: "upstash_redis", name: "cache" },
   }),

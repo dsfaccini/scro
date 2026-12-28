@@ -1724,6 +1724,12 @@ cloudflare on a secrets store, secret.write
   POST /accounts/{account_id}/secrets_store/stores/{store_id}/secrets
   POST /accounts/{account_id}/secrets_store/stores/{store_id}/secrets/{secret_id}/duplicate
 
+fly app.delete
+  says: delete
+  says: delete any app with no volume
+  Apps_delete
+  mutation deleteApp
+
 fly app.write
   says: create, or make any change to any setting, build or deploy source of,
   says: create any app, deploy any template, delete any remote builder, or make any change to any app's settings, builds or deploy source,

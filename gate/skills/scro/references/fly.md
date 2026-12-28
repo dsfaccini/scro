@@ -60,5 +60,13 @@
 - Read logs with `fly logs --no-tail`, which reads them through scro.
   Without `--no-tail`, flyctl also streams them over the private network,
   which scro locks.
+- `fly apps destroy <app> --yes` asks the person when the app holds no volume.
+  scro denies it, and no policy can allow it, while the app holds a volume or
+  scro cannot read its volumes: Fly.io deletes an app's volumes and their
+  snapshots with it. Delete each volume first with `fly volumes destroy
+  <volume id>`, which asks when its snapshots are on. Fly.io keeps a deleted
+  volume for 24 hours, or a week when it moved the volume to another host, and
+  the app counts as holding it until then. Or hand the person
+  `https://fly.io/apps/<app>/settings`, to delete the app there.
 - Reading a secret's value asks the person. `fly secrets list` shows names
   and digests only.

@@ -93,6 +93,7 @@ const withinBounds = (sections: ReadonlyArray<ViewSection>): ReadonlyArray<ViewS
 const isFinding = (key: string) => key.startsWith("finding:") || key.startsWith("loophole:")
 
 const knownOperationWords: Readonly<Record<string, string>> = {
+  Apps_delete: "Delete app",
   "scro:build-create": "Create build",
   "scro:build-finish": "Finish build",
   "scro:release-create": "Create release",

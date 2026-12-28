@@ -166,8 +166,9 @@ gate cannot use one that expires under it.
    unless its selection reaches a swept field, then `secret.read`.
 4. **Defaults:** reads `allow`; writes `ask`; a deploy, `exec`, secret reads
    and public network changes `ask` and high-impact; minting, 6PN access and
-   access grants locked; destroying an app, an org or a Postgres cluster
-   locked; anything the models do not name `deny`.
+   access grants locked; destroying an org, a Postgres cluster or an app that
+   holds a volume locked, and an app with no volume `ask`; anything the
+   models do not name `deny`.
 5. **Rules name orgs by slug and apps by name.** Every Machines API path
    carries the app; a GraphQL input carries `appId`, the app's name.
 6. **A deploy asks once:** its first ask's approval page opens with a grant on
@@ -331,8 +332,9 @@ which `fly-go` escapes with `url.PathEscape`, is refused before the gate.
 ### 6.3 Targets, lookups and rule scope
 
 The lookups go through the read-through fetch with the chosen credential:
-`SCRO_PROXY_GATE_FLY_FETCH_PATHS` lists `/v1/apps/*` and
-`/v1/apps/*/volumes/*` on `api.machines.dev`, `GET` only, no query.
+`SCRO_PROXY_GATE_FLY_FETCH_PATHS` lists `/v1/apps/*`,
+`/v1/apps/*/volumes`, `/v1/apps/*/volumes/*` and `/v1/tokens/current` on
+`api.machines.dev`, `GET` only, no query.
 
 A rule is `{action, org, app, resource, mode}`:
 
@@ -345,6 +347,11 @@ A rule is `{action, org, app, resource, mode}`:
   in `gate/packages/core/src/fly/classified.ts` skips that lookup, so an
   app-scoped call without an `org` in the request keeps `org` unknown even
   when a rule tightens the action to `ask`.
+- An app delete also reads `GET /v1/apps/{app_name}/volumes`, never cached
+  (C-fly-app-delete). With no `limit` Fly.io answers every volume at once. Any
+  volume not `destroyed` counts, one in `pending_destroy` too. A volume, a
+  failed lookup or an answer scro cannot read makes the delete
+  `store.destroy`.
 - `app`: a name glob, `prefix*` or exact.
 - `resource`: `machine/{id}`, `volume/{id}`, `secret/{name}`,
   `cluster/{id}`, `certificate/{hostname}`, or `""`.
@@ -372,6 +379,7 @@ minutes and uses, as CF§8.5; Q3 of `gate-parity.md` may raise them.
 | `logs.read` | allow | 1 h, 100 | `GET /api/v1/apps/{app}/logs`: the app's output, as GitHub Actions logs are `read`. Its route names `app` without `org`, so `carries` leaves `org` unknown and no grant is offered today |
 | `secret.read` | ask, H | 15 min, 5 | `secrets` and `secrets/{name}` with `show_secrets`; GraphQL selections on the sweep; `secretkeys/*/decrypt` |
 | `app.write` | ask | 1 h, 20 | App create (`Apps_create`, `createApp`), `scaleApp`, `setVmSize`, `setVmCount`, `updateAutoscaleConfig`, pause, resume, restart, lock, unlock |
+| `app.delete` | ask, H | 1 h, 5 | App delete (`Apps_delete`, `deleteApp`) when the lookup shows the app holds no volume. Finding: Fly.io deletes the app's volume snapshots too ([app delete][fly-app-delete]). Grants are `exact` only. Locked as `store.destroy` when the app holds a volume or a lookup fails (C-fly-app-delete) |
 | `machine.write` | ask, H | 15 min, 50 | Machine create, update, destroy, start, stop, restart, suspend, signal, cordon, uncordon, memory, metadata writes; releases (`createRelease`, `updateRelease`, `/api/v1/releases`, a release update with any member but `status` and `metadata`); `deployImage`, `launchMachine`, `killMachine`; builds records (`/api/v1/builds`, `builds/finish`); registry manifest `PUT` and `DELETE` (§7): the code and config a Machine runs, which reads every secret of the app |
 | `machine.lease` | allow | 1 h, 100 | Lease create and release, `wait`: they only order changes. A release's status update, `PATCH /api/v1/releases/{id}` with only `status` and `metadata`: it records a deploy's progress and names no app (C438). Calls naming `app` without `org` hit `carries`, so only `scro:release-update` can be granted today |
 | `image.upload` | allow | 1 h, 100 | Registry blob uploads and mounts (§7): content-addressed, serving nothing until a manifest names it. Its routes name `app` without `org`, so `carries` leaves `org` unknown and no grant is offered today |
@@ -389,7 +397,7 @@ minutes and uses, as CF§8.5; Q3 of `gate-parity.md` may raise them.
 | `credential.mint` | **locked** | none | `createLimitedAccessToken`, `createAccessToken`, `dischargeRootToken`, `deploy_token`, `tokens/oidc`, `tokens/kms`, Postgres user credentials and `rotate_password`, `resetAddOnPassword`, the login routes (§5.2) |
 | `credential.revoke` | ask | 1 h, 20 | `deleteLimitedAccessToken`, `deleteAccessToken`, `removeWireGuardPeer`, `deleteDelegatedWireGuardToken`: a removal hands out nothing (C34) |
 | `access.grant` | **locked** | none | Org invitations and memberships, `createThirdPartyConfiguration`, cross-org replay and network trust (`addAllowedReplaySourceOrgs`, `setAllowAllCrossNetworkReplays`) |
-| `store.destroy` | **locked** | none | App delete (`Apps_delete`, `deleteApp`), `deleteOrganization`, Managed Postgres cluster delete, database delete, `deleteAddOn`, a volume with snapshots off |
+| `store.destroy` | **locked** | none | The delete of an app that holds a volume, or whose volumes scro could not read; `deleteOrganization`, Managed Postgres cluster delete, database delete, `deleteAddOn`, a volume with snapshots off |
 | `spend.commit` | ask, H | none | `changeOrganizationPlan`, `enableDedicatedVms`, paid add-on create (`createAddOn`, `createExtension`) |
 | `user.write` | deny | none | The person's own profile, password, two-factor, email, `deleteUser`, `logOut` |
 | `write.other` | ask | 1 h, 20 | Any other mutation or operation in the models, keyed `write.other:{name}` |
@@ -398,6 +406,7 @@ minutes and uses, as CF§8.5; Q3 of `gate-parity.md` may raise them.
 Locks follow `gate/AGENTS.md`: `wireguard.connect`, `credential.mint` and
 `access.grant` hand out access that works without the proxy; `store.destroy`
 destroys a whole store. A volume asks, since its snapshots restore it.
+An app with no volume asks, since it holds no store.
 
 ### 6.5 Asks, grants and the presenter
 
@@ -617,7 +626,7 @@ fields; the `GET {m}` polls are left out.
 | `fly tokens revoke {id}`, not approved | GraphQL `deleteLimitedAccessToken` | `credential.revoke` asks, `exact` only; flyctl printed GraphQL's ask refusal after 92 s; denied |
 | `fly machine destroy {id} --force` | `GET {m}`, `{a}`; `POST {m}/lease`; `DELETE {m}`; `DELETE {m}/lease` | `machine.write` under the restart's grant |
 | `fly volumes destroy {id}` | the `volume` lookup; `DELETE {a}/volumes/{id}` | `volume.delete` asks, snapshots on; no grant preselected |
-| `fly apps destroy` | `GET {a}`, `/api/v1/organizations/{org}`; GraphQL; `DELETE {a}` | `store.destroy`, locked |
+| `fly apps destroy` | `GET {a}`, `/api/v1/organizations/{org}`; GraphQL; `DELETE {a}` | `store.destroy`, locked; since C-fly-app-delete, `app.delete` asks when the app holds no volume |
 | `curl` under `scro run` | `GET /v1/tokens/current` | `read` |
 
 - **What flyctl printed for each deny shape:**
@@ -656,7 +665,8 @@ fields; the `GET {m}` polls are left out.
   are the deploy rows above. `fly ssh console -C '/scro-proxy lock'` of its
   "Operate": `ssh console` is locked.
 - **Stays denied:** `fly apps destroy`, `store.destroy`: the cleanup deleted
-  the app outside scro, `DELETE /v1/apps/{app}` with the token. `fly tokens
+  the app outside scro, `DELETE /v1/apps/{app}` with the token (an app with no
+  volume asks since C-fly-app-delete). `fly tokens
   create`, `fly wireguard create`, `fly ssh console` and the Depot builder.
 - **Fixed after the run:** the personal org has two slugs. `fly orgs list`
   shows `personal`, and `fly apps create --org personal`, `fly wireguard
@@ -787,3 +797,4 @@ Each step lands on `main` with its folder's check green.
 [mapi-spec]: https://docs.fly.io/api/machines/openapi.json
 [fly-tokens]: https://docs.fly.io/security/tokens/
 [fly-vol]: https://docs.fly.io/volumes/volume-manage/
+[fly-app-delete]: https://docs.fly.io/apps/delete/

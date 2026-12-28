@@ -7,10 +7,11 @@
 // denied as unreviewable; GraphQL denies at 200.
 import { type AuthorizeRequest, type AuthorizeResponse, requestHash } from "@scro/core"
 import { flyActions, type FlyActionName } from "@scro/core/fly"
+import { utf8 } from "../../../../../packages/core/src/digest"
 import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { Effect, Fiber, Schema } from "effect"
-import { app, M, machine, R, realRequests, type Sent } from "../../../../../packages/core/src/fly/requests.fixture"
-import { flyCall, testFly, testFlyGate, withFlyGate } from "../../../test/fly-gate"
+import { app, gql, M, machine, R, realRequests, type Sent } from "../../../../../packages/core/src/fly/requests.fixture"
+import { answerEverything, flyCall, testFly, testFlyGate, withFlyGate } from "../../../test/fly-gate"
 import { approvalDetail, approve, begin, newAuthenticator, pendingApprovals, queue, runOutHold, setUp, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
 import { chooseRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
@@ -145,6 +146,24 @@ describe("the Fly gate", () => {
       assert.include(d.message, "scro could not read the app's org on Fly.io")
       assert.deepStrictEqual((yield* queue(browser)).agents.flatMap((a) => a.approvals), [])
       assert.strictEqual((yield* decide(flyCall(realRequests.read))).decision, "allow")
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("locks the delete of an app that holds a volume, naming the volumes to delete first and the dashboard, or whose volumes it cannot read", () =>
+    Effect.gen(function* () {
+      const deletes = [realRequests["app.delete"], gql("mutation($a: ID!) { deleteApp(appId: $a) { organization { id } } }", { a: app })]
+      for (const [volumes, says] of [
+        ['[{"id":"vol_1","state":"created"}]', ["the app still holds a volume", "Delete the app's volumes first", `https://fly.io/apps/${app}/settings`]],
+        [undefined, ["scro could not read the app and its volumes", "scro could not read whether the app holds a volume on Fly.io"]],
+      ] satisfies ReadonlyArray<readonly [string | undefined, ReadonlyArray<string>]>) {
+        testFly.answer = (url) => (url.endsWith("/volumes") ? (volumes === undefined ? undefined : { status: 200, body: utf8(volumes) }) : answerEverything(url))
+        for (const sent of deletes) {
+          const d = denied(sent.url, yield* decide(flyCall(sent)))
+          assert.isFalse(d.pending)
+          assert.include(d.message, "scro: denied store.destroy (")
+          for (const text of says) assert.include(d.message, text)
+        }
+      }
     }).pipe(Effect.provide(layer())),
   )
 

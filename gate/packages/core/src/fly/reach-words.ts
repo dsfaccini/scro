@@ -13,6 +13,7 @@ export const flyReachWords: Partial<Readonly<Record<FlyActionName, ReachPhrase>>
   "logs.read": "read any log of",
   "secret.read": ["read, or decrypt anything with,", "read any secret, or decrypt anything with any secret key"],
   "app.write": ["create, or make any change to any setting, build or deploy source of,", "create any app, deploy any template, delete any remote builder, or make any change to any app's settings, builds or deploy source,"],
+  "app.delete": ["delete", "delete any app with no volume"],
   "machine.write": ["create, change, start, stop or destroy", "create, change, start, stop or destroy any Machine, release, build or image, or connect a repo whose pushes deploy,"],
   "machine.lease": ["take, release or wait on any lease of", "take or release any Machine lease, or record any release status,"],
   "machine.exec": ["run any command on", "run any command on any Machine"],
