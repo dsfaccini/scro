@@ -199,7 +199,7 @@ const generate = (dir: string) => {
     ui_tls_spki_sha256: "44".repeat(32),
   }
   const awsRuntimeData = jsonBytes({ nonce, ...awsBindings })
-  const runtimeData = jsonBytes({ nonce })
+  const runtimeData = jsonBytes({ nonce, ...awsBindings })
   const ccePolicy = Buffer.from("synthetic CCE policy\n")
   const maaKey = rsaKey()
   const manifestKey = ecKey()

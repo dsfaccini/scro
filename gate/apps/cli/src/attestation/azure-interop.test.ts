@@ -169,7 +169,7 @@ describe("Go -> CLI Azure SKR attestation interop", () => {
           ui_tls_spki_sha256: bindings.uiTlsSpkiSha256,
         })
 
-        const verified = verifyAttestationWithBindings(bundleJson, authority.manifestJson, {
+        const fullExpected = {
           challenge: bindings.nonce,
           proxyCaSha256: bindings.proxyCaSha256,
           settingsSha256: bindings.settingsSha256,
@@ -177,22 +177,27 @@ describe("Go -> CLI Azure SKR attestation interop", () => {
           uiTlsSpkiSha256: bindings.uiTlsSpkiSha256,
           observedVaultTlsSpkiSha256: bindings.vaultTlsSpkiSha256,
           live: true,
-        })
+        }
+        const verified = verifyAttestationWithBindings(bundleJson, authority.manifestJson, fullExpected)
         assert.strictEqual(verified.result.status, "pass", verified.result.message)
         assert.strictEqual(verified.result.tier, "Endorsed")
         assert.deepStrictEqual(verified.result.warnings, [])
         assert.strictEqual(verified.proxyCaSha256, bindings.proxyCaSha256)
 
         // Mismatched expected bindings fail closed against the Go-emitted Azure bundle.
-        for (const badExpected of [
-          { challenge: "wrong-nonce" },
-          { proxyCaSha256: "ff".repeat(32) },
-          { settingsSha256: "ff".repeat(32) },
-          { vaultTlsSpkiSha256: "ff".repeat(32) },
-          { uiTlsSpkiSha256: "ff".repeat(32) },
-        ]) {
-          const failed = verifyAttestationWithBindings(bundleJson, authority.manifestJson, badExpected)
-          assert.strictEqual(failed.result.status, "fail", `expected fail for ${JSON.stringify(badExpected)}`)
+        for (const [override, pattern] of [
+          [{ challenge: "wrong-nonce" }, /expected challenge/i],
+          [{ proxyCaSha256: "ff".repeat(32) }, /proxy_ca_sha256/i],
+          [{ settingsSha256: "ff".repeat(32) }, /settings_sha256/i],
+          [{ vaultTlsSpkiSha256: "ff".repeat(32) }, /vault_tls_spki_sha256/i],
+          [{ uiTlsSpkiSha256: "ff".repeat(32) }, /ui_tls_spki_sha256/i],
+        ] as const) {
+          const failed = verifyAttestationWithBindings(bundleJson, authority.manifestJson, {
+            ...fullExpected,
+            ...override,
+          })
+          assert.strictEqual(failed.result.status, "fail", `expected fail for ${JSON.stringify(override)}`)
+          assert.match(failed.result.message, pattern)
         }
       } finally {
         rmSync(dir, { recursive: true, force: true })

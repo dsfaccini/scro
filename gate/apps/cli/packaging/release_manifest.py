@@ -30,7 +30,6 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 SCHEMA_VERSION = 1
 DEFAULT_ESTIMATED_DURATION = "~2–3 min"
@@ -245,8 +244,8 @@ def validate_manifest(raw: object, changelog_text: str | None = None) -> dict[st
     }
 
 
-def _no_duplicate_keys_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
+def _no_duplicate_keys_hook(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
             raise ManifestError(f"duplicate JSON key: {key!r}")

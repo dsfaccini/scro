@@ -79,6 +79,21 @@ export const DEFAULT_BASELINES = {
     ["gate/apps/cli/src/setup/gcloud-config.test.ts", 1],
   ]),
   tsCodeQuality: new Map(),
+  pythonTypingAny: new Map(),
+  bareMkdtempSync: new Map([
+    ["gate/apps/cli/src/cli.test.ts", 1],
+    ["gate/apps/cli/src/intake/fixtures.ts", 1],
+    ["gate/apps/cli/src/keys/test-machine.ts", 1],
+    ["gate/apps/cli/src/proxy.test.ts", 2],
+    ["gate/apps/cli/src/setup-code-qr.test.ts", 2],
+    ["gate/apps/cli/src/setup/mint-request.test.ts", 1],
+    ["gate/apps/web/browser/failure-artifacts.mjs", 1],
+    ["gate/apps/web/src/server/aws/account-checks.test.ts", 1],
+    ["gate/apps/web/src/server/notify/notify.test.ts", 1],
+    ["gate/apps/web/src/server/security-headers.test.ts", 1],
+    ["gate/e2e/src/stack.ts", 1],
+  ]),
+  duplicateJsonKeysParser: new Map([["gate/packages/core/src/hetzner/classify.ts", 1]]),
 }
 
 const BINARY_EXTENSIONS = new Set([
@@ -1235,11 +1250,174 @@ export function scanTsCodeQuality(relPath, text) {
   return violations
 }
 
+const PYTHON_TYPING_ANY_IMPORT_RE = /\bfrom\s+(?:typing|typing_extensions)\s+import\b[^#\n]*\bAny\b/
+const PYTHON_TYPING_ANY_QUALIFIED_RE = /\b(?:typing|typing_extensions)\.Any\b/
+const PYTHON_TYPING_ANY_ANNOT_RE = /(?::|->)\s*Any\b/
+const PYTHON_TYPING_IMPORT_START_RE = /\bfrom\s+(?:typing|typing_extensions)\s+import\s*\(/
+
+/**
+ * Strip Python comments, single-line strings, and triple-quoted docstrings/strings
+ * from one line while updating `state.tripleQuote` for multi-line literals.
+ */
+function stripPythonNonCode(raw, state) {
+  let out = ""
+  let i = 0
+  while (i < raw.length) {
+    if (state.tripleQuote !== null) {
+      const end = raw.indexOf(state.tripleQuote, i)
+      if (end === -1) return out
+      i = end + 3
+      state.tripleQuote = null
+      continue
+    }
+    const ch = raw[i]
+    if (ch === "#") break
+    const three = raw.slice(i, i + 3)
+    if (three === '"""' || three === "'''") {
+      i += 3
+      const end = raw.indexOf(three, i)
+      if (end === -1) {
+        state.tripleQuote = three
+        return out
+      }
+      i = end + 3
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      i++
+      while (i < raw.length && raw[i] !== ch) {
+        if (raw[i] === "\\") i += 2
+        else i++
+      }
+      if (i < raw.length) i++
+      out += " "
+      continue
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
+/**
+ * Scan one Python file for disallowed `typing.Any` / `typing_extensions.Any` imports
+ * (including multi-line parenthesized imports) and annotations.
+ * Skips comments, single-line strings, and docstrings/triple-quoted strings.
+ */
+export function scanPythonTypingAny(relPath, text) {
+  if (!/\bAny\b/.test(text)) return []
+  const norm = toPosix(relPath)
+  const violations = []
+  const lines = text.split(/\r?\n/)
+  const state = { tripleQuote: null }
+  let inTypingImport = false
+  for (let i = 0; i < lines.length; i++) {
+    const code = stripPythonNonCode(lines[i], state)
+    const startsMultiLineImport = PYTHON_TYPING_IMPORT_START_RE.test(code) && !code.includes(")")
+    if (inTypingImport) {
+      if (/\bAny\b/.test(code)) {
+        violations.push({
+          file: norm,
+          line: i + 1,
+          rule: "no-python-typing-any",
+          detail: "avoid Python `typing.Any`; use `object` or a concrete type annotation instead",
+        })
+      }
+      if (code.includes(")")) inTypingImport = false
+      continue
+    }
+    if (
+      PYTHON_TYPING_ANY_IMPORT_RE.test(code) ||
+      PYTHON_TYPING_ANY_QUALIFIED_RE.test(code) ||
+      PYTHON_TYPING_ANY_ANNOT_RE.test(code)
+    ) {
+      violations.push({
+        file: norm,
+        line: i + 1,
+        rule: "no-python-typing-any",
+        detail: "avoid Python `typing.Any`; use `object` or a concrete type annotation instead",
+      })
+    }
+    if (startsMultiLineImport) inTypingImport = true
+  }
+  return violations
+}
+
+/**
+ * Scan one JS/TS file for bare `mkdtempSync(...)` calls without an actual removal
+ * call (`rmSync(...)`, `rm(...)`, or `remove(...)`) in the same file.
+ */
+export function scanBareMkdtempSync(relPath, text) {
+  if (!/\bmkdtempSync\b/.test(text)) return []
+  const norm = toPosix(relPath)
+  const tokens = tokenizeTypeScript(text, { isTsx: /\.[jt]sx$/.test(norm) })
+  const calls = []
+  let hasCleanup = false
+  for (let idx = 0; idx < tokens.length; idx++) {
+    const tok = tokens[idx]
+    if (tok.type !== "ident") continue
+    const nextIsCall = tokens[idx + 1]?.type === "punct" && tokens[idx + 1].value === "("
+    if ((tok.value === "rmSync" || tok.value === "rm" || tok.value === "remove") && nextIsCall) {
+      hasCleanup = true
+    } else if (tok.value === "mkdtempSync" && nextIsCall) {
+      calls.push(tok.line)
+    }
+  }
+  if (hasCleanup || calls.length === 0) return []
+  return calls.map((line) => ({
+    file: norm,
+    line,
+    rule: "no-bare-mkdtemp-sync",
+    detail:
+      "avoid bare `mkdtempSync` without cleanup; remove the temp dir via `rmSync` / `rm` / `remove` in `finally`, `afterEach`, or `addFinalizer`",
+  }))
+}
+
+const CANONICAL_DUPLICATE_JSON_PARSER = "gate/packages/core/src/action-v1.ts"
+
+/**
+ * Reject duplicate `hasDuplicateJsonKeys` parser definitions outside the canonical
+ * implementation in `gate/packages/core/src/action-v1.ts`.
+ */
+export function scanDuplicateJsonKeysParser(relPath, text) {
+  if (!/\bhasDuplicateJsonKeys\b/.test(text)) return []
+  const norm = toPosix(relPath)
+  if (norm === CANONICAL_DUPLICATE_JSON_PARSER) return []
+  const tokens = tokenizeTypeScript(text, { isTsx: /\.[jt]sx$/.test(norm) })
+  const violations = []
+  for (let idx = 0; idx < tokens.length - 1; idx++) {
+    const tok = tokens[idx]
+    const next = tokens[idx + 1]
+    if (
+      tok.type === "ident" &&
+      (tok.value === "function" || tok.value === "const" || tok.value === "let" || tok.value === "var") &&
+      next.type === "ident" &&
+      next.value === "hasDuplicateJsonKeys"
+    ) {
+      violations.push({
+        file: norm,
+        line: next.line,
+        rule: "no-duplicate-json-keys-parser",
+        detail: `reuse \`hasDuplicateJsonKeys\` from ${CANONICAL_DUPLICATE_JSON_PARSER} instead of defining a duplicate parser`,
+      })
+    }
+  }
+  return violations
+}
+
 function isCheckedGateTsFile(relPath) {
   const norm = toPosix(relPath)
   if (!norm.startsWith("gate/")) return false
   if (!/\.(?:tsx?|mts|cts)$/.test(norm)) return false
   if (/\.gen\.(?:tsx?|mts|cts)$/.test(norm)) return false
+  if (norm.includes("/vendor/") || norm.includes("/node_modules/")) return false
+  return true
+}
+
+function isCheckedJsTsFile(relPath) {
+  const norm = toPosix(relPath)
+  if (!/\.(?:[cm]?[jt]sx?)$/.test(norm)) return false
+  if (/\.gen\.(?:[cm]?[jt]sx?)$/.test(norm)) return false
   if (norm.includes("/vendor/") || norm.includes("/node_modules/")) return false
   return true
 }
@@ -1318,6 +1496,28 @@ export async function runHygieneCheck({
         const allowedTs = baselines.tsCodeQuality?.get(rel) ?? 0
         if (tsViolations.length > allowedTs) {
           failures.push(...tsViolations.slice(allowedTs))
+        }
+      }
+
+      if (rel.endsWith(".py")) {
+        const pyViolations = scanPythonTypingAny(rel, text)
+        const allowedPy = baselines.pythonTypingAny?.get(rel) ?? 0
+        if (pyViolations.length > allowedPy) {
+          failures.push(...pyViolations.slice(allowedPy))
+        }
+      }
+
+      if (isCheckedJsTsFile(rel)) {
+        const mkdtempViolations = scanBareMkdtempSync(rel, text)
+        const allowedMkdtemp = baselines.bareMkdtempSync?.get(rel) ?? 0
+        if (mkdtempViolations.length > allowedMkdtemp) {
+          failures.push(...mkdtempViolations.slice(allowedMkdtemp))
+        }
+
+        const dupParserViolations = scanDuplicateJsonKeysParser(rel, text)
+        const allowedDupParser = baselines.duplicateJsonKeysParser?.get(rel) ?? 0
+        if (dupParserViolations.length > allowedDupParser) {
+          failures.push(...dupParserViolations.slice(allowedDupParser))
         }
       }
     }

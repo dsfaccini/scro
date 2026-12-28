@@ -7,7 +7,7 @@
   "scripts": {
     "check": "bun run typecheck && bun run lint && node ../scripts/check-ui-static.mjs --surface gate && node --test ../scripts/check-ui-static.test.mjs && bun run test",
     "typecheck": "bun run --workspaces typecheck",
-    "lint": "oxlint --deny-warnings",
+    "lint": "oxlint --deny-warnings && (cd .. && gate/node_modules/.bin/oxlint --config gate/.oxlintrc.json --deny-warnings scripts/)",
     "test": "vitest run",
     "e2e": "vitest run --config e2e/vitest.config.ts",
     "rehearse": "bun e2e/src/rehearse/cli.ts",

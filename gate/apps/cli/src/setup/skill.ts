@@ -4,7 +4,7 @@
  * `scro setup skill` writes it and `scro doctor` compares each copy with it;
  * no other command touches a skill.
  */
-import { lstat, mkdir, readdir, readFile, stat, unlink } from "node:fs/promises"
+import { lstat, mkdir, readdir, readFile, realpath, stat, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { Effect } from "effect"
 import packageJson from "../../package.json" with { type: "json" }
@@ -66,7 +66,11 @@ const inspectFile = async (path: string, text: string) => {
 const inspect = (skillFile: string) =>
   Effect.promise(async () => {
     const dir = dirname(skillFile)
-    const dirLinked = await lstat(dir).then((s) => s.isSymbolicLink(), () => false)
+    const skillsDir = dirname(dir)
+    const skillDirLinked = await lstat(dir).then((s) => s.isSymbolicLink(), () => false)
+    const skillsDirLinked = await lstat(skillsDir).then((s) => s.isSymbolicLink(), () => false)
+    const dirLinked = skillDirLinked || skillsDirLinked
+    const linkedDir = skillsDirLinked ? skillsDir : dir
     const references = join(dir, "references")
     const linked = await lstat(references).then((s) => s.isSymbolicLink(), () => false)
     const main = await inspectFile(skillFile, skillText)
@@ -90,7 +94,7 @@ const inspect = (skillFile: string) =>
           : stale.length > 0 || files.some((file) => file.held !== "matches")
             ? "differs"
             : "matches"
-    return { held, main, files, stale, dir, dirLinked, references, linked, referencesUnreadable }
+    return { held, main, files, stale, dir, dirLinked, linkedDir, references, linked, referencesUnreadable }
   })
 
 export interface SkillWrite {
@@ -128,32 +132,91 @@ const writeFile = (path: string, text: string) =>
 /** `scro setup skill`: writes this CLI's skill to each skill directory of the harnesses on this machine. */
 export const setupSkill = Effect.gen(function* () {
   const { machine, places, noClaude } = yield* skillPlaces
-  const writes = yield* Effect.forEach(places, (place) =>
-    Effect.gen(function* () {
-      const { held, main, files, stale, dir, dirLinked, references, linked, referencesUnreadable } = yield* inspect(place.path)
-      const result = (path: string, outcome: SkillWrite["outcome"]): SkillWrite => ({
-        path: displayPath(path, machine.home),
-        readBy: place.readBy,
-        outcome,
-      })
-      if (held === "matches") return result(place.path, "unchanged")
-      if (dirLinked) return result(dir, "linked directory")
-      // The references first, so no SKILL.md names a file that is not there yet.
-      const outdated = [...files, main].filter((file) => file.held !== "matches")
-      const referencesChange = referencesUnreadable || stale.length > 0 || outdated.some((file) => file !== main)
-      if (linked && referencesChange) return result(references, "linked directory")
-      if (referencesUnreadable) return result(references, "failed")
-      const symlink = outdated.find((file) => file.link)
-      if (symlink !== undefined) return result(symlink.path, "symlink")
-      for (const file of outdated) {
-        if (!(yield* Effect.promise(() => writeFile(file.path, file.text)))) return result(file.path, "failed")
-      }
-      for (const path of stale) {
-        if (!(yield* Effect.promise(() => unlink(path).then(() => true, () => false)))) return result(path, "not removed")
-      }
-      return result(place.path, main.held === "missing" ? "wrote" : "replaced")
-    }),
+  const inspectedPlaces = yield* Effect.forEach(places, (place, index) =>
+    Effect.map(inspect(place.path), (inspected) => ({ index, place, inspected })),
   )
+  const results = new Map<number, SkillWrite>()
+  const canonicalRealDirs = new Set<string>()
+  const record = (index: number, place: Place, path: string, outcome: SkillWrite["outcome"]) => {
+    results.set(index, { path: displayPath(path, machine.home), readBy: place.readBy, outcome })
+  }
+  const resolveReal = (path: string) => Effect.promise(() => realpath(path).then((p) => p, () => undefined))
+
+  // Process non-symlink skill directories first so canonical targets exist before checking sibling symlinks.
+  for (const { index, place, inspected } of inspectedPlaces) {
+    if (inspected.dirLinked) continue
+    const { held, main, files, stale, dir, references, linked, referencesUnreadable } = inspected
+    const existingReal = yield* resolveReal(dir)
+    if (existingReal !== undefined && canonicalRealDirs.has(existingReal)) {
+      record(index, place, place.path, "unchanged")
+      continue
+    }
+    if (held === "matches") {
+      record(index, place, place.path, "unchanged")
+      if (existingReal !== undefined) canonicalRealDirs.add(existingReal)
+      continue
+    }
+    // The references first, so no SKILL.md names a file that is not there yet.
+    const outdated = [...files, main].filter((file) => file.held !== "matches")
+    const referencesChange = referencesUnreadable || stale.length > 0 || outdated.some((file) => file !== main)
+    if (linked && referencesChange) {
+      record(index, place, references, "linked directory")
+      continue
+    }
+    if (referencesUnreadable) {
+      record(index, place, references, "failed")
+      continue
+    }
+    const symlink = outdated.find((file) => file.link)
+    if (symlink !== undefined) {
+      record(index, place, symlink.path, "symlink")
+      continue
+    }
+    let writeFailed = false
+    for (const file of outdated) {
+      if (!(yield* Effect.promise(() => writeFile(file.path, file.text)))) {
+        record(index, place, file.path, "failed")
+        writeFailed = true
+        break
+      }
+    }
+    if (writeFailed) continue
+    let removeFailed = false
+    for (const path of stale) {
+      if (!(yield* Effect.promise(() => unlink(path).then(() => true, () => false)))) {
+        record(index, place, path, "not removed")
+        removeFailed = true
+        break
+      }
+    }
+    if (removeFailed) continue
+    record(index, place, place.path, main.held === "missing" ? "wrote" : "replaced")
+    const real = yield* resolveReal(dir)
+    if (real !== undefined) canonicalRealDirs.add(real)
+  }
+
+  // Never write or unlink through any symlink. Accept a symlinked skill directory or parent skills/ directory
+  // only when it resolves to a canonical non-symlink place that succeeded above (or already holds the exact current skill).
+  for (const { index, place, inspected } of inspectedPlaces) {
+    if (!inspected.dirLinked) continue
+    const { held, dir, linkedDir } = inspected
+    const linkedReal = yield* resolveReal(dir)
+    if (linkedReal !== undefined && canonicalRealDirs.has(linkedReal)) {
+      record(index, place, place.path, "unchanged")
+      continue
+    }
+    if (held === "matches") {
+      record(index, place, place.path, "unchanged")
+      continue
+    }
+    record(index, place, linkedDir, "linked directory")
+  }
+
+  const writes = places.map((place, index) => {
+    const entry = results.get(index)
+    if (entry === undefined) throw new Error(`missing skill write outcome for ${place.path}`)
+    return entry
+  })
   const failed = writes.filter((w) => w.outcome !== "wrote" && w.outcome !== "replaced" && w.outcome !== "unchanged")
   const lines = [
     ...writes.filter((w) => !failed.includes(w)).map(writeLine),

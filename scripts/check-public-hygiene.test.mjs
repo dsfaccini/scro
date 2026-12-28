@@ -11,7 +11,10 @@ import {
   checkDecisions,
   checkForbiddenPath,
   runHygieneCheck,
+  scanBareMkdtempSync,
   scanBoundaryContent,
+  scanDuplicateJsonKeysParser,
+  scanPythonTypingAny,
   scanTsCodeQuality,
 } from "./check-public-hygiene.mjs"
 
@@ -20,6 +23,9 @@ const EMPTY_BASELINES = {
   companionRepo: new Map(),
   localHomePath: new Map(),
   tsCodeQuality: new Map(),
+  pythonTypingAny: new Map(),
+  bareMkdtempSync: new Map(),
+  duplicateJsonKeysParser: new Map(),
 }
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex")
@@ -420,6 +426,91 @@ describe("scanTsCodeQuality", () => {
     ].join("\n")
 
     assert.deepEqual(scanTsCodeQuality("gate/packages/core/src/valid.ts", valid), [])
+  })
+})
+
+describe("scanPythonTypingAny", () => {
+  it("rejects typing.Any, typing_extensions.Any, multi-line imports, and annotations while skipping docstrings/strings/comments", () => {
+    const bad = [
+      "from typing import Any",
+      "from typing import Optional, Any",
+      "import typing",
+      "x: typing.Any = 1",
+      "y = typing_extensions.Any",
+      "from typing import (",
+      "    Any,",
+      "    Mapping,",
+      ")",
+      "def f(x: Any) -> Any:",
+      '    """Summary: Any plain English text here.',
+      "    Note: Any value works.",
+      '    """',
+      '    msg = "Hint: Any string is accepted"',
+      "    # comment: from typing import Any",
+      "    value: dict[str, object] = {}",
+      "    return value",
+    ].join("\n")
+
+    const hits = scanPythonTypingAny("gate/apps/cli/packaging/sample.py", bad)
+    assert.deepEqual(
+      hits.map((h) => [h.line, h.rule]),
+      [
+        [1, "no-python-typing-any"],
+        [2, "no-python-typing-any"],
+        [4, "no-python-typing-any"],
+        [5, "no-python-typing-any"],
+        [7, "no-python-typing-any"],
+        [10, "no-python-typing-any"],
+      ],
+    )
+    assert.deepEqual(scanPythonTypingAny("gate/apps/cli/packaging/ok.py", "def f(x: object) -> dict[str, object]:\n    return {}\n"), [])
+  })
+})
+
+describe("scanBareMkdtempSync", () => {
+  it("rejects bare mkdtempSync including finally without removal calls, and allows rmSync/rm/remove", () => {
+    const bare = 'import { mkdtempSync } from "node:fs"\nconst d = mkdtempSync("/tmp/x-")\n'
+    assert.deepEqual(
+      scanBareMkdtempSync("gate/apps/cli/src/sample.test.ts", bare).map((h) => [h.line, h.rule]),
+      [[2, "no-bare-mkdtemp-sync"]],
+    )
+
+    const finallyOnly = 'import { mkdtempSync } from "node:fs"\nconst d = mkdtempSync("/tmp/x-")\ntry { run(d) } finally { stop() }\n'
+    assert.deepEqual(
+      scanBareMkdtempSync("gate/scripts/canary/src/main.ts", finallyOnly).map((h) => [h.line, h.rule]),
+      [[2, "no-bare-mkdtemp-sync"]],
+    )
+
+    const cleaned = 'import { mkdtempSync, rmSync } from "node:fs"\nconst d = mkdtempSync("/tmp/x-")\ntry {} finally { rmSync(d) }\n'
+    assert.deepEqual(scanBareMkdtempSync("gate/apps/cli/src/sample.test.ts", cleaned), [])
+    const withRm = 'const d = mkdtempSync("/tmp/x-")\nawait rm(d, { recursive: true })\n'
+    assert.deepEqual(scanBareMkdtempSync("gate/apps/cli/src/sample.test.ts", withRm), [])
+    const withRemove = 'const d = mkdtempSync("/tmp/x-")\nremove(d)\n'
+    assert.deepEqual(scanBareMkdtempSync("gate/apps/cli/src/sample.test.ts", withRemove), [])
+    const commentOnly = '// mkdtempSync("/tmp/x-")\n'
+    assert.deepEqual(scanBareMkdtempSync("gate/apps/cli/src/sample.test.ts", commentOnly), [])
+  })
+})
+
+describe("scanDuplicateJsonKeysParser", () => {
+  it("rejects definitions outside action-v1.ts while allowing imports and calls", () => {
+    const canonical = "export const hasDuplicateJsonKeys = (text: string): boolean => false\n"
+    assert.deepEqual(scanDuplicateJsonKeysParser("gate/packages/core/src/action-v1.ts", canonical), [])
+
+    const imported = 'import { hasDuplicateJsonKeys } from "@scro/core"\nhasDuplicateJsonKeys("{}")\n'
+    assert.deepEqual(scanDuplicateJsonKeysParser("gate/packages/core/src/polar/classify.ts", imported), [])
+
+    const dupConst = "export const hasDuplicateJsonKeys = (text: string): boolean => false\n"
+    assert.deepEqual(
+      scanDuplicateJsonKeysParser("gate/packages/core/src/other/classify.ts", dupConst).map((h) => [h.line, h.rule]),
+      [[1, "no-duplicate-json-keys-parser"]],
+    )
+
+    const dupFn = "function hasDuplicateJsonKeys(text: string): boolean { return false }\n"
+    assert.deepEqual(
+      scanDuplicateJsonKeysParser("gate/packages/core/src/other/classify.ts", dupFn).map((h) => [h.line, h.rule]),
+      [[1, "no-duplicate-json-keys-parser"]],
+    )
   })
 })
 

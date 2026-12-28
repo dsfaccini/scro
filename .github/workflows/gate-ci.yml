@@ -15,10 +15,7 @@ on:
       - .github/workflows/images-release.yml
       - releases/latest.json
       - CHANGELOG.md
-      - scripts/check-ui-static.mjs
-      - scripts/check-ui-static.test.mjs
-      - scripts/browser-a11y-checks.mjs
-      - scripts/ui-fixture-preview.mjs
+      - scripts/**
       - docs/design/tokens.json
       # apps/web/src/server/telemetry/report.test.ts reads its counter list.
       - docs/design/telemetry.md
