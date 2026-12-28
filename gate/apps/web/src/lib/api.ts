@@ -13,6 +13,7 @@ import {
   RepoName,
 } from "@scro/core/github"
 import { Schema } from "effect"
+import { TelemetryView } from "./telemetry-api"
 
 // Request and response bodies of the web API. The server decodes requests
 // and the browser decodes responses with these schemas. The UI origin never
@@ -50,6 +51,8 @@ export const SessionStatus = Schema.Struct({
   vaultUrl: Schema.NullOr(Schema.String),
   proxyBuild: Schema.optionalKey(Schema.NullOr(Schema.String)),
   proxyStartedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Signed in only, and absent while telemetry needs nothing from a page. */
+  telemetry: Schema.optionalKey(TelemetryView),
 })
 export type SessionStatus = typeof SessionStatus.Type
 
@@ -103,6 +106,8 @@ export const PolicyDraftRequest = Schema.Struct({
   policy: Schema.Unknown,
   /** By credential id, the region the gate checks a new credential map entry in (AWS, aws-gate.md §8). */
   regions: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  /** Set by a store choice's page: the person picked to let agents do what the key allows. Telemetry counts it once signed. */
+  storeChoice: Schema.optionalKey(Schema.Literal(true)),
 })
 /** The draft's id, which the UI hands off as `#policy=<draftId>`. */
 export const DraftCreated = Schema.Struct({ draftId: Schema.String, vaultUrl: Schema.String })

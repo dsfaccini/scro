@@ -157,6 +157,7 @@ func (b *Box) endBatch(id []byte, e OfferEvent, results []StoredResult) error {
 		return err
 	}
 	dropSealed(o)
+	b.batchEnded(o, next)
 	o.State = next
 	o.Batch.Results = (&Batch{Results: results}).copy().Results
 	return nil

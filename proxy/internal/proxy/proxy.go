@@ -31,6 +31,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/azure"
 	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
@@ -137,6 +138,8 @@ type Config struct {
 	Tokens      Tokens
 	Credentials Credentials
 	Vault       Vault
+	// Counters counts for telemetry; nil counts nothing.
+	Counters *counters.Set
 	// Blocks refuses a blocked machine's requests; nil blocks none.
 	Blocks Blocks
 	// Canaries records calibrated CONNECT anomaly alerts and diagnostics.
@@ -492,6 +495,7 @@ func New(cfg Config) (*Proxy, error) {
 	p.azure = azure.NewExchanger(p.upstream, cfg.Now)
 	p.mcpSchemas = mcp.NewSchemaCache(mcp.DefaultMaxSchemaEntries)
 	p.oauthCache = oauthcache.NewCache(cfg.OAuthSessionsPath, cfg.OAuthKeySource, p.currentCredStamp, cfg.Now)
+	p.oauthCache.Refreshed = cfg.Counters.MCPOAuthRefresh
 	oauthTransport := transport.Clone()
 	oauthTransport.DialContext = p.dialPublic
 	oauthHTTP := &http.Client{Transport: oauthTransport, CheckRedirect: noRedirect, Timeout: cfg.GateTimeout}
@@ -882,6 +886,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if rawJWT, isExch, unusable := parseExchangeAuth(r.Header); isExch {
 		if !addr.IsValid() || unusable || p.agentHost == "" || p.cfg.JWTExchanger == nil {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "exchange_auth")
+			p.cfg.Counters.Refusal(counters.RefusalExchangeAuth)
 			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
 			refusal := exchangeOffRefusal
 			if unusable {
@@ -894,12 +899,14 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		canonHost, err := allowlist.CanonicalHost(target)
 		if err != nil || canonHost != p.agentHost {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "exchange_host")
+			p.cfg.Counters.Refusal(counters.RefusalExchangeAuth)
 			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
 			http.Error(w, "scro: oidc/jwt proxy credentials work only for the agent host exchange route", http.StatusProxyAuthRequired)
 			return
 		}
 		if !p.exchangeLimits.allow(addr) {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusTooManyRequests, "reason", "exchange_rate_limit")
+			p.cfg.Counters.Refusal(counters.RefusalExchangeRateLimit)
 			http.Error(w, "scro: too many JWT exchange attempts; try again shortly", http.StatusTooManyRequests)
 			return
 		}
@@ -943,6 +950,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if parseEnrollAuth(r.Header) {
 		if !addr.IsValid() || p.agentHost == "" || p.cfg.EnrollHandler == nil {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "enroll_auth")
+			p.cfg.Counters.Refusal(counters.RefusalEnrollAuth)
 			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
 			http.Error(w, "scro: machine enrollment over the proxy listener is unavailable", http.StatusProxyAuthRequired)
 			return
@@ -951,12 +959,14 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		canonHost, err := allowlist.CanonicalHost(target)
 		if err != nil || canonHost != p.agentHost {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", "enroll_host")
+			p.cfg.Counters.Refusal(counters.RefusalEnrollAuth)
 			w.Header().Set("Proxy-Authenticate", proxyAuthenticate)
 			http.Error(w, "scro: enroll proxy credentials work only for the agent host", http.StatusProxyAuthRequired)
 			return
 		}
 		if !p.exchangeLimits.allow(addr) {
 			p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusTooManyRequests, "reason", "enroll_rate_limit")
+			p.cfg.Counters.Refusal(counters.RefusalEnrollRateLimit)
 			http.Error(w, "scro: too many machine enrollment attempts; try again shortly", http.StatusTooManyRequests)
 			return
 		}
@@ -1020,6 +1030,10 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	if refusal != "" {
 		p.log.Info("connect", "host", r.URL.Host, "decision", "deny", "status", http.StatusProxyAuthRequired, "reason", refusalReason(refusal))
+		// A client's first CONNECT without credentials asks for the challenge.
+		if len(r.Header.Values("Proxy-Authorization")) > 0 {
+			p.cfg.Counters.Refusal(connectRefusalKinds[refusalReason(refusal)])
+		}
 		if p.refuseKeepingOpen(w, r, refusal) {
 			return
 		}
@@ -1092,6 +1106,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if s.route == routeTunnel || s.unnamedVault || s.route == routeMCPEnroll {
 		if allowed, retryAfter := p.tunnelLimits.allow(s.tunnelLimitKey()); !allowed {
 			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusTooManyRequests, "reason", "tunnel_rate_limit")
+			p.cfg.Counters.Refusal(counters.RefusalTunnelRateLimit)
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			http.Error(w, tunnelRateLimitRefusal, http.StatusTooManyRequests)
 			return
@@ -1099,6 +1114,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.unnamedVault {
 		if err := p.checkTunnelHost(s.name, s.host); err != nil {
+			p.cfg.Counters.Refusal(counters.RefusalTunnelHost)
 			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", http.StatusForbidden, "reason", err.Error())
 			http.Error(w, "scro: "+err.Error(), http.StatusForbidden)
 			return
@@ -1112,6 +1128,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			status := http.StatusBadGateway
 			if errors.Is(err, errRefused) {
 				status = http.StatusForbidden
+				p.cfg.Counters.Refusal(counters.RefusalTunnelHost)
 			}
 			p.log.Info("connect", "host", s.host, "agent", s.agentID, "route", s.route.String(), "decision", "deny", "status", status, "reason", err.Error())
 			http.Error(w, "scro: "+err.Error(), status)
@@ -1332,6 +1349,15 @@ type retryAddr struct{}
 
 func (retryAddr) Network() string { return "retry" }
 func (retryAddr) String() string  { return "retry" }
+
+// connectRefusalKinds are the kinds telemetry counts a 407 by, by refusalReason.
+var connectRefusalKinds = map[string]string{
+	"source_cidrs":     counters.RefusalTokenAddress,
+	"first_use_locked": counters.RefusalFirstUseLocked,
+	"key_proof":        counters.RefusalKeyProof,
+	"expired":          counters.RefusalTokenExpired,
+	"token":            counters.RefusalTokenUnknown,
+}
 
 // refusalReason names a 407's refusal in the log.
 func refusalReason(refusal string) string {

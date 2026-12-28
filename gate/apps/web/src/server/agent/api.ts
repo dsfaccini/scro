@@ -6,6 +6,7 @@
  * (`rate-limit.ts`); past it the answer is 429.
  */
 import { agentPaths } from "@scro/core/github"
+import { type AgentRoute, releaseVersion } from "@scro/core/telemetry"
 import { Effect } from "effect"
 import { ApiError, respond } from "../http"
 import type { GateFence } from "../fence"
@@ -27,6 +28,7 @@ import { can, getPolicy, listActions, listBlocks, listGrants, listProposals, pro
 import { authorizeStdioMcp } from "./mcp-authorize"
 import { AgentRateLimits } from "./rate-limit"
 import { type AgentCall, AgentSignatures } from "./signature"
+import { countUsage } from "../telemetry/usage"
 import { requestUnfreeze } from "./unfreeze-requests"
 
 type AgentHandler = (call: AgentCall) => Effect.Effect<Response, ApiError, Exclude<AppServices, GateFence>>
@@ -99,6 +101,48 @@ const lookup = (pathname: string) => {
   return undefined
 }
 
+/** The route a call that `lookup` serves counts under in telemetry. */
+export const agentRouteOf = (method: string, pathname: string): AgentRoute => {
+  if (pathname === agentPaths.bundles || pathname.startsWith(`${agentPaths.bundles}/`)) return "bundles"
+  if (proposalWithdrawPath.test(pathname)) return "proposals.withdraw"
+  if (withdrawPath.test(pathname)) return "approvals.withdraw"
+  if (approvalPath.test(pathname)) return "approval"
+  if (auditExportWithdrawPath.test(pathname)) return "audit_exports.withdraw"
+  if (auditExportDataPath.test(pathname)) return "audit_exports.data"
+  if (auditExportPath.test(pathname)) return "audit_exports.get"
+  switch (pathname) {
+    case agentPaths.actions:
+      return "actions"
+    case agentPaths.policy:
+      return "policy"
+    case agentPaths.can:
+      return "can"
+    case agentPaths.proposals:
+      return method === "GET" ? "proposals.list" : "proposals.create"
+    case agentPaths.approvals:
+      return "approvals.list"
+    case agentPaths.grants:
+      return "grants"
+    case agentPaths.blocks:
+      return "blocks"
+    case agentPaths.unfreezeRequests:
+      return "unfreeze_requests.create"
+    case agentPaths.auditExports:
+      return "audit_exports.create"
+    case agentPaths.mcpAuthorize:
+      return "mcp.authorize"
+    default:
+      return "whoami"
+  }
+}
+
+/** The release a `scro-cli/<version>` user agent names, or `other`; `undefined` for a caller that is not the CLI. */
+export const cliVersionOf = (userAgent: string | null): string | undefined => {
+  const version = /^scro-cli\/(\S+)$/.exec(userAgent ?? "")?.[1]
+  if (version === undefined) return undefined
+  return releaseVersion.test(`v${version}`) ? `v${version}` : "other"
+}
+
 export const agentApi = (request: Request) =>
   respond(
     Effect.gen(function* () {
@@ -110,6 +154,9 @@ export const agentApi = (request: Request) =>
       if (methods === undefined) return yield* new ApiError({ status: 404, message: "No such agent endpoint" })
       const handler = call.method === "GET" ? methods.GET : call.method === "POST" ? methods.POST : undefined
       if (handler === undefined) return yield* new ApiError({ status: 405, message: "Method not allowed" })
+      yield* countUsage("agent_api", agentRouteOf(call.method, call.url.pathname))
+      const cliVersion = cliVersionOf(request.headers.get("user-agent"))
+      if (cliVersion !== undefined) yield* countUsage("cli_versions", cliVersion)
       return yield* handler(call)
     }),
   )

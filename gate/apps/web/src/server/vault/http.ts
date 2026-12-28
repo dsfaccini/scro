@@ -15,6 +15,7 @@ import { RelayAuthContext } from "../fence"
 import { readAtMost } from "../http"
 import { parseStrictJson, sha256Hex } from "../proxy-devices"
 import { boundText } from "@scro/core"
+import { countUsage } from "../telemetry/usage"
 import { verifyRelayDeviceAuthHeader, verifyScopedDenyAuthHeader } from "./device-auth"
 
 export const vaultErrorCodes = {
@@ -160,7 +161,9 @@ const readVaultRouteMeta = Effect.gen(function* () {
 
 const refusal = (error: VaultError) => {
   const code = isCode(error.code) ? error.code : "internal"
-  return answer(vaultErrorCodes[code], { error: code, message: boundText(error.message, 500) })
+  return countUsage("ceremony_refusals", code).pipe(
+    Effect.as(answer(vaultErrorCodes[code], { error: code, message: boundText(error.message, 500) })),
+  )
 }
 
 const readBody = (request: Request) =>
@@ -280,9 +283,10 @@ export const vaultRoute =
       }
       return answer(200, yield* call.run(parsed, ctx), responseHeaders)
     }).pipe(
-      Effect.catchTag("VaultError", (error) => Effect.succeed(refusal(error))),
+      Effect.catchTag("VaultError", (error) => refusal(error)),
       Effect.catchCause((cause) =>
         Effect.logError("vault call failed", cause).pipe(
+          Effect.andThen(countUsage("ceremony_refusals", "internal")),
           Effect.as(answer(500, { error: "internal", message: "The gate process failed. Start again from the scro page." })),
         ),
       ),

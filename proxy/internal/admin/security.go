@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/audit"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
@@ -103,25 +104,31 @@ func pendingChange(st store.State, id []byte, now time.Time) (store.SecurityChan
 // (C-cancel-while-locked).
 func (h *Handler) securityCancel(a parsedAction, body *securityChangeAction, req *actionRequest, signer store.Passkey) error {
 	now := h.o.Now()
-	if _, err := pendingChange(h.o.Store.Snapshot(), body.ID, now); err != nil {
+	c, err := pendingChange(h.o.Store.Snapshot(), body.ID, now)
+	if err != nil {
 		return err
 	}
 	if err := h.record(a, signer.CredentialID, req, req.Assertion, 0); err != nil {
 		return err
 	}
 	if h.o.Vault.State() != vault.Unlocked {
-		return h.signedWhileLocked(a, req, store.SignedWhileLocked{Kind: a.kind, ID: body.ID}, signer, now)
-	}
-	return h.commit(func(st *store.State) error {
-		setSignCount(st, signer)
-		for i := range st.SecurityChanges {
-			if bytes.Equal(st.SecurityChanges[i].ID, body.ID) {
-				st.FinishPasskeyOfferChange(body.ID, st.SecurityChanges[i].Target, store.OfferEnded, now)
-				st.SecurityChanges[i].CancelledAt = &now
+		err = h.signedWhileLocked(a, req, store.SignedWhileLocked{Kind: a.kind, ID: body.ID}, signer, now)
+	} else {
+		err = h.commit(func(st *store.State) error {
+			setSignCount(st, signer)
+			for i := range st.SecurityChanges {
+				if bytes.Equal(st.SecurityChanges[i].ID, body.ID) {
+					st.FinishPasskeyOfferChange(body.ID, st.SecurityChanges[i].Target, store.OfferEnded, now)
+					st.SecurityChanges[i].CancelledAt = &now
+				}
 			}
-		}
-		return nil
-	})
+			return nil
+		})
+	}
+	if err == nil && c.Kind == KindRecoveryEnable {
+		h.o.Counters.RecoveryRole(counters.RecoveryCancelled)
+	}
+	return err
 }
 
 // securityFinish applies a pending change once the security delay has
@@ -175,7 +182,7 @@ func (h *Handler) securityFinish(a parsedAction, body *securityChangeAction, req
 	if err := h.recordEntry(a, signer.CredentialID, req, audit.Entry{Time: now}); err != nil {
 		return err
 	}
-	return h.commit(func(st *store.State) error {
+	err = h.commit(func(st *store.State) error {
 		if _, err := pendingChange(*st, c.ID, now); err != nil {
 			return err
 		}
@@ -195,6 +202,16 @@ func (h *Handler) securityFinish(a parsedAction, body *securityChangeAction, req
 		st.DropRecoveryChangesFor(c.Target)
 		return checkRemove(*st, nil)
 	})
+	if err != nil {
+		return err
+	}
+	switch c.Kind {
+	case KindRecoveryEnable:
+		h.o.Counters.RecoveryRole(counters.RecoveryActivated)
+	case KindRecoveryDisable:
+		h.o.Counters.RecoveryRole(counters.RecoveryRevoked)
+	}
+	return nil
 }
 
 // checkRemove refuses removing target where it is not on the list or where

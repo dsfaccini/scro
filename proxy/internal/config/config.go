@@ -208,6 +208,10 @@ type GateProcess struct {
 	AgentHost string
 }
 
+// HasSeamSecretFile reports whether SCRO_PROXY_SEAM_SECRET_FILE names the
+// seam secret's file.
+func (p GateProcess) HasSeamSecretFile() bool { return p.seamSecretFile != "" }
+
 func (p GateProcess) String() string {
 	return fmt.Sprintf("{url=%s seam_secret=%s agent_host=%s}", p.URL, p.SeamSecret, p.AgentHost)
 }

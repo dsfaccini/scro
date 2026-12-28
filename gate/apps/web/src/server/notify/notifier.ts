@@ -41,6 +41,7 @@ import {
 } from "./signed-notice"
 import { type AlertRecipient, NoticeFence, SignedNoticeStore } from "./signed-notice-store"
 import { VapidKeys } from "./vapid"
+import { countUsage } from "../telemetry/usage"
 
 /**
  * One notification. Approval text names an action and quotes the request
@@ -920,6 +921,9 @@ export class Notifier extends Context.Service<
           return outcome
         }).pipe(Effect.catchCause((cause) => Effect.logWarning("notification failed", cause).pipe(Effect.as<RelayOutcome>("other"))))
 
+      const countRelayFailure = (outcome: RelayOutcome | undefined) =>
+        outcome === undefined || outcome === "sent" ? Effect.void : countUsage("push_relay_failures", outcome)
+
       // The relay token's expiry, or the relay's 403, makes it `expired`: the app registers a new one when it next opens.
       const relay = (relayUrl: string, device: ApnsDevice, payload: PushPayload, level: RelayLevel) =>
         Effect.gen(function* () {
@@ -934,7 +938,10 @@ export class Notifier extends Context.Service<
           // APNs forgot this device; so do we, unless the app registered a new relay token since this send began
           // (never deleting staged Class 2 registrations on migrated tables).
           return yield* sendPreparedApns(relayUrl, request, () => removeGuardedApnsInSql(device))
-        }).pipe(Effect.catchCause((cause) => Effect.logWarning("notification failed", cause).pipe(Effect.as<RelayOutcome>("other"))))
+        }).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("notification failed", cause).pipe(Effect.as<RelayOutcome>("other"))),
+          Effect.tap(countRelayFailure),
+        )
 
       /** Sends to each device at once; counts the APNs devices whose relay token expired, never naming one. */
       const sendAll = (devices: ReadonlyArray<NotificationDevice>, payload: PushPayload, level: RelayLevel) =>
@@ -1219,7 +1226,7 @@ export class Notifier extends Context.Service<
                   return yield* sendPreparedApns(config.pushRelayUrl, wireRequest, () =>
                     localSeam.removeGoneGuarded(candidate),
                   )
-                }),
+                }).pipe(Effect.tap(countRelayFailure)),
               { concurrency: "unbounded" },
             )
             expiredCount += outcomes.filter((outcome) => outcome === "expired").length
@@ -1493,6 +1500,7 @@ export class Notifier extends Context.Service<
                 Effect.catchCause((cause) =>
                   Effect.logWarning("signed alert failed", cause).pipe(Effect.as<RelayOutcome>("other")),
                 ),
+                Effect.tap(countRelayFailure),
               ),
             { concurrency: "unbounded" },
           )

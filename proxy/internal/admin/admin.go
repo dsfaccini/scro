@@ -30,6 +30,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/blocks"
 	"github.com/dsfaccini/scro/proxy/internal/claim"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/jwttrust"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
@@ -118,6 +119,8 @@ type AttestationService interface {
 
 // Options wires the handler. Store, Vault, Audit, RelyingParty and CA (or CAPEM) are required.
 type Options struct {
+	// Counters counts for telemetry; nil counts nothing.
+	Counters *counters.Set
 	// HostedClaim binds the initial provisioning operation for hosted setup.
 	HostedClaim  *claim.Link
 	Store        Store

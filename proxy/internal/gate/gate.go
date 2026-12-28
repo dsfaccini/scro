@@ -109,6 +109,21 @@ func (p PreviewLimits) Clone() PreviewLimits {
 	return PreviewLimits{Default: p.Default, PerGate: maps.Clone(p.PerGate)}
 }
 
+// Overrides are the keys, "default" or a gate id on gates, whose own setting
+// moves the preview cap away from its built-in value.
+func (p PreviewLimits) Overrides(gates []string) map[string]bool {
+	out := map[string]bool{}
+	if p.Default != 0 && p.Default != BodyPreviewLimit {
+		out["default"] = true
+	}
+	for _, id := range gates {
+		if n := p.PerGate[id]; n != 0 && n != (PreviewLimits{}).Limit(id) {
+			out[id] = true
+		}
+	}
+	return out
+}
+
 // Limit returns the effective preview cap in bytes for gate under p:
 // resolveBodyPreviewLimit in gate/packages/core.
 func (p PreviewLimits) Limit(gate string) int {

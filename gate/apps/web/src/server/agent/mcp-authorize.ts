@@ -10,6 +10,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { type AuthorizeRequest, bodyPreviewLimit } from "@scro/core"
 import { extractMcpRpcId, McpAgentAuthorizeRequest } from "@scro/core/mcp"
+import type { DenyReasonCode } from "@scro/core/telemetry"
 import { Clock, Effect, Option } from "effect"
 import { Base64Url } from "effect/encoding"
 import { AgentBlocks } from "../approvals/agent-blocks"
@@ -140,7 +141,7 @@ export const authorizeStdioMcp = (call: AgentCall) =>
             ...(call.instanceId === undefined ? {} : { instanceId: call.instanceId }),
             ...(displayHint === "" ? {} : { displayHint }),
             decision: "deny",
-            reason: "blocked",
+            reason: "blocked" satisfies DenyReasonCode,
             actions: [],
             status: 403,
           },
@@ -167,7 +168,7 @@ export const authorizeStdioMcp = (call: AgentCall) =>
         kind: "decision",
         gate: "mcp",
         agentId,
-        data: { requestId, method: "POST", path, decision: "deny", reason: "start-over-uncertain", actions: [], status: 503 },
+        data: { requestId, method: "POST", path, decision: "deny", reason: "start-over-uncertain" satisfies DenyReasonCode, actions: [], status: 503 },
       })
       return agentJson({
         decision: "deny",
@@ -177,13 +178,14 @@ export const authorizeStdioMcp = (call: AgentCall) =>
 
     const controller = new AbortController()
     const signal = call.signal ?? controller.signal
-    const { outcome, actions } = yield* mcpHandler.decide(authReq, signal).pipe(
+    const { outcome, actions, actionNames } = yield* mcpHandler.decide(authReq, signal).pipe(
       Effect.provideService(AuthorizeAuthorityContext, AuthorizeAuthorityContext.of({ confirmed: confirmedAuthority })),
       Effect.catchCause((cause) =>
         Effect.logError("stdio mcp authorize failed", cause).pipe(
           Effect.as({
             outcome: deny(503, "internal", "scro: failed to decide; the request was not sent"),
             actions: [],
+            actionNames: [],
           }),
         ),
       ),
@@ -210,6 +212,7 @@ export const authorizeStdioMcp = (call: AgentCall) =>
         decision: answer.decision,
         reason: outcome.reason,
         actions,
+        ...(actionNames.length === 0 ? {} : { actionNames }),
         ...(answer.decision === "deny" ? { status: answer.status } : {}),
         ...(outcome._tag === "Allow" ? { credential: outcome.credential } : {}),
         ...(outcome._tag === "Allow" && outcome.grantIds !== undefined ? { grants: outcome.grantIds } : {}),

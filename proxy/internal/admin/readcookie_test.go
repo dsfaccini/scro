@@ -94,6 +94,9 @@ func TestReadCookie(t *testing.T) {
 	if c.Name != "__Host-scro-read" || c.Path != "/" || c.MaxAge != 30*24*3600 || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Domain != "" {
 		t.Fatalf("read cookie = %+v", c)
 	}
+	if got := e.counts.Snapshot().ReadTaps; got != 1 {
+		t.Fatalf("read taps = %d, want 1", got)
+	}
 	if e.vault.State() != vault.Locked || e.store.Snapshot().StateSeq != seq || e.audit.Records() != records {
 		t.Fatalf("vault.read changed something: %s, state_seq %d to %d, audit records %d to %d", e.vault.State(), seq, e.store.Snapshot().StateSeq, records, e.audit.Records())
 	}

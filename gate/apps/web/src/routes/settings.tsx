@@ -7,7 +7,8 @@ import { Card, ErrorBanner, Field } from "../components/ui"
 import type { AfterDecision } from "../lib/approval-api"
 import { errorMessage } from "../lib/client"
 import { reads } from "../lib/reads"
-import { setTextSize, type TextSize, textSizes, useTextSize } from "../lib/text-size"
+import { setTextSize, useTextSize } from "../lib/text-size"
+import { type TextSize, textSizes } from "../lib/text-size-cookie"
 import { onReturn, useReads } from "../ui-flows/flow"
 
 export const Route = createFileRoute("/settings")({

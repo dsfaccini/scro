@@ -44,6 +44,7 @@ import { PolicyStore } from "../policy/store"
 import { ProxyCredentials } from "../proxy-credentials"
 import { dryRun } from "./can"
 import type { AgentCall } from "./signature"
+import { countUsage } from "../telemetry/usage"
 
 /** A JSON reply no cache keeps: every answer depends on the policy in force. */
 export const agentJson = (body: unknown, init: { readonly status?: number; readonly headers?: Record<string, string> } = {}) =>
@@ -372,7 +373,7 @@ export const propose = (call: AgentCall) =>
         return yield* new ApiError({ status: 400, message: `Invalid request body: the reason is over ${maxProposalReasonLength} characters` })
       }
       const gate = yield* gateNamed(body.gate)
-      return yield* gate.use((g) => proposePolicyTo(g, call, body))
+      return yield* gate.use((g) => proposePolicyTo(g, call, body)).pipe(Effect.tap(countUsage("proposals_by_input", "policy_json")))
     }
     if (hasEdits) {
       const body = yield* Schema.decodeUnknownEffect(EditProposalBody, { onExcessProperty: "error" })(raw).pipe(
@@ -382,7 +383,7 @@ export const propose = (call: AgentCall) =>
         return yield* new ApiError({ status: 400, message: `Invalid request body: the reason is over ${maxProposalReasonLength} characters` })
       }
       const gate = yield* gateNamed(body.gate)
-      return yield* gate.use((g) => proposeEditsTo(g, call, body))
+      return yield* gate.use((g) => proposeEditsTo(g, call, body)).pipe(Effect.tap(countUsage("proposals_by_input", "edits")))
     }
     return yield* new ApiError({ status: 400, message: "Invalid request body: expected edits or policy with baseVersion" })
   })

@@ -250,7 +250,11 @@ func (p *Proxy) OnMCPOAuthOfferStored(offerID []byte, credID, credStamp string) 
 	if p.oauth == nil {
 		return "", errors.New("mcp oauth broker not configured")
 	}
-	return p.oauth.OnOfferStored(offerID, credID, credStamp)
+	redirect, err := p.oauth.OnOfferStored(offerID, credID, credStamp)
+	if err == nil {
+		p.cfg.Counters.MCPOAuthEnrollment()
+	}
+	return redirect, err
 }
 
 func (p *Proxy) currentCredStamp(credID, credStamp string) bool {

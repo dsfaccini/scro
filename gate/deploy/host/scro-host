@@ -10,8 +10,12 @@
 #   sudo scro-host set-admin-password  sudo asks the admin user for its password from now on
 #   sudo scro-host install --network public|tailnet --gate-host NAME --vault-host NAME
 #                          [--admin USER] [--agent-user USER] [--self-addrs LIST]
+#                          [--telemetry off|local|ask|on]
 #                                  hardening, Docker, deploy/.env, then start scro
 #   sudo scro-host set-dns-token   tailnet: store the Cloudflare DNS token, start Caddy
+#   sudo scro-host set-telemetry off|local|ask|on  weekly usage counts, off by default; restarts
+#                                  only the gate process
+#   sudo scro-host telemetry       that setting, each week's outcome and the latest report
 #   sudo scro-host reset           before the vault is set up: deploy/.env, volumes and images made
 #                                  new, so a new seam secret, proxy CA, TLS keys and setup code
 #   sudo scro-host rotate          after: the same, but the vault and the gate database stay
@@ -74,7 +78,7 @@ env_set() {
 # The keys install's flags and migrate-from write. reset keeps only these; configure_scro derives
 # the rest.
 HOST_KEYS=(SCRO_HOST_NETWORK SCRO_GATE_HOST SCRO_VAULT_HOST SCRO_HOST_ADMIN SCRO_HOST_AGENT_USER SCRO_HOST_EXTRA_SELF_ADDRS
-  SCRO_HOST_TAILNET_TAG)
+  SCRO_HOST_TAILNET_TAG SCRO_GATE_TELEMETRY)
 # Every name deploy/.env may hold: migrate-from refuses any other.
 ENV_KEYS=("${HOST_KEYS[@]}" SCRO_PROXY_SELF_ADDRS SCRO_GATE_SEAM_SECRET SCRO_TAILNET_IP SCRO_GATE_PROXY_CREDENTIAL_ID
   SCRO_PROXY_VAULT_TRUSTED_PROXY SCRO_R21_VAULT_TRUSTED_PROXY SCRO_R21_PROXY_IPV4 SCRO_R21_GATE_IPV4
@@ -86,6 +90,7 @@ admin_user() { local u; u=$(env_get SCRO_HOST_ADMIN); echo "${u:-scroadmin}"; }
 agent_user() { env_get SCRO_HOST_AGENT_USER; }
 # The tag the tailnet policy gives this node. A deployment migrated from cram keeps tag:cram (C148).
 tailnet_tag() { local t; t=$(env_get SCRO_HOST_TAILNET_TAG); echo "${t:-tag:scro}"; }
+telemetry_ok() { [[ $1 == off || $1 == local || $1 == ask || $1 == on ]]; }
 user_name_ok() { [[ $1 =~ ^[a-z_][a-z0-9_-]*$ ]]; }
 
 # Where the kit keeps the proxy's fetch-lists file, outside the tree so a tree swap never leaves
@@ -117,7 +122,7 @@ compose_at() {
   [[ $(network) != tailnet ]] || files+=(-f "$dir/tailnet.yml")
   ! r21_tree "$dir" || files+=(-f "$dir/admission-fence/compose.r21.yml")
   [[ ! -f $DEPLOY/compose.local.yml ]] || files+=(-f "$DEPLOY/compose.local.yml")
-  SCRO_PROXY_GATES_HOST_PATH=$GATES_DIR SCRO_PROXY_GATES_MOUNT=/etc/scro \
+  SCRO_PROXY_GATES_HOST_PATH=$GATES_DIR SCRO_PROXY_GATES_MOUNT=/etc/scro SCRO_GATE_DEPLOYMENT=host-kit \
     docker compose --project-directory "$dir" --env-file "$DEPLOY/.env" "${files[@]}" "$@"
 }
 compose() { compose_at "$DEPLOY" "$@"; }
@@ -1345,7 +1350,7 @@ start_scro() {
 
 # Flags override what deploy/.env keeps from the last install. Nothing is saved until all of them check.
 parse_install_flags() {
-  local net gate vault admin agent self self_set=
+  local net gate vault admin agent self self_set='' telemetry=''
   net=$(network) gate=$(env_get SCRO_GATE_HOST) vault=$(env_get SCRO_VAULT_HOST)
   admin=$(env_get SCRO_HOST_ADMIN) agent=$(agent_user) self=$(env_get SCRO_HOST_EXTRA_SELF_ADDRS)
   while [[ $# -gt 0 ]]; do
@@ -1357,6 +1362,7 @@ parse_install_flags() {
       --admin) admin=$2 ;;
       --agent-user) agent=$2 ;;
       --self-addrs) self=$2 self_set=1 ;;
+      --telemetry) telemetry=$2 ;;
       *) die "unknown install flag: $1" ;;
     esac
     shift 2
@@ -1368,12 +1374,14 @@ parse_install_flags() {
   [[ -z $admin ]] || user_name_ok "$admin" || die "--admin takes a user name"
   [[ -z $agent ]] || user_name_ok "$agent" || die "--agent-user takes a user name"
   [[ -z $agent || $agent != "${admin:-scroadmin}" ]] || die "the agent user must not be the admin user"
+  [[ -z $telemetry ]] || telemetry_ok "$telemetry" || die "--telemetry takes off, local, ask or on"
   env_set SCRO_HOST_NETWORK "$net"
   env_set SCRO_GATE_HOST "$gate"
   env_set SCRO_VAULT_HOST "$vault"
   [[ -z $admin ]] || env_set SCRO_HOST_ADMIN "$admin"
   [[ -z $agent ]] || env_set SCRO_HOST_AGENT_USER "$agent"
   [[ -z $self_set ]] || env_set SCRO_HOST_EXTRA_SELF_ADDRS "$self"
+  [[ -z $telemetry ]] || env_set SCRO_GATE_TELEMETRY "$telemetry"
 }
 
 preflight() {
@@ -1972,6 +1980,41 @@ print(" ".join(names))') || exit 1
   else
     log "Caddy is starting. Watch it get both certificates: sudo scro-host compose logs -f caddy"
   fi
+}
+
+# The gate process reads its setting at start, so it alone restarts, and the vault stays unlocked.
+cmd_set_telemetry() {
+  if [[ $# != 1 ]] || ! telemetry_ok "$1"; then die "set-telemetry takes off, local, ask or on"; fi
+  [[ -n $(env_get SCRO_GATE_HOST) ]] || die "run install first"
+  local why
+  ! why=$(service_needs_recreate proxy) ||
+    die "the proxy process would restart too ($why), which locks the vault: run sudo scro-host install first. Nothing changed"
+  env_set SCRO_GATE_TELEMETRY "$1"
+  apply_restart
+  log "telemetry is $1"
+}
+
+# The telemetry log is the gate process's to write, so python prints its text escaped, never raw.
+cmd_telemetry() {
+  local setting text
+  setting=$(env_get SCRO_GATE_TELEMETRY)
+  echo "setting: ${setting:-off}"
+  text=$(compose exec -T gate sh -c 'if [ -e /data/telemetry.jsonl ]; then cat /data/telemetry.jsonl; fi') ||
+    die "cannot read the telemetry log: is the gate process running? sudo scro-host status"
+  python3 -c '
+import json, sys
+lines = [json.loads(l) for l in sys.stdin if l.strip()]
+if not lines:
+    print("no report yet")
+    sys.exit()
+for l in lines:
+    status = "" if l["status"] is None else " (HTTP " + json.dumps(l["status"]) + ")"
+    print(json.dumps(l["week"]).strip("\"") + ": " + json.dumps(l["outcome"]).strip("\"") + status)
+body = next((l["body"] for l in reversed(lines) if l["body"] is not None), None)
+if body is not None:
+    print("latest report:")
+    print(json.dumps(json.loads(body), indent=2, sort_keys=True))
+' <<<"$text" || die "the telemetry log does not read: sudo scro-host compose exec gate cat /data/telemetry.jsonl"
 }
 
 # The vault page's status read replaces an expired setup code (status in proxy/internal/admin), so
@@ -2868,6 +2911,8 @@ case ${1:-} in
   set-admin-password) cmd_set_admin_password ;;
   rotate) cmd_rotate ;;
   set-dns-token) cmd_set_dns_token ;;
+  set-telemetry) shift; cmd_set_telemetry "$@" ;;
+  telemetry) cmd_telemetry ;;
   reset) cmd_reset ;;
   setup-code) shift; cmd_setup_code "$@" ;;
   upgrade) shift; cmd_upgrade "$@" ;;
@@ -2876,5 +2921,5 @@ case ${1:-} in
   check) cmd_check ;;
   compose) shift; compose "$@" ;;
   migrate-from) shift; cmd_migrate_from "$@" ;;
-  *) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

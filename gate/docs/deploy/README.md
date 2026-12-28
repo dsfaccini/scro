@@ -111,6 +111,28 @@ docs.
   relay. Web Push and ntfy work either way.
 <!-- /repo-only -->
 
+## Usage counts
+
+scro sends no telemetry today: no build holds an address to send it to.
+Counting is off by default too, and optional.
+
+- `sudo scro-host set-telemetry local` makes the gate process count and write
+  each week's report to `/data/telemetry.jsonl` in its data volume. The first
+  report comes in the install's second week. `sudo scro-host telemetry` shows
+  the setting, each week's outcome and the latest report.
+- `sudo scro-host set-telemetry off` stops it and deletes the install id and
+  the week's counts. The log stays.
+- `ask` and `on` are for a later release that sends the report. Today both
+  only write the log: `ask` once a person taps **Send** on the overview, and
+  `on` once a browser outside the EU signs in, or a person in the EU taps
+  **Send**.
+- Without the host kit, set `SCRO_GATE_TELEMETRY` to the same values: in
+  `deploy/.env`, with `gate/deploy/fly/deploy.sh --telemetry`, or in the gate
+  service's variables on Railway.
+
+A report never holds a secret, an address, or the name of a repo, an owner, a
+host or a person. `docs/design/telemetry.md` §2 lists every value it may hold.
+
 ## What install hardens
 
 - **Accounts and SSH:** only the admin user logs in, and the agent user if

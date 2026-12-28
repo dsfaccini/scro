@@ -28,7 +28,7 @@ import { ApprovalSignals } from "../src/server/approvals/signals"
 import { syncVaultBlocks } from "../src/server/approvals/vault-blocks"
 import { appLayer } from "../src/server/app-layer"
 import { authorize } from "../src/server/authorize/authorize"
-import { WebConfig } from "../src/server/config"
+import { type TelemetrySetting, WebConfig } from "../src/server/config"
 import type { Gates } from "../src/server/gate-registry"
 import { sha256Base64Url } from "../src/server/crypto"
 import { GateFence } from "../src/server/fence"
@@ -42,6 +42,9 @@ import { type ProxyPasskey, ProxyPasskeys, PasskeysUnavailable } from "../src/se
 import { type ProxyNotice, ProxyNotices } from "../src/server/proxy-notices"
 import { ProxyTokenExpiries, type TokenExpiry } from "../src/server/proxy-token-expiries"
 import { ProxyRequestRecords } from "../src/server/proxy-request-records"
+import { ProxyCounters } from "../src/server/telemetry/proxy-counters"
+import { TelemetryEndpoint } from "../src/server/telemetry/service"
+import type { ProxyCounterRead } from "@scro/core/telemetry"
 import { ProxyVaultState, type VaultState } from "../src/server/proxy-vault-state"
 import type { AppServices } from "../src/server/runtime"
 import { finishSignIn, startSignIn } from "../src/server/signin"
@@ -100,6 +103,18 @@ export class TestWorld {
   readonly failing = new Map<"pullRequestAutoMerge" | "pullRequestInMergeQueue", ResolverError>()
   /** What the proxy process's credential read answers; `None` fails it, as a locked vault does. */
   proxyCredentials: Option.Option<ReadonlyArray<ProxyCredential>> = Option.none()
+  /** `SCRO_GATE_TELEMETRY`; unset unless a test sets it, as on a fresh deployment. */
+  telemetry: TelemetrySetting | undefined = undefined
+  /** Where telemetry sends; nowhere unless a test names an address, as in every build. */
+  telemetryEndpoint: string | undefined = undefined
+  /** What the telemetry endpoint answers, in turn; the last one stays. `null` fails the fetch. */
+  telemetryAnswers: ReadonlyArray<number | null> = [204]
+  /** `SCRO_GATE_ORIGIN`; an `https` one lets telemetry send. */
+  origin: string = origin
+  /** What the proxy process's counter read answers; `None` fails it. */
+  counters: Option.Option<ProxyCounterRead> = Option.none()
+  /** The ranges the counter read was asked for. */
+  readonly counterReads: Array<readonly [since: number, until: number]> = []
 
   /** `"signed"` reads the signed policy in force, as production does. */
   constructor(readonly policy: Policy | "signed" = defaultPolicy(["octo"])) {}
@@ -186,6 +201,11 @@ const worldOutbound = (world: TestWorld) =>
         const body = init.body instanceof Uint8Array ? Buffer.from(init.body).toString("base64") : String(init.body ?? "")
         const headers = Object.fromEntries(new Headers(init.headers).entries())
         world.sent.push({ url, method: init.method ?? "GET", headers, body, ...(init.redirect === undefined ? {} : { redirect: init.redirect }) })
+        if (url === world.telemetryEndpoint) {
+          const status = world.telemetryAnswers[Math.min(world.sent.filter((r) => r.url === url).length, world.telemetryAnswers.length) - 1]
+          if (status === null || status === undefined) throw new TypeError("fetch failed")
+          return new Response(null, { status })
+        }
         if (url === `${relayUrl}/v1/send`) {
           const answer = world.relayAnswer
           if (answer === "unreachable") throw new TypeError("fetch failed")
@@ -264,7 +284,8 @@ export const worldLayer = (world: TestWorld, brokerFetchUrl?: string, gates?: La
         Layer.effect(
           WebConfig,
           WebConfig.make({
-            origin,
+            origin: world.origin,
+            ...(world.telemetry === undefined ? {} : { telemetry: world.telemetry }),
             databasePath: world.databasePath,
             seamSecret: Redacted.make(brokerSecret),
             ntfyUrl,
@@ -286,6 +307,13 @@ export const worldLayer = (world: TestWorld, brokerFetchUrl?: string, gates?: La
           tokenExpiries: ProxyTokenExpiries.layerFixed(() => state.tokens),
           requestRecords: ProxyRequestRecords.layerFixed((requestId) => Option.map(state.recordsGone, (gone) => !gone.has(requestId))),
           proxyCredentials: ProxyCredentials.layerFixed(() => world.proxyCredentials),
+          proxyCounters: ProxyCounters.layerFixed((since, until) => {
+            world.counterReads.push([since, until])
+            return world.counters
+          }),
+          ...(world.telemetryEndpoint === undefined
+            ? {}
+            : { telemetryEndpoint: Layer.succeed(TelemetryEndpoint, TelemetryEndpoint.of({ url: Option.some(world.telemetryEndpoint) })) }),
           ...(gates === undefined ? {} : { gates }),
         },
       ).pipe(Layer.flatMap((ctx) => Layer.succeedContext(Context.omit(GateFence)(ctx))))

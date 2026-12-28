@@ -317,6 +317,7 @@ func (h *Handler) apply(r *http.Request, a parsedAction, req *actionRequest, rea
 		err = h.vaultLock(a, req, signer)
 	case *readAction:
 		// No record, no write, not even the sign count: a read changes nothing.
+		h.o.Counters.ReadTap()
 	case *caReplaceAction:
 		resp, err = h.caReplace(a, req, signer)
 	case *credentialPutAction:

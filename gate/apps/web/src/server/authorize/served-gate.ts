@@ -39,6 +39,7 @@ import type {
   TeardownCreate,
   TeardownTarget,
 } from "@scro/core"
+import type { DenyReasonCode } from "@scro/core/telemetry"
 import type { Effect, Option, Result, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
 import type { ApprovalStoreOf } from "../approvals/store"
@@ -100,7 +101,7 @@ export interface ApprovalRecordOf<I, G> {
 
 /** Why the gate holds a request back. `reason` names it in the audit row. */
 export interface HeldBack {
-  readonly reason: string
+  readonly reason: DenyReasonCode
   readonly message: string
 }
 

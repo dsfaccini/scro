@@ -159,7 +159,8 @@ Replace `scro.example.com` and `vault.example.com` with your two names.
      'SCRO_GATE_ORIGIN=https://${{caddy.SCRO_GATE_HOST}}:${{caddy.RAILWAY_TCP_PROXY_PORT}}' \
      'SCRO_GATE_VAULT_URL=https://${{caddy.SCRO_VAULT_HOST}}:${{caddy.RAILWAY_TCP_PROXY_PORT}}' \
      'SCRO_GATE_SEAM_SECRET=${{proxy.SCRO_PROXY_SEAM_SECRET}}' \
-     'SCRO_GATE_PROXY_FETCH_URL=http://${{proxy.RAILWAY_PRIVATE_DOMAIN}}:8082'
+     'SCRO_GATE_PROXY_FETCH_URL=http://${{proxy.RAILWAY_PRIVATE_DOMAIN}}:8082' \
+     SCRO_GATE_DEPLOYMENT=railway
    ```
 5. **Deploy.** Each upload builds the service's image on Railway:
 

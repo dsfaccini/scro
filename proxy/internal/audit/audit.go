@@ -544,6 +544,39 @@ func (l *Log) Tail(n int) ([]json.RawMessage, error) {
 	return out, nil
 }
 
+// Visit calls f with the kind and window duration of each record written in
+// [since, until). It reads the records the log holds when it starts and lets
+// others append meanwhile. It checks no chain, which Open did.
+func (l *Log) Visit(since, until time.Time, f func(kind string, window time.Duration)) error {
+	l.mu.Lock()
+	info, err := l.f.Stat()
+	l.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(l.path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	dec := json.NewDecoder(io.LimitReader(file, info.Size()))
+	for {
+		var r struct {
+			Time      time.Time `json:"time"`
+			Kind      string    `json:"kind"`
+			DurationS int64     `json:"duration_s"`
+		}
+		if err := dec.Decode(&r); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if !r.Time.Before(since) && r.Time.Before(until) {
+			f(r.Kind, time.Duration(r.DurationS)*time.Second)
+		}
+	}
+}
+
 // Close closes the file.
 func (l *Log) Close() error {
 	l.mu.Lock()

@@ -1466,6 +1466,54 @@ When `on`, the proxy pokes
 `POST {SCRO_PROXY_GATE_URL}/v1/internal/canary-events/wake` with `{}` at most
 once per second. Shared vectors live in `proxy/docs/testdata/canary_events.json`.
 
+## Counter read
+
+Telemetry's counts of the proxy process (`../../docs/design/telemetry.md` §2,
+C-telemetry-dark-default). The gate process reads them from the fetch listener
+once an hour while telemetry is on, and never while it is off, the default:
+
+```
+GET {fetch listener}/v1/counters?since=2026-11-23T00:00:00Z&until=2026-11-30T00:00:00Z
+Authorization: Bearer {seam secret}
+→ 200 {
+  "inventory": {"credentials": 8, "credentials_by_gate": {"github": 2, "llm": 1, "none": 5}, …},
+  "machines_with_canaries": 2,
+  "settings": {"proxy_mount_wait": true, "proxy_seam_secret_file": false, "proxy_body_preview_overrides": {"default": true}},
+  "vault_changes": {"vault.unlock": 4, "token.mint": 2},
+  "unlock_windows": {"24h": 4},
+  "security_incidents_total": {"canary.placeholder": 1},
+  "refusals": {"vault_locked": 40},
+  …
+  "started_at": "2026-11-20T08:00:00Z"
+}
+```
+
+`testdata/counter_read.json` holds a whole answer, unlocked and locked, and
+every closed list. Tests on both sides check it.
+
+- **Closed keys.** Every member name and every map key comes from a list in
+  `internal/counters`, a built-in preset's name or a gate id. The answer holds
+  no id, label, host, address, path or record member. The gate process refuses
+  an answer with a member or a key its own lists lack, so a change to a list
+  changes both sides in one commit.
+- **Exact counts.** The gate process turns them into buckets; only buckets
+  reach a report.
+- `inventory` counts stored records, and is `null` while the vault is locked
+  and before the first unlock, as the credential read answers only then (§8).
+  Every other member answers while locked.
+- `vault_changes`, `unlock_windows` and `security_incidents_total` count
+  records written in `[since, until)`. Both are required, in RFC 3339 UTC
+  whole seconds, at most 31 days apart; anything else gets `400`.
+- The other counts run from `started_at`, when the proxy process started, in
+  memory only. The gate process takes the difference from its previous read
+  with the same `started_at`.
+- Auth and errors follow the passkey read (§4). Only `GET`; any other method
+  gets `405`. The read spends no fetch budget and writes no vault audit
+  record, and the proxy process logs only a refused or failed one.
+- **Fail closed:** on any status but `200`, or a body it cannot decode, the
+  gate process keeps the counts it has. No request, hold or ceremony waits on
+  the read.
+
 ## Named PostgreSQL operations (`action.v1`)
 
 Non-HTTP named PostgreSQL operations use three seam endpoints when
