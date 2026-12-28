@@ -270,7 +270,7 @@ inspect_label_controls() (
   source "$kit"
   mkdir -p "$fixture"
   trap '
-    if [[ -n $unlabeled_id ]]; then command docker rm "$unlabeled_id" >/dev/null; fi
+    if [[ -n $unlabeled_id ]]; then command docker rm -v "$unlabeled_id" >/dev/null; fi
     if [[ -n $labeled_volume ]]; then command docker volume rm "$labeled_volume" >/dev/null; fi
     if [[ -n $unlabeled_volume ]]; then command docker volume rm "$unlabeled_volume" >/dev/null; fi
   ' EXIT
@@ -817,13 +817,13 @@ cold_restore_standin() (
   nft add table inet predecessor_fixture
   r21_reconcile_web_firewall tailnet
   installed=$(ufw_status)
-  trap '[[ -z $container ]] || docker rm -f "$container" >/dev/null' EXIT
+  trap '[[ -z $container ]] || docker rm -f -v "$container" >/dev/null' EXIT
   container=$(docker run -d --rm --label com.docker.compose.project=scro-cold-restore-fixture scro-test-py sleep 60)
   if receipt=$(cmd_cold_restore_cleanup); then
     fail "cold restore accepted a running container under the effective Compose project"
   fi
   grep -q 'stop the scro containers before cold restore' "$receipt" || fail "receipt missed the running container"
-  docker rm -f "$container" >/dev/null
+  docker rm -f -v "$container" >/dev/null
   container=''
   echo "ok: cold restore refuses a running backend in the effective Compose project"
 
@@ -1544,10 +1544,10 @@ if [[ -d /etc/ufw && -f /etc/default/ufw ]] && command -v ufw >/dev/null; then
     cp /etc/default/ufw "$fixture/default/"
     caddy_container=$(docker create caddy:2.11)
     if ! docker cp "$caddy_container:/usr/bin/caddy" "$fixture/caddy"; then
-      docker rm "$caddy_container" >/dev/null
+      docker rm -v "$caddy_container" >/dev/null
       fail "could not extract the test Caddy binary"
     fi
-    docker rm "$caddy_container" >/dev/null
+    docker rm -v "$caddy_container" >/dev/null
     if [[ $model == tailnet ]]; then
       "$kit" compose stop gate proxy caddy
       for svc in proxy gate; do
