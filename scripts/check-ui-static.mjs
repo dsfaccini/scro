@@ -105,8 +105,9 @@ const retiredCopy = [
   },
 ]
 
-// Zero-growth baseline for pre-Wave-2B `Written by the agent` hits outside
-// `/agentText/` message contexts. Remove entries as Wave 2B burns them to 0.
+// Zero-growth cap for pre-migration `Written by the agent` hits outside
+// `/agentText/` message contexts. Every other non-`AgentText.tsx` file under
+// `gate/apps/web/src/` has a hard cap of 0.
 const writtenByAgentPayloadBaselines = new Map([
   ["gate/apps/web/src/components/GateApprovalView.tsx", 1],
 ])
@@ -131,26 +132,20 @@ export function checkRetiredCopy(rel, text) {
           detail: "`Written by the agent` is reserved strictly for `/agentText/` agent-authored messages (`AGENT_TEXT_EXPLANATION` gated on `isAgentTextRef`)",
         })
       }
-    } else if (rel === "gate/apps/web/src/components/GateApprovalView.tsx") {
-      // Line 376 gates on `section.written ? "Written by the agent" : "Request payload"`.
+    } else if (rel.startsWith("gate/apps/web/src/") && rel !== "gate/apps/web/src/components/AgentText.tsx") {
+      // Allow only explicit `section.written ? "Written by the agent"` gates.
       if (/Written by the agent/i.test(line) && !/section\.written\s*\?/.test(line)) {
         writtenByAgentHits++
       }
     }
   }
-  if (writtenByAgentPayloadBaselines.has(rel)) {
-    const baseline = writtenByAgentPayloadBaselines.get(rel)
+  if (rel.startsWith("gate/apps/web/src/") && rel !== "gate/apps/web/src/components/AgentText.tsx") {
+    const baseline = writtenByAgentPayloadBaselines.get(rel) ?? 0
     if (writtenByAgentHits > baseline) {
       found.push({
         line: 1,
         rule: "retired-copy",
-        detail: `\`${rel}\` has ${writtenByAgentHits} ungated \`Written by the agent\` hit(s), above baseline ${baseline}; reserve it strictly for \`/agentText/\` messages`,
-      })
-    } else if (writtenByAgentHits < baseline) {
-      found.push({
-        line: 1,
-        rule: "retired-copy",
-        detail: `\`${rel}\` has ${writtenByAgentHits} ungated \`Written by the agent\` hit(s), below baseline ${baseline}; tighten or remove its baseline in scripts/check-ui-static.mjs`,
+        detail: `\`${rel}\` has ${writtenByAgentHits} ungated \`Written by the agent\` hit(s), above cap ${baseline}; reserve it strictly for \`/agentText/\` messages`,
       })
     }
   }
@@ -264,9 +259,8 @@ function checkAppTokens(rel, varMap) {
 
   if (lightRoots.length === 1) {
     const lightVars = parseVars(readBlockFrom(lightRoots[0]))
-    // Wave 2B/2C parallel migration: while docs/design/tokens.json still holds
-    // the pre-Wave-2B light warning hexes, allow Vault style.css to adopt the
-    // locked Wave 2 warning palette without breaking CI in either merge order.
+    // During the light warning palette migration, accept the updated Vault
+    // warning hexes while docs/design/tokens.json still holds the prior pair.
     const lightTransition = rel === "proxy/internal/admin/assets/style.css"
       ? {
           askFg: { from: "#7c4a03", to: "#b84a00" },
@@ -483,12 +477,12 @@ const retired = [
   },
   {
     names: /(?<![\w-])ceremony-notes-pingpong-(?:sm|md|lg)(?![\w-])/,
-    decision: "MG-1",
+    decision: "approval-findings",
     instead: "notes summaries wrap cleanly without marquee animations",
   },
   {
     names: /\bderiveFindingChip\b/,
-    decision: "MG-1",
+    decision: "approval-findings",
     instead: "derive finding display generically from the structured RenderModel (`buildFindingItem` in app.js) without a hardcoded label allowlist",
   },
 ]

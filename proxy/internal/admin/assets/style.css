@@ -2383,30 +2383,6 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 .lead-finding-row:first-child { border-top: 0; }
 .lead-finding-row.tier-danger { background: var(--danger-soft); }
 .lead-finding-row.tier-warn { background: var(--warn-soft); }
-.lead-finding-row > summary {
-  list-style: none;
-  cursor: pointer;
-  min-height: var(--control);
-  padding: var(--space-2) var(--space-3);
-  display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
-  align-items: center;
-  column-gap: var(--space-2);
-  font-size: var(--text-xs);
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-.lead-finding-content {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: var(--space-2);
-  row-gap: 2px;
-  min-width: 0;
-}
-.lead-finding-row > summary::-webkit-details-marker { display: none; }
-.lead-finding-row > summary::before { content: "▸"; flex: none; color: var(--muted-foreground); }
-.lead-finding-row[open] > summary::before { content: "▾"; }
 .lead-finding-glyph { flex: none; font-weight: 700; line-height: 1; }
 .lead-finding-glyph.danger { color: var(--destructive-text); }
 .lead-finding-glyph.warn { color: var(--warn-border); }
@@ -2414,20 +2390,6 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 .lead-finding-title { font-weight: 600; color: var(--foreground); }
 .lead-finding-title.danger { color: var(--destructive-text); }
 .lead-finding-title.warn { color: var(--warn-fg); }
-.lead-finding-val {
-  color: var(--muted-foreground);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-.lead-finding-body {
-  padding: 0 var(--space-3) var(--space-2-5) var(--space-6);
-  font-size: var(--text-xs);
-  color: var(--foreground);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
 .lead-finding-expanded {
   padding: var(--space-2-5) var(--space-3);
   display: grid;

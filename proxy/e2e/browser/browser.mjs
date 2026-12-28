@@ -717,6 +717,7 @@ await openApprovalFixture("apr_upload0000000000", "aws-approval-media", async ()
     await nextPaint();
     if (keepShots) await page.screenshot({ path: `${out}/ceremony-aws-media-320-${scheme}.png`, fullPage: true });
   }
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.locator("details.agent-review-group > summary").click();
   await page.waitForSelector("details.agent-review-group[open]");
   await capture("ceremony-aws-media-open");
@@ -726,6 +727,7 @@ await openApprovalFixture("apr_upload0000000000", "aws-approval-media", async ()
     await nextPaint();
     if (keepShots) await page.screenshot({ path: `${out}/ceremony-aws-media-open-320-${scheme}.png`, fullPage: true });
   }
+  await page.setViewportSize({ width: 390, height: 844 });
 });
 
 await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document", async () => {
@@ -825,6 +827,7 @@ await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document"
       await nextPaint();
       if (keepShots) await page.screenshot({ path: `${out}/ceremony-cf-deploy-320-${scheme}.png`, fullPage: true });
     }
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('button[data-fold-for="ceremony-signed"]').click();
     await page.waitForSelector("#ceremony-signed[open]");
     const signedText = await page.evaluate(() => document.getElementById("ceremony-signed")?.textContent ?? "");

@@ -11366,13 +11366,24 @@ const isPolicyRedactedLine = (c) => /^Earlier turns withheld\b|^Withheld by poli
 const isTruncatedLine = (c) => /^Truncated \(first [\d,]+ chars shown\)/.test(c.label);
 const isUnshownLine = (c) => c.label === "Not shown here";
 const isChangedSinceLine = (c) => c.label === "Changed since your last approval" || c.label.startsWith("Changed: ");
-const isGroupedBindingLine = (c) => c.label === "Stores" || c.label === "Secrets" || c.label === "Hyperdrive & AI" || c.label === "Upload cut";
+const isElevatedGroupedLabel = (label) =>
+  label === "Secrets" || label === "Hyperdrive & AI" || label === "Upload cut";
+const isWarnOrDanger = (c) => c?.tone === "warning" || c?.tone === "danger";
+const isVerifiedUploadCut = (c) =>
+  c?.label === "Upload cut" && isWarnOrDanger(c) && /too large for scro to read/i.test(String(c?.text ?? ""));
+const isGroupedBindingLine = (c) =>
+  c?.label === "Stores" || (isElevatedGroupedLabel(c?.label) && isWarnOrDanger(c));
 
 // gateLines is an approval's first-screen part of gateBox: the gate's lines
 // that warn, plus policy-redacted caveats and grouped binding summaries
-// (including calm `info` Stores) so they stay above the passkey tap on Vault.
+// (including calm `info` Stores, and elevated labels even if malformed as info)
+// so they stay above the passkey tap on Vault.
 const approvalWarnings = (model) =>
-  model.context.filter((c) => c.tone === "warning" || c.tone === "danger" || isPolicyRedactedLine(c) || isGroupedBindingLine(c));
+  model.context.filter((c) =>
+    isWarnOrDanger(c)
+    || isPolicyRedactedLine(c)
+    || c.label === "Stores"
+    || isElevatedGroupedLabel(c.label));
 
 // rewriteRawBodyHmac hides raw 64-hex Body HMAC diffs in unsigned context
 // lines while keeping the exact signed HMAC under Technical details.
@@ -11384,7 +11395,8 @@ function sanitizeContextLine(c) {
 }
 
 function gateLineRow(c) {
-  const tone = c.tone === "danger" ? "danger" : c.tone === "warning" ? "warning" : "info";
+  const rawTone = c.tone === "danger" ? "danger" : c.tone === "warning" ? "warning" : "info";
+  const tone = isElevatedGroupedLabel(c.label) && rawTone === "info" ? "warning" : rawTone;
   const marker = tone === "info"
     ? h("span", { class: "gate-line-dot info", "aria-hidden": "true" })
     : h("span", { class: `gate-line-icon ${tone}`, "aria-hidden": "true" }, "⚠");
@@ -11403,7 +11415,7 @@ function gateLines(lines, of = "") {
   const rest = changedSince && changedDetails.length
     ? cleaned.filter((c) => !c.label.startsWith("Changed: "))
     : cleaned;
-  const hasWarnOrDanger = rest.some((c) => c.tone === "warning" || c.tone === "danger");
+  const hasWarnOrDanger = rest.some((c) => isWarnOrDanger(c) || isElevatedGroupedLabel(c.label));
   // Named apart from the whole box in the fold, which carries the same title, and from another request's: two regions need two names.
   return h("section", { class: "gate-box gate-lines", "aria-label": `${hasWarnOrDanger ? "Warnings" : "Notes"} ${rm.FROM_THE_GATE.toLowerCase()}${of}` },
     h("p", { class: "meta" }, rm.FROM_THE_GATE),
@@ -12475,13 +12487,35 @@ function documentKindGist(value) {
   return "Signed document";
 }
 
+const FINDING_TONE_RANK = { info: 1, warning: 2, danger: 3 };
+
+function lookupContextTone(row, context, revealFn = rm.reveal) {
+  const normLabel = normalizeFindingText(row?.label, revealFn);
+  const normValue = normalizeFindingText(row?.value, revealFn);
+  let matched = null;
+  for (const c of context) {
+    if (normalizeFindingText(c?.label, revealFn) !== normLabel) continue;
+    const cText = normalizeFindingText(c?.text, revealFn);
+    const exact = cText === normValue;
+    const prefix = cText.endsWith("…") && cText.length > 1 && normValue.startsWith(cText.slice(0, -1));
+    if (exact || prefix) {
+      const tone = c?.tone === "danger" || c?.tone === "warning" || c?.tone === "info" ? c.tone : null;
+      if (tone !== null && (matched === null || FINDING_TONE_RANK[tone] > FINDING_TONE_RANK[matched])) {
+        matched = tone;
+      }
+    }
+  }
+  return matched;
+}
+
 // Build a finding row directly from the structured RenderModel row and its
-// matching context tone — zero hardcoded label allowlist (MG-1). Unknown
-// finding labels fail open and render expanded with their full text.
+// matching context tone — zero hardcoded label allowlist. Missing or
+// unrecognized context tones fail closed to "warn"; calm "info" requires an
+// explicit contextTone === "info".
 function buildFindingItem(row, { contextTone = null } = {}) {
   const label = String(row?.label ?? "");
   const body = String(row?.value ?? "");
-  const toneTier = contextTone === "danger" ? "danger" : contextTone === "warning" ? "warn" : "info";
+  const toneTier = contextTone === "danger" ? "danger" : contextTone === "info" ? "info" : "warn";
   if (label.startsWith("Loophole warning: ")) {
     return { tier: toneTier === "danger" ? "danger" : "warn", title: label, label, body };
   }
@@ -12494,13 +12528,14 @@ const isStoreBindingLabel = (label) =>
 const isSecretBindingLabel = (label) =>
   label === "Finding: Secret binding" || label === "Finding: Kept secret binding";
 const isUploadCutFindingLabel = (label) =>
-  label === "Finding: Bindings not read" || (typeof label === "string" && label.startsWith("Finding: Body not read"));
+  label === "Finding: Bindings not read";
 
 // Partition lead rows into the 3-slot visual budget:
 // Slot 1: primary rows + explicit-allowlist More fields overflow
 // Slot 2: Finding / legacy loophole rows rendered directly from RenderModel
 // Slot 3: style: "document" rows as 1-line disclosures
-function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts = [], revealFn = rm.reveal } = {}) {
+function partitionLeadRows(rows, { primarySection = null, warnings = [], context = null, gate = null, alerts = [], revealFn = rm.reveal } = {}) {
+  const allContext = Array.isArray(context) ? context : warnings;
   const firstSection = primarySection ?? (rows.find((r) => typeof r.section === "string")?.section ?? null);
   const sectionCounts = new Map();
   const sectionAllAgent = new Map();
@@ -12520,14 +12555,19 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts 
     hasCrossAlert && (row.label === "Account" || row.label === "Credential's account" || / account$/i.test(row.label)
       || row.label === "Region" || / region$/i.test(row.label));
 
-  const warningToneByPair = new Map();
-  const hasGroupedStores = warnings.some((w) => w.label === "Stores" || w.label === "Hyperdrive & AI");
-  const hasGroupedSecrets = warnings.some((w) => w.label === "Secrets");
-  const hasUploadCut = warnings.some((w) => w.label === "Upload cut");
-  for (const w of warnings) {
-    const key = `${normalizeFindingText(w.label, revealFn)}\0${normalizeFindingText(w.text, revealFn)}`;
-    warningToneByPair.set(key, w.tone);
-  }
+  const isCloudflare = gate === "cloudflare";
+  const hasGroupedStores = isCloudflare && allContext.some((c) => c.label === "Stores");
+  const hasGroupedSecrets = isCloudflare && allContext.some((c) => c.label === "Secrets" && isWarnOrDanger(c));
+  const hasVerifiedUploadCut = isCloudflare && allContext.some(isVerifiedUploadCut);
+  const hasIndividualFallback = (row) => {
+    const normLabel = normalizeFindingText(row.label, revealFn);
+    const normValue = normalizeFindingText(row.value, revealFn);
+    return allContext.some((c) => {
+      if (normalizeFindingText(c?.label, revealFn) !== normLabel) return false;
+      const cText = normalizeFindingText(c?.text, revealFn);
+      return cText === normValue || (cText.endsWith("…") && cText.length > 1 && normValue.startsWith(cText.slice(0, -1)));
+    });
+  };
 
   const slot1Candidates = [];
   const findingRows = [];
@@ -12537,15 +12577,15 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts 
     if (row.style === "document") {
       documentRows.push(row);
     } else if (isFindingLeadRow(row)) {
-      if ((hasGroupedStores && isStoreBindingLabel(row.label))
+      if (((hasGroupedStores && isStoreBindingLabel(row.label))
         || (hasGroupedSecrets && isSecretBindingLabel(row.label))
-        || (hasUploadCut && isUploadCutFindingLabel(row.label))) {
+        || (hasVerifiedUploadCut && isUploadCutFindingLabel(row.label)))
+        && !hasIndividualFallback(row)) {
         // Grouped summary line renders in gateLines above the tap; every
         // individual signed row stays inside "Everything the passkey signs".
         continue;
       }
-      const pairKey = `${normalizeFindingText(row.label, revealFn)}\0${normalizeFindingText(row.value, revealFn)}`;
-      findingRows.push(buildFindingItem(row, { contextTone: warningToneByPair.get(pairKey) ?? null }));
+      findingRows.push(buildFindingItem(row, { contextTone: lookupContextTone(row, allContext, revealFn) }));
     } else if (inGroupedAgentSection(row)) {
       groupedAgentRows.push(row);
     } else {
@@ -12569,9 +12609,9 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts 
   return { primaryRows, moreFields, findingRows, documentRows, groupedAgentRows };
 }
 
-// Suppress an unsigned gateLines warning only when both its normalized title
-// and normalized body exactly match a visibly rendered signed finding in
-// .lead-findings. Near-matches and gate-only findings remain visible.
+// Suppress an unsigned gateLines warning or notes item only when both its
+// normalized title and normalized body exactly match a visibly rendered signed
+// finding in .lead-findings. Near-matches and gate-only findings remain visible.
 function dedupeUnsignedWarnings(tier1Warnings, visibleSignedFindings, revealFn = rm.reveal) {
   if (!tier1Warnings.length || !visibleSignedFindings.length) return tier1Warnings;
   const signedPairs = new Set(
@@ -12580,6 +12620,18 @@ function dedupeUnsignedWarnings(tier1Warnings, visibleSignedFindings, revealFn =
   );
   return tier1Warnings.filter((w) => {
     const key = `${normalizeFindingText(w.label, revealFn)}\0${normalizeFindingText(w.text, revealFn)}`;
+    return !signedPairs.has(key);
+  });
+}
+
+function dedupeUnsignedNotes(unsignedNotes, visibleSignedFindings, revealFn = rm.reveal) {
+  if (!unsignedNotes.length || !visibleSignedFindings.length) return unsignedNotes;
+  const signedPairs = new Set(
+    visibleSignedFindings.map((f) =>
+      `${normalizeFindingText(f.label, revealFn)}\0${normalizeFindingText(f.body, revealFn)}`),
+  );
+  return unsignedNotes.filter((n) => {
+    const key = `${normalizeFindingText(n.fullLabel, revealFn)}\0${normalizeFindingText(n.fullText, revealFn)}`;
     return !signedPairs.has(key);
   });
 }
@@ -12624,7 +12676,7 @@ function renderMoreFields(moreRows, { change = null } = {}) {
 
 // Pure helper: classify approval caveats into Tier 1 (expanded & colored) vs
 // Tier 2 & 3 (collapsed into one calm neutral 1-line Notes bar).
-function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null } = {}) {
+function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null, gate = null } = {}) {
   const factsArr = Array.isArray(changeFacts) ? changeFacts : [];
   const mayReplaceLabels = new Set(
     factsArr
@@ -12637,8 +12689,8 @@ function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = fa
   const proxyNotes = [];
   const unsignedNotes = [];
 
-  const hasUploadCut = warnings.some((w) => w.label === "Upload cut");
-  if (truncated && !hasUploadCut) {
+  const hasVerifiedUploadCut = gate === "cloudflare" && warnings.some(isVerifiedUploadCut);
+  if (truncated && !hasVerifiedUploadCut) {
     proxyNotes.push({
       kind: "truncated",
       summaryLabel: "Body cut short (proxy saw only the start)",
@@ -12649,7 +12701,7 @@ function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = fa
   }
 
   for (const c of warnings) {
-    if (isPolicyRedactedLine(c) || isChangedSinceLine(c) || isGroupedBindingLine(c)) {
+    if (isPolicyRedactedLine(c) || isChangedSinceLine(c) || isGroupedBindingLine(c) || isElevatedGroupedLabel(c.label)) {
       tier1Warnings.push(c);
       continue;
     }
@@ -12771,7 +12823,7 @@ function requestReview(c, rows) {
   const credentialId = typeof change.credential?.id === "string" ? rm.reveal(change.credential.id) : null;
   const warnings = approvalWarnings(c.model);
   const addressInfo = addressNoticeData(c.record);
-  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo });
+  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo, gate: c.model.gate });
   return { title: rm.reveal(sections[0].title), primarySection: sections[0].title, rows, facts, warnings, notes, change,
     machine: rm.reveal(c.record.agent_id), credentialId, actionId, prefix, address: addressNotice(c.record), truncated: c.record.body_truncated };
 }
@@ -13156,6 +13208,8 @@ function renderReady(c) {
     const partitioned = partitionLeadRows(facts, {
       primarySection: review.primarySection,
       warnings: review.warnings,
+      context: c.model.context,
+      gate: c.model.gate,
       alerts,
     });
     const metaGrid = metaItems.length
@@ -13170,7 +13224,10 @@ function renderReady(c) {
     const docsStack = renderLeadDocuments(partitioned.documentRows);
     const moreFieldsRow = renderMoreFields(partitioned.moreFields, { change: review.change });
     const dedupedTier1Warnings = dedupeUnsignedWarnings(review.notes.tier1Warnings, partitioned.findingRows);
-    const notesBar = buildCeremonyNotesBar(review.notes);
+    const notesBar = buildCeremonyNotesBar({
+      ...review.notes,
+      unsignedNotes: dedupeUnsignedNotes(review.notes.unsignedNotes, partitioned.findingRows),
+    });
     fill($("ceremony-main"),
       changed,
       unlocked,
