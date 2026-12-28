@@ -20,6 +20,7 @@ import { globRank } from "../pattern"
 import {
   actionPatternSchema,
   grantCapForWith,
+  grantCapsIssue,
   type PolicyRules,
   match,
   noMatch,
@@ -95,7 +96,7 @@ export const PgPolicy = Schema.Struct({
   grantCaps: Schema.Array(PgGrantCapOverride),
   /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
   grantDurations: Schema.optionalKey(GrantDurations),
-})
+}).check(Schema.makeFilter((policy) => grantCapsIssue((action) => pgActions[action], policy.grantCaps)))
 export type PgPolicy = typeof PgPolicy.Type
 
 export const pgDefaultPolicy: PgPolicy = {

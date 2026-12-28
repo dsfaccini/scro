@@ -43,6 +43,7 @@ export interface McpArgPreview {
 
 export interface McpCallAction {
   readonly action: McpActionName
+  readonly operation?: string
   readonly targets: Readonly<Partial<Record<McpTargetKind, string>>>
   readonly unresolved: ReadonlyArray<McpTargetKind>
   readonly credential: string

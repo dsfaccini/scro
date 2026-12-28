@@ -10,7 +10,7 @@
  */
 import { Result, Schema } from "effect"
 import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
-import { hasDuplicateJsonKeys } from "../hetzner/classify"
+import { hasDuplicateJsonKeys } from "../action-v1"
 import { utf8 } from "../digest"
 import type { RetryRequest, Unclassified } from "../gate-module"
 import { canonicalJson } from "../intent"
