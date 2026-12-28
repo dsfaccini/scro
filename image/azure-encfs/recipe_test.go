@@ -537,7 +537,7 @@ func TestEncfsInit_FirstBootAndIdempotency(t *testing.T) {
 	for _, want := range []string{
 		"65532:65532 " + filepath.Join(e.share, "proxy"),
 		"1000:1000 " + filepath.Join(e.share, "gate"),
-		"-R 65533:65533 " + filepath.Join(e.share, "caddy"),
+		"-hPR 65533:65533 " + filepath.Join(e.share, "caddy"),
 		"0:65532 " + filepath.Join(e.share, "tls-public"),
 		"65532:65532 " + filepath.Join(e.share, "seam/.proxy.tmp."),
 		"1000:1000 " + filepath.Join(e.share, "seam/.gate.tmp."),
@@ -1319,9 +1319,51 @@ func TestEncfsInit_GivesRootOwnedCaddyTreeToCaddy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.TrimSpace(string(raw)), "-R 65533:65533 "+filepath.Join(e.share, "caddy"); got != want {
+	if got, want := strings.TrimSpace(string(raw)), "-hPR 65533:65533 "+filepath.Join(e.share, "caddy"); got != want {
 		t.Fatalf("chown log = %q, want %q", got, want)
 	}
+}
+
+func TestEncfsInit_RefusesSymlinkOrMissingCaddyDir(t *testing.T) {
+	t.Run("symlink", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==")
+		outside := filepath.Join(e.root, "outside-caddy")
+		if err := os.Mkdir(outside, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		caddyDir := filepath.Join(e.share, "caddy")
+		if err := os.RemoveAll(caddyDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, caddyDir); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(e.chownLog)
+		cmd := exec.Command("bash", "./encfs-init.sh")
+		cmd.Env = e.env("EncfsSideCarArgs=dGVzdA==")
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "is missing or a symlink") {
+			t.Fatalf("expected symlink refusal, err=%v out:\n%s", err, out)
+		}
+		if _, statErr := os.Stat(e.chownLog); statErr == nil {
+			t.Fatalf("chown should not run on symlinked caddy dir")
+		}
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==")
+		if err := os.RemoveAll(filepath.Join(e.share, "caddy")); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "./encfs-init.sh")
+		cmd.Env = e.env("EncfsSideCarArgs=dGVzdA==")
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "is missing or a symlink") {
+			t.Fatalf("expected missing caddy dir refusal, err=%v out:\n%s", err, out)
+		}
+	})
 }
 
 func TestBuildScriptRefusesOtherPlatforms(t *testing.T) {

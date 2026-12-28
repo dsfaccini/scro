@@ -52,7 +52,7 @@ non-zero if the mount disappears or `azmount` stops running. On
 
 `caddy` is `65533:65533 0700`, Caddy's own user, because Caddy keeps each TLS private
 key beside its certificate: `scro-proxy` cannot read them, and Caddy cannot read
-`proxy`, `gate` or the seam secret. Run the Caddy container as `65533:65533`. A disk
+`proxy`, `gate` or the seam secret. Run the Caddy container as `65533:65533` in the same container-group revision as this sidecar image. A disk
 whose `caddy` still belongs to root is handed over at the next start. The entrypoint publishes what `scro-proxy` (UID and GID `65532`)
 attests to in two directories of mode `0750`, owner `root:65532`:
 

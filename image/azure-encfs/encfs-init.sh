@@ -221,7 +221,7 @@ if [ ! -f "$share/.scro-init" ]; then
   chown 1000:1000 "$share/gate"
   chmod 700 "$share/gate"
   chmod 700 "$share/caddy" "$share/caddy/data" "$share/caddy/config"
-  chown -R "$caddy_uid:$caddy_uid" "$share/caddy"
+  chown -hPR "$caddy_uid:$caddy_uid" "$share/caddy"
   chmod 755 "$share/seam"
 
   if [ ! -s "$share/seam/proxy" ] || [ ! -s "$share/seam/gate" ]; then
@@ -255,9 +255,16 @@ if [ ! -f "$share/.scro-init" ]; then
 fi
 
 # A disk whose first boot left this tree to root: Caddy cannot open it as its own
-# user. chown -R changes the top directory last, so an interrupted run repeats.
-if [ "$(stat -c %u "$share/caddy")" = 0 ]; then
-  chown -R "$caddy_uid:$caddy_uid" "$share/caddy"
+# user. chown -hPR changes the top directory last without following symlinks, so
+# an interrupted run repeats safely.
+if [ -L "$share/caddy" ] || [ ! -d "$share/caddy" ]; then
+  echo "encfs-init: $share/caddy is missing or a symlink" >&2
+  exit 1
+fi
+caddy_owner=$(stat -c %u "$share/caddy")
+if [ "$caddy_owner" = 0 ]; then
+  chown -hPR "$caddy_uid:$caddy_uid" "$share/caddy"
+  sync
 fi
 
 echo "sealed disk ready: $(df -Ph "$share/" | tail -1)"

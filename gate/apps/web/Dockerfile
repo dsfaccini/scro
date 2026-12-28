@@ -49,7 +49,7 @@ FROM ${NODE_IMAGE}
 RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
       /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn* \
       /usr/bin/apt* /usr/bin/dpkg* /usr/sbin/dpkg* /usr/lib/apt /var/lib/apt /var/cache/apt /etc/apt \
-      /usr/share/doc /usr/share/man \
+      /usr/share/man \
  && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 LABEL org.opencontainers.image.source="https://github.com/dsfaccini/scro" \
       org.opencontainers.image.licenses="Apache-2.0"

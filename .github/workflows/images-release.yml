@@ -675,6 +675,9 @@ jobs:
           first_tag=$(head -n 1 <<<"$TAGS")
           manifest_digest=$(docker buildx imagetools inspect "$first_tag" --format '{{json .Manifest.Digest}}' | tr -d '"')
           [[ "$manifest_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid manifest digest: $manifest_digest" >&2; exit 1; }
+          got_children=$(docker buildx imagetools inspect "${IMAGE_NAME}@${manifest_digest}" --raw | jq -r '.manifests[].digest' | sort)
+          want_children=$(printf '%s\n' "${sources[@]#*@}" | sort)
+          [ "$got_children" = "$want_children" ] || { echo "index children mismatch: got=$got_children want=$want_children" >&2; exit 1; }
           echo "digest=${manifest_digest}" >> "$GITHUB_OUTPUT"
           echo "image_ref=${IMAGE_NAME}:${VERSION}@${manifest_digest}" >> "$GITHUB_OUTPUT"
 

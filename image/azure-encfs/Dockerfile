@@ -37,7 +37,8 @@ RUN set -eu; \
 # The Makefile links get-snp-report statically. Refuse one that needs the
 # builder's glibc, which is not the runtime's.
 RUN make -C tools/get-snp-report bin/get-snp-report \
- && if readelf -lW tools/get-snp-report/bin/get-snp-report | grep -q INTERP; then \
+ && phdrs="$(readelf -lW tools/get-snp-report/bin/get-snp-report)" \
+ && if printf '%s\n' "$phdrs" | grep -q INTERP; then \
       echo "get-snp-report is dynamically linked" >&2; exit 1; \
     fi \
  && mv tools/get-snp-report/bin/get-snp-report /get-snp-report \

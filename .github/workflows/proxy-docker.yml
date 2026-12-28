@@ -67,6 +67,7 @@ jobs:
           test "$(go version -m ./scro-ingress-fence | awk '$1 == "path" { print $2 }')" = github.com/dsfaccini/scro/proxy/cmd/scro-ingress-fence
       - name: Start the container
         run: |
+          test "$(docker image inspect -f '{{.Config.User}}' scro-proxy:ci)" = "65532:65532"
           docker volume create proxy-data
           docker run -d --name scro-proxy \
             -v proxy-data:/data \
