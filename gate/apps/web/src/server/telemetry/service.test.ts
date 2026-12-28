@@ -458,6 +458,32 @@ describe("telemetry", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("leaves pg grants and approvals out of the report so an uncounted gate never refuses it", () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDir
+      const world = sendingWorld(dir, "local")
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* untilFirstReport
+        const scope = JSON.stringify({ action: "op.exec", agentId: "laptop", width: "operation", limit: { minutes: 60, uses: 5 } })
+        yield* sql`INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, created_at, deadline, approved_at)
+                   VALUES ('apr_pg_1', 'pg', 'laptop', 'fp', 'op.exec', '{"actions":[{"action":"op.exec"}]}', 'req_pg_1', 'approved', '{}', ${wednesday}, ${wednesday + 60_000}, ${wednesday + 1000})`
+        yield* sql`INSERT INTO grants (id, gate, approval_id, agent_id, scope, created_at, expires_at, uses, used)
+                   VALUES ('gr_pg_1', 'pg', 'apr_pg_1', 'laptop', ${scope}, ${wednesday}, ${mondayAfter + day}, 5, 0)`
+        yield* TestClock.setTime(mondayAfter + 60_000)
+        yield* tick
+      }).pipe(Effect.provide(worldLayer(world)))
+      const [line] = readLines(dir)
+      assert.strictEqual(line?.outcome, "local")
+      assert.isNotNull(line?.body)
+      const body = line?.body ?? ""
+      assert.notInclude(body, '"operation"')
+      assert.notInclude(body, '"grants_active"')
+      assert.notInclude(body, '"grants_created"')
+      assert.notInclude(body, '"approval_wait"')
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("logs a report its schema refuses without its body, and does not send it", () =>
     Effect.gen(function* () {
       const dir = yield* tempDir

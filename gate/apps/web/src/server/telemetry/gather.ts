@@ -5,7 +5,7 @@
  * returns an id, a target or a text; `report.ts` in `@scro/core/telemetry`
  * refuses any key its closed lists lack.
  */
-import { credentialGates, type waits } from "@scro/core/telemetry"
+import { countedGates, credentialGates, type waits } from "@scro/core/telemetry"
 import { Effect, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import type { Tallies } from "./usage"
@@ -50,6 +50,7 @@ export const GateInventory = Schema.Struct({
 export type GateInventory = typeof GateInventory.Type
 
 const GrantRow = Schema.Struct({
+  gate: Schema.String,
   width: Schema.NullOr(Schema.String),
   whole_repo: Schema.NullOr(Schema.Int),
   any_commit: Schema.NullOr(Schema.Int),
@@ -101,6 +102,7 @@ const DecisionRow = Schema.Struct({ gate: Schema.String, action: Schema.String, 
 const PairRow = Schema.Struct({ gate: Schema.String, name: Schema.String, n: Schema.Int })
 
 const grantColumns = `
+  g.gate AS gate,
   json_extract(g.scope, '$.width') AS width,
   json_extract(g.scope, '$.wholeRepo') AS whole_repo,
   json_extract(g.scope, '$.anyCommit') AS any_commit,
@@ -116,6 +118,7 @@ const grantColumns = `
   ) AS drops_pr`
 
 const counted = new Set(credentialGates)
+const countedAll = new Set(countedGates)
 /** A map from gate id, without the gates telemetry leaves out. */
 const perGate = (rows: ReadonlyArray<readonly [string, number]>) => Object.fromEntries(rows.filter(([gate, n]) => counted.has(gate) && n > 0))
 
@@ -145,7 +148,7 @@ export const gatherInventory = (now: number): Effect.Effect<GateInventory, never
       sql`SELECT ${sql.literal(grantColumns)} FROM grants g WHERE g.expires_at > ${now} AND g.revoked_at IS NULL AND g.used < g.uses`,
     )
     const active: Record<string, number> = {}
-    for (const grant of grants) increment(active, widthOf(grant))
+    for (const grant of grants) if (counted.has(grant.gate)) increment(active, widthOf(grant))
     return {
       push_devices: yield* one(sql`SELECT count(*) AS n FROM push_subscriptions WHERE endpoint IS NOT NULL AND status = 'active'`),
       apns_devices: yield* one(
@@ -215,6 +218,7 @@ export const gatherActivity = ({ start, end }: Week): Effect.Effect<GateActivity
             FROM approvals
           ) WHERE (created_at >= ${start} AND created_at < ${end}) OR (approved_at >= ${start} AND approved_at < ${end}) OR (ended_at >= ${start} AND ended_at < ${end})`,
     )) {
+      if (!countedAll.has(row.gate)) continue
       const outcomes: Array<string> = []
       if (inWeek(row.created_at)) outcomes.push("asked")
       if (inWeek(row.approved_at)) outcomes.push("approved")
@@ -249,6 +253,7 @@ export const gatherActivity = ({ start, end }: Week): Effect.Effect<GateActivity
       GrantRow,
       sql`SELECT ${sql.literal(grantColumns)} FROM grants g WHERE g.created_at >= ${start} AND g.created_at < ${end}`,
     )) {
+      if (!counted.has(grant.gate)) continue
       increment(created, widthOf(grant))
       increment(hours, chips.get(grant.minutes ?? 0) ?? "other")
       grouped += grant.grouped
