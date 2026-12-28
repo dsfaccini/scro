@@ -8,7 +8,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"maps"
 	"math/big"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +155,114 @@ func TestParseUserDataMinimalAndFull(t *testing.T) {
 	}
 	if !strings.Contains(ss.FormatEnv(), "SCRO_ROUTER_VPC_ADDRS='10.10.0.2'") {
 		t.Fatalf("missing single SCRO_ROUTER_VPC_ADDRS in env:\n%s", ss.FormatEnv())
+	}
+}
+
+// The digests are the SHA-256 of JSON.stringify output for the canonical object,
+// so they fail when the Go encoding drifts from what a JavaScript verifier hashes.
+func TestSettingsSHA256BindsTenantIncarnation(t *testing.T) {
+	seen := make(map[string]string)
+	for _, tc := range []struct{ incarnation, want string }{
+		{"", "02d74888102e2efd95f06359e62f2cf9aa3be1f2bce227cc1d925e469a6e596b"},
+		{"inc-1", "9a4c1d012302fc6d4c91fcb3a215160640137eaac13b6ede458246da7dd186e0"},
+		{"inc-2", "f26e6cc76623d6c498df3018aa1fb7ec5987baeeb28e5ab41a60407105e4bef9"},
+	} {
+		raw := minimalUserData()
+		if tc.incarnation != "" {
+			raw["tenant_incarnation"] = tc.incarnation
+		}
+		s, err := ParseUserData(mustMarshal(t, raw))
+		if err != nil {
+			t.Fatalf("incarnation %q: %v", tc.incarnation, err)
+		}
+		got, err := s.SettingsSHA256()
+		if err != nil || got != tc.want {
+			t.Errorf("incarnation %q: SettingsSHA256() = %q err=%v, want %q", tc.incarnation, got, err, tc.want)
+		}
+		if other, dup := seen[got]; dup {
+			t.Errorf("incarnations %q and %q share digest %q", other, tc.incarnation, got)
+		}
+		seen[got] = tc.incarnation
+	}
+}
+
+// Changing any one setting except the schema version must change the digest. The
+// test fails for a new setting until it has a case here.
+func TestSettingsSHA256CoversEverySetting(t *testing.T) {
+	ca := testCAPEM(t)
+	base := func() *Settings {
+		return &Settings{
+			SchemaVersion:     1,
+			TenantID:          "tenant-1",
+			TenantIncarnation: "inc-1",
+			Custody:           "plain",
+			Names:             Names{UI: "app-t1.scro.example", Vault: "vault-t1.scro.example", Proxy: "proxy-t1.scro.example"},
+			Port:              40001,
+			HostedClaim:       HostedClaim{OperationID: "op-1", ClaimHash: validHash(), ExpiresAt: "2027-01-01T00:00:00Z"},
+			RouterVPCAddrs:    []string{"10.10.0.2", "10.10.0.3"},
+			VPCBindAddr:       "10.10.0.25",
+			ClaimRelayPort:    8444,
+			ControlPlaneCAPEM: ca,
+			ACME:              &ACME{CAURL: "https://ca.example/dir", DNS01URL: "https://dns.example/v1", Email: "ops@example.com"},
+		}
+	}
+	changes := map[string]func(*Settings){
+		"tenant_id":                 func(s *Settings) { s.TenantID = "tenant-2" },
+		"tenant_incarnation":        func(s *Settings) { s.TenantIncarnation = "inc-2" },
+		"custody":                   func(s *Settings) { s.Custody = "attested" },
+		"names.ui":                  func(s *Settings) { s.Names.UI = "app-t2.scro.example" },
+		"names.vault":               func(s *Settings) { s.Names.Vault = "vault-t2.scro.example" },
+		"names.proxy":               func(s *Settings) { s.Names.Proxy = "proxy-t2.scro.example" },
+		"port":                      func(s *Settings) { s.Port = 40002 },
+		"hosted_claim.operation_id": func(s *Settings) { s.HostedClaim.OperationID = "op-2" },
+		"hosted_claim.claim_hash":   func(s *Settings) { s.HostedClaim.ClaimHash = strings.Repeat("b", 64) },
+		"hosted_claim.expires_at":   func(s *Settings) { s.HostedClaim.ExpiresAt = "2027-01-02T00:00:00Z" },
+		"router_vpc_addrs":          func(s *Settings) { s.RouterVPCAddrs = []string{"10.10.0.2", "10.10.0.4"} },
+		"vpc_bind_addr":             func(s *Settings) { s.VPCBindAddr = "10.10.0.26" },
+		"claim_relay_port":          func(s *Settings) { s.ClaimRelayPort = 8445 },
+		"control_plane_ca_pem":      func(s *Settings) { s.ControlPlaneCAPEM = testCAPEM(t) },
+		"acme.ca_url":               func(s *Settings) { s.ACME.CAURL = "https://ca2.example/dir" },
+		"acme.dns01_url":            func(s *Settings) { s.ACME.DNS01URL = "https://dns2.example/v1" },
+		"acme.email":                func(s *Settings) { s.ACME.Email = "ops2@example.com" },
+	}
+
+	var leaves func(typ reflect.Type, prefix string) []string
+	leaves = func(typ reflect.Type, prefix string) []string {
+		var out []string
+		for i := range typ.NumField() {
+			field := typ.Field(i)
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			sub := field.Type
+			if sub.Kind() == reflect.Pointer {
+				sub = sub.Elem()
+			}
+			if sub.Kind() == reflect.Struct {
+				out = append(out, leaves(sub, prefix+name+".")...)
+			} else {
+				out = append(out, prefix+name)
+			}
+		}
+		return out
+	}
+	settings := slices.DeleteFunc(leaves(reflect.TypeFor[Settings](), ""), func(p string) bool { return p == "scro_tenant_settings" })
+	slices.Sort(settings)
+	if cases := slices.Sorted(maps.Keys(changes)); !slices.Equal(cases, settings) {
+		t.Fatalf("cases = %v, want one for each setting %v", cases, settings)
+	}
+
+	want, err := base().SettingsSHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, change := range changes {
+		s := base()
+		change(s)
+		got, err := s.SettingsSHA256()
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+		} else if got == want {
+			t.Errorf("changing only %s kept the digest", path)
+		}
 	}
 }
 
