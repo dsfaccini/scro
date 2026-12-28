@@ -26,6 +26,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/blocks"
 	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/claim"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
@@ -134,6 +135,7 @@ func (f *flakyAudit) Append(e audit.Entry) error {
 }
 
 type env struct {
+	counts    *counters.Set
 	blocks    *blocks.List
 	t         *testing.T
 	clock     *fakeClock
@@ -275,7 +277,11 @@ func (e *env) open() {
 	if e.wrapStore != nil {
 		adminStore = e.wrapStore(adminStore)
 	}
+	if e.counts == nil {
+		e.counts = counters.New(nil)
+	}
 	e.h, err = admin.New(admin.Options{
+		Counters:               e.counts,
 		HostedClaim:            e.hostedClaim,
 		PrivateApprovalPeers:   e.privateApprovalPeers,
 		Blocks:                 e.blocks,

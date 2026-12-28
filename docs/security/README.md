@@ -69,8 +69,9 @@ Do not treat planned design items as active defenses:
 - **Planned, not built:** `scro-proxy lockdown`, `scro-proxy suspend`, recovery
   contacts, elevated recovery-passkey override authority (the enrollment role
   exists with the 24-hour delay, while enrolled passkeys use ordinary authority
-  today), `vault.rotate` / offboarding, multi-person RBAC, and weekly telemetry
-  (scro sends no telemetry today).
+  today), `vault.rotate` / offboarding, multi-person RBAC, and sending weekly
+  telemetry. scro sends no telemetry today: counting is built, off by default,
+  and no build holds an address to send to (C-telemetry-dark-default).
 
 ## Keeping these pages accurate
 

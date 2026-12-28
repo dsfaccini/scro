@@ -295,8 +295,8 @@ the most to repeat.
 ## Telemetry
 
 `docs/design/telemetry.md` §2 is the counter list: every value scro's weekly
-telemetry report may carry besides the install id. Telemetry is planned, not
-built.
+telemetry report may carry besides the install id. Telemetry is built but off
+by default, and no build sends a report (C-telemetry-dark-default).
 
 - When your change adds or changes a feature, decide whether the feature
   needs a counter.
@@ -304,7 +304,8 @@ built.
   change or a setting.
 - A feature needs a counter when the team cannot otherwise tell how people
   use it.
-- Add each counter the feature needs to the counter list in the same commit.
+- Add each counter the feature needs to the counter list in the same commit,
+  and to the closed schema in `gate/packages/core/src/telemetry/`.
 - Give each counter its name, its type from §2.1, its source and why it is
   safe.
 - When your change removes or renames what a counter counts, change that

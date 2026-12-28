@@ -225,6 +225,7 @@ func (p *Proxy) servePublicGitHubRelease(ctx context.Context, bw *bufio.Writer, 
 	// Drain a bounded redirect body prefix so http.Transport can reuse the
 	// upstream keep-alive TLS connection without buffering unbounded data.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	p.cfg.Counters.PublicGitHubReleaseRedirect()
 	p.logRequest(l, "allow", resp.StatusCode, "public GitHub release redirect to https://"+presets.ReleaseAssetsHost)
 	outResp := &http.Response{
 		StatusCode:    resp.StatusCode,

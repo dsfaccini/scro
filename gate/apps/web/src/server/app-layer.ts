@@ -52,6 +52,9 @@ import { ProxyVaultState } from "./proxy-vault-state"
 import { RevocationPoller } from "./revocation-poller"
 import { Sessions } from "./sessions"
 import { SignIns } from "./signin"
+import { ProxyCounters } from "./telemetry/proxy-counters"
+import { Telemetry, TelemetryEndpoint } from "./telemetry/service"
+import { UsageCounts } from "./telemetry/usage"
 import { WorkflowScan } from "./github/workflow-scan"
 
 /** The services that reach outside scro or that tests pin. */
@@ -92,6 +95,10 @@ export interface AppEdges {
   readonly canaryEventsFeed?: Layer.Layer<CanaryEventsFeed>
   /** External launch/restore fence for signed iOS notices v1. Default: `NoticeFence.layer`. */
   readonly noticeFence?: Layer.Layer<NoticeFence>
+  /** The proxy process's counts for telemetry. Default: the counter read on its fetch listener. */
+  readonly proxyCounters?: Layer.Layer<ProxyCounters>
+  /** Where telemetry sends its report. Default: nowhere (C-telemetry-dark-default). */
+  readonly telemetryEndpoint?: Layer.Layer<TelemetryEndpoint>
   /** The gates the pages serve. Default: every gate `gates.ts` wires. */
   readonly gates?: Layer.Layer<Gates>
 }
@@ -139,6 +146,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     AgentSignatures.layer,
     AgentRateLimits.layer,
     PersonSettings.layer,
+    UsageCounts.layer,
   )
   const proxyCredentials = edges.proxyCredentials ?? ProxyCredentials.layer
   const proxyPgTargets = edges.proxyPgTargets ?? ProxyPgTargets.layer
@@ -181,6 +189,8 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     securityEventsFeed,
     canaryEventsFeed,
     edges.gates ?? gatesLayer,
+    edges.proxyCounters ?? ProxyCounters.layer,
+    edges.telemetryEndpoint ?? TelemetryEndpoint.layer,
   )
   const noticeFence =
     edges.noticeFence ?? preferOuterOrDefault(NoticeFence, NoticeFence.layer)
@@ -190,7 +200,7 @@ export const appLayer = <E, R>(config: Layer.Layer<WebConfig, E, R>, edges: AppE
     signedNoticeStore,
     edges.ordinaryNotifyLocal ?? preferOuterOrDefault(OrdinaryNotifyLocalSeam, OrdinaryNotifyLocalSeam.layer),
   )
-  return WorkflowScan.layer.pipe(
+  return Layer.merge(WorkflowScan.layer, Telemetry.layer).pipe(
     Layer.provideMerge(SilentSettlementEmitter.layer),
     Layer.provideMerge(Layer.merge(ApprovalNotices.layer, ProposalNotices.layer)),
     Layer.provideMerge(Notifier.layer),

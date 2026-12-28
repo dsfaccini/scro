@@ -1,5 +1,5 @@
 import { assert, describe, it } from "vitest"
-import { textSizeOf } from "./text-size"
+import { textSizeOf } from "./text-size-cookie"
 
 describe("text size", () => {
   it("C506: reads the size its cookie names among the others, and the default for none or an unknown one", () => {

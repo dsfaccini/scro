@@ -1,9 +1,21 @@
 # Telemetry
 
-Status: Planned, not built.
+Status: Built and dark. Telemetry is off by default, and no build of scro
+sends a report, whatever the setting: the code holds no endpoint address
+(C-telemetry-dark-default). What §4.3 and §4.5 say of the endpoint is planned.
 
-What scro's planned telemetry sends and how to turn it off. Terms are in
-`GLOSSARY.md`.
+What scro's telemetry counts, what a report would send and how to turn it
+on and off. Terms are in `GLOSSARY.md`.
+
+**While dark:**
+
+- `SCRO_GATE_TELEMETRY` unset is `off`: scro counts nothing, reads no
+  counters, makes no install id and makes no telemetry request.
+- `local` counts, and writes each week's report to the telemetry log (§4.7),
+  so you can read what a report holds. It never sends one.
+- `ask` and `on` follow §4.6 and §4.9, and also only write the log.
+- Sending starts only with a release that adds the endpoint's address to the
+  code, after a lawyer's reading (§4.9). No setting adds one.
 
 Labels: **sourced** means read from the linked page on 2026-11-26.
 **Unverified** means nobody checked it. **Estimate** means nobody measured
@@ -13,7 +25,8 @@ it.
 
 The owner's decisions, which this design keeps:
 
-- Telemetry is planned to be on by default outside the EU.
+- Telemetry is planned to be on by default outside the EU. Until a release
+  sends, it is off by default everywhere (C-telemetry-dark-default).
 - An install in the EU is asked once and sends nothing until a person
   answers yes (Q2, §4.9).
 - Everyone can turn it off with one setting.
@@ -25,8 +38,8 @@ The owner's decisions, which this design keeps:
 
 ## Summary
 
-- **One report a week**, from the gate process only, to one endpoint the
-  operator runs. It carries the install id, the week and the counter list of
+- **One report a week**, planned to go from the gate process only to one
+  endpoint the operator runs. It carries the install id, the week and the counter list of
   §2: buckets, versions, flags and values from closed lists in code. Never a
   token, a credential, a request, a name of a repo, owner, host or person, a
   path, an address or a passkey identifier.
@@ -36,11 +49,11 @@ The owner's decisions, which this design keeps:
 - **Closed at both ends.** The gate builds the report through a closed
   schema; the endpoint refuses any member the schema lacks. The list is
   published and the code is in the public repo.
-- **Logged before it leaves.** Each report is written to the telemetry log in
+- **Logged first.** Each report is written to the telemetry log in
   the gate's data volume before it is sent. `scro-host telemetry` shows it.
-- **One opt-out per deployment.** Set `SCRO_GATE_TELEMETRY=off`.
+- **One setting per deployment.** `SCRO_GATE_TELEMETRY`, `off` by default.
   Turning it off deletes the install id.
-- **One line at setup.** "scro sends weekly usage counts", with a link to
+- **One line at setup**, once a release sends. "scro sends weekly usage counts", with a link to
   the counter list and how to turn it off, at the end of `scro-host
   install`. No prompt and no tap (§4.10).
 - **The EU is asked first.** An install placed in the EU by its browser's
@@ -76,6 +89,10 @@ The report carries the install id (§3), the week and the schema version
 (§4.3), and the counters below. Zero entries of a map are left out, and a
 counter with no source this week is absent.
 
+`gate/packages/core/src/telemetry/` holds the closed lists and the report's
+schema. A test (`gate/apps/web/src/server/telemetry/report.test.ts`) fails
+when a counter is in the schema or in the tables below and not in both.
+
 ### 2.1 Types
 
 | Type | Values | Why it is safe |
@@ -96,8 +113,8 @@ counter with no source this week is absent.
 | `version` | version | `scroVersion` (`gate/apps/web/src/lib/version.ts`), cut to its tag; `dev` when it names no tag. One version covers both processes (C201) | A release name. Never the commit: a fork's own commit names that fork |
 | `ahead` | flag | `scroVersion` names commits after its tag | Says "patched", not which patch |
 | `arch` | enum `x64`, `arm64`, `other` | Node's `process.arch` in the gate process (`gate/apps/web/Dockerfile` runs Node) | Two common values |
-| `deployment` | enum `host-kit`, `compose`, `fly`, `railway`, `other` | `SCRO_GATE_DEPLOYMENT`, new: the host kit writes `host-kit`, `compose.yml` defaults to `compose`, `gate/deploy/fly/deploy.sh`'s gate configuration sets `fly`, `railway.md`'s gate service variables set `railway` | A packaging name |
-| `network` | enum `public`, `tailnet`, `unknown` | `SCRO_HOST_NETWORK`, which `compose.yml` would pass to the gate process (new line) | The network model's name |
+| `deployment` | enum `host-kit`, `compose`, `fly`, `railway`, `other` | `SCRO_GATE_DEPLOYMENT`: the host kit passes `host-kit`, `compose.yml` defaults to `compose`, `gate/deploy/fly/deploy.sh`'s gate configuration sets `fly`, `railway.md`'s gate service variables set `railway` | A packaging name |
+| `network` | enum `public`, `tailnet`, `unknown` | `SCRO_HOST_NETWORK`, which `compose.yml` passes to the gate process | The network model's name |
 | `proxy_mount_wait` | flag | Proxy configuration: `SCRO_PROXY_DATA_DIR_WAIT_TIMEOUT` is positive | One bit; no mount path or timeout |
 | `proxy_seam_secret_file` | flag | Proxy configuration: `SCRO_PROXY_SEAM_SECRET_FILE` is set | One bit; no secret, file path or contents |
 | `proxy_body_preview_overrides` | map `default`, `github`, `aws`, `azure`, `gcp`, `googleworkspace`, `cloudflare`, `railway`, `fly`, `hetzner`, `slack`, `ssbroker`, `polar`, `mcp`, `llm`, `route` → flag | **New count** from proxy configuration: `SCRO_PROXY_BODY_PREVIEW_LIMIT` (`default`) or `SCRO_PROXY_GATE_{ID}_BODY_PREVIEW_LIMIT` (gate id) is configured away from its built-in default (C-configurable-body-preview-cap) | Closed key list (`default` plus gate registry ids) and booleans only; no byte size or payload content |
@@ -115,13 +132,13 @@ are absent in a week whose every counter read found the vault locked.
 | Counter | Type | Source | Why it is safe |
 |---|---|---|---|
 | `credentials` | bucket | Counter read | A count |
-| `credentials_by_gate` | map `github`, `aws`, `azure`, `gcp`, `googleworkspace`, `cloudflare`, `railway`, `fly`, `hetzner`, `slack`, `ssbroker`, `polar`, `mcp`, `none` → bucket | Counter read: each credential's `gate` member (`proxy/internal/store/records.go`) | Gate ids from the gate registry |
+| `credentials_by_gate` | map `github`, `aws`, `azure`, `gcp`, `googleworkspace`, `cloudflare`, `railway`, `fly`, `hetzner`, `slack`, `ssbroker`, `polar`, `mcp`, `llm`, `none` → bucket | Counter read: each credential's `gate` member (`proxy/internal/store/records.go`) | Gate ids from the gate registry |
 | `credentials_skipping_gate` | map gate id → bucket | Counter read: credentials with no `gate` member whose allow rules name a host of a preset with that gate (`gateRules.gatedHost`, `proxy/internal/admin/actions.go`), but `aws`, `gcp` and `googleworkspace`, whose hosts take no such credential: keys stored before their preset gained the gate, which the vault page asks the person to replace (C315, C358). Tells how many upgrades still skip a gate | Gate ids from the gate registry |
 | `credentials_by_preset` | map preset name or `custom` → bucket | Counter read. The credential record holds no preset member, so the proxy takes the built-in preset (`presets.All()`, `proxy/internal/presets/presets.go`, including `fishaudio`, `scaleway`, `meta`, and `google-search-console`) whose name prefixes the credential id (an id is the preset's name, `-` and a random suffix, C149; the longest match wins, so `zai-coding-plan` beats `zai`); for an older id, the one preset whose hosts all its allow rules name; else `custom` | Names from the public, fixed preset list; never a host. Reveals which vendors an install uses; decided (Q1) |
 | `google_workspace_access` | map `gmail.readonly`, `gmail.modify`, `gmail.send`, `drive.readonly`, `drive.file`, `drive`, `calendar.readonly`, `calendar.events` → bucket | Counter read: credentials whose `google_grant` holds the scope (`proxy/internal/store/records.go`). Tells which products people connect and how widely | The closed list of scopes `scro key add google-workspace` offers; any other scope is left out. Never the account, its domain or the client id |
 | `tokens` | bucket | Counter read: machine tokens | A count |
 | `tokens_by_key_tier` | map `secure_enclave`, `tpm2`, `forwarder`, `bearer` → bucket | Counter read: each machine token's `key_tier`, or `bearer` when unbound (`proxy/internal/store/records.go`) | Closed custody enum; never a public key, machine name or token id |
-| `tokens_wide` | bucket | Counter read: tokens whose source CIDRs reach past one machine, wider than `/32` or `/64` (C159) | A count, never a CIDR |
+| `tokens_wide` | bucket | Counter read: tokens whose source CIDRs reach past one machine, wider than `/32` or `/64` (C159). A token with no source CIDRs counts too, unless it binds to the first address that uses it | A count, never a CIDR |
 | `tokens_with_alerts` | bucket | Counter read: tokens with an expiry alert (C179) | A count |
 | `jwt_trusts` | bucket | Counter read: configured cloud jobs (`proxy/internal/store/jwt_trust.go`) | A count; never an issuer, tenant claim or machine name |
 | `jwt_trusts_by_profile` | map `oidc`, `wag`, `github-actions`, `claude-tag` → bucket | Counter read: each cloud job's `profile` (`proxy/internal/store/jwt_trust.go`) | Closed profile enum; never an issuer URL or tenant claim |
@@ -144,17 +161,17 @@ are absent in a week whose every counter read found the vault locked.
 | Counter | Type | Source | Why it is safe |
 |---|---|---|---|
 | `agents` | bucket | Gate: distinct machine names in the week's `decision` records | A count, never an id |
-| `decisions` | map gate id → map action → map `allow`, `deny` → bucket | Gate audit log: each `decision` record's `actions` and `decision` (`gate/apps/web/src/server/authorize/authorize.ts`) | Action names of the action table (`gate/docs/actions.md`) and the generic gate's `route.call`; never an AWS `operation` or a target |
+| `decisions` | map gate id → map action → map `allow`, `deny` → bucket | Gate audit log: each `decision` record's `actionNames`, each action once a record, and `decision` (`gate/apps/web/src/server/authorize/authorize.ts`) | Action names of the action table (`gate/docs/actions.md`) and the generic gate's `route.call`; never an AWS `operation` or a target |
 | `approvals` | map gate id → map action → map `asked`, `approved`, `denied`, `expired`, `settled`, `withdrawn` → bucket | Gate: `approvals` rows created or ended in the week, by `status` and the actions of `intent` (`db/migrations/0037_withdrawn.ts`). The generic gate counts under `route`, with its one action `route.call` (C486) | As `decisions`; never a host, a URL or a resource id |
 | `longer_word_approvals` | map `asked`, `approved`, `denied`, `expired`, `settled`, `withdrawn` → bucket | Gate: GitHub `approvals` rows created or ended in the week whose `intent` has a fact named `longer-word`, a chatops command the text carries only inside a longer word (C445), by `status`. Tells how often an `anywhere` command in a path or URL costs the person a tap, and how they decide it | A count per status; never the command, the word or the text |
-| `approval_reach` | map gate id → map `once`, `group`, `grant`, `stop_asking` → bucket | Gate: approved approvals by what they made: no grant, a grant, or a policy version from "Stop asking" (C192), per gate, since every gate offers them (C386), except the generic gate `route`, which offers only `once` (C486). `group` counts each member of an approval group one passkey tap approved, whose `approval.approve` audit record keeps the approval group change (C487), and `once` the other approvals that made no grant. Only `github` has `group`, since an approval group needs one repo | Gate ids from the gate registry; a count per approval option, and of approval group members |
+| `approval_reach` | map gate id → map `once`, `group`, `grant`, `stop_asking` → bucket | Gate: approved approvals by what they made: no grant, a grant, or, under `stop_asking`, a policy version the person signed that let the waiting request through, from "Stop asking" (C192) or another policy change, per gate, since every gate offers them (C386), except the generic gate `route`, which offers only `once` (C486). `group` counts each member of an approval group one passkey tap approved, whose `approval.approve` audit record keeps the approval group change (C487), and `once` the other approvals that made no grant. Only `github` has `group`, since an approval group needs one repo | Gate ids from the gate registry; a count per approval option, and of approval group members |
 | `approval_wait` | map wait → bucket | Gate: each ended approval's `created_at` to its end | A duration bucket |
 | `standing_denies` | bucket | Gate: approvals denied with `denied_until` (`0008_denied_until.ts`) | A count |
 | `agent_blocks` | bucket | Gate audit log: `agent.block`, a block of a machine or of every run of a cloud job | A count |
 | `group_blocks` | bucket | Gate audit log: `instance.block` whose selector ends in `/*` (`fw:<token_id>:g_<group>/*`), a block of one forwarder session group | A count; never a token id, group id or display hint |
 | `instance_blocks` | bucket | Gate audit log: `instance.block`, a block of one run or one session member | A count; never an instance id or display hint |
-| `grants_created` | map grant width → bucket | Gate audit log: `grant.create` | A count per width |
-| `group_grants` | bucket | Gate audit log: `grant.create` carrying a non-empty `groupId`, a grant scoped to one forwarder session group or cloud-job run | A count; never a group id, instance id or machine name |
+| `grants_created` | map grant width → bucket | Gate: `grants` rows created in the week | A count per width |
+| `group_grants` | bucket | Gate: `grants` rows created in the week with a `group_id`, a grant scoped to one forwarder session group or cloud-job run | A count; never a group id, instance id or machine name |
 | `grant_hours` | map hours → bucket | Gate: the minutes each created grant stores | A chip, or `other` |
 | `grants_revoked` | bucket | Gate audit log: `grant.revoke` | A count |
 | `policy_signed` | map gate id → bucket | Gate: policy versions created in the week | A count |
@@ -163,7 +180,7 @@ are absent in a week whose every counter read found the vault locked.
 | `proposals_by_input` | map `edits`, `policy_json` → bucket | **New count** in the gate: proposals created by input form (`edits` array vs desired `policy` JSON lowered on the server) | Two fixed enum values and a bucket count; never policy content, rules, or edits |
 | `branch_freezes` | map `frozen`, `lifted` → bucket | Gate audit log: `branch.freeze`, and `branch.unfreeze` with a signature | A count |
 | `sign_ins` | bucket | Gate audit log: `session.start` | A count |
-| `agent_api` | map route → bucket | **New count** in the gate per `/v1/agent/*` route of `gate/apps/web/src/server/agent/api.ts`: `whoami`, `actions`, `policy`, `can`, `proposals.list`, `proposals.create`, `proposals.withdraw`, `approvals.list`, `approval`, `approvals.withdraw`, `grants`, `blocks`, `audit_exports.create`, `audit_exports.get`, `audit_exports.withdraw`, `audit_exports.data`, `POST /v1/agent/mcp/authorize` | Route names; never a query, a body or an id |
+| `agent_api` | map route → bucket | **New count** in the gate per `/v1/agent/*` route of `gate/apps/web/src/server/agent/api.ts`: `whoami`, `actions`, `policy`, `can`, `proposals.list`, `proposals.create`, `proposals.withdraw`, `approvals.list`, `approval`, `approvals.withdraw`, `grants`, `blocks`, `audit_exports.create`, `audit_exports.get`, `audit_exports.withdraw`, `audit_exports.data`, `unfreeze_requests.create`, `bundles`, and `mcp.authorize` for `POST /v1/agent/mcp/authorize` | Route names; never a query, a body or an id |
 | `audit_exports` | map outcome → bucket | Gate: `audit_exports` rows by status (`pending`, `approved`, `denied`, `collected`, `expired`, `withdrawn`) | Closed status enum; never ids, scopes, or reasons |
 | `cli_versions` | map version → bucket, at most 8 keys | **New count** in the gate of the `user-agent: scro-cli/<version>` the CLI sends (`gate/apps/cli/src/client.ts`). Unverified: whether the agent host forwards `user-agent` (`proxy/docs/seam.md` §3 names only the headers it adds) | A release name; any other value counts as `other` |
 | `vault_changes` | map change name → bucket | Counter read: vault audit log records in the week, by change (`proxy/docs/formats.md`), such as `vault.unlock`, `token.mint`, `credential.put_many`, `jwt_trust.put`, `jwt_trust.remove` and `jwt_trust.exchange`. It also counts `token.release_credentials`, the record the proxy process writes, with no passkey tap, when an agent releases credentials from its own token (C486), and `block.start`, the record of a block the person starts with no passkey tap | Change names; never a member of a record |
@@ -173,8 +190,8 @@ are absent in a week whose every counter read found the vault locked.
 | `batch_offers` | map `stored`, `rejected`, `closed` → bucket | **New count** in the proxy process: batch offers (`scro key add-batch`, C-batch-key-add) by how they ended; `closed` counts one that a lock or its 10 min ended. In memory since its start, served by the counter read. Tells whether people store several keys with one tap or give up on the screen | Closed outcome enum; never a preset, label, host, machine name, placeholder name or offer id |
 | `machine_offers` | map `accepted`, `dismissed` → bucket | **New count** in the proxy process: machine offers resolved on the vault page, in memory since its start, served by the counter read | Closed outcome enum; never a machine name, public key or offer id |
 | `read_taps` | bucket | **New count** in the proxy process: `vault.read` actions that applied, in memory since its start, served by the counter read. A read tap writes no vault audit record (`proxy/docs/ARCHITECTURE.md`, "Admin API"), so `vault_changes` misses it (C302) | A count |
-| `locks` | map `passkey`, `local`, `window`, `error`, `start` → bucket | Gate: each lock its minute vault state read saw, by `locked_by` (`proxy/docs/seam.md` §7). `start` counts proxy restarts. A lock less than a minute after its unlock goes uncounted | The seam's own enum |
-| `text_sizes` | map `small`, `default`, `large`, `larger` → bucket | **New count** in the gate of the week's signed-in sessions by the `scro-text-size` cookie their requests carried (the last value seen in the week for a session that changed it; any other value counts as `default`, C506) | Closed picker enum |
+| `locks` | map `passkey`, `local`, `window`, `error`, `start`, `upgrade`, `setup` → bucket | Gate: each lock its minute vault state read saw, by `locked_by` (`proxy/docs/seam.md` §7). `start` counts proxy restarts, and `upgrade` those of a planned upgrade. A lock less than a minute after its unlock goes uncounted | The seam's own enum |
+| `text_sizes` | map `small`, `default`, `large`, `larger` → bucket | **New count** in the gate of the week's signed-in sessions by the `scro-text-size` cookie their requests carried (the last value seen in the week for a session that changed it; after a restart of the gate process a session counts again; any other value counts as `default`, C506) | Closed picker enum |
 | `carried_sockets` | map preset name or `custom` → bucket | **New count** in the proxy process: carried sockets opened, a `101` sent to the client (`proxy/docs/design/websocket.md` §4), by the credential's preset, named as `credentials_by_preset` names it. In memory since its start, served by the counter read. Tells which providers' sockets people carry, and whether socket routes beyond the presets' are worth adding | Names from the public, fixed preset list; never a host, a path, a route or a credential id |
 | `own_login_requests` | map preset name or `custom` → bucket | **New count** in the proxy process: requests that carried an own login upstream (`proxy/docs/ARCHITECTURE.md`, "Request path" step 4, C557), by the first preset in the preset list that names the host, else `custom`, named as `credentials_by_preset` names presets. In memory since its start, served by the counter read. Tells how many requests carry a login scro does not hold, such as Claude Code's browser login, the evidence for holding such logins in the vault | Names from the public, fixed preset list; never a host, a path, a header or a value |
 | `public_github_release_redirects` | bucket | **New count** in the proxy process: validated anonymous HTTPS 302/307 redirects served on `github.com/<OWNER>/<REPO>/releases/download/<TAG>/<ASSET>` to `release-assets.githubusercontent.com` (C-public-github-release-assets), in memory since its start, served by the counter read | A count only; never an owner, repo, tag, asset, URL or query string |
@@ -193,10 +210,10 @@ fixed public list, so per action reveals no more than per category.
 
 | Counter | Type | Source | Why it is safe |
 |---|---|---|---|
-| `deny_reasons` | map gate id → map reason → bucket | Gate: the `reason` code of each deny `decision` record, such as `policy`, `unreviewable`, `credential`, `expired`, `abandoned`, `denied-by-person`, `malformed`, `internal`. The schema lists every code the gate sets; any other counts as `other` | A code. Never `deny_reason`, the text the person wrote to the agent (`0019_deny_reason.ts`) |
+| `deny_reasons` | map gate id → map reason → bucket | Gate: the `reason` code of each deny `decision` record, such as `policy`, `unreviewable`, `credential`, `expired`, `abandoned`, `denied-by-person`, `malformed`, `internal`, `waiting`, `account-mismatch`. The schema lists every code the gate sets; any other counts as `other` | A code. Never `deny_reason`, the text the person wrote to the agent (`0019_deny_reason.ts`) |
 | `ceremony_refusals` | map code → bucket | Gate: refusals by `vaultErrorCodes` key (`gate/apps/web/src/server/vault/http.ts`) | A code, never the message |
-| `proxy_refusals` | map kind → bucket | **New count** in the proxy process, in memory since its start, served by the counter read. Needs a closed list of refusal kinds, such as `vault_locked`, `token_unknown`, `token_expired`, `token_address`, `key_proof`, `tunnel_rate_limit`, `no_rule`, and the kinds of the WebSocket handshake, the lifetime cap, the SIP call check, the E2B sandbox-create check and the anonymous public GitHub release check, such as `socket_route`, `socket_host`, `socket_limit`, `socket_changed`, `lifetime_cap`, `sip_call`, `e2b_sandbox_create`, `github_release_body` and `github_release_redirect` (`proxy/docs/design/websocket.md` §7, C-e2b-preset, C-public-github-release-assets, C-blind-tunnel-connect-limit); today the refusals in `proxy/internal/proxy/` are free text | A kind, never the text |
-| `seam_failures` | map `passkeys`, `vault_state`, `credentials`, `token_expiries`, `counters` → bucket | **New count** in the gate: failed seam reads, per read | Names of fixed reads |
+| `proxy_refusals` | map kind → bucket | **New count** in the proxy process, in memory since its start, served by the counter read. A closed list of refusal kinds, such as `vault_locked`, `token_unknown`, `token_expired`, `token_address`, `key_proof`, `tunnel_rate_limit`, `no_rule`, and the kinds of the WebSocket handshake, the lifetime cap, the SIP call check, the E2B sandbox-create check and the anonymous public GitHub release check, such as `socket_route`, `socket_host`, `socket_limit`, `socket_changed`, `lifetime_cap`, `sip_call`, `e2b_sandbox_create`, `github_release_body` and `github_release_redirect` (`proxy/docs/design/websocket.md` §7, C-e2b-preset, C-public-github-release-assets, C-blind-tunnel-connect-limit) | A kind, never the text |
+| `seam_failures` | map `passkeys`, `vault_state`, `credentials`, `token_expiries`, `counters` → bucket | **New count** in the gate: failed seam reads, per read. A locked vault's answer to the credential read is no failure | Names of fixed reads |
 | `push_relay_failures` | map `unregistered`, `expired`, `rate_limited`, `unreachable`, `other` → bucket | Gate: failed APNs sends by `RelayOutcome` (`gate/apps/web/src/server/notify/push-relay.ts`). `expired` includes sends skipped because the relay token expired | A closed list of outcomes |
 
 ### 2.6 Added when built
@@ -266,7 +283,7 @@ Estimate: 1 to 6 KB a week, by how many actions an install uses.
 ## 3. Identity
 
 - **The install id** is 16 random bytes in lowercase hex, made by the gate
-  process from its random source and derived from nothing: not the host, the
+  process from its random source and derived from nothing: not the host, nor the
   seam secret. A hash of either would be a pseudonym
   that anyone who knows the input can test.
 - **It lives** in the gate's SQLite, with the weekly slot (§4.2) and the
@@ -289,11 +306,11 @@ Estimate: 1 to 6 KB a week, by how many actions an install uses.
 The gate process sends. It never holds a secret, so a bug in its telemetry
 can leak at most what the gate knows, and the closed schema stops that. The
 proxy process, which holds the vault key, makes no telemetry connection: it
-answers one new seam read on its fetch listener, which only private peers
+answers one seam read on its fetch listener, which only private peers
 with the seam secret reach (`GLOSSARY.md`, "private peer";
 `proxy/docs/seam.md` §4).
 
-**The counter read**, new, for `proxy/docs/seam.md` §10 when built:
+**The counter read** (`proxy/docs/seam.md`, "Counter read"), in short:
 
 ```
 GET {fetch listener}/v1/counters?since=2026-11-23T00:00:00Z&until=2026-11-30T00:00:00Z
@@ -312,7 +329,7 @@ Authorization: Bearer {seam secret}
 
 - Exact counts; the gate makes the buckets. Keys come from closed lists in
   proxy code: preset names, gate ids, passkey kinds, cloud job profiles,
-  change names plus `token.release_credentials`, `block.start` and `jwt_trust.exchange`,
+  change names plus `token.release_credentials`, `block.start`, `security.start` and `jwt_trust.exchange`,
   refusal kinds, window chips. No id, label, host, CIDR or record member.
 - `inventory` is `null` while the vault is locked and before the first
   unlock, as the credential read answers only while unlocked
@@ -320,20 +337,27 @@ Authorization: Bearer {seam secret}
   unlock verified.
 - `vault_changes` and `unlock_windows` count vault audit log records in
   `[since, until)`. They answer while locked.
-- `refusals`, `carried_sockets` and `own_login_requests` count since `started_at`. The gate takes
-  the difference from its previous read with the same `started_at`.
+- The other counts, such as `refusals` and `read_taps`, run since `started_at`. The gate takes
+  the difference from its previous read with the same `started_at`, and the
+  whole count when the proxy process started again. An install's first read
+  only sets where to count from.
 - Auth, methods and fail-closed handling follow the passkey read
   (`proxy/docs/seam.md` §4). The read spends no fetch budget, writes no
   vault audit record, and holds no lock that the request path waits on while
   it scans the audit log.
-- The gate reads it once an hour and keeps the latest answer of the week in
-  its SQLite.
+- The gate reads it once an hour while telemetry is on, never while it is
+  off, and keeps the latest answer of the week in its SQLite.
 
 The other sources are the gate's own tables and audit log (§2), its minute
-vault state read (`gate/apps/web/src/server/proxy-vault-state.ts`), and four
-new in-memory counts, which the gate adds to the week's row every hour and at
-stop: `agent_api`, `cli_versions`, `seam_failures`, `text_sizes`. Nothing new
-runs in the authorize path.
+vault state read (`gate/apps/web/src/server/proxy-vault-state.ts`), and
+in-memory counts, which the gate adds to the week's row every hour and at
+stop: `agent_api`, `cli_versions`, `ceremony_refusals`, `locks`,
+`proposals_by_input`, `push_relay_failures`, `seam_failures`,
+`store_choices` and `text_sizes`
+(`gate/apps/web/src/server/telemetry/usage.ts`). The authorize path gains one
+thing: a `decision` record also names its actions, `actionNames`, since its
+`actions` may hold display text. A record without `actionNames` is not
+counted in `decisions`.
 
 ### 4.2 When
 
@@ -344,29 +368,30 @@ runs in the authorize path.
   The report goes out at the slot of the week after the one it counts. The
   slot depends on no data, so the send time carries nothing, and installs do
   not all send at once.
-- **After a restart** the gate sends the latest missed week at the next
-  slot. Older missed weeks are dropped.
+- **After a restart** past the slot, the gate makes the previous week's report
+  at once, if it counted that week and has not logged it. Older missed weeks
+  are dropped.
 - **Never while off**, and never a last report when turned off.
 - **Never from a test.** A gate process whose origin is `localhost`
   (`WebConfig` in `gate/apps/web/src/server/config.ts`) never sends, which
   covers `run-local.sh` and `WebConfig`'s default origin. Unit tests swap
   `OutboundFetch`. A fresh install sends its first report in its second
-  week, so a CI run that starts scro ends long before. The canary box sets
-  `SCRO_GATE_TELEMETRY=off`.
+  week, so a CI run that starts scro ends long before.
 
 ### 4.3 Format and endpoint
 
 - `POST https://telemetry.<scro domain>/v1/report`, `Content-Type:
-  application/json`. The host is a constant in the gate's source, not a
-  setting. Tests swap `OutboundFetch` as the notifier's do
-  (`gate/apps/web/src/server/notify/notifier.ts`).
+  application/json`. The address is to be a constant in the gate's source, not
+  a setting. Today the source holds none (`TelemetryEndpoint` in
+  `gate/apps/web/src/server/telemetry/service.ts`), so nothing sends. Tests
+  provide an address with a fake `OutboundFetch`.
 - The body is canonical JSON: `schema` (1), `install_id`, `week` (ISO
   `YYYY-Www`) and the counters of §2. Members sort, so the length depends on
   the counters alone. At most 32 KiB.
 - **Closed at both ends.** The gate builds the report with an Effect Schema
   whose every key is a literal; a report that fails it is not sent, and the
-  log says `refused`. The endpoint validates against the same schema, from
-  the same public package, and answers `400` to any member it lacks, so a
+  log says `refused`. The endpoint is to validate against the same schema,
+  from the same public package, and answer `400` to any member it lacks, so a
   counter added in code but not in the list is stored nowhere.
 - **Answers.** `204` stored; `400` refused; `413` too large. The gate reads
   the status only and discards the body: the endpoint has no channel back
@@ -437,32 +462,34 @@ runs in the authorize path.
 
 ### 4.6 The opt-out
 
-Telemetry sends only while every surface below says on. Each surface alone
+While dark, nothing sends (Status). Once a release holds an endpoint,
+telemetry sends only while every surface below says on. Each surface alone
 turns it off.
 
 | Surface | Who | Off |
 |---|---|---|
-| `SCRO_GATE_TELEMETRY`, self-hosted | Whoever runs the VM | `off`. `ask` is off until a person answers the telemetry question (§4.9). Unset or `on` is on outside the EU. Any other value is off, with a warning at start, so a typo never sends |
+| `SCRO_GATE_TELEMETRY`, self-hosted | Whoever runs the VM | Unset or `off`. `local` counts and writes the telemetry log, and never sends. `ask` is off until a person answers the telemetry question (§4.9). `on` is on outside the EU. Any other value is off, with a warning at start, so a typo never sends |
 | The telemetry question, in the EU | A person in a gate app session | Off until the person taps **Send** (§4.9) |
-| A `localhost` origin | — | Always off (§4.2) |
+| A `localhost` origin | — | Never sends (§4.2); it still counts and writes the log |
 
 **The variable, self-hosted.**
 
-- `deploy/.env` holds `SCRO_GATE_TELEMETRY=off` or `=ask`, and
-  `compose.yml` passes it to the gate process.
-- `sudo scro-host install … --telemetry off` writes it. `sudo scro-host
-  set-telemetry off|ask|on`, new, changes it later and recreates the gate
-  container only. The proxy process does not restart, so the vault stays unlocked;
+- `deploy/.env` may hold `SCRO_GATE_TELEMETRY` as `off`, `local`, `ask` or
+  `on`, and `compose.yml` passes it to the gate process, `off` when unset.
+- `sudo scro-host install … --telemetry local` writes it. `sudo scro-host
+  set-telemetry off|local|ask|on` changes it later and recreates the gate
+  container only. When the proxy process has a change waiting that would
+  restart it too, the command changes nothing and says so.
+  The proxy process does not restart, so the vault stays unlocked;
   held calls end, as at any gate restart (`upgrade-robustness.md` §3.4).
 - It joins `HOST_KEYS` in `gate/deploy/host/scro-host`, so `reset` keeps it,
   and `ENV_KEYS`, so `migrate-from` takes it.
-- On Fly, `gate/deploy/fly/deploy.sh … --telemetry off`, new, writes it into
-  the gate app's `[env]`. The script rewrites that file on every run, so a
+- On Fly, `gate/deploy/fly/deploy.sh … --telemetry local` writes it into
+  the gate app's `[env]`, and `off` without the flag. The script rewrites that file on every run, so a
   hand edit there would not last; running it again with another value
   changes it.
 - On Railway, the gate service's variables (`gate/docs/deploy/railway.md`).
-- The deploy docs document it in their environment table, with the one
-  brief line (When built).
+- `gate/docs/deploy/README.md`, "Usage counts", documents it.
 
 **No switch in the gate app.** Decided (Q4, 2026-11-27): the opt-out is a
 deployment setting, not something a person meets on a page. The gate app
@@ -473,10 +500,14 @@ either: every ceremony there signs an access change.
 ### 4.7 The telemetry log
 
 - `/data/telemetry.jsonl` in the gate's data volume, one line per week:
-  `{"week", "outcome", "status", "body"}`. `outcome` is `sent`, `failed` or
-  `refused`; `status` is the HTTP status or `null`; `body` is the
-  exact bytes sent, as a JSON string.
-- The line is written before the first try and updated with the outcome.
+  `{"week", "outcome", "status", "body"}`. `status` is the HTTP status or
+  `null`; `body` is the report's exact bytes, as a JSON string, or `null` when
+  the closed schema refused it.
+- `outcome` is `local`, written and not sent, the only one but `refused` while
+  telemetry is dark; `refused`; `pending`, before the first try has an answer;
+  `sent`; or `failed`.
+- The line is written before the first try and updated with the outcome. A
+  line still `pending` when the gate process starts becomes `failed`.
 - It keeps the latest 52 weeks.
 - It survives turning telemetry off, and holds nothing the report does not.
 
@@ -485,7 +516,7 @@ either: every ceremony there signs an access change.
 What install hardens (`gate/docs/deploy/README.md`, "What install hardens")
 needs no change.
 
-- **Who sends:** the `gate` container, as the user `node`. The proxy process
+- **Who would send:** the `gate` container, as the user `node`. The proxy process
   opens no telemetry connection.
 - **Where it goes:** TCP 443 to the telemetry host, through Docker's bridge
   and the VM's default route, TLS checked against Node's own CAs. Install's
@@ -493,9 +524,9 @@ needs no change.
   and ntfy straight out (`OutboundFetch`, `notifier.ts`). In the tailnet
   model `host/tailnet-guard` drops inbound connections only, so the path is
   the same. The agent user's nftables table limits that user only.
-- **What was sent, exactly:**
-  - `sudo scro-host telemetry`, new: the state, which surface turned it off,
-    the install id and the latest log line.
+- **What a report holds, exactly:**
+  - `sudo scro-host telemetry`: the setting, each week's outcome and the
+    latest report, which holds the install id.
   - `sudo scro-host compose exec gate cat /data/telemetry.jsonl`: every line.
 - A self-hoster who blocks outbound traffic loses nothing: the send fails
   silently.
@@ -522,7 +553,9 @@ scro VM's own address names its data centre, not the person.
   source. Unverified: whether a browser reports a zone the tz database
   shares across a border by its EU name.
 - **Unplaced** is UTC, an `Etc/` zone, an offset, or a zone `zone.tab`
-  lacks.
+  lacks, such as the old name `Asia/Calcutta`, which some browsers report.
+- **For the lawyer:** `zone.tab` gives some EU outermost regions codes of
+  their own, such as `RE` for `Indian/Reunion`, so they count as outside.
 
 **When the signal is unknown:**
 
@@ -549,6 +582,9 @@ until a person answers yes. `SCRO_GATE_TELEMETRY=ask` opens it once more
 | **Send weekly usage counts to scro?** | The info hint beside it: "Once a week scro sends counts and its version: never a secret, an address, or the name of a repo, an owner, a host or a person." and a link, **The counter list** |
 | Two buttons, **Send** and **Don't send** | — |
 
+- **While telemetry is dark**, the question can already show, and a **Send**
+  only starts the counting and the log. It allows no sending: the first build
+  that can send asks again. A **Don't send** stands.
 - **Send** lets the install send and makes the install id (§3). **Don't
   send** keeps telemetry off. The answer stands across restarts and
   upgrades.
@@ -570,6 +606,9 @@ until a person answers yes. `SCRO_GATE_TELEMETRY=ask` opens it once more
 
 ### 4.10 The telemetry line at setup
 
+Not shown while telemetry is dark: nothing is sent, so `scro-host install`
+prints no telemetry line. The release that sends adds it.
+
 Decided (Q5, 2026-11-27): setup says once, in one line, that scro sends
 weekly usage counts. It asks nothing and takes no tap. The EU question of
 §4.9 stays as it is, and the gate app keeps no switch (§4.6).
@@ -582,16 +621,17 @@ weekly usage counts. It asks nothing and takes no tap. The EU question of
   no line.
 - `scro-host install` cannot place the install in the EU (§4.9 places it by
   a browser), so its line names the EU case.
-- The line is the only telemetry text setup shows. The docs line and the
-  privacy policy line are in When built.
+- The line is the only telemetry text setup shows. The
+  privacy policy line is in "Before the first release that sends".
 
 ## 6. The standing rule
 
 The rule lives in the root `AGENTS.md`, "Telemetry" (C269). It points at §2.
 
-When built, the list moves to its published page and the rule points there.
-A test then fails when the schema and the published list differ, so the rule
-keeps only the judgment no test can make: whether a feature needs a counter.
+A test fails when the schema and the list differ (§2), so the rule keeps only
+the judgment no test can make: whether a feature needs a counter. The list
+moves to a published page before the first release that sends, and the rule
+points there.
 
 ## 7. Rejected alternatives
 
@@ -628,20 +668,11 @@ keeps only the judgment no test can make: whether a feature needs a counter.
 - **Asking in `scro-host install`.** An agent may run the install, and an
   agent cannot consent (§4.9).
 
-## 8. New terms
+## 8. Terms
 
-For `GLOSSARY.md` when built.
-
-| Term | Meaning |
-|---|---|
-| telemetry | The planned weekly report of the install id, week and usage counts. Turn it off with `SCRO_GATE_TELEMETRY=off`. |
-| counter list | Every value telemetry may send, each with its type, source and why it is safe: §2 of `docs/design/telemetry.md`, later its published page. |
-| install id | 16 random bytes that tell one install's reports apart across weeks. New each time telemetry goes from off to on; never tied to an account. |
-| telemetry log | `/data/telemetry.jsonl` in the gate's data volume: each week's report as sent, and its outcome. |
-| telemetry line | The one line setup shows: "scro sends weekly usage counts", with a link to the counter list and how to turn it off. No prompt, no tap (§4.10). |
-| counter read | `GET /v1/counters` on the fetch listener, with the seam secret: the proxy process's counts for telemetry, from closed lists, with no id, label or host. |
-| bucket | A count sent as the largest power of two at most it, capped at 65536. |
-| telemetry question | The one question an install placed in the EU gets: send weekly usage counts or not. Telemetry stays off until a person answers Send. `SCRO_GATE_TELEMETRY=ask` opens it once more. |
+`GLOSSARY.md`, "Telemetry", defines them. One joins it when built: the
+**telemetry line**, the one line setup shows, "scro sends weekly usage
+counts", with a link to the counter list and how to turn it off (§4.10).
 
 ## 9. Owner questions
 
@@ -650,32 +681,22 @@ All decided; none is open.
 | | Question | Answer |
 |---|---|---|
 | Q1 | Preset names in the report | 2026-11-26: names from the public preset list, and `custom` for the rest (§2.3) |
-| Q2 | The EU consent rule | 2026-11-26: ask EU installs once; on by default stays everywhere else. A lawyer's reading comes before the first release that sends (§4.9) |
+| Q2 | The EU consent rule | 2026-11-26: ask EU installs once; on by default stays everywhere else, from the first release that sends. A lawyer's reading comes before the first release that sends (§4.9) |
 | Q3 | How long the endpoint keeps a report | 2026-11-27: 13 months, then weekly totals only. It allows a year-on-year look and bounds what a breach of the endpoint holds |
 | Q4 | Where the opt-out lives | `SCRO_GATE_TELEMETRY=off` in the deployment environment (§4.6) |
 | Q5 | Telemetry at setup | 2026-11-27: one line, with no prompt and no extra tap, linking the counter list and how to turn it off. The EU question stays; self-hosted keeps no switch in the gate app (§4.10) |
 
-## When built
+## Before the first release that sends
 
-- `decisions/`: a file for each decision the build makes.
-- The root `AGENTS.md`: §6.
-- `GLOSSARY.md`: §8.
-- `proxy/docs/seam.md`: §10, the counter read, signed off by both PMs
-  (`gate/AGENTS.md`, `proxy/AGENTS.md`). The proxy process's closed list of
-  refusal kinds.
-- `gate/deploy/compose.yml`: `SCRO_GATE_TELEMETRY`, `SCRO_GATE_DEPLOYMENT`
-  and `SCRO_HOST_NETWORK` for the gate. `gate/deploy/host/scro-host`:
-  `--telemetry`, `set-telemetry`, `telemetry`, `HOST_KEYS`, `ENV_KEYS`,
-  and the telemetry line at the end of `install` (§4.10).
-  `gate/deploy/fly/deploy.sh`: `--telemetry` and the gate app's `[env]`
-  lines.
-- The published counter list, a new docs page.
-- The docs line, as the `SCRO_GATE_TELEMETRY` row of the deploy docs'
-  environment table (`proxy/docs/deploy.md` holds the only one today, of the
-  proxy's variables): "`off` stops the weekly report of usage counts and the
-  version, which never holds a secret, an address, or the name of a repo, an
-  owner, a host or a person; `ask`, and an install in the EU, ask a person
-  first (a link to the published counter list)."
+- A lawyer's reading (§4.9), and the owner's yes.
+- A decision in `decisions/` that replaces C-telemetry-dark-default, and says
+  whether unset stays `off`.
+- The endpoint (§4.3, §4.5), and its address in `TelemetryEndpoint.layer`.
+- The published counter list, a new docs page, which the telemetry question's
+  link opens.
+- The telemetry line at the end of `scro-host install` (§4.10).
+- `gate/docs/deploy/README.md`, "Usage counts", the root `README.md` and
+  `docs/security/README.md`, which say that scro sends no telemetry.
 - The privacy policy line: "Each scro install sends a weekly report of the
   published usage counters under a random id we never link to an account;
   we keep no IP address from it, an install in the EU sends only after a

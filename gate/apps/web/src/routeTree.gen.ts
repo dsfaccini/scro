@@ -29,6 +29,7 @@ import { Route as ApiNowRouteImport } from './routes/api/now'
 import { Route as ApiProposalRouteImport } from './routes/api/proposal'
 import { Route as ApiSessionRouteImport } from './routes/api/session'
 import { Route as ApiSettingsRouteImport } from './routes/api/settings'
+import { Route as ApiTelemetryRouteImport } from './routes/api/telemetry'
 import { Route as ApiWorkflowScanRouteImport } from './routes/api/workflow-scan'
 import { Route as ApprovalsIndexRouteImport } from './routes/approvals.index'
 import { Route as ApprovalsIdRouteImport } from './routes/approvals.$id'
@@ -204,6 +205,11 @@ const ApiSessionRoute = ApiSessionRouteImport.update({
 const ApiSettingsRoute = ApiSettingsRouteImport.update({
   id: '/api/settings',
   path: '/api/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiTelemetryRoute = ApiTelemetryRouteImport.update({
+  id: '/api/telemetry',
+  path: '/api/telemetry',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiWorkflowScanRoute = ApiWorkflowScanRouteImport.update({
@@ -623,6 +629,7 @@ export interface FileRoutesByFullPath {
   '/api/proposal': typeof ApiProposalRoute
   '/api/session': typeof ApiSessionRoute
   '/api/settings': typeof ApiSettingsRoute
+  '/api/telemetry': typeof ApiTelemetryRoute
   '/api/workflow-scan': typeof ApiWorkflowScanRoute
   '/approvals/$id': typeof ApprovalsIdRoute
   '/audit-exports/$id': typeof AuditExportsIdRoute
@@ -721,6 +728,7 @@ export interface FileRoutesByTo {
   '/api/proposal': typeof ApiProposalRoute
   '/api/session': typeof ApiSessionRoute
   '/api/settings': typeof ApiSettingsRoute
+  '/api/telemetry': typeof ApiTelemetryRoute
   '/api/workflow-scan': typeof ApiWorkflowScanRoute
   '/approvals/$id': typeof ApprovalsIdRoute
   '/audit-exports/$id': typeof AuditExportsIdRoute
@@ -820,6 +828,7 @@ export interface FileRoutesById {
   '/api/proposal': typeof ApiProposalRoute
   '/api/session': typeof ApiSessionRoute
   '/api/settings': typeof ApiSettingsRoute
+  '/api/telemetry': typeof ApiTelemetryRoute
   '/api/workflow-scan': typeof ApiWorkflowScanRoute
   '/approvals/$id': typeof ApprovalsIdRoute
   '/audit-exports/$id': typeof AuditExportsIdRoute
@@ -920,6 +929,7 @@ export interface FileRouteTypes {
     | '/api/proposal'
     | '/api/session'
     | '/api/settings'
+    | '/api/telemetry'
     | '/api/workflow-scan'
     | '/approvals/$id'
     | '/audit-exports/$id'
@@ -1018,6 +1028,7 @@ export interface FileRouteTypes {
     | '/api/proposal'
     | '/api/session'
     | '/api/settings'
+    | '/api/telemetry'
     | '/api/workflow-scan'
     | '/approvals/$id'
     | '/audit-exports/$id'
@@ -1116,6 +1127,7 @@ export interface FileRouteTypes {
     | '/api/proposal'
     | '/api/session'
     | '/api/settings'
+    | '/api/telemetry'
     | '/api/workflow-scan'
     | '/approvals/$id'
     | '/audit-exports/$id'
@@ -1215,6 +1227,7 @@ export interface RootRouteChildren {
   ApiProposalRoute: typeof ApiProposalRoute
   ApiSessionRoute: typeof ApiSessionRoute
   ApiSettingsRoute: typeof ApiSettingsRoute
+  ApiTelemetryRoute: typeof ApiTelemetryRoute
   ApiWorkflowScanRoute: typeof ApiWorkflowScanRoute
   ApprovalsIdRoute: typeof ApprovalsIdRoute
   AuditExportsIdRoute: typeof AuditExportsIdRoute
@@ -1433,6 +1446,13 @@ declare module '@tanstack/react-router' {
       path: '/api/settings'
       fullPath: '/api/settings'
       preLoaderRoute: typeof ApiSettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/telemetry': {
+      id: '/api/telemetry'
+      path: '/api/telemetry'
+      fullPath: '/api/telemetry'
+      preLoaderRoute: typeof ApiTelemetryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/workflow-scan': {
@@ -1991,6 +2011,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiProposalRoute: ApiProposalRoute,
   ApiSessionRoute: ApiSessionRoute,
   ApiSettingsRoute: ApiSettingsRoute,
+  ApiTelemetryRoute: ApiTelemetryRoute,
   ApiWorkflowScanRoute: ApiWorkflowScanRoute,
   ApprovalsIdRoute: ApprovalsIdRoute,
   AuditExportsIdRoute: AuditExportsIdRoute,

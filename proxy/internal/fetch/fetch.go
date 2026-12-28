@@ -4,7 +4,8 @@
 // GET /v1/passkeys, the passkey read (docs/seam.md §4),
 // GET /v1/vault-state, the vault state read (docs/seam.md §7),
 // GET /v1/credentials, the credential read (docs/seam.md §8),
-// GET /v1/token-expiries, the token expiry read (docs/seam.md §9), and
+// GET /v1/token-expiries, the token expiry read (docs/seam.md §9),
+// GET /v1/counters, the counter read (docs/seam.md "Counter read"), and
 // GET /v1/request-records/{request_id}, the request record read
 // (docs/seam.md §11).
 //
@@ -160,6 +161,8 @@ type Config struct {
 	// AzureTokens gets the access token of a fetch of the gate azure; nil
 	// refuses each one.
 	AzureTokens AzureTokens
+	// Counters serves GET /v1/counters; nil answers 404.
+	Counters CounterSource
 	// PGTargets serves GET /v1/pg-targets with seam bearer auth.
 	PGTargets PGTargets
 }
@@ -346,6 +349,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case SecurityEventsPath:
 		h.serveSecurityEvents(w, r)
+		return
+	case CountersPath:
+		h.serveCounters(w, r)
 		return
 	case CanaryEventsPath:
 		h.serveCanaryEvents(w, r)

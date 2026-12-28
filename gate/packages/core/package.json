@@ -20,7 +20,8 @@
     "./llm": "./src/llm/index.ts",
     "./mcp": "./src/mcp/index.ts",
     "./pg": "./src/pg/index.ts",
-    "./route": "./src/route/index.ts"
+    "./route": "./src/route/index.ts",
+    "./telemetry": "./src/telemetry/index.ts"
   },
   "scripts": {
     "typecheck": "tsc",

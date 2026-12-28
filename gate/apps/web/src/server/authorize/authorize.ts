@@ -150,11 +150,11 @@ export const authorize = (request: Request) =>
     // `spendGrants`) rechecks `confirmedAuthority` and commits its costs atomically
     // inside one SQLite write transaction, so no separate post-commit check can turn
     // an already-committed consumption or grant debit into a `503` refusal.
-    const { outcome, actions } = yield* gate.value.decide(call.value, request.signal).pipe(
+    const { outcome, actions, actionNames } = yield* gate.value.decide(call.value, request.signal).pipe(
       Effect.provideService(AuthorizeAuthorityContext, AuthorizeAuthorityContext.of({ confirmed: confirmedAuthority })),
       Effect.catchCause((cause) =>
         Effect.logError("authorize failed", cause).pipe(
-          Effect.as({ outcome: deny(503, "internal", "scro failed to decide; the request was not sent"), actions: [] }),
+          Effect.as({ outcome: deny(503, "internal", "scro failed to decide; the request was not sent"), actions: [], actionNames: [] }),
         ),
       ),
     )
@@ -170,6 +170,7 @@ export const authorize = (request: Request) =>
         decision: answer.decision,
         reason: outcome.reason,
         actions,
+        ...(actionNames.length === 0 ? {} : { actionNames }),
         ...(answer.decision === "deny" ? { status: answer.status } : {}),
         ...(outcome._tag === "Allow" ? { credential: outcome.credential } : {}),
         ...(outcome._tag === "Allow" && outcome.grantIds !== undefined ? { grants: outcome.grantIds } : {}),

@@ -32,6 +32,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/ca"
 	"github.com/dsfaccini/scro/proxy/internal/canaries"
 	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/counters"
 	"github.com/dsfaccini/scro/proxy/internal/devices"
 	"github.com/dsfaccini/scro/proxy/internal/fetch"
 	"github.com/dsfaccini/scro/proxy/internal/gate"
@@ -41,6 +42,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/keycheck"
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/proxy"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -245,12 +247,14 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if err != nil {
 		return err
 	}
+	counts := counters.New(presets.Names())
 	// The credential offers and requests live in memory only and only while
 	// the vault is unlocked (docs/design/key-onboarding.md §4.3, §4.4).
 	// scro add-key and scro request-key reach them only through the agent host.
 	box, err := keybox.New(keybox.Options{
-		Now:      o.Clock.Now,
-		Unlocked: func() bool { return v.State() == vault.Unlocked },
+		Now:        o.Clock.Now,
+		Unlocked:   func() bool { return v.State() == vault.Unlocked },
+		BatchEnded: func(s keybox.OfferState) { counts.BatchOffer(s.String()) },
 	})
 	if err != nil {
 		return err
@@ -314,6 +318,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	var proxyCanaries proxy.CanaryRecorder
 	var proxyCanaryDecoys proxy.CanaryDecoyStore
 	var fetchCanaryEvents fetch.CanaryEvents
+	var counterCanaries canaryCounts
 	if cfg.BreachCanaries {
 		var canaryWake canaries.WakeFunc
 		if r, ok := relay.(*gate.Relay); ok && r != nil {
@@ -341,6 +346,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		proxyCanaries = canaryMgr
 		proxyCanaryDecoys = canaryMgr
 		fetchCanaryEvents = canaryMgr
+		counterCanaries = canaryMgr
 	}
 	ephemeral := jwttrust.NewEphemeralStore(o.Clock.Now)
 	jwtVerifier := jwttrust.NewVerifier(jwttrust.Options{Client: jwksClient(o, cfg), Now: o.Clock.Now})
@@ -431,6 +437,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		primaryProxyHost = cfg.ProxyHosts[0]
 	}
 	adminHandler, err := admin.New(admin.Options{
+		Counters:             counts,
 		HostedClaim:          cfg.HostedClaim,
 		Store:                st,
 		Vault:                v,
@@ -563,6 +570,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		proxyPGBroker = pgBrokerInstance
 	}
 	px, err = proxy.New(proxy.Config{
+		Counters:               counts,
 		CA:                     brokerCA,
 		Tokens:                 adapter,
 		Credentials:            adapter,
@@ -633,7 +641,16 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	if pgBrokerInstance != nil {
 		v.OnClose(pgBrokerInstance.Clear)
 	}
+	counterReads := &counterSource{
+		store: st, vault: v, audit: auditLog, counts: counts, canaries: counterCanaries,
+		settings: counters.Settings{
+			MountWait:      cfg.DataDirWaitTimeout > 0,
+			SeamSecretFile: cfg.GateProcess != nil && cfg.GateProcess.HasSeamSecretFile(),
+		},
+	}
+	counterReads.setPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, cfg.Gates))
 	fetchHandler, err := fetch.New(fetch.Config{
+		Counters:      counterReads,
 		Credentials:   adapter,
 		PGTargets:     st,
 		Tokens:        adapter,
@@ -790,6 +807,7 @@ loop:
 				logger.Error("gate preview limits reload failed", "file", cfg.GatesFile, "err", err)
 				continue
 			}
+			counterReads.setPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, next))
 			logger.Info("fetch lists reloaded", "file", cfg.GatesFile)
 		case err := <-served:
 			runErr = err

@@ -51,7 +51,7 @@ const signablePolicyBytes = 60 * 1024
  * Stores a draft for the vault page to sign and answers its id, which the UI
  * hands off as `#policy=<id>`. Storing a draft changes nothing in force.
  */
-export const storeDraft = (draft: Omit<PolicyDraft, "id" | "policy"> & { readonly policy: unknown }) =>
+export const storeDraft = (draft: Omit<PolicyDraft, "id" | "policy"> & { readonly policy: unknown; readonly storeChoice?: true }) =>
   Effect.gen(function* () {
     const vaultUrl = (yield* WebConfig).vaultUrl
     if (vaultUrl === undefined) {
@@ -176,7 +176,7 @@ const draft = <T extends GateTypes>(gate: ServedGate<T, GateServices>, body: typ
     const issue = checkDraft === undefined ? undefined : yield* checkDraft(inForce.policy, policy, body.regions ?? {})
     if (issue !== undefined) return yield* new ApiError({ status: 400, message: issue })
     yield* refuseHeldDraft(gate, policy)
-    return yield* storeDraft({ gate: gate.module.id, base: body.base, policy, proposal: null })
+    return yield* storeDraft({ gate: gate.module.id, base: body.base, policy, proposal: null, ...(body.storeChoice === true ? { storeChoice: true } : {}) })
   })
 
 /**

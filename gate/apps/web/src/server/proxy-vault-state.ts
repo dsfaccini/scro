@@ -7,6 +7,7 @@
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
 import { fetchListenerUrl } from "./fetch-listener"
+import { countUsage } from "./telemetry/usage"
 
 /** RFC 3339 in UTC, in whole seconds, as the proxy process writes its times. */
 export const UtcSeconds = Schema.String.check(
@@ -246,7 +247,7 @@ export class ProxyVaultState extends Context.Service<
                 )
               : Effect.fail(new VaultStateUnavailable({ detail: `the vault state read answered ${reply.status}` })),
           ),
-          Effect.tapError((error) => Effect.logWarning(`vault state read failed: ${error.detail}`)),
+          Effect.tapError((error) => Effect.logWarning(`vault state read failed: ${error.detail}`).pipe(Effect.andThen(countUsage("seam_failures", "vault_state")))),
         )
       })
       return ProxyVaultState.of({ read })

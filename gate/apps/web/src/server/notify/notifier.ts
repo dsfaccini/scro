@@ -41,6 +41,7 @@ import {
 } from "./signed-notice"
 import { type AlertRecipient, NoticeFence, SignedNoticeStore } from "./signed-notice-store"
 import { VapidKeys } from "./vapid"
+import { countUsage } from "../telemetry/usage"
 
 /**
  * One notification. Approval text names an action and quotes the request
@@ -934,7 +935,10 @@ export class Notifier extends Context.Service<
           // APNs forgot this device; so do we, unless the app registered a new relay token since this send began
           // (never deleting staged Class 2 registrations on migrated tables).
           return yield* sendPreparedApns(relayUrl, request, () => removeGuardedApnsInSql(device))
-        }).pipe(Effect.catchCause((cause) => Effect.logWarning("notification failed", cause).pipe(Effect.as<RelayOutcome>("other"))))
+        }).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("notification failed", cause).pipe(Effect.as<RelayOutcome>("other"))),
+          Effect.tap((outcome) => (outcome === "sent" ? Effect.void : countUsage("push_relay_failures", outcome))),
+        )
 
       /** Sends to each device at once; counts the APNs devices whose relay token expired, never naming one. */
       const sendAll = (devices: ReadonlyArray<NotificationDevice>, payload: PushPayload, level: RelayLevel) =>

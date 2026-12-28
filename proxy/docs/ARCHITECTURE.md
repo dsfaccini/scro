@@ -32,8 +32,8 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
   ceremonies to the gate process (`docs/seam.md` §5).
 - The **fetch listener** serves `/v1/fetch`, the passkey read,
   `/v1/passkeys`, the vault state read, `/v1/vault-state`, the credential
-  read, `/v1/credentials`, the token expiry read, `/v1/token-expiries`, and
-  the notice read, `/v1/notices`, to the gate process on the compose-internal network and
+  read, `/v1/credentials`, the token expiry read, `/v1/token-expiries`,
+  the notice read, `/v1/notices`, and the counter read, `/v1/counters`, to the gate process on the compose-internal network and
   answers only private peers. Deployment keeps it
   off the agent's network path, and the proxy refuses to tunnel to it (see
   Network guard).
@@ -62,7 +62,8 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/audit` | Hash-chained append-only `audit.jsonl`. |
 | `internal/blocks` | The blocks in force, in `blocks.json`: start, lift, and the check before a request and before the credential is attached (see "Blocks"). |
 | `internal/admin` | Vault listener: JSON API, the relay, the request record read, the assertion check, passkey offers, the intake's changes, read and seal, `credential.add`, `credential.add_many`, the credential offer and request reads, a batch offer's reject, embedded vault page. Keeps the passkey list as last verified. |
-| `internal/fetch` | Fetch listener: `/v1/fetch`, with the AWS gate's fetch shapes, `/v1/passkeys`, `/v1/vault-state`, `/v1/credentials`, `/v1/token-expiries` and `/v1/notices`. |
+| `internal/fetch` | Fetch listener: `/v1/fetch`, with the AWS gate's fetch shapes, `/v1/passkeys`, `/v1/vault-state`, `/v1/credentials`, `/v1/token-expiries`, `/v1/notices` and `/v1/counters`. |
+| `internal/counters` | The closed lists of telemetry's counters and the counts kept in memory since the start (`docs/seam.md`, "Counter read"). |
 | `internal/sigv4` | The sigv4 host table, the AWS SigV4 signer with S3's rules, the AWS gate's declared headers, the refusals before the gate (`Check`) with the `aws-chunked` and reserved bucket suffix checks, the parse of an AWS key pair, the mint guard's markers, the object read check and the read-through fetch's floor (`docs/design/aws-proxy.md` §3 to §6, §8, §9). The proxy listener runs the checks before the gate, `Inject` signs with the signer, and `config` and `internal/fetch` check the floor. Pure. |
 | `internal/cloudflare` | What the proxy process knows of `api.cloudflare.com`: the declared headers, the checks before the gate (`Check`) and Cloudflare's v4 error envelope (`ErrorBody`), `docs/design/cloudflare.md` §7. Pure. |
 | `internal/railway` | What the proxy process knows of `backboard.railway.com`: its GraphQL path and `railway up`'s upload route (`UpRoute`), the envelopes the Railway CLI prints (`ErrorBody`, `UpErrorBody`) and the phrases it misreads (`Misread`), and the gate `railway`'s fetch budget and rate limit floor (`Pause`), `docs/design/railway.md` §7, §8.3. Pure. |
@@ -2693,7 +2694,7 @@ Authorization: Bearer {seam secret}
   body or `x_amz_target`, nor an S3 `GET`'s subresource, its query string:
   the audit record holds both.
 
-## Passkey read, vault state read, credential read, token expiry read, notice read, request record read, relay and the vault page's checks
+## Passkey read, vault state read, credential read, token expiry read, notice read, request record read, counter read, relay and the vault page's checks
 
 The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
 
@@ -2737,6 +2738,13 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   `docs/seam.md` §11). It spends no fetch budget, writes no audit record,
   and logs only a refused bearer, method or id, since the gate process reads
   it for every pending approval every 15 s.
+- `GET /v1/counters` on the fetch listener authenticates the same way and
+  serves telemetry's counts under closed names (`docs/seam.md`, "Counter
+  read"): the vault's inventory, `null` while locked, the vault audit log's
+  records in the range the gate asks for, and the counts since the start. It
+  spends no fetch budget, writes no audit record, and logs only a refused or
+  failed read. The gate process reads it once an hour, and only while
+  telemetry is on.
 - `POST /v1/relay/{name}` on the vault listener forwards a vault page call to
   `{SCRO_PROXY_GATE_URL}/v1/vault/{name}` through the gate transport (2 s
   idle timeout), with the seam secret, `X-Scro-Vault-Origin` and the

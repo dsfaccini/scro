@@ -571,8 +571,9 @@ export const closeSheet = (page: Page): Promise<void> =>
  * whose passkey list holds the vault player's passkey, and resolves once it
  * listens: from then on it stops on a signal. A server that fails to start is
  * killed; one left running when the test process exits is killed then.
+ * `settings` are further variables of its environment.
  */
-export const startServer = async (port: number, database: string) => {
+export const startServer = async (port: number, database: string, settings: Readonly<Record<string, string>> = {}) => {
   const passkeys: Array<ProxyPasskey> = []
   const vault = new VaultPlayer(`http://127.0.0.1:${port}`, passkeys)
   await vault.enroll()
@@ -580,7 +581,7 @@ export const startServer = async (port: number, database: string) => {
   const started = await new Promise<{ readonly server: ChildProcess; readonly vault: VaultPlayer }>((resolve, reject) => {
     const server = spawn("node", ["node_modules/.bin/srvx", "--prod", "dist/server/server.js"], {
       cwd: webDir,
-      env: serverEnv(port, database, fetchUrl),
+      env: { ...serverEnv(port, database, fetchUrl), ...settings },
       stdio: ["ignore", "pipe", "pipe"],
     })
     const killOnExit = () => server.kill("SIGKILL")
