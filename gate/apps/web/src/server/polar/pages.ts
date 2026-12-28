@@ -120,6 +120,7 @@ const options = (policy: PolarPolicy, intent: PolarIntent): ApprovalOptions | nu
     agentId: intent.agentId,
     action: action.action,
     offer: polarGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: polarActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, width),
     // Every Polar approval opens with this request only.

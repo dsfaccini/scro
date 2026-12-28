@@ -181,6 +181,7 @@ const railwayOptions = (policy: RailwayPolicy, intent: RailwayIntent) => {
     action: action.action,
     phrase: railwayReachWords[action.action],
     offer: railwayGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: railwayActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, operationIn(intent), width),
     preselected: opensOn(action),

@@ -14,6 +14,7 @@
 import { Schema } from "effect"
 import { CredentialId } from "../credential"
 import { GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { revealInvisible } from "../intent-schema"
 import { defaultLlmPayloadVisibility, PayloadVisibility } from "../llm-payload"
 import { Mode } from "../mode"
@@ -66,6 +67,8 @@ export const LlmPolicy = Schema.Struct({
   rules: Schema.Array(LlmRule),
   /** Per-action grant caps. An override can only tighten the cap in `llmActions`. */
   grantCaps: Schema.Array(LlmGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
   /** Person-only approval payload visibility. Absent defaults to `"redacted"` (count-only). */
   payloadVisibility: Schema.optionalKey(PayloadVisibility),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))

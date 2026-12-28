@@ -12,7 +12,7 @@ import { Result, Schema } from "effect"
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { capText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings, ruleLoopholesWith } from "../lib/policy-view"
+import { capText, durationsText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings, ruleLoopholesWith } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
@@ -453,7 +453,8 @@ export function HetznerPolicyPanel({ gatePick }: { readonly gatePick?: ReactNode
             )}
           </Card>
           {(!searching || filteredCaps.length > 0) && (
-            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap.">
+            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap. grantDurations in the policy's JSON sets the times an approval offers, in minutes.">
+              {policy.grantDurations !== undefined && <p className="small">Times offered: {durationsText(policy.grantDurations)}</p>}
               {filteredCaps.length === 0 ? (
                 <p className="muted">Built-in caps.</p>
               ) : (

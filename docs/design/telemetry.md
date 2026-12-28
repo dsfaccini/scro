@@ -83,7 +83,7 @@ counter with no source this week is absent.
 | bucket | `0`, else the largest power of two at most the count, capped at `65536`: 37 goes out as `32` | Hides the exact number: 2 and 3 look alike, as do 32 to 63 |
 | window | `15m`, `1h`, `4h`, `12h`, `24h`, `3d`, `7d`, `longer`: the shortest at least the duration. The vault page's quick choices (`WINDOW_CHOICES` in `proxy/internal/admin/assets/app.js`) and the default cap of 168 h (`proxy/docs/deploy.md`) | A picked chip, not a time |
 | wait | `30s`, `90s`, `10m`, `1h`, `longer`: from an approval's creation to its end. `90s` is GitHub's hold (`GLOSSARY.md`, "hold") | A duration bucket, no time of day |
-| hours | `15m`, `1h`, `4h`, `8h`, `24h`, `other`: a stored grant's minutes when they are one of the approval page's chips (C192, C-grant-duration-choices), else `other`, such as a time typed under Other | As window |
+| hours | `15m`, `1h`, `4h`, `8h`, `24h`, `other`: a stored grant's minutes when they are one of the approval page's default chips (C192, C-grant-duration-choices), else `other`, such as a typed time or a duration only the policy offers (C-policy-grant-durations) | As window |
 | flag | `true`, `false` | One bit of configuration |
 | version | `v<X.Y.Z>`, a release tag (`GLOSSARY.md`, "release"), or `dev` | Public release names only |
 | enum | One value of a closed list in code, named in the counter's row | Product vocabulary, the same for everyone |
@@ -134,6 +134,7 @@ are absent in a week whose every counter read found the vault locked.
 | `rules` | map gate id → bucket | Gate: rules of the policy in force | Never a pattern |
 | `listed_owners` | bucket | Gate: the GitHub policy's listed owners | Never a name |
 | `chatops_word_repos` | bucket | Gate: repo entries across `chatops[].wordRepos` in the GitHub policy in force (C-chatops-word-repos) | A count only; never a command or a repo name |
+| `grant_durations_set` | map gate id → flag | Gate: the policy in force sets `grantDurations` (C-policy-grant-durations) | One bit per gate; never the durations |
 | `grants_active` | map grant width → bucket | Gate: grants not expired, used up or revoked; widths of `GLOSSARY.md`, "grant width" | A count per width |
 | `frozen_branches` | bucket | Gate: `frozen_branches` now | Never a branch |
 | `machines_with_canaries` | bucket | **New count** in the proxy process: distinct enrolled machines with at least one `active` decoy in `canaries.json` (available while locked), served by the counter read | A count only; never a machine name, decoy id, path or HMAC tag |

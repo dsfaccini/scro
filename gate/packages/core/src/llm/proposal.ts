@@ -41,7 +41,6 @@ const sameJson = (a: object, b: object): boolean => {
 interface Draft {
   rules: Array<LlmRule>
   grantCaps: Array<typeof LlmGrantCapOverride.Type>
-  payloadVisibility?: LlmPolicy["payloadVisibility"]
 }
 
 const applyEdit = (draft: Draft, edit: LlmPolicyEdit): string | undefined => {
@@ -69,11 +68,7 @@ const applyEdit = (draft: Draft, edit: LlmPolicyEdit): string | undefined => {
 }
 
 export const applyLlmEdits = (policy: LlmPolicy, edits: ReadonlyArray<LlmPolicyEdit>): Result.Result<LlmPolicy, EditConflict> => {
-  const draft: Draft = {
-    rules: [...policy.rules],
-    grantCaps: [...policy.grantCaps],
-    ...(policy.payloadVisibility === undefined ? {} : { payloadVisibility: policy.payloadVisibility }),
-  }
+  const draft = { ...policy, rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
   for (const [index, edit] of edits.entries()) {
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))

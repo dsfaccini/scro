@@ -57,7 +57,7 @@ const sameJson = (a: object, b: object): boolean => {
 interface Draft {
   rules: Array<AwsRule>
   grantCaps: Array<typeof AwsGrantCapOverride.Type>
-  credentials: ReadonlyArray<CredentialAccount> | undefined
+  credentials?: ReadonlyArray<CredentialAccount>
 }
 
 const applyEdit = (draft: Draft, edit: AwsPolicyEdit): string | undefined => {
@@ -102,18 +102,13 @@ export const applyAwsEdits = (policy: AwsPolicy, edits: ReadonlyArray<AwsPolicyE
   if (mapping >= 0) {
     return Result.fail(new EditConflict({ edit: mapping, message: "a credential mapping must be the proposal's only edit; propose it on its own" }))
   }
-  const draft: Draft = { rules: [...policy.rules], grantCaps: [...policy.grantCaps], credentials: policy.credentials }
+  const draft: AwsPolicy & Draft = { ...policy, rules: [...policy.rules], grantCaps: [...policy.grantCaps] }
   for (const [index, edit] of edits.entries()) {
     const message = applyEdit(draft, edit)
     if (message !== undefined) return Result.fail(new EditConflict({ edit: index, message }))
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(AwsPolicy)({
-      rules: draft.rules,
-      grantCaps: draft.grantCaps,
-      ...(draft.credentials === undefined ? {} : { credentials: draft.credentials }),
-      ...(policy.payloadVisibility === undefined ? {} : { payloadVisibility: policy.payloadVisibility }),
-    }),
+    Schema.decodeUnknownResult(AwsPolicy)(draft),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
 }

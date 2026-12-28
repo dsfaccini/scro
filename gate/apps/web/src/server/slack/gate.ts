@@ -84,6 +84,7 @@ export const slackGate: ServedGate<SlackGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: slackModule.holdMillis,
         summary: slackIntentSummary(record.intent),
         view: slackPresenter.approval(record.intent),
       })

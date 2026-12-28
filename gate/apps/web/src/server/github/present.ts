@@ -29,7 +29,7 @@ import {
   type Tone,
   type ViewSection,
 } from "@scro/core/github"
-import { sentenceText, unshownItem, unshownKey } from "@scro/core"
+import { agentIdLabel, sentenceText, unshownItem, unshownKey } from "@scro/core"
 import { agentTextSource, factSource, factSourceLabels, type FactSource } from "../../lib/github-fact-source"
 import { grantReach, grantStillAsks } from "../../lib/grant-words"
 import { grantSentence } from "./sentence"
@@ -61,7 +61,7 @@ const actionItems = (i: number, action: IntentAction, prefix: string, request: R
 ]
 
 const requestItems = (intent: Intent): ReadonlyArray<ViewItem> => [
-  { ref: "/agentId", label: "Machine name", style: "code" },
+  { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
   ...(intent.version === 3 ? [{ ref: "/request/sentUrl", label: "URL as sent", style: "code" } satisfies ViewItem] : []),
   { ref: "/request/url", label: "URL scro classified", style: "code" },
   requestBodyItem(intent.request),
@@ -169,7 +169,7 @@ const widthOfKey = (key: string): GrantWidth | undefined => GrantWidth.literals.
 
 export const githubPresenter: GatePresenter<GithubGateTypes> = {
   approval,
-  grant: (_intent, key, scope) => {
+  grant: (intent, key, scope) => {
     const width = widthOfKey(key)
     const may = grantReach(scope)
     const reach = may.startsWith("do ") ? sentenceText(grantSentence(scope)) : may
@@ -187,7 +187,7 @@ export const githubPresenter: GatePresenter<GithubGateTypes> = {
       tone: width === undefined ? "danger" : widthTones[width],
       items: [
         { ref: "/action", label: "Action", style: "code" },
-        { ref: "/agentId", label: "Machine name", style: "code" },
+        { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
         { ref: "/repo", label: scope.action === "repo.create" && scope.repo.endsWith("*") ? "Owner / prefix" : "Repository", style: "code" },
         { ref: "/wholeRepo", label: "Any target in the repo", style: "plain" },
         ...(scope.anyCommit === true ? [{ ref: "/anyCommit", label: "Any commit", style: "plain" } satisfies ViewItem] : []),

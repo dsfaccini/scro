@@ -314,6 +314,7 @@ const gcpOptions = (policy: GcpPolicy, intent: GcpIntent) => {
     action: action.action,
     phrase: gcpReachWords[action.action],
     offer: gcpGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: gcpActions[action.action].capReason,
     width: (width) => {
       if (!isGcpWidth(width)) return undefined

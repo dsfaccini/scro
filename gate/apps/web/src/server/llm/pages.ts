@@ -192,6 +192,7 @@ const llmOptions = (policy: LlmPolicy, intent: LlmIntent) => {
     action: action.action,
     phrase: llmReachWords[action.action],
     offer: llmGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: llmActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, width),
     preselected: undefined,

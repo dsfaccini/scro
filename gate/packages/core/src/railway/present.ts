@@ -16,7 +16,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { unshownContext, unshownItem } from "../unshown"
 import {
@@ -171,7 +171,7 @@ const approval = (intent: RailwayIntent): ReadonlyArray<ViewSection> => {
     {
       title: "Request",
       items: [
-        code("/agentId", "Machine name"),
+        code("/agentId", agentIdLabel(intent)),
         ...(intent.request.userAgent === undefined ? [] : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
         code("/request/method", "HTTP method"),
         code("/request/sentUrl", "URL as sent"),
@@ -194,7 +194,7 @@ const grant = (intent: RailwayIntent, width: string, scope: RailwayGrantScope): 
     tone: width === "anyOperation" ? "warning" : "info",
     items: [
       code("/action", "Action"),
-      code("/agentId", "Machine name"),
+      code("/agentId", agentIdLabel(intent)),
       code("/width", "Width"),
       ...(scope.field === undefined ? [] : [code("/field", "Railway field")]),
       ...(scope.deletes === undefined ? [] : [code("/deletes", "Deletes what the create made, by")]),

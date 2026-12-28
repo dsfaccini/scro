@@ -131,7 +131,7 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     left. The buttons that open the vault page are `ui-flows/resolve.ts`
     (`useResolve` and `ResolveStatus` in `Resolve.tsx`), built as a lift;
     Unfreeze and the person's Unlock are lifts.
-  - `Activity`: `HistoryFilterBar` (compact single-row search, time window select, collapsible `Filters` toggle for `Machine`, `Gate`, and tab-specific select; custom `datetime-local` range inputs stacked on narrow screens), `HistoryList` (`outcomeWords`), `EndedList` (`endedWords`), `AuditLog`. Each list renders separately below the shared filter bar, distinguishes unfiltered vs filtered empty states with `Clear filters`, announces loaded counts politely (`role="status"`), and paginates with `Show older`.
+  - `Activity`: `HistoryFilterBar` (compact single-row search, time window select, collapsible `Filters` toggle for `Machine or cloud job`, `Gate`, and tab-specific select; custom `datetime-local` range inputs stacked on narrow screens), `HistoryList` (`outcomeWords`), `EndedList` (`endedWords`), `AuditLog`. Each list renders separately below the shared filter bar, distinguishes unfiltered vs filtered empty states with `Clear filters`, announces loaded counts politely (`role="status"`), and paginates with `Show older`.
   - `Onboarding`: `CredentialRows` (an id per owner, prefilled by
     `prefilledId` from the ids scro has seen, those ids as suggestions, the
     check's result), `Adoption` (the defaults a first version adopts, by mode and
@@ -646,7 +646,8 @@ AWS gate's is `src/server/aws/gate.ts` ("The AWS gate" below).
    the credential.
 7. `ask`: a late approval of the same fingerprint (keyed with the retry key
    over the `request_hash` for the chosen credential, or over the module's
-   retry digest: a git push's ref updates, C199), else grants, else open
+   retry digest: a git push's ref updates, C199, or a secret write less its
+   sealed value, C-secret-write-retry), else grants, else open
    or join the approval, with the credential and the body HMAC in its intent,
    notify on open, and hold. Nothing stored holds an unkeyed hash of a body
    (C86). An ask the
@@ -923,16 +924,19 @@ waiting ids it announces in `waits`; the service worker closes it once the
 list names none of them (C263). The ntfy topic gets none of them.
 
 - `approval-notices.ts`: `ApprovalNotices.opened(record)`, how a new approval
-  notifies. An agent notifies at most once per `noticeWindowMillis` (60 s):
-  its first approval in a window at once, with its summary; those it opens
-  before the window ends in one notification at the end, "agent X has N
-  requests to decide", if one of them still waits. The window-end timers are
-  fibers in a `FiberMap` per agent, in process like the hold.
-- `proposal-notices.ts`: `ProposalNotices.filed`, how a proposal notifies,
-  coalesced per agent as approvals are, opening the proposal, or the list
-  when the window's end announces several. The agent API calls it for a
-  proposal with an edit that changes an answer; one that changes nothing
-  notifies nothing. The text names the agent and the gate, never the reason
+  notifies. An agent's first approval in a `noticeWindowMillis` (60 s)
+  notifies at once, with its summary; those it opens before the window ends
+  go out in one notification, "machine X has N requests to decide", if one of
+  them still waits: at the window's end, or `holdLeadMillis` (20 s) before the
+  earliest hold among them ends when that is sooner. An agent sends at most
+  `noticesPerWindow` (2) in any window, over every gate
+  (C-approval-notice-deadline). The timers are fibers in a `FiberMap` per
+  agent, in process like the hold.
+- `proposal-notices.ts`: `ProposalNotices.filed`, how a proposal notifies:
+  an agent's first in a window at once, the rest together at the window's
+  end, opening the proposal, or the list when that announces several. The
+  agent API calls it for a proposal with an edit that changes an answer; one
+  that changes nothing notifies nothing. The text names the agent and the gate, never the reason
   or the edits.
 - An unfreeze request (`agent/unfreeze-requests.ts`, C229) notifies once per
   freeze, kind `unfreeze`: "agent X asks you to unfreeze B in R", opening

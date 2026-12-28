@@ -9,7 +9,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import {
   approvalTitle,
@@ -188,7 +188,7 @@ const approval = (intent: AzureIntent): ReadonlyArray<ViewSection> => {
     {
       title: "Request",
       items: [
-        { ref: "/agentId", label: "Machine name", style: "code" },
+        { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
         ...(intent.request.command === undefined ? [] : [{ ref: "/request/command", label: "Command, which the agent sets", style: "agent" } satisfies ViewItem]),
         ...(intent.request.userAgent === undefined ? [] : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
         { ref: "/request/method", label: "HTTP method", style: "code" },
@@ -266,7 +266,7 @@ const grant = (intent: AzureIntent, width: string, scope: AzureGrantScope): Gran
       ...place("vault"),
       ...place("resourceGroup"),
       ...place("subscription"),
-      { ref: "/agentId", label: "Machine name", style: "code" },
+      { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
       { ref: "/width", label: "Width", style: "code" },
       { ref: "/limit/minutes", label: "Minutes", style: "plain" },
       { ref: "/limit/uses", label: "Uses", style: "plain" },

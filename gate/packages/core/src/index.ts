@@ -296,6 +296,7 @@ export {
   fitsCap,
   formatInstanceScope,
   GrantAudience,
+  agentIdLabel,
   grantAudienceLabel,
   GrantCap,
   GrantError,
@@ -305,6 +306,7 @@ export {
   GrantLimit,
   type GrantOf,
   grantOfferGroup,
+  isCloudJobInstance,
   grantSchema,
   type GrantScopeShape,
   grantStatus,
@@ -405,6 +407,14 @@ export {
   sameCanonical,
   type UnchangedFieldCheck,
 } from "./lower-policy"
+export {
+  defaultGrantDurations,
+  GrantDurations,
+  grantDurationsChange,
+  GrantDurationsChange,
+  grantDurationsOf,
+  maxGrantDurations,
+} from "./grant-durations"
 export {
   type ApplicableEditsOf,
   type ApplyEdits,

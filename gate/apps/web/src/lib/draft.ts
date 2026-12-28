@@ -15,7 +15,9 @@ import {
   Rule,
   type Targets,
 } from "@scro/core/github"
+import { grantDurationsChange, maxGrantCapMinutes, maxGrantDurations } from "@scro/core"
 import { Result, Schema } from "effect"
+import { parseDurationInput } from "./duration"
 
 export type DraftResult = Result.Result<Policy, string>
 
@@ -62,6 +64,27 @@ export const setReadCredential = (draft: Policy, credential: string): DraftResul
   const { readCredential: _, ...rest } = draft
   const id = credential.trim().toLowerCase()
   return validate(id === "" ? rest : { ...rest, readCredential: id })
+}
+
+/**
+ * Offers the grant durations typed in `text`, such as `30 min, 2 h`, in
+ * ascending order and each once; empty text, or the defaults typed out, offers
+ * the defaults.
+ */
+export const setGrantDurations = (draft: Policy, text: string): DraftResult => {
+  const { grantDurations: _, ...rest } = draft
+  if (text.trim() === "") return validate(rest)
+  const minutes = new Set<number>()
+  for (const part of text.split(",")) {
+    // A bare number would read as hours.
+    const parsed = /[a-z]/i.test(part) ? parseDurationInput(part, maxGrantCapMinutes, { allowClock: false }) : undefined
+    if (parsed === undefined || parsed._tag === "Empty") return Result.fail("Give each time a unit, such as 30 min, 2 h.")
+    if (parsed._tag === "Refused") return Result.fail(parsed.error)
+    minutes.add(parsed.minutes)
+  }
+  if (minutes.size > maxGrantDurations) return Result.fail(`Give at most ${maxGrantDurations} times.`)
+  const next = { ...rest, grantDurations: [...minutes].sort((a, b) => a - b) }
+  return validate(grantDurationsChange({}, next) === undefined ? rest : next)
 }
 
 const withChatopsWordRepos = (entry: ChatopsCommand, wordRepos: ReadonlyArray<RepoName>): ChatopsCommand => {

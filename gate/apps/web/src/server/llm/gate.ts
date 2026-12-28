@@ -89,6 +89,7 @@ export const llmGate: ServedGate<LlmGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: llmModule.holdMillis,
         summary: llmIntentSummary(record.intent),
         view: llmPresenter.approval(record.intent),
       })

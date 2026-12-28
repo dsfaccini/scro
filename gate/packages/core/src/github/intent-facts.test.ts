@@ -76,6 +76,18 @@ const github: InMemoryResolverData = {
   ],
 }
 
+/** `github` with the default branch in place; without it the repo is empty to scro. */
+const withMain: InMemoryResolverData = {
+  ...github,
+  defaultBranches: [{ repo: "octo/hello", branch: "main" }],
+  refs: [{ repo: "octo/hello", ref: "refs/heads/main", sha: shaC }],
+}
+
+/** What a deny says first about a repo whose default branch does not exist yet. */
+const createMain =
+  "The repo has no main branch yet, and the first branch pushed to an empty repo becomes its default branch, so push no other branch first.\n" +
+  'Create main with one commit through the contents API (gh api -X PUT repos/octo/hello/contents/.gitkeep -f message="Initial commit" -f content="Cg==").'
+
 const policy = defaultPolicy(["octo"])
 
 const gather = (actions: ReadonlyArray<ClassifiedAction>, mode: Mode = "ask", data = github) =>
@@ -318,10 +330,36 @@ describe("default-branch push facts (spar 2.4)", () => {
 
   it.effect("make an ask about a commit GitHub does not have unreviewable", () =>
     Effect.gen(function* () {
-      const gathered = yield* gather([push("main", shaA)])
+      const gathered = yield* gather([push("main", shaA)], "ask", withMain)
       assert.deepStrictEqual(gathered.facts, [])
       assert.deepStrictEqual(gathered.unreviewable, [
         `scro: denied git.push on octo/hello branch main: GitHub does not have commit ${shaA}, so the approval page cannot show what the push changes\nPush the commits to another branch first (git push origin ${shaA}:refs/heads/<branch>), then push main again.`,
+      ])
+    }),
+  )
+
+  it.effect("tell an agent pushing to a repo with no default branch yet to create it first, never to push another branch first", () =>
+    Effect.gen(function* () {
+      const gathered = yield* gather([push("main", shaA)])
+      assert.deepStrictEqual(gathered.unreviewable, [
+        `scro: denied git.push on octo/hello branch main: GitHub does not have commit ${shaA}, so the approval page cannot show what the push changes\n${createMain}\nThen run git fetch origin and git rebase origin/main, push the rebased commits to another branch (git push origin HEAD:refs/heads/<branch>), and push main again.`,
+      ])
+    }),
+  )
+
+  it.effect("say so when scro cannot tell whether the default branch exists", () =>
+    Effect.gen(function* () {
+      const failing = Layer.succeed(
+        Resolver,
+        Resolver.of({
+          ...inMemoryResolver(github),
+          refCommit: (repo, ref) =>
+            Effect.fail(new ResolverError({ lookup: "refCommit", key: `${repo}:${ref}`, reason: "unavailable", detail: "GitHub answered 502" })),
+        }),
+      )
+      const gathered = yield* gatherIntentFacts([{ action: push("main", shaA), mode: "ask" }], policy).pipe(Effect.provide(failing))
+      assert.deepStrictEqual(gathered.unreviewable, [
+        `scro: denied git.push on octo/hello branch main: GitHub does not have commit ${shaA}, so the approval page cannot show what the push changes\nscro could not check whether the repo has its default branch yet: GitHub answered 502. ${retryNextStep}`,
       ])
     }),
   )
@@ -598,9 +636,18 @@ describe("tag push facts (spar-01 §2.4)", () => {
     }),
   )
 
-  it.effect("make an ask to tag a commit GitHub does not have unreviewable, telling the agent to push a branch first", () =>
+  it.effect("tell an agent tagging in a repo with no default branch yet to create it first", () =>
     Effect.gen(function* () {
       const gathered = yield* gather([tag("v1", shaA)], "ask", withDefaultBranch)
+      assert.deepStrictEqual(gathered.unreviewable, [
+        `scro: denied tag.push on octo/hello tag v1: GitHub does not have the commit the tag points to (${shaA}), so the approval page cannot show what it tags\n${createMain}\nThen push the commit to another branch (git push origin <commit>:refs/heads/<branch>), and push the tag again.`,
+      ])
+    }),
+  )
+
+  it.effect("make an ask to tag a commit GitHub does not have unreviewable, telling the agent to push a branch first", () =>
+    Effect.gen(function* () {
+      const gathered = yield* gather([tag("v1", shaA)], "ask", withMain)
       assert.deepStrictEqual(gathered.facts, [])
       assert.deepStrictEqual(gathered.unreviewable, [
         `scro: denied tag.push on octo/hello tag v1: GitHub does not have the commit the tag points to (${shaA}), so the approval page cannot show what it tags\nPush the commit to a branch first (git push origin <commit>:refs/heads/<branch>), then push the tag again.`,

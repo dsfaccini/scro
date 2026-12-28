@@ -220,6 +220,7 @@ const azureOptions = (policy: AzurePolicy, intent: AzureIntent) => {
     action: action.action,
     phrase: azureReachWords[action.action],
     offer: azureGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: azureActions[action.action].capReason,
     width: (width) => {
       if (!isAzureWidth(width)) return undefined

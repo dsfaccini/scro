@@ -92,6 +92,7 @@ export const railwayGate: ServedGate<RailwayGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: railwayModule.holdMillis,
         summary: railwayIntentSummary(record.intent),
         view: railwayPresenter.approval(record.intent),
       })

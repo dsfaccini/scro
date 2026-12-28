@@ -13,6 +13,7 @@ import { CredentialId } from "../credential"
 import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import type { PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { Mode } from "../mode"
@@ -65,6 +66,8 @@ export const SsbrokerGrantCapOverride = Schema.Struct({ action: SsbrokerActionNa
 export const SsbrokerPolicy = Schema.Struct({
   rules: Schema.Array(SsbrokerRule),
   grantCaps: Schema.Array(SsbrokerGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type SsbrokerPolicy = typeof SsbrokerPolicy.Type
 
@@ -427,7 +430,7 @@ export const applySsbrokerEdits = (policy: SsbrokerPolicy, edits: ReadonlyArray<
     }
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(SsbrokerPolicy)({ rules, grantCaps }),
+    Schema.decodeUnknownResult(SsbrokerPolicy)({ ...policy, rules, grantCaps }),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
 }

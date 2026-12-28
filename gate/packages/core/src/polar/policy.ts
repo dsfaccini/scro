@@ -15,6 +15,7 @@ import { CredentialId } from "../credential"
 import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import type { CredentialChoiceOf, PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { agentDimension, makeShadowChecker } from "../shadow"
@@ -75,6 +76,8 @@ export const PolarGrantCapOverride = Schema.Struct({ action: PolarActionNameSche
 export const PolarPolicy = Schema.Struct({
   rules: Schema.Array(PolarRule),
   grantCaps: Schema.Array(PolarGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type PolarPolicy = typeof PolarPolicy.Type
 
@@ -471,7 +474,7 @@ export const applyPolarEdits = (policy: PolarPolicy, edits: ReadonlyArray<PolarP
       }
     }
   }
-  return Result.mapError(Schema.decodeUnknownResult(PolarPolicy)({ rules, grantCaps }), (error) => new EditConflict({ edit: null, message: error.message }))
+  return Result.mapError(Schema.decodeUnknownResult(PolarPolicy)({ ...policy, rules, grantCaps }), (error) => new EditConflict({ edit: null, message: error.message }))
 }
 
 export const polarEditText = (edit: PolarPolicyEdit): string => {

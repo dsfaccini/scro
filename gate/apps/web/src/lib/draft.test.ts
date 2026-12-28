@@ -11,6 +11,7 @@ import {
   editDraft,
   mapCredential,
   removeChatopsWordRepo,
+  setGrantDurations,
   setReadCredential,
   unmapCredential,
 } from "./draft"
@@ -36,6 +37,23 @@ describe("credential map edits", () => {
     const set = Result.getOrThrow(setReadCredential(acme, "github-ro"))
     assert.strictEqual(set.readCredential, "github-ro")
     assert.isFalse("readCredential" in Result.getOrThrow(setReadCredential(set, "")))
+  })
+})
+
+describe("C-policy-grant-durations: the durations typed on the policy page", () => {
+  it("sorts them, keeps each once, and offers the defaults again when empty", () => {
+    const set = Result.getOrThrow(setGrantDurations(acme, "2 h, 30 min, 120m, 1 h 30 min"))
+    assert.deepStrictEqual(set.grantDurations, [30, 90, 120])
+    assert.isFalse("grantDurations" in Result.getOrThrow(setGrantDurations(set, " ")))
+    assert.isFalse("grantDurations" in Result.getOrThrow(setGrantDurations(set, "15 min, 1 h, 4 h, 8 h, 24 h")))
+  })
+
+  it("refuses a time without a unit, over 24 h, or past eight times", () => {
+    assert.deepStrictEqual(setGrantDurations(acme, "15, 60"), Result.fail("Give each time a unit, such as 30 min, 2 h."))
+    assert.deepStrictEqual(setGrantDurations(acme, "1.5, 30 min"), Result.fail("Give each time a unit, such as 30 min, 2 h."))
+    assert.deepStrictEqual(setGrantDurations(acme, "30 min,"), Result.fail("Give each time a unit, such as 30 min, 2 h."))
+    assert.deepStrictEqual(setGrantDurations(acme, "25 h"), Result.fail("At most 24 h."))
+    assert.isTrue(Result.isFailure(setGrantDurations(acme, "1m,2m,3m,4m,5m,6m,7m,8m,9m")))
   })
 })
 

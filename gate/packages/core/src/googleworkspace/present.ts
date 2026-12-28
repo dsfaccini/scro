@@ -15,7 +15,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
-import { grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import {
@@ -187,7 +187,7 @@ const approval = (intent: WorkspaceIntent): ReadonlyArray<ViewSection> => {
         ...factItems(intent, prefixed("digest:")),
         ...(intent.request.account === undefined ? [] : [{ ref: "/request/account", label: "Google account", style: "code" } satisfies ViewItem]),
         { ref: "/credential/id", label: "Google Workspace credential", style: "code" },
-        { ref: "/agentId", label: "Machine name", style: "code" },
+        { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
         ...(intent.request.userAgent === undefined ? [] : [{ ref: "/request/userAgent", label: "User agent, which the agent sets", style: "agent" } satisfies ViewItem]),
         { ref: "/request/methodId", label: "Google API method", style: "code" },
         { ref: "/request/document", label: "API and version", style: "code" },
@@ -312,7 +312,7 @@ const grant = (intent: WorkspaceIntent, width: string, scope: WorkspaceGrantScop
       { ref: "/action", label: "Action", style: "code" },
       ...(scope.method === undefined ? [] : [{ ref: "/method", label: "Google API method", style: "code" } satisfies ViewItem]),
       ...(scope.resource === undefined ? [] : [{ ref: "/resource", label: "Path", style: "code" } satisfies ViewItem]),
-      { ref: "/agentId", label: "Machine name", style: "code" },
+      { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
       { ref: "/width", label: "Width", style: "code" },
       ...workspaceTargetKinds.flatMap((kind): ReadonlyArray<ViewItem> =>
         scope.targets[kind] === undefined ? [] : [{ ref: `/targets/${kind}`, label: workspaceTargetLabels[kind], style: "agent" }],

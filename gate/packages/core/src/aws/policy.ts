@@ -58,6 +58,7 @@ import { type AuthorizeRequest, CredentialStamp } from "../authorize-request"
 import { CredentialId } from "../credential"
 import { fold } from "../fold"
 import { GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { Mode } from "../mode"
 import { Glob, globMatches, globMatchesFolded, globRank } from "../pattern"
 import {
@@ -169,6 +170,8 @@ export const AwsPolicy = Schema.Struct({
   rules: Schema.Array(AwsRule),
   /** Per-action grant caps. An override can only tighten the cap in `awsActions`. */
   grantCaps: Schema.Array(AwsGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
   /** The account of each credential. Absent: the policy maps none. */
   credentials: Schema.optionalKey(Schema.Array(CredentialAccount)),
   /** How much LLM request payload text appears on approvals and in History. Absent: `"summary"`. */

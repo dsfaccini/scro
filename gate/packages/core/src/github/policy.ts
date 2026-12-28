@@ -42,6 +42,7 @@
 import { Schema } from "effect"
 import { fold } from "../fold"
 import { capWithin, fitsCap, GrantCap, tighterCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { Mode } from "../mode"
 import { Glob, globMatches, globMatchesFolded, globRank } from "../pattern"
 import {
@@ -275,6 +276,8 @@ export const Policy = Schema.Struct({
   owners: Schema.Array(Owner),
   /** Per-action grant caps. An override can only tighten the cap in `actions`. */
   grantCaps: Schema.Array(GrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
   /** Comment commands that make a bot act, classified as the action they trigger (D25). */
   chatops: Schema.Array(ChatopsCommand),
   /** The credential whose token covers each owner (D181). Absent: the policy maps none. */

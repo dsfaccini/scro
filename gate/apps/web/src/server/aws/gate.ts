@@ -98,6 +98,7 @@ export const awsGate: ServedGate<AwsGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: awsModule.holdMillis,
         summary: awsIntentSummary(record.intent),
         view: awsPresenter.approval(record.intent),
       })

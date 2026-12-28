@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Result } from "effect"
-import { approvalTitle, decodeRenderModel, operationWords, renderBounds } from "./render-model"
+import { approvalTitle, bundleActivateView, decodeRenderModel, operationWords, renderBounds } from "./render-model"
 
 describe("operation words", () => {
   it("read an operation's name as words, a capital first and acronyms in capitals", () => {
@@ -24,6 +24,17 @@ describe("operation words", () => {
     assert.strictEqual(approvalTitle(undefined, "Create or move a branch"), "Create or move a branch")
     assert.strictEqual(approvalTitle("", "Create or move a branch"), "Create or move a branch")
     assert.lengthOf(approvalTitle("x".repeat(200), ""), renderBounds.title)
+  })
+})
+
+describe("a bundle activation's machine", () => {
+  const labels = (groupId: string | null) =>
+    (bundleActivateView({ groupId, members: [] })[0]?.items ?? []).filter((item) => item.ref === "/agentId" || item.ref === "/groupId").map((item) => item.label)
+
+  it("is a cloud job and its run, or a machine and its session group (C-cloud-job-label)", () => {
+    assert.deepStrictEqual(labels("jwt:ci:repo:octo/hello:run:42"), ["Cloud job", "Run"])
+    assert.deepStrictEqual(labels("fw:AAECAwQFBgc:g_sess01"), ["Machine", "Session group"])
+    assert.deepStrictEqual(labels(null), ["Machine"])
   })
 })
 

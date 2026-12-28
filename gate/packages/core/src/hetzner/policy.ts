@@ -11,6 +11,7 @@ import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import { CredentialId } from "../credential"
 import type { PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { agentDimension, makeShadowChecker } from "../shadow"
@@ -61,6 +62,8 @@ export const HetznerGrantCapOverride = Schema.Struct({ action: HetznerActionName
 export const HetznerPolicy = Schema.Struct({
   rules: Schema.Array(HetznerRule),
   grantCaps: Schema.Array(HetznerGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type HetznerPolicy = typeof HetznerPolicy.Type
 
@@ -436,7 +439,7 @@ export const applyHetznerEdits = (policy: HetznerPolicy, edits: ReadonlyArray<He
     }
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(HetznerPolicy)({ rules, grantCaps }),
+    Schema.decodeUnknownResult(HetznerPolicy)({ ...policy, rules, grantCaps }),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
 }

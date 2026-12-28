@@ -610,6 +610,7 @@ const awsOptions = (policy: AwsPolicy, intent: AwsIntent) => {
     action: action.action,
     phrase: awsReachWords[action.action],
     offer: awsGrantOffer(policy, intent),
+    grantDurations: policy.grantDurations,
     capReason: awsActions[action.action].capReason,
     width: (width) => widthWords(policy, intent, action, width),
     preselected: undefined,

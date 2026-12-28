@@ -13,6 +13,7 @@ import { CredentialId } from "../credential"
 import { type GateEditGuideOf, ruleEditGuide } from "../gate-agent-api"
 import type { PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
+import { GrantDurations } from "../grant-durations"
 import { canonicalJson } from "../intent"
 import { revealInvisible } from "../intent-schema"
 import { agentDimension, makeShadowChecker } from "../shadow"
@@ -69,6 +70,8 @@ export const McpGrantCapOverride = Schema.Struct({ action: McpActionNameSchema, 
 export const McpPolicy = Schema.Struct({
   rules: Schema.Array(McpRule),
   grantCaps: Schema.Array(McpGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 }).check(Schema.makeFilter((policy) => grantCapsIssue(meta, policy.grantCaps)))
 export type McpPolicy = typeof McpPolicy.Type
 
@@ -172,7 +175,7 @@ export const mcpRuleSpecificity = (rule: McpRule) => specificityWith(mcpPolicyRu
 export const mcpAllowAllPolicy = (policy: McpPolicy, credentialId: string): McpPolicy => {
   const rule: McpRule = { action: "mcp.tool_call", credential: credentialId, mode: "allow" }
   if (policy.rules.some((r) => sameJson(r, rule))) return policy
-  return { rules: [...policy.rules, rule], grantCaps: policy.grantCaps }
+  return { ...policy, rules: [...policy.rules, rule] }
 }
 
 // --- Rule text & diff --------------------------------------------------------
@@ -534,7 +537,7 @@ export const applyMcpEdits = (policy: McpPolicy, edits: ReadonlyArray<McpPolicyE
     }
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(McpPolicy)({ rules, grantCaps }),
+    Schema.decodeUnknownResult(McpPolicy)({ ...policy, rules, grantCaps }),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
 }

@@ -1,6 +1,6 @@
 // Read-only views of a policy for the policy, proposal and onboarding pages.
 // Pure functions over core's policy model; the browser and the tests share them.
-import type { ActionMeta } from "@scro/core"
+import type { ActionMeta, GrantDurationsChange } from "@scro/core"
 import {
   type ActionName,
   actionNames,
@@ -33,6 +33,7 @@ import {
 } from "@scro/core/github"
 import { Result } from "effect"
 import type { GateReview, PolicyDiff } from "./api"
+import { spanWords } from "./duration"
 
 export interface ActionCategory {
   readonly title: string
@@ -352,9 +353,20 @@ export interface ChangeLine {
   readonly key: string
   readonly text: string
   readonly loosens: boolean
+  /** The line changes what a page offers, and no request's answer. */
+  readonly sameAccess?: boolean
   /** The loophole warnings of a loosening that makes an action `allow`. */
   readonly loopholes: ReadonlyArray<ActionLoophole>
 }
+
+/** Grant durations in words: `15 min, 1 h, 4 h`. */
+export const durationsText = (minutes: ReadonlyArray<number>): string => minutes.map(spanWords).join(", ")
+
+/** A change of the grant durations offered, as one line; none when they stay. It gives agents no access. */
+export const grantDurationsLines = (change: GrantDurationsChange | undefined): ReadonlyArray<ChangeLine> =>
+  change === undefined
+    ? []
+    : [{ key: "grant-durations", text: `Times offered for a grant: ${durationsText(change.before)} → ${durationsText(change.after)}`, loosens: false, sameAccess: true, loopholes: [] }]
 
 /** Another gate's review as change lines: its own lines, after the line saying it was too large to compare. */
 export const gateChangeLines = (review: GateReview): ReadonlyArray<ChangeLine> => [
@@ -369,6 +381,7 @@ export const gateChangeLines = (review: GateReview): ReadonlyArray<ChangeLine> =
       ]
     : []),
   ...review.lines.map((line, i) => ({ key: `line-${i}`, ...line })),
+  ...grantDurationsLines(review.grantDurations),
 ]
 
 /** Another gate's rule warnings as `LoopholeWarnings` shows them: each under the rule's few words. */

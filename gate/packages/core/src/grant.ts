@@ -96,6 +96,15 @@ export const grantGroupContains = (outerGroupId: string | undefined, innerGroupI
 export const GrantAudience = Schema.Literals(["group", "machine"])
 export type GrantAudience = typeof GrantAudience.Type
 
+const cloudJobInstancePattern = /^jwt:[a-z0-9][a-z0-9._-]{0,63}:./
+
+/** Whether the proxy process verified `instanceId` as a run of a cloud job (`jwt:<trust_id>:<key>`). */
+export const isCloudJobInstance = (instanceId: unknown): boolean => typeof instanceId === "string" && cloudJobInstancePattern.test(instanceId)
+
+/** What the approval calls the intent's `agentId`: a cloud job's name or a machine's (C-cloud-job-label). */
+export const agentIdLabel = (intent: object): "Cloud job" | "Machine name" =>
+  "instanceId" in intent && isCloudJobInstance(intent.instanceId) ? "Cloud job" : "Machine name"
+
 /** Human-readable label for a group-scoped grant chip, derived from `instanceId`. */
 export const grantAudienceLabel = (instanceId: string): string => {
   if (instanceId.startsWith("jwt:")) return "This run"

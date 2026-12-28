@@ -13,7 +13,8 @@ import { Sha256Hex } from "../authorize-request"
 import { CredentialId } from "../credential"
 import type { PolicyChangePresentation } from "../gate-module"
 import { capWithin, GrantCap } from "../grant"
-import { sameCanonical } from "../lower-policy"
+import { GrantDurations } from "../grant-durations"
+import { grantDurationsUnchanged, sameCanonical } from "../lower-policy"
 import { Mode } from "../mode"
 import { globRank } from "../pattern"
 import {
@@ -92,6 +93,8 @@ export const PgPolicy = Schema.Struct({
   targets: Schema.Array(PgTargetPin),
   rules: Schema.Array(PgRule),
   grantCaps: Schema.Array(PgGrantCapOverride),
+  /** The minutes the approval page offers for a grant. Absent: `defaultGrantDurations`. Owner-only. */
+  grantDurations: Schema.optionalKey(GrantDurations),
 })
 export type PgPolicy = typeof PgPolicy.Type
 
@@ -329,7 +332,7 @@ export const applyPgEdits = (policy: PgPolicy, edits: ReadonlyArray<PgPolicyEdit
     }
   }
   return Result.mapError(
-    Schema.decodeUnknownResult(PgPolicy)({ targets, rules: policy.rules, grantCaps: policy.grantCaps }),
+    Schema.decodeUnknownResult(PgPolicy)({ ...policy, targets }),
     (error) => new EditConflict({ edit: null, message: error.message }),
   )
 }
@@ -348,6 +351,8 @@ export const lowerPgDesiredPolicy = (
   if (!sameCanonical(base.grantCaps, desired.grantCaps)) {
     return Result.fail("pg grantCaps changes cannot be represented by policy proposal edits")
   }
+  const durations = grantDurationsUnchanged(base, desired)
+  if (!sameCanonical(durations.base, durations.desired)) return Result.fail(durations.message)
   const baseById = new Map<string, PgTargetPin>()
   for (const target of base.targets) baseById.set(target.targetId, target)
   const desiredById = new Map<string, PgTargetPin>()

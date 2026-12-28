@@ -4,7 +4,7 @@ import { Result, Schema } from "effect"
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react"
 import { GateReview, policyInForceOf } from "../lib/api"
 import { errorMessage, postJson, signOnVault } from "../lib/client"
-import { type ActionLoophole, capText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
+import { type ActionLoophole, capText, durationsText, filterMatches, gateChangeLines, gateEmptyMessage, gateRuleWarnings } from "../lib/policy-view"
 import { reads } from "../lib/reads"
 import { formatTime } from "../lib/time"
 import { useUnsavedGuard } from "../lib/unsaved"
@@ -27,6 +27,7 @@ const stripLeadingMode = (text: string, mode: Mode): string =>
 export interface JsonPolicy<R> {
   readonly rules: ReadonlyArray<R>
   readonly grantCaps: ReadonlyArray<{ readonly action: string; readonly cap: GrantCap }>
+  readonly grantDurations?: ReadonlyArray<number>
 }
 
 /** One gate whose policy the panel edits as JSON: its id, its name on the page, its policy schema and how a rule reads. */
@@ -250,7 +251,8 @@ export function JsonPolicyPanel<R extends { readonly action: string; readonly mo
           </Card>
           {afterRules?.(card)}
           {(!searching || filteredCaps.length > 0) && (
-            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap.">
+            <Card title="Grant caps" about="Overrides that tighten an action's built-in grant cap. grantDurations in the policy's JSON sets the times an approval offers, in minutes.">
+              {policy.grantDurations !== undefined && <p className="small">Times offered: {durationsText(policy.grantDurations)}</p>}
               {filteredCaps.length === 0 ? (
                 <p className="muted">Built-in caps.</p>
               ) : (
