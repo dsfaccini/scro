@@ -16,7 +16,7 @@ import {
   revealInvisible,
   targetConditionKeys,
 } from "@scro/core/github"
-import { grantDurationsOf } from "@scro/core"
+import { grantDurationsChange, grantDurationsOf } from "@scro/core"
 import { Result, Schema } from "effect"
 import { type FormEvent, Fragment, type ReactNode, useEffect, useRef, useState } from "react"
 import type { KnownCredentials } from "../lib/api"
@@ -1013,15 +1013,46 @@ function CapEditor({ policy, action, edit }: { readonly policy: Policy; readonly
 }
 
 /** The grant durations the approval page offers, and while editing a field to set them (C-policy-grant-durations). */
-function GrantDurationsField({ policy, edit }: { readonly policy: Policy; readonly edit: Edit | undefined }) {
+function GrantDurationsField({
+  policy,
+  edit,
+  flushRef,
+}: {
+  readonly policy: Policy
+  readonly edit: Edit | undefined
+  readonly flushRef?: { current: ((current: Policy) => Policy | null) | null }
+}) {
   const shown = durationsText(grantDurationsOf(policy))
   const [text, setText] = useState(shown)
   const [error, setError] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
+  const textRef = useRef(text)
+  const shownRef = useRef(shown)
+  textRef.current = text
+  shownRef.current = shown
+  const isEditing = edit !== undefined
   useEffect(() => {
     setText(shown)
     setError(null)
   }, [shown])
+  useEffect(() => {
+    if (flushRef === undefined || !isEditing) return
+    flushRef.current = (current: Policy): Policy | null => {
+      if (textRef.current === shownRef.current) return current
+      const result = setGrantDurations(current, textRef.current)
+      if (Result.isFailure(result)) {
+        setError(result.failure)
+        focusField(input.current)
+        return null
+      }
+      setError(null)
+      setText(durationsText(grantDurationsOf(result.success)))
+      return result.success
+    }
+    return () => {
+      flushRef.current = null
+    }
+  }, [flushRef, isEditing])
   if (edit === undefined) return <p className="small">Times offered: {shown}</p>
   const set = (value: string, focus = true) => {
     const result = setGrantDurations(policy, value)
@@ -1066,7 +1097,7 @@ function GrantDurationsField({ policy, edit }: { readonly policy: Policy; readon
         <Button type="submit" size="sm">
           Set
         </Button>
-        <Button size="sm" disabled={policy.grantDurations === undefined} onClick={() => set("")}>
+        <Button size="sm" disabled={policy.grantDurations === undefined && text === shown} onClick={() => set("")}>
           Use defaults
         </Button>
       </form>
@@ -1486,7 +1517,7 @@ export const policyChanges = (base: Policy, draft: Policy): ReadonlySet<PolicyTa
   }
   if (!same(base.gateLabels, draft.gateLabels) || !same(base.mergeLabels, draft.mergeLabels)) changed.add("labels")
   if (!same(base.chatops, draft.chatops)) changed.add("chatops")
-  if (!same(base.grantCaps, draft.grantCaps) || !same(base.grantDurations, draft.grantDurations)) changed.add("caps")
+  if (!same(base.grantCaps, draft.grantCaps) || grantDurationsChange(base, draft) !== undefined) changed.add("caps")
   return changed
 }
 
@@ -1586,14 +1617,15 @@ export function PolicyView({
   readonly checks?: Readonly<Record<string, CheckState>>
   readonly onCheck?: (credential: string) => void
   readonly vaultUrl?: string | null
-  /** Flushes any timed inline rule removals before reviewing the draft. */
-  readonly flushPendingRef?: { current: (() => Policy) | null }
+  /** Flushes any timed inline rule removals and validates uncommitted fields before reviewing the draft. Returns `null` when an uncommitted field is invalid. */
+  readonly flushPendingRef?: { current: (() => Policy | null) | null }
 }) {
   const [adding, setAdding] = useState<ActionName | null>(null)
   const [pending, setPending] = useState<ReadonlyArray<PendingRuleRemoval>>([])
   const pendingRef = useRef<ReadonlyArray<PendingRuleRemoval>>([])
   const policyRef = useRef(policy)
   const editRef = useRef(edit)
+  const flushDurationsRef = useRef<((current: Policy) => Policy | null) | null>(null)
   const nextPendingId = useRef(1)
   const timers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map())
   const editing = edit !== undefined
@@ -1673,12 +1705,17 @@ export function PolicyView({
   useEffect(() => {
     if (flushPendingRef === undefined) return
     flushPendingRef.current = () => {
+      let current = policyRef.current
+      if (flushDurationsRef.current !== null) {
+        const next = flushDurationsRef.current(current)
+        if (next === null) return null
+        current = next
+      }
       for (const t of timers.current.values()) clearTimeout(t)
       timers.current.clear()
       const indices = [...pendingRef.current].map((p) => p.index).toSorted((a, b) => b - a)
       pendingRef.current = []
       setPending([])
-      let current = policyRef.current
       for (const idx of indices) {
         const res = removeRule(current, idx)
         if (Result.isSuccess(res)) current = res.success
@@ -1934,7 +1971,7 @@ export function PolicyView({
                 })}
           >
             <div className="stack">
-              {!filtering && <GrantDurationsField policy={policy} edit={edit} />}
+              {!filtering && <GrantDurationsField policy={policy} edit={edit} flushRef={flushDurationsRef} />}
               <Fold
                 editing={editing && tab === undefined}
                 filter={filter}

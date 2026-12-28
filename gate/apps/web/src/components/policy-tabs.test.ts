@@ -16,6 +16,7 @@ describe("C241: the policy page's tabs while searching and editing", () => {
     assert.deepStrictEqual([...policyChanges(base, base)], [])
     assert.deepStrictEqual([...policyChanges(base, { ...base, owners: ["octo", "acme"] })], ["owners"])
     assert.deepStrictEqual([...policyChanges(base, { ...base, grantDurations: [30] })], ["caps"])
+    assert.deepStrictEqual([...policyChanges({ ...base, grantDurations: [15, 60, 240, 480, 1440] }, base)], [])
     assert.deepStrictEqual([...policyChanges(base, { ...base, gateLabels: [...base.gateLabels, "deploy-*"], rules: [] })].sort(), ["actions", "labels"])
   })
 })

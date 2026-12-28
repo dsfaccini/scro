@@ -3,7 +3,7 @@
  */
 import { Result } from "effect"
 import type { GatePresenter, GrantPresentation } from "../gate-module"
-import { agentIdLabel, grantOfferGroup } from "../grant"
+import { agentIdLabel, grantOfferGroup, isCloudJobInstance } from "../grant"
 import { canonicalJson } from "../intent"
 import {
   boundText,
@@ -44,7 +44,7 @@ const grantView = (intent: object, scope: PgGrantScope): GrantPresentation => ({
     { label: "Action", ref: "/action", style: "code" },
     { label: "Target", ref: "/targetId", style: "code" },
     { label: "Operation", ref: "/operationId", style: "code" },
-    ...(scope.groupId === undefined ? [] : [{ label: "Session group", ref: "/groupId", style: "code" as const }]),
+    ...(scope.groupId === undefined ? [] : [{ label: isCloudJobInstance(scope.groupId) ? "Run" : "Session group", ref: "/groupId", style: "code" } satisfies ViewItem]),
     { label: agentIdLabel(intent), ref: "/agentId", style: "code" },
     { label: "Minutes", ref: "/limit/minutes", style: "plain" },
     { label: "Uses", ref: "/limit/uses", style: "plain" },
