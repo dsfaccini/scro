@@ -12,9 +12,11 @@ import (
 // TokenExpiriesPath is the token expiry read (docs/seam.md §9).
 const TokenExpiriesPath = "/v1/token-expiries"
 
-// Tokens gives the stored capability tokens; the server's adapter implements it.
+// Tokens gives the stored capability tokens and JWT trusts; the server's
+// adapter implements it.
 type Tokens interface {
 	Tokens() []store.Token
+	JWTTrusts() []store.JWTTrust
 }
 
 type tokenExpiryView struct {

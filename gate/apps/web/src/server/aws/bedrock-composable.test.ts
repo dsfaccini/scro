@@ -13,6 +13,7 @@ import {
   type AwsPolicy,
   buildAwsIntent,
   callAccount,
+  callCredentialKey,
   classifyAwsCall,
   evaluateAws,
   gatherAwsIntent,
@@ -63,9 +64,9 @@ const seedBedrockApproval = (id: string, model: string, guardrail?: string) =>
     })
     const credAcc = callAccount(policy, call.credential_ids)
     const classified = Result.getOrThrow(classifyAwsCall(call, credAcc === undefined ? {} : { credentialAccount: credAcc }))
-    const decision = evaluateAws(policy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc) })
+    const decision = evaluateAws(policy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc, callCredentialKey(policy, call)) })
     const gathered = yield* gatherAwsIntent(call, decision, policy)
-    const choice = awsCredentialChoice(policy, call.credential_ids)
+    const choice = awsCredentialChoice(policy, call.credential_ids, call.credential_stamps)
     if (choice._tag === "Refused") return assert.fail(choice.message)
     const intent = buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
     const { outcome } = yield* flow.decide(call, new AbortController().signal)
@@ -199,9 +200,9 @@ describe("AWS Bedrock composable server routes (#69 Part 2a)", () => {
           })
           const credAcc = callAccount(awsPolicy, call.credential_ids)
           const classified = Result.getOrThrow(classifyAwsCall(call, credAcc === undefined ? {} : { credentialAccount: credAcc }))
-          const decision = evaluateAws(awsPolicy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc) })
+          const decision = evaluateAws(awsPolicy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc, callCredentialKey(awsPolicy, call)) })
           const gathered = yield* gatherAwsIntent(call, decision, awsPolicy)
-          const choice = awsCredentialChoice(awsPolicy, call.credential_ids)
+          const choice = awsCredentialChoice(awsPolicy, call.credential_ids, call.credential_stamps)
           if (choice._tag === "Refused") return assert.fail(choice.message)
           return buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
         })
@@ -270,9 +271,9 @@ describe("AWS Bedrock composable server routes (#69 Part 2a)", () => {
           })
           const credAcc = callAccount(awsPolicy, call.credential_ids)
           const classified = Result.getOrThrow(classifyAwsCall(call, credAcc === undefined ? {} : { credentialAccount: credAcc }))
-          const decision = evaluateAws(awsPolicy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc) })
+          const decision = evaluateAws(awsPolicy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc, callCredentialKey(awsPolicy, call)) })
           const gathered = yield* gatherAwsIntent(call, decision, awsPolicy)
-          const choice = awsCredentialChoice(awsPolicy, call.credential_ids)
+          const choice = awsCredentialChoice(awsPolicy, call.credential_ids, call.credential_stamps)
           if (choice._tag === "Refused") return assert.fail(choice.message)
           return buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
         })

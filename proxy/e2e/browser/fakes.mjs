@@ -356,6 +356,7 @@ const DRAFTS = {
   badbaseAAAAAAAAAAAAAAA: { vector: "policy-normal", sign: true, badBase: true },
   cfProposalAAAAAAAAAAAA: { vector: "policy-proposal", sign: true, present: cloudflareProposal },
   stopAskingAAAAAAAAAAAA: { vector: "policy-stop-asking", sign: true },
+  firstAccountAAAAAAAAAA: { vector: "policy-aws-first-account", sign: true },
 };
 
 function approvalModel(id) {

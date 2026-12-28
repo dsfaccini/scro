@@ -30,6 +30,7 @@ import { Base64 } from "effect/encoding"
 import {
   type AuthorizeRequest,
   bodyPreviewLimitOf,
+  CredentialStamp,
   effectiveBodyPreviewLimit,
   formatBodyPreviewLimit,
   Signing,
@@ -101,8 +102,16 @@ export const AwsIntentAction = Schema.Struct({
 })
 export type AwsIntentAction = typeof AwsIntentAction.Type
 
-/** The credential the request goes out with, and the account the credential map gives it; absent when it gives none. */
-export const AwsIntentCredential = Schema.Struct({ id: Schema.NonEmptyString, account: Schema.optionalKey(AccountId) })
+/**
+ * The credential the request goes out with, the account the credential map
+ * gives it, absent when it gives none, and the credential stamp of its key
+ * pair, absent on an intent from before grants kept the key.
+ */
+export const AwsIntentCredential = Schema.Struct({
+  id: Schema.NonEmptyString,
+  account: Schema.optionalKey(AccountId),
+  stamp: Schema.optionalKey(CredentialStamp),
+})
 export type AwsIntentCredential = typeof AwsIntentCredential.Type
 
 const awsRequestFields = {
@@ -711,7 +720,7 @@ export const awsIntentMatchesCredential = (intent: AwsIntent, credential: AwsInt
 export const awsUnapprovable = (credential: AwsIntentCredential, mapped: string | undefined): string | undefined => {
   const { id } = credential
   if (credential.account !== undefined) return undefined
-  if (mapped === undefined) return `the policy maps ${id} to no account, so no approval can let it through\nMap ${id} to its account on the policy page.`
+  if (mapped === undefined) return `the policy maps ${id} to no account, so no approval can let it through\nPropose its account: a MapCredential edit with scro policy propose --gate aws. The person can also map it on the policy page.`
   return `scro has not confirmed that ${id} is in account ${mapped}, so no approval can let it through\nIts account check failed or has not run for this key pair; scro checks again on a later call.`
 }
 
@@ -739,7 +748,7 @@ export const awsIntentCallAction = (intent: AwsIntent, index: number): AwsCallAc
       where: "",
     }
   }
-  const { account } = intent.credential
+  const { account, id, stamp } = intent.credential
   return {
     action: action.action,
     ...(action.operation === undefined ? {} : { operation: action.operation }),
@@ -751,6 +760,7 @@ export const awsIntentCallAction = (intent: AwsIntent, index: number): AwsCallAc
       operation: intent.request.operation,
       region: signing.region,
       ...(account === undefined ? {} : { credentialAccount: account }),
+      ...(account === undefined || stamp === undefined ? {} : { credentialKey: { id, stamp } }),
     },
   }
 }

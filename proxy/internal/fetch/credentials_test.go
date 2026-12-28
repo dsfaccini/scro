@@ -53,6 +53,12 @@ func TestCredentialsRead(t *testing.T) {
 			},
 		},
 		store.Credential{ID: "openai-x8k2m4pq", Label: "no gate", Placeholder: "scro-openai-x8k2m4pq"})
+	hs.state.tokens = append(hs.state.tokens,
+		store.Token{AgentID: "Laptop", Credentials: []string{"github-k3n9x2ab", "aws-eu"}},
+		store.Token{AgentID: "laptop", Credentials: []string{"aws-eu"}},
+		store.Token{AgentID: "phone", Credentials: []string{"github-k3n9x2ab"}})
+	hs.state.trusts = append(hs.state.trusts, store.JWTTrust{AgentID: "ci", Credentials: []string{"aws-eu"}})
+	awsEUStamp := hs.state.creds[len(hs.state.creds)-2].Stamp()
 	hs.state.mu.Unlock()
 	w := hs.readCredentials(t, http.MethodGet, seamSecret)
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Cache-Control") != "no-store" {
@@ -72,9 +78,18 @@ func TestCredentialsRead(t *testing.T) {
 		if gate == "" {
 			t.Fatalf("credential %v: want non-empty gate", c)
 		}
-		allowedKeys := len(c) == 4
-		if gate == "aws" && len(c) == 5 {
-			_, allowedKeys = c["sts_regions"]
+		allowed := []string{"id", "gate", "group", "label"}
+		if gate == "aws" {
+			allowed = append(allowed, "stamp", "agents")
+			if _, has := c["sts_regions"]; has {
+				allowed = append(allowed, "sts_regions")
+			}
+		}
+		allowedKeys := len(c) == len(allowed)
+		for _, key := range allowed {
+			if _, has := c[key]; !has {
+				allowedKeys = false
+			}
 		}
 		if !allowedKeys {
 			t.Fatalf("credential %v: unexpected keys", c)
@@ -106,6 +121,17 @@ func TestCredentialsRead(t *testing.T) {
 	}
 	if !slices.Equal(regions, []string{"us-east-2", "eu-west-1", "eu-central-1"}) {
 		t.Fatalf("aws-eu sts_regions = %v, want [us-east-2 eu-west-1 eu-central-1]", regions)
+	}
+	if awsEU["stamp"] != awsEUStamp {
+		t.Fatalf("aws-eu stamp = %v, want %s", awsEU["stamp"], awsEUStamp)
+	}
+	if agents, err := json.Marshal(awsEU["agents"]); err != nil || string(agents) != `["ci","laptop"]` {
+		t.Fatalf("aws-eu agents = %s, %v", agents, err)
+	}
+	for _, c := range got.Credentials {
+		if agents, isList := c["agents"].([]any); c["gate"] == "aws" && c["id"] != "aws-eu" && (!isList || len(agents) != 0) {
+			t.Fatalf("a credential no machine holds serves agents %v", c["agents"])
+		}
 	}
 	for _, leak := range []string{"scro-github", "GH_TOKEN", "sealed", "openai", "api.example.com", "ap-northeast-1", "ap-south-1", "ca-central-1", "sa-east-1", "us-gov-west-1"} {
 		if strings.Contains(w.Body.String(), leak) {

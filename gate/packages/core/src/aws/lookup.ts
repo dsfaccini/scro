@@ -39,7 +39,7 @@ import type { CallerAccount } from "./account-check"
 import { classifyAwsRead } from "./classify"
 import { isAccountId } from "./classify/arn"
 import { canonicalSafe, documentDepth } from "./intent"
-import { type AwsCallAction, type AwsLookedUp, type AwsPolicy, awsCallActions, callAccount, evaluateAws, targetAccount } from "./policy"
+import { type AwsCallAction, type AwsLookedUp, type AwsPolicy, awsCallActions, callAccount, callCredentialKey, evaluateAws, targetAccount } from "./policy"
 import { type AwsReadCall, readAwsCall } from "./read"
 import { Refusal } from "./read/refusal"
 import { parseXml, type XmlElement } from "./read/xml"
@@ -642,7 +642,7 @@ export const classifyAwsWithLookups = (
     const region = call.signing?.region ?? ""
     const account = callAccount(policy, call.credential_ids)
     const classified = yield* Effect.fromResult(classifyAwsRead(read, { url: call.url, region }, account === undefined ? {} : { credentialAccount: account }))
-    const actions = awsCallActions(classified, account)
+    const actions = awsCallActions(classified, account, callCredentialKey(policy, call))
     const [credentialId] = call.credential_ids
     const decision = evaluateAws(policy, { agentId: call.agent_id, actions })
     if (decision.mode !== "ask" || credentialId === undefined || call.credential_ids.length !== 1) return { url: classified.url, actions }

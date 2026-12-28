@@ -14,6 +14,7 @@ import {
   type AwsPolicy,
   buildAwsIntent,
   callAccount,
+  callCredentialKey,
   classifyAwsCall,
   evaluateAws,
   gatherAwsIntent,
@@ -375,9 +376,9 @@ describe("GCP vertex.invoke composable server routes (#69 Part 2b)", () => {
           })
           const credAcc = callAccount(s3Policy, call.credential_ids)
           const classified = Result.getOrThrow(classifyAwsCall(call, credAcc === undefined ? {} : { credentialAccount: credAcc }))
-          const decision = evaluateAws(s3Policy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc) })
+          const decision = evaluateAws(s3Policy, { agentId: call.agent_id, actions: awsCallActions(classified, credAcc, callCredentialKey(s3Policy, call)) })
           const gathered = yield* gatherAwsIntent(call, decision, s3Policy)
-          const choice = awsCredentialChoice(s3Policy, call.credential_ids)
+          const choice = awsCredentialChoice(s3Policy, call.credential_ids, call.credential_stamps)
           if (choice._tag === "Refused") return assert.fail(choice.message)
           return buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
         })

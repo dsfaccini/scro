@@ -25,7 +25,7 @@ import {
 import { awsActions } from "./actions"
 import { awsModels } from "./models.gen"
 import { applyAwsEdits } from "./proposal"
-import { type AwsPolicy, awsCallActions, awsCredentialChoice, awsDefaultPolicy, awsPayloadVisibilityOf, callAccount, evaluateAws } from "./policy"
+import { type AwsPolicy, awsCallActions, awsCredentialChoice, awsDefaultPolicy, awsPayloadVisibilityOf, callAccount, callCredentialKey, evaluateAws } from "./policy"
 import { awsApprovalContext, awsAskedAction, awsGrantOffer, awsPresenter } from "./present"
 import { awsSignedAction } from "./recheck"
 import { bodyText, captured, call as testCall, withBody } from "./read/test-call"
@@ -54,10 +54,10 @@ const intentFor = (c: ReadableCall, p: AwsPolicy = policy) =>
     const call = yield* authorize(c)
     const credentialAccount = callAccount(p, call.credential_ids)
     const classified = Result.getOrThrow(classifyAwsCall(call, credentialAccount === undefined ? {} : { credentialAccount }))
-    const actions = awsCallActions(classified, credentialAccount)
+    const actions = awsCallActions(classified, credentialAccount, callCredentialKey(p, call))
     const decision = evaluateAws(p, { agentId: call.agent_id, actions })
     const gathered = yield* gatherAwsIntent(call, decision, p)
-    const choice = awsCredentialChoice(p, call.credential_ids)
+    const choice = awsCredentialChoice(p, call.credential_ids, call.credential_stamps)
     if (choice._tag === "Refused") throw new Error(choice.message)
     const intent = buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
     return { call, actions, decision, gathered, intent, text: Result.getOrThrow(canonicalJson(intent)) }
@@ -201,7 +201,7 @@ describe("the AWS intent", () => {
       assert.deepStrictEqual(intent.request.signing, call.signing)
       assert.strictEqual(intent.request.userAgent, "Botocore/1.45.8")
       assert.strictEqual(intent.request.operation, "CreateRole")
-      assert.deepStrictEqual(intent.credential, { id: "aws-main", account })
+      assert.deepStrictEqual(intent.credential, { id: "aws-main", account, stamp: "5a".repeat(16) })
       assert.deepStrictEqual(intent.documents.map((d) => d.key), ["document:AssumeRolePolicyDocument"])
       assert.include(findingKinds(intent), "other-account")
       // The fingerprint keeps the keyed digest; the intent, which the store and the vault page hold, none (spar-13 §4).

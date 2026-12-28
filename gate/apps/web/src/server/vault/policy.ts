@@ -7,7 +7,8 @@
  * context line per loosening that needs a loophole warning, the waiting
  * requests it lets through, what it ends (in-force-now §4.4), and the base
  * version's signed change. Finish checks the loosening confirm (C15, C17),
- * verifies the assertion over `SHA-256(change)` and stores the version.
+ * verifies the assertion over `SHA-256(change)`, gathers a proposal's
+ * evidence again and stores the version only when it is what was signed.
  */
 import {
   canonicalJson,
@@ -27,6 +28,7 @@ import type { ServedGate } from "../authorize/served-gate"
 import { Ceremonies } from "../ceremonies"
 import { type GateServices, servedGate } from "../gate-registry"
 import { DraftProposal, PolicyDrafts } from "../policy/drafts"
+import { recheckEvidence } from "../policy/evidence"
 import {
   checkBase,
   closedProposalError,
@@ -101,10 +103,10 @@ const begin = <T extends GateTypes>(
             ),
           ]
         : []
-    const credentialWarnings =
-      gate.policyPages.signingContext === undefined
-        ? []
-        : (yield* gate.policyPages.signingContext(policy)).slice(0, Math.max(0, renderBounds.context - resign.length))
+    // What the edits change in effect shows whole: evidence whose lines do not fit is refused where it is gathered.
+    const reach = (proposal?.evidence?.lines ?? []).map((line) => contextLine("What this changes", line, "danger"))
+    const signing = gate.policyPages.signingContext === undefined ? [] : yield* gate.policyPages.signingContext(policy)
+    const credentialWarnings = [...reach, ...signing].slice(0, Math.max(0, renderBounds.context - resign.length))
     const review = policyReview(gate, inForce, policy, proposal !== null)
     const before = resign.length + credentialWarnings.length
     const warnings = policyWarningContext(review.loopholes, review.ruleWarnings, renderBounds.context - before)
@@ -116,7 +118,7 @@ const begin = <T extends GateTypes>(
       gate: gate.module.id,
       ceremony: "policy.version",
       signed: { change, nonce },
-      view: policyVersionView(proposal !== null, gate.policyPages.changeNamesGate),
+      view: policyVersionView(proposal !== null, gate.policyPages.changeNamesGate, proposal?.evidence !== undefined),
       context: [
         ...resign,
         ...credentialWarnings,
@@ -185,6 +187,11 @@ const finish = <T extends GateTypes>(
                 ? "stale_policy"
                 : "passkeys_unavailable",
         `${err.code}: ${err.message}`,
+      )
+    }
+    if (proposal !== null) {
+      yield* recheckEvidence(gate, inForce.policy, proposal).pipe(
+        Effect.mapError((refused) => vaultError("stale_proposal", `This version was not stored: ${refused.message}.`)),
       )
     }
     const signatureText = JSON.stringify(body.assertion)

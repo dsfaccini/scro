@@ -28,6 +28,19 @@
   you send the request again yourself.
 - scro looks up on AWS what some requests change, such as a bucket policy,
   before it asks the person. A request whose lookup failed is denied.
+- When scro answers that the policy maps the credential to no account, propose
+  its account:
+  1. Read the account with `aws sts get-caller-identity`, sent with that
+     credential's placeholder.
+  2. Write `[{"_tag":"MapCredential","credential":"<id>","account":"<account>"}]`
+     to a file. Take the id from the message or from `scro key list`.
+  3. Run `scro policy propose edits.json --gate aws --reason "<why>"`.
+  4. Give the person the link. Once they signed it, send the request again.
+- scro refuses a `MapCredential` edit beside another edit, for a credential this
+  machine does not hold, and for one the policy already maps. Ask the person to
+  change or remove a mapping on the policy page.
+- A grant on AWS covers one key pair. A request with another key, or with a key
+  the person stored again, asks again.
 - `scro setup aws` writes S3 path-style addressing to `AWS_CONFIG_FILE` or
   `~/.aws/config` — run it once after an AWS credential is in the vault, and
   again when an S3 call fails on a bucket's own host, such as

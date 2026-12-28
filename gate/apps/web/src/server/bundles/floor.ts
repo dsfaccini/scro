@@ -58,6 +58,7 @@ import { RailwayGrantScope, RailwayPolicy, railwayFactsRules } from "@scro/core/
 import { Effect, Option, Result, Schema } from "effect"
 import type { ServedGate } from "../authorize/served-gate"
 import type { AnyGate, GateServices } from "../gate-registry"
+import type { ProxyCredentials } from "../proxy-credentials"
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
 const optString = (obj: Record<string, unknown>, key: string): string | undefined => {
@@ -65,6 +66,17 @@ const optString = (obj: Record<string, unknown>, key: string): string | undefine
   return typeof val === "string" ? val : undefined
 }
 const utf8Bytes = (text: string): number => new TextEncoder().encode(text).length
+
+/**
+ * `scope` without the credential a gate binds at activation
+ * (`ApprovalPages.bindBundleScope`), so a template copied from a grant
+ * outlives a key stored again.
+ */
+const withoutBinding = <T extends GateTypes, R>(served: ServedGate<T, R>, scope: Record<string, unknown>): Record<string, unknown> => {
+  if (served.pages.bindBundleScope === undefined) return scope
+  const { credential: _, ...rest } = scope
+  return rest
+}
 
 /** Removes `agentId`, `groupId`, and `limit` so template member scopes stay activation-independent. */
 export const stripActivationFields = (scope: Record<string, unknown>): Record<string, unknown> => {
@@ -471,7 +483,7 @@ export const validateTemplateMember = (input: {
       if (meta.locked) {
         return fail("locked", `${served.module.id} ${action} is locked and can never be granted.`)
       }
-      const cleanScope = stripActivationFields(input.scope)
+      const cleanScope = withoutBinding(served, stripActivationFields(input.scope))
       if (optString(cleanScope, "width") === teardownWidth) {
         return fail("teardown_excluded", "A teardown grant deletes what one approved create makes, so a bundle cannot hold it.")
       }
@@ -648,11 +660,16 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
     readonly groupId: string | undefined
     readonly limit: GrantLimit
     readonly now: number
+    /**
+     * The scope this member's signed activation holds, when one is checked
+     * again before its grants are stored; `null` when it holds none.
+     */
+    readonly signedScope?: Readonly<Record<string, unknown>> | null | undefined
   },
 ): Effect.Effect<
   Result.Result<BundleActivationMember, { readonly code: "template_stale" | "policy_floor_failed" | "standing_deny"; readonly violation: BundleFloorViolation }>,
   never,
-  R
+  R | ProxyCredentials
 > =>
   Effect.gen(function* () {
     const { member, policy, agentId, groupId, limit, now } = input
@@ -736,8 +753,20 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
     if (mode === "deny") {
       return failFloor("policy_denied", `${member.gate} ${member.action} is denied by the standing policy.`)
     }
+    // A grant this activation would mint names what the gate binds it to; one checked again keeps what the person signed.
+    const bind = served.pages.bindBundleScope
+    const bound: Result.Result<Record<string, unknown>, string> =
+      mode === "allow" || bind === undefined
+        ? Result.succeed(cleanScope)
+        : input.signedScope === null
+          ? Result.fail("its policy changed since you opened this page. Open the activation again.")
+          : input.signedScope !== undefined
+          ? Result.succeed(stripActivationFields(input.signedScope))
+          : yield* bind({ policy, agentId, scope: cleanScope })
+    if (Result.isFailure(bound)) return failFloor("unbound_scope", `${member.gate} ${member.action}: ${bound.failure}`)
+    const boundScope = bound.success
     // Check active 1-hour standing denies.
-    const denies = yield* memberStandingDenies(served, { policy, agentId, scope: cleanScope, limit, now })
+    const denies = yield* memberStandingDenies(served, { policy, agentId, scope: boundScope, limit, now })
     if (denies.length > 0) {
       return Result.fail({
         code: "standing_deny" as const,
@@ -762,7 +791,7 @@ export const revalidateActivationMember = <T extends GateTypes, R>(
       })
     }
     const fullCandidate = {
-      ...cleanScope,
+      ...boundScope,
       agentId,
       ...(groupId === undefined ? {} : { groupId }),
       limit,

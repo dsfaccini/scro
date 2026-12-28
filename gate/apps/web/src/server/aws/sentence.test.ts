@@ -29,7 +29,7 @@ const intentFor = (raw: ReadableCall, policy: AwsPolicy = awsPolicy) =>
       url: classified.url,
       decision,
       gathered: yield* gatherAwsIntent(call, decision, policy),
-      credential: { id: "aws-main", account: credentialAccount },
+      credential: { id: "aws-main", account: credentialAccount, stamp: "5a".repeat(16) },
       bodyHmac: "0".repeat(64),
     })
   })

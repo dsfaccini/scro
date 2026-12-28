@@ -378,6 +378,8 @@ const evaluateActivationMembers = (input: {
   readonly groupId: string | undefined
   readonly now: number
   readonly inTx: boolean
+  /** The scopes of the signed activation this checks again, by member key. */
+  readonly signedScopes?: ReadonlyMap<string, Readonly<Record<string, unknown>>>
 }): Effect.Effect<Result.Result<EvaluateActivationSuccess, EvaluateActivationFailure>, never, import("../gate-registry").GateServices> =>
   Effect.gen(function* () {
     const gateById = new Map(input.gates.map((g) => [g.id, g]))
@@ -403,6 +405,7 @@ const evaluateActivationMembers = (input: {
             groupId: input.groupId,
             limit,
             now: input.now,
+            signedScope: input.signedScopes === undefined ? undefined : (input.signedScopes.get(member.memberKey) ?? null),
           })
         }),
       )
@@ -616,6 +619,7 @@ export const bundleActivateFinish = vaultCall(
           groupId: data.groupId ?? undefined,
           now,
           inTx: true,
+          signedScopes: new Map(signedChange.members.flatMap((m) => (m.scope === null ? [] : [[m.memberKey, m.scope]]))),
         })
         if (Result.isFailure(rechecked)) {
           return yield* vaultErrorToFence(rechecked.failure.code, rechecked.failure.message)

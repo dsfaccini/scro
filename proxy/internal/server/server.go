@@ -996,6 +996,11 @@ func (a *adapter) Tokens() []store.Token {
 	return a.store.Snapshot().Tokens
 }
 
+// JWTTrusts implements fetch.Tokens.
+func (a *adapter) JWTTrusts() []store.JWTTrust {
+	return a.store.JWTTrusts()
+}
+
 // Agents lists the stored tokens' agent ids, sorted and unique, for
 // GET /v1/agents.
 func (a *adapter) Agents() []string {

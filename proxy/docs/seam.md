@@ -1190,7 +1190,8 @@ carry a gate from the fetch listener, the credential read:
 ```
 GET {fetch listener}/v1/credentials
 Authorization: Bearer {seam secret}
-→ 200 {"credentials": [{"id": "github-k3n9x2ab", "gate": "github", "group": "github", "label": "acme org"}]}
+→ 200 {"credentials": [{"id": "github-k3n9x2ab", "gate": "github", "group": "github", "label": "acme org"},
+  {"id": "aws-main", "gate": "aws", "group": "", "label": "", "sts_regions": ["eu-west-1"], "stamp": "9f86d081884c7d659a2feaa0c55ad015", "agents": ["ci", "laptop"]}]}
 ```
 
 - `id` is the credential id, `gate` the gate id, `group` the credential
@@ -1203,6 +1204,14 @@ Authorization: Bearer {seam secret}
   gate, in `state.json` order. A credential without a gate is left out: the
   gate process never reads with it or picks it. No other member: no secret,
   placeholder, env name, raw rule or record MAC.
+- **An `aws` credential also names its key pair and its holders**: `stamp` is
+  the credential stamp, as `credential_stamps` carries it (§1), and `agents`
+  the agent ids that may use the credential, sorted and without duplicates,
+  `[]` when none does. An agent id is the machine name of a stored token
+  that lists the credential, expired or not, or the agent id of a JWT trust
+  that lists it. Both are absent on every other gate. The AWS gate reads them
+  to check a proposed first account and to bind a bundle's AWS grant to one
+  key pair, never to allow a request (C-aws-initial-map-proposal).
 - **Only while unlocked.** The unlock verified every record MAC and the state
   MAC, and every later credential change is the proxy process's own. While
   locked, and before the first unlock, it answers `503`

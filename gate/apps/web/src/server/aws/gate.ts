@@ -55,7 +55,7 @@ export const awsModule: GateModule<AwsGateTypes> = {
   policyDenied: (decision) => Effect.succeed(awsPolicyDenyMessage(decision)),
   describe: awsActionText,
   denyAnswer,
-  chooseCredential: (call, _classified, policy) => awsCredentialChoice(policy, call.credential_ids),
+  chooseCredential: (call, _classified, policy) => awsCredentialChoice(policy, call.credential_ids, call.credential_stamps),
   coveringGrants: coveringAwsGrants,
   gatherIntent: gatherAwsIntent,
   buildIntent: buildAwsIntent,

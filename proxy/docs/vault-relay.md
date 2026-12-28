@@ -110,13 +110,13 @@ relay's own refusals (`404`, `413`, `502`, `503`) use the same shape
 | 409 | `grant_refused` | the grant fails the re-check against the policy in force |
 | 409 | `stale_policy` | the draft's base is no longer the version in force |
 | 409 | `standing_deny` | the version would allow a request the person denied for an hour, and that deny still stands (C273) |
-| 409 | `stale_proposal` | a newer version is in force than the proposal's base |
+| 409 | `stale_proposal` | a newer version is in force than the proposal's base, or the proposal's evidence no longer holds (section 3, `policy.finish`) |
 | 409 | `closed_proposal` | the proposal was applied or rejected |
 | 409 | `loosening_unconfirmed` | the version or bundle template needs the review confirm and `confirm_loosening` is false |
 | 409 | `high_impact_unconfirmed` | the bundle template or activation contains high-impact member action(s) and `confirm_high_impact` is false |
 | 409 | `stale_bundle` | the bundle template changed since the proposal was opened |
 | 409 | `template_stale` | the signed bundle template was removed/replaced or a member's loophole warning or high-impact flag drifted since signing |
-| 409 | `policy_floor_failed` | a bundle member violates a current policy floor (`locked`, `grantCap = none`, limit over cap/maxLimit, missing exclusion, standing deny policy mode) |
+| 409 | `policy_floor_failed` | a bundle member violates a current policy floor (`locked`, `grantCap = none`, limit over cap/maxLimit, missing exclusion, standing deny policy mode), or an AWS member matches no single key pair the machine holds (C-aws-initial-map-proposal) |
 | 409 | `policy_changed` | a served gate's policy changed between `bundle_activate.begin` and `bundle_activate.finish` |
 | 409 | `already_allowed` | every member of the bundle activation is already allowed by standing policy |
 | 409 | `not_frozen` | the freeze ended or changed |
@@ -313,6 +313,11 @@ D75 change, exactly as `server/policy/sign.ts` `policyChange` does:
 Every gate but GitHub's adds `"gate": "<gate id>"` (C74), so a signature
 never reads as another gate's version.
 
+A proposal that a gate accepts only on what it read elsewhere adds
+`"evidence": {…}`, today an AWS credential's first account
+(C-aws-initial-map-proposal). The view shows it as `/evidence`, and a
+"What this changes" context line in tone `danger` states each effect.
+
 The model's `context` ends with an "Also lets through, waiting now" line for
 each waiting approval of any agent the version allows, with a count line past
 the 32 (C191), then an "Ends, because …" line for each yes the version ends (C246). The model's `summary` is the effective diff against `reviewBaseline`. Its
@@ -343,7 +348,7 @@ or is too large to compare, as today (gate D76, D258). The page's wider rule
 in step 3 is the page's own. The confirm rides finish, not begin: the page learns
 whether to ask only from the model that begin returns, and it builds the
 assertion options itself, so the gate can no longer withhold them. The check
-stays on the server, as gate D76 requires. The gate then verifies the assertion over `SHA-256(change)` (`403`), requires `signer.kind === "unlocks"` (`403 unlocks_required`), and stores the version in one transaction that rechecks the base (`409 stale_policy` or `stale_proposal`), applies the proposal (`finishPolicySignature`) and settles the waiting approvals the version allows.
+stays on the server, as gate D76 requires. The gate then verifies the assertion over `SHA-256(change)` (`403`), requires `signer.kind === "unlocks"` (`403 unlocks_required`), gathers a signed `evidence` again and refuses any difference (`409 stale_proposal`), and stores the version in one transaction that rechecks the base (`409 stale_policy` or `stale_proposal`), applies the proposal (`finishPolicySignature`) and settles the waiting approvals the version allows.
 
 ### Frozen-branch lift
 

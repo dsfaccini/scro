@@ -24,6 +24,7 @@ import { everyGate, Gates, type GateServices } from "../gate-registry"
 import { ApiError, respond } from "../http"
 import { protectedRead, readAuthenticatedJson, readLocalMeta } from "../sessions"
 import { refuseHeldDraft, standingDeniesAgainst } from "../approvals/standing-denies"
+import { chosenEdits, gatherEvidence } from "./evidence"
 import { enrichReview, storeDraft } from "./handlers"
 import type { StoredProposalOf } from "./proposal-store"
 import { closedProposal, staleProposal } from "./sign"
@@ -86,6 +87,22 @@ const newShadowWarnings = <T extends GateTypes, R>(
   return after.filter((w) => !before.has(shadowKey(w)))
 }
 
+/** Fails when `agentId` has too many open proposals, or made too many in the last hour. */
+const withinLimits = <T extends GateTypes, R>(gate: ServedGate<T, R>, agentId: string, now: number) =>
+  Effect.gen(function* () {
+    const proposals = yield* gate.proposals
+    if ((yield* proposals.countOpen(agentId)) >= maxOpenProposalsPerAgent) {
+      return yield* new ProposalRateLimited({
+        message: `${maxOpenProposalsPerAgent} proposals from this agent are open. Wait until the person applies or rejects one, or withdraw an open proposal.`,
+      })
+    }
+    if ((yield* proposals.countSince(agentId, now - hourMillis)) >= maxProposalsPerAgentPerHour) {
+      return yield* new ProposalRateLimited({
+        message: `This agent made ${maxProposalsPerAgentPerHour} proposals in the last hour. Try again later.`,
+      })
+    }
+  })
+
 /**
  * Records a policy change an agent proposes to `gate`'s policy (D8). It
  * changes nothing until a person signs it on the approver device. The edits
@@ -115,19 +132,22 @@ export const createProposal = <T extends GateTypes, R>(
     const policies = yield* gate.policies
     const sql = yield* SqlClient.SqlClient
     const comparer = gate.policyPages.comparer()
+    // Evidence reads the network, so it is gathered before the transaction, for edits that apply to the policy in force.
+    yield* withinLimits(gate, agentId, yield* Clock.currentTimeMillis)
+    const seen = yield* policies.current
+    const applies = Result.isSuccess(gate.policyPages.applyEdits(seen.policy, change))
+    const evidence = !applies
+      ? undefined
+      : yield* gatherEvidence(gate, { agentId, inForce: seen.policy, edits: change }).pipe(
+          Effect.mapError((refused) => new InvalidProposal({ message: `scro refused the proposal: ${refused.message}.` })),
+        )
     const created = yield* Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
-      if ((yield* proposals.countOpen(agentId)) >= maxOpenProposalsPerAgent) {
-        return yield* new ProposalRateLimited({
-          message: `${maxOpenProposalsPerAgent} proposals from this agent are open. Wait until the person applies or rejects one, or withdraw an open proposal.`,
-        })
-      }
-      if ((yield* proposals.countSince(agentId, now - hourMillis)) >= maxProposalsPerAgentPerHour) {
-        return yield* new ProposalRateLimited({
-          message: `This agent made ${maxProposalsPerAgentPerHour} proposals in the last hour. Try again later.`,
-        })
-      }
+      yield* withinLimits(gate, agentId, now)
       const inForce = yield* policies.current
+      if ((evidence !== undefined || !applies) && inForce.version !== seen.version) {
+        return yield* new InvalidProposal({ message: "The policy changed while scro checked the proposal. Propose it again." })
+      }
       const policy = yield* Effect.fromResult(gate.policyPages.applyEdits(inForce.policy, change)).pipe(
         Effect.mapError(
           (conflict) =>
@@ -209,16 +229,7 @@ export const createProposalFromPolicy = <T extends GateTypes, R>(
     const comparer = gate.policyPages.comparer()
     const created = yield* Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
-      if ((yield* proposals.countOpen(agentId)) >= maxOpenProposalsPerAgent) {
-        return yield* new ProposalRateLimited({
-          message: `${maxOpenProposalsPerAgent} proposals from this agent are open. Wait until the person applies or rejects one, or withdraw an open proposal.`,
-        })
-      }
-      if ((yield* proposals.countSince(agentId, now - hourMillis)) >= maxProposalsPerAgentPerHour) {
-        return yield* new ProposalRateLimited({
-          message: `This agent made ${maxProposalsPerAgentPerHour} proposals in the last hour. Try again later.`,
-        })
-      }
+      yield* withinLimits(gate, agentId, now)
       const inForce = yield* policies.current
       if (inForce.version !== baseVersion) {
         return yield* new StaleBaseProposal({ message: staleBaseMessage(baseVersion, inForce.version) })
@@ -510,7 +521,15 @@ const highImpactInRed = <T extends GateTypes, R>(
   return edits.length === 1 && only !== undefined ? [gate.policyPages.editText(only)] : [issue.change]
 }
 
-/** The review, the edits without effect (by proposal index), and any high-impact lines requiring confirmation. */
+/** What the chosen edits change in effect beyond the policy diff (`PolicyPages.proposalReach`), shown in red. */
+const reachOf = <T extends GateTypes, R>(
+  gate: ServedGate<T, R>,
+  inForce: T["policy"],
+  proposal: StoredProposalOf<T["policy"], T["edit"]>,
+  chosen: ReadonlyArray<number>,
+) => gate.policyPages.proposalReach?.({ inForce, edits: chosenEdits(proposal, chosen) }) ?? Effect.succeed([])
+
+/** The review, the edits without effect (by proposal index), and the lines in red requiring confirmation: a high-impact edit and its `reach`. */
 const reviewOf = <T extends GateTypes, R>(
   gate: ServedGate<T, R>,
   comparer: PolicyComparer<T["policy"], T["edit"]>,
@@ -518,18 +537,16 @@ const reviewOf = <T extends GateTypes, R>(
   policy: T["policy"],
   proposal: StoredProposalOf<T["policy"], T["edit"]>,
   chosen: ReadonlyArray<number>,
+  reach: ReadonlyArray<string>,
 ) => {
-  const edits = chosen.flatMap((index) => {
-    const edit = proposal.edits[index]
-    return edit === undefined ? [] : [edit]
-  })
+  const edits = chosenEdits(proposal, chosen)
   return {
     review: enrichReview(gate, inForce, policy, comparer.review(inForce, policy).json),
     noEffect: comparer.noEffect(inForce, policy, edits).flatMap((i) => {
       const index = chosen[i]
       return index === undefined ? [] : [index]
     }),
-    inRed: highImpactInRed(gate, comparer, inForce, policy, edits),
+    inRed: [...highImpactInRed(gate, comparer, inForce, policy, edits), ...reach],
   }
 }
 
@@ -543,7 +560,15 @@ const detailOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>, propos
     const reviewed =
       applicable === undefined || applicable.applied.length === 0
         ? undefined
-        : reviewOf(gate, comparer, inForce.policy, applicable.policy, proposal, applicable.applied)
+        : reviewOf(
+            gate,
+            comparer,
+            inForce.policy,
+            applicable.policy,
+            proposal,
+            applicable.applied,
+            yield* reachOf(gate, inForce.policy, proposal, applicable.applied),
+          )
     const standingDenies = applicable === undefined || reviewed === undefined ? [] : yield* standingDeniesAgainst(gate, applicable.policy)
     return Response.json({
       version: inForce.version,
@@ -586,7 +611,7 @@ export const reviewProposalEdits = (request: Request) =>
           if (isStale(proposal, inForce.version)) return yield* staleProposal
           const comparer = gate.policyPages.comparer()
           const policy = yield* acceptedPolicy(gate, inForce.policy, proposal, body.edits, comparer)
-          const reviewed = reviewOf(gate, comparer, inForce.policy, policy, proposal, body.edits)
+          const reviewed = reviewOf(gate, comparer, inForce.policy, policy, proposal, body.edits, yield* reachOf(gate, inForce.policy, proposal, body.edits))
           return Response.json({ ...reviewed, review: { ...reviewed.review, standingDenies: yield* standingDeniesAgainst(gate, policy) } })
         }),
       )
@@ -682,19 +707,20 @@ export const createProposalDraft = (request: Request) =>
           const edits = body.edits ?? applicableEditsWith(gate.policyPages.applyEdits, inForce.policy, proposal.edits).applied
           const policy = yield* acceptedPolicy(gate, inForce.policy, proposal, edits, gate.policyPages.comparer())
           if (gate.policyPages.checkProposal !== undefined) {
-            const chosenEdits = edits.flatMap((i) => {
-              const edit = proposal.edits[i]
-              return edit === undefined ? [] : [edit]
-            })
-            const problem = yield* gate.policyPages.checkProposal(chosenEdits)
+            const problem = yield* gate.policyPages.checkProposal(chosenEdits(proposal, edits))
             if (problem !== undefined) return yield* new ApiError({ status: 400, message: problem })
           }
           yield* refuseHeldDraft(gate, policy)
+          const evidence = yield* gatherEvidence(gate, {
+            agentId: proposal.agentId,
+            inForce: inForce.policy,
+            edits: chosenEdits(proposal, edits),
+          }).pipe(Effect.mapError((refused) => new ApiError({ status: 409, message: `scro cannot sign this proposal now: ${refused.message}.` })))
           return yield* storeDraft({
             gate: gate.module.id,
             base: proposal.state.base,
             policy,
-            proposal: { id: proposal.id, edits, all: edits.length === proposal.edits.length },
+            proposal: { id: proposal.id, edits, all: edits.length === proposal.edits.length, ...(evidence === undefined ? {} : { evidence }) },
           })
         }),
       )

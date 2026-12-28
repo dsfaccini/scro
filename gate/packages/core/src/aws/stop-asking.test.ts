@@ -14,7 +14,7 @@ import { sha256 } from "../digest"
 import { classifyAwsCall } from "./classify"
 import { type AwsGrant, awsGrantScopeFor } from "./grant"
 import { buildAwsIntent, gatherAwsIntent } from "./intent"
-import { type AwsPolicy, type AwsRule, awsCallActions, awsCredentialChoice, awsDefaultPolicy, callAccount, evaluateAws } from "./policy"
+import { type AwsPolicy, type AwsRule, awsCallActions, awsCredentialChoice, awsDefaultPolicy, callAccount, callCredentialKey, evaluateAws } from "./policy"
 import { awsAskedAction } from "./present"
 import { call as testCall, type CallOptions } from "./read/test-call"
 import type { ReadableCall } from "./read"
@@ -38,9 +38,9 @@ const intentFor = (c: ReadableCall, p: AwsPolicy = policy) =>
     })
     const credentialAccount = callAccount(p, call.credential_ids)
     const classified = Result.getOrThrow(classifyAwsCall(call, credentialAccount === undefined ? {} : { credentialAccount }))
-    const decision = evaluateAws(p, { agentId: call.agent_id, actions: awsCallActions(classified, credentialAccount) })
+    const decision = evaluateAws(p, { agentId: call.agent_id, actions: awsCallActions(classified, credentialAccount, callCredentialKey(p, call)) })
     const gathered = yield* gatherAwsIntent(call, decision, p)
-    const choice = awsCredentialChoice(p, call.credential_ids)
+    const choice = awsCredentialChoice(p, call.credential_ids, call.credential_stamps)
     if (choice._tag === "Refused") return assert.fail(choice.message)
     return buildAwsIntent({ call, url: classified.url, decision, gathered, credential: choice.credential, bodyHmac: "0".repeat(64) })
   })

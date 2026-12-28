@@ -27,7 +27,7 @@ describe("the actions of a gate", () => {
         assert.isAbove(actions.actions.length, 0, gate)
         assert.deepStrictEqual(
           actions.edits.map((e) => e.kind),
-          ["AddRule", "RemoveRule", "SetGrantCap", "RemoveGrantCap"],
+          ["AddRule", "RemoveRule", "SetGrantCap", "RemoveGrantCap", ...(gate === "aws" ? ["MapCredential"] : [])],
           gate,
         )
         // The summaries name the gate as the CLI's --gate takes it.

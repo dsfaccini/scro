@@ -71,6 +71,7 @@ import { makePolicyStore } from "../policy/store"
 import { ProxyCredentials } from "../proxy-credentials"
 import { checkedGrantWith } from "../vault/grant-offer"
 import { awsCheckDraft, awsCredentialMoved } from "./account-checks"
+import { awsBindBundleScope, awsProposalEvidence, awsProposalReach } from "./credential-mapping"
 import { withAwsLookups } from "./read-through"
 
 /** The AWS gate's id (C4), as presets name it. */
@@ -707,6 +708,7 @@ export const awsApprovalPages: ApprovalPages<AwsGateTypes, GateServices> = {
   firstTargets: () => Effect.succeed([]),
   grantText: awsGrantText,
   grantContains: awsGrantContains,
+  bindBundleScope: awsBindBundleScope,
   grantReach: (scope) => `do ${awsGrantText(scope)}`,
   requestSentence,
   requestReach: () => null,
@@ -731,7 +733,7 @@ export const awsPolicyPages: PolicyPages<AwsGateTypes> = {
         name: "credentials",
         base: base.credentials ?? [],
         desired: desired.credentials ?? [],
-        message: "AWS credential map changes (credentials) cannot be proposed via desired policy JSON; edit the AWS credential map separately.",
+        message: "AWS credential map changes (credentials) cannot be proposed via desired policy JSON. Propose a first mapping as one MapCredential edit; only the person changes or removes a mapping, on the policy page.",
       },
       {
         name: "payloadVisibility",
@@ -746,6 +748,8 @@ export const awsPolicyPages: PolicyPages<AwsGateTypes> = {
   shadowedAddedRules: awsShadowedAddedRules,
   changeNamesGate: true,
   checkDraft: (inForce, next, regions) => withAwsLookups(awsCheckDraft(inForce, next, regions)),
+  proposalEvidence: (input) => withAwsLookups(awsProposalEvidence(input)),
+  proposalReach: awsProposalReach,
   credentialRegions: Effect.gen(function* () {
     const list = yield* Effect.option((yield* ProxyCredentials).list)
     const regions: Record<string, ReadonlyArray<string>> = {}

@@ -274,6 +274,7 @@ const startFetchListener = (passkeys: ReadonlyArray<ProxyPasskey>, proxy: ProxyF
             credentials: [
               { id: "github-main", gate: "github", group: "github", label: "octo bot" },
               { id: "cloudflare-main", gate: "cloudflare", group: "cloudflare", label: "" },
+              { id: "aws-ops", gate: "aws", group: "", label: "", sts_regions: ["us-east-1"], stamp: awsStamp, agents: ["ci", "laptop-claude"] },
             ],
           }),
         )
