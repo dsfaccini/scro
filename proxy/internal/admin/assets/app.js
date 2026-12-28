@@ -870,7 +870,7 @@ function run(flow, { refreshAfter = true } = {}) {
       setBusyNotes(false);
       if (linkWaits) {
         linkWaits = false;
-        followLinked();
+        followLinked({ acted });
       } else if (refreshAfter) refresh().catch((err) => showDashboardError(err, { acted }));
     }
   };
@@ -6220,7 +6220,7 @@ let linkFollows = 0;
 
 // followLinked acts on the link once the page has read its lists. A read that
 // a newer status read overtook read no list, so it is done again, once.
-async function followLinked() {
+async function followLinked({ acted = false } = {}) {
   const follow = ++linkFollows;
   if (busy) {
     linkWaits = true;
@@ -6230,12 +6230,13 @@ async function followLinked() {
   closeLayers(0);
   queueSync();
   try {
-    if (!(await refresh())) await refresh();
+    let read = await refresh();
+    if (!read && follow === linkFollows && !busy) read = await refresh();
     if (follow !== linkFollows) return;
     if (busy) linkWaits = Boolean(linked);
-    else openLinked();
+    else if (read) openLinked();
   } catch (err) {
-    showDashboardError(err, { runOpenLinked: follow === linkFollows });
+    showDashboardError(err, { runOpenLinked: follow === linkFollows, acted });
   }
 }
 

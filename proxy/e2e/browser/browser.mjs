@@ -5588,6 +5588,24 @@ await tapApprove();
 const credentialShown = await settle(() => page.evaluate(() => ({ dialog: document.querySelector("dialog[open]:not(#tap)")?.textContent.includes("github-octo") ?? false, hash: location.hash })), (x) => x.dialog);
 expect("credential link: while the vault is locked it says to unlock, and the unlock opens the credential",
   lockedCredential === "Unlock the vault, and the credential opens." && credentialShown.ok && credentialShown.last.hash === "#credentials", [lockedCredential, credentialShown.last]);
+// When the read after an unlock with a waiting link fails, the banner says the page is not up to date, not that the unlock failed.
+await lockForLink();
+await openLink("#mint=laptop-stale&cidr=100.64.0.10/32&host=broker.test");
+await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
+await page.selectOption("#unlock-duration", String(3600));
+await page.click("#unlock-button");
+await page.waitForSelector("#tap[open] .tap-body");
+await setRoute("https://broker.test/v1/status", (route) => route.fulfill({
+  status: 500,
+  json: { error: "internal", message: "status read failed" },
+  headers: { "cache-control": "no-store" },
+}));
+await tapApprove();
+await page.waitForSelector("#error:not([hidden])", { timeout: 15000 });
+const unlockStaleErr = (await text("#error p"))[0];
+await clearRoute("https://broker.test/v1/status");
+expect("link after unlock: a failed post-unlock read says Not up to date, not Not done",
+  unlockStaleErr.startsWith("Not up to date: "), unlockStaleErr);
 // A link opened in a page already open, by a hashchange and no load, does what it does at a load.
 const followLink = (fragment) => page.evaluate((f) => { location.hash = f; }, fragment);
 // linkInHistory says whether a link's fragment is left in any entry of the tab's history.
