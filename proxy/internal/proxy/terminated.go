@@ -414,7 +414,7 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	// A login of the agent machine's own on a host scro does not gate goes
 	// upstream with its own headers, locked or not: it opens no credential.
-	if s.route == routeCredentialed && !isUpgrade(req) && p.carriesOwnLogin(req.Header, s.host) {
+	if s.route == routeCredentialed && !isUpgrade(req) && p.carriesOwnLogin(req, s.host) {
 		return p.serveOwnLogin(ctx, bw, req, s, l)
 	}
 	// A Key Vault no credential of the token names is another login's to reach:
@@ -2073,13 +2073,15 @@ func (p *Proxy) forwardUncredentialed(ctx context.Context, bw *bufio.Writer, req
 	return p.forwardBare(ctx, bw, req, s, l, headerFrom(fwd), why)
 }
 
-// carriesOwnLogin reports whether h carries a login of the agent machine's
+// carriesOwnLogin reports whether req carries a login of the agent machine's
 // own on host, where scro gates nothing: credentials name host and none
-// carries a gate or ask rules, and of the values h carries in Authorization
+// carries a gate or ask rules, and of the values req carries in Authorization
 // and in each header a preset or a credential on host injects into, one is
-// set to other than a credential's identifier, and none is a placeholder
-// (isPlaceholder).
-func (p *Proxy) carriesOwnLogin(h http.Header, host string) bool {
+// set to other than a credential's identifier. A placeholder (isPlaceholder)
+// in one of those headers, or in a query parameter a credential on host
+// fills, makes it none.
+func (p *Proxy) carriesOwnLogin(req *http.Request, host string) bool {
+	h := req.Header
 	creds := p.namingHost(host)
 	if len(creds) == 0 || slices.ContainsFunc(creds, gatesRequests) {
 		return false
@@ -2088,6 +2090,9 @@ func (p *Proxy) carriesOwnLogin(h http.Header, host string) bool {
 	var identifiers []string
 	for _, c := range creds {
 		if inj, err := InjectionFor(c, host); err == nil {
+			if slices.ContainsFunc(placedInQuery(req, inj), p.isPlaceholder) {
+				return false
+			}
 			names = append(names, inj.Headers()...)
 			identifiers = append(identifiers, identifierValues(c, inj)...)
 		}

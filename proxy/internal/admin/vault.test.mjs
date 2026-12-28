@@ -426,6 +426,19 @@ test("openManualKeyEntry prefills template fields (aws, gcp, azure) and refuses 
   assert.equal(mcpOpened, 0);
 });
 
+test("queryAdded finds each secret a URL newly carries", () => {
+  const at = (value, host = "api.example.com") => [{ host, scheme: "fields", place: [{ in: "query", name: "key", value }] }];
+  const fields = (kind) => [{ name: "app_id", kind }, { name: "app_key", kind: "secret" }];
+  const added = (stored, inject, next) => v.queryAdded(stored, inject, next, (x) => x.toLowerCase()).map((q) => q.field);
+  const stored = { inject: at("{app_id}"), fields: fields("identifier") };
+  assert.deepEqual(added(null, at("{app_id}"), fields("identifier")), ["app_id"]);
+  assert.deepEqual(added(stored, at("{app_id}", "API.example.com"), fields("identifier")), []);
+  assert.deepEqual(added(stored, at("{app_key}"), fields("identifier")), ["app_key"]);
+  assert.deepEqual(added(stored, at("{app_id}"), fields("secret")), ["app_id"]);
+  assert.deepEqual(added({ ...stored, fields: fields("secret") }, at("{app_id}"), fields("secret")), []);
+  assert.deepEqual(added({ inject: at("{app_id}") }, at("{app_key}"), undefined), ["app_key"]);
+});
+
 test("custom credential offers preserve ask rules in keyRules and show Ask rules in red widenings", () => {
   const app = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
   const keyRulesFn = app.match(/function keyRules\(k\)\s*\{[\s\S]*?\n\}/);
@@ -433,7 +446,7 @@ test("custom credential offers preserve ask rules in keyRules and show Ask rules
   assert.ok(keyRulesFn, "keyRules found in app.js");
   assert.ok(wideningsFn, "widenings found in app.js");
   const h = (tag, attrs, children) => ({ tag, attrs, children });
-  const queryRowsFn = app.match(/function queryRows\(stored, inject\)\s*\{[\s\S]*?\n\}/);
+  const queryRowsFn = app.match(/function queryRows\(stored, inject, fields\)\s*\{[\s\S]*?\n\}/);
   assert.ok(queryRowsFn, "queryRows found in app.js");
   const ctx = runInNewContext(`${queryRowsFn[0]}\n${keyRulesFn[0]}\n${wideningsFn[0]}\n({ keyRules, widenings })`, {
     CUSTOM_PRESET: "custom",

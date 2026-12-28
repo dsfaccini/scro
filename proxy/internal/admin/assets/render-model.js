@@ -4,7 +4,7 @@
 // its checks against what the proxy process holds (docs/seam.md §5). Shared by
 // the vault page and internal/admin/render-model.test.mjs, so it uses only Web
 // Crypto and no DOM.
-import { b64u, canonicalize, fromB64u, placeText, queryPlacements, RETURN_PATH, sha256 } from "./vault.js";
+import { b64u, canonicalize, fromB64u, placeText, queryAdded as addedQuery, RETURN_PATH, sha256 } from "./vault.js";
 
 const utf8 = new TextEncoder();
 const utf8Size = (s) => utf8.encode(s).length;
@@ -1146,8 +1146,7 @@ export function analyzeRulesProposal(stored, proposed, { replace = false, baseUp
     });
   }
 
-  const queryKey = (q) => canonicalize({ host: canonicalRuleHost(q.host), name: q.name });
-  const queryAdded = minus(queryPlacements(nextInject), queryPlacements(storedInject), queryKey);
+  const queryAdded = addedQuery({ inject: storedInject, fields: stored.fields }, nextInject, stored.fields, canonicalRuleHost);
   if (queryAdded.length > 0) {
     warnings.push({
       kind: "query_placement",

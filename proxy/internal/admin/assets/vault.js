@@ -1079,9 +1079,22 @@ export function parsePlace(line) {
 }
 
 // queryPlacements are the placements of inject that put a field in a URL, as
-// {host, name}.
+// {host, name, field}.
 export const queryPlacements = (inject) =>
-  (inject || []).flatMap((i) => (i.place || []).filter((p) => p.in === "query").map((p) => ({ host: i.host, name: p.name })));
+  (inject || []).flatMap((i) => (i.place || []).filter((p) => p.in === "query").map((p) => ({ host: i.host, name: p.name, field: shortValue(p.value) })));
+
+// queryAdded are the query placements of inject that put more in a URL than
+// stored's do: a new parameter, or a secret field a parameter did not carry
+// as a secret. fields are inject's. A field nothing describes counts as
+// secret. hostOf gives a host's one spelling.
+export function queryAdded(stored, inject, fields, hostOf) {
+  const secret = (list, name) => (list || []).find((f) => f.name === name)?.kind !== "identifier";
+  const had = queryPlacements(stored ? stored.inject : []);
+  return queryPlacements(inject).filter((q) => {
+    const same = had.filter((p) => hostOf(p.host) === hostOf(q.host) && p.name === q.name);
+    return !same.length || (secret(fields, q.field) && !same.some((p) => p.field === q.field && secret(stored.fields, p.field)));
+  });
+}
 
 // checkFields says why fields and inject do not go together, "" when they do.
 // The proxy process checks the rest at the challenge.

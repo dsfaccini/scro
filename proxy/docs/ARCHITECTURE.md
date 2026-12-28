@@ -189,7 +189,8 @@ For each HTTP request inside a terminated connection:
    headers are `Authorization`, read as the Basic password or the value after
    the scheme, and each header a preset or a credential on the host injects
    into, such as `x-api-key` on `api.anthropic.com`; one holds a value, and
-   none holds a placeholder: a value with `scro`, or `cram` from before the
+   neither they nor a query parameter such a credential fills hold a
+   placeholder: a value with `scro`, or `cram` from before the
    rename, as a word (with no letter or digit beside it), as every
    placeholder the vault page builds or a preset sets has it, or a
    stored credential's placeholder. A stale placeholder, or one of another
@@ -352,7 +353,8 @@ For each HTTP request inside a terminated connection:
 9. **Scrub.** Replace any occurrence of the plaintext credential, and of the
    value the injection sent (`token …`, `Bearer …`, the Basic base64 value;
    for `fields`, each secret field, each placement that sends one, and their
-   URL-encoded, JSON-escaped and, for Basic, base64 forms;
+   JSON-escaped, base64 (for Basic) and URL-encoded forms, as the common
+   encoders write them;
    for `sigv4`, the signature, the secret access key and the access key id), in
    response headers and body with `[scro:redacted]`. A response body
    that still carries a `Content-Encoding` after the transport → `502`: the

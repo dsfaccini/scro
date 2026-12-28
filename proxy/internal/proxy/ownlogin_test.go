@@ -100,7 +100,7 @@ func TestCarriesOwnLogin(t *testing.T) {
 			http.Header{"Authorization": {"Bearer own"}}, false},
 	} {
 		h.setCredentials(tc.creds...)
-		if got := h.proxy.carriesOwnLogin(tc.header, tc.host); got != tc.want {
+		if got := h.proxy.carriesOwnLogin(&http.Request{Header: tc.header}, tc.host); got != tc.want {
 			t.Errorf("%s: carriesOwnLogin = %v, want %v", tc.name, got, tc.want)
 		}
 	}

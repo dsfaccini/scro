@@ -2722,12 +2722,10 @@ function clearSecretInputs(form) {
   }
 }
 
-// queryRows are the red rows of the fields inject puts in a URL and stored
-// does not.
-function queryRows(stored, inject) {
-  const key = (q) => `${pageHost(q.host)} ${q.name}`;
-  const had = new Set(v.queryPlacements(stored ? stored.inject : []).map(key));
-  const added = v.queryPlacements(inject).filter((q) => !had.has(key(q)));
+// queryRows are the red rows of what inject, over fields, puts in a URL and
+// stored does not.
+function queryRows(stored, inject, fields) {
+  const added = v.queryAdded(stored, inject, fields, pageHost);
   return added.length ? [["Sent in the URL", [h("ul", { class: "plain danger" }, added.map((q) => h("li", null, mono(`${q.host} ?${q.name}=`)))),
     h("p", null, "The service's logs may keep it.")]]] : [];
 }
@@ -2944,7 +2942,7 @@ async function addCredential(form, { id, label, secret, rules, gate, group, env,
   const res = await signed(action, {
     extra: { sealed: sealedBody },
     contextRows: [keyCheckRow(check)],
-    dangerRows: queryRows(null, rules.inject),
+    dangerRows: queryRows(null, rules.inject, rules.fields),
     danger: v.queryPlacements(rules.inject).length > 0,
     intro: addIntro(action),
     approveLabel: storeLabel(picked),
@@ -3204,7 +3202,7 @@ function credentialDiff(stored, action) {
   }
   const allowAdded = minus(action.allow, stored.allow);
   if (allowAdded.length) rows.push(["Allow rules added", h("ul", { class: "plain danger" }, allowAdded.map((r) => h("li", null, ruleText(r))))]);
-  rows.push(...queryRows(stored, action.inject));
+  rows.push(...queryRows(stored, action.inject, action.fields));
   if (!rows.length) return { rows: [["Change", "no gate, group, ask, deny or allow widening against the stored credential"]], danger: false };
   return { rows, danger: true };
 }
@@ -8181,7 +8179,7 @@ function rulesDiff(stored, rules, gate = "", { warnAuthPaths = false } = {}) {
     change.allowAdded.length ? ["Allow rules added", items(change.allowAdded, ruleText, "plain danger")] : null,
     change.askRemoved.length ? ["Ask rules removed", items(change.askRemoved, ruleText, "plain danger")] : null,
     change.denyRemoved.length ? ["Deny rules removed", [items(change.denyRemoved, ruleText, "plain danger"), gateDecides(gate)]] : null,
-    ...queryRows(stored, rules.inject),
+    ...queryRows(stored, rules.inject, stored.fields),
   ].filter(Boolean);
   const rows = [
     change.allowRemoved.length ? ["Allow rules removed", items(change.allowRemoved, ruleText)] : null,
@@ -9588,7 +9586,7 @@ function widenings(o) {
       ...(o.allow.length ? [["Allow rules", red(o.allow, ruleText)]] : []),
       ...((o.ask || []).length ? [["Ask rules", red(o.ask, ruleText)]] : []),
       ...(o.deny.length ? [["Deny rules", red(o.deny, ruleText)]] : []),
-      ...queryRows(null, o.inject),
+      ...queryRows(null, o.inject, o.fields),
       ...((o.fields || []).length ? [["Fields", red(o.fields, (f) => mono(v.fieldText(f)))]] : []),
       ["How the key is sent", red(o.inject, injectText)],
       ["Placeholder names", o.env.length ? red(o.env, mono) : h("p", { class: "danger" }, "None")],

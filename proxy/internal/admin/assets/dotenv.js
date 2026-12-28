@@ -1545,7 +1545,10 @@ export function setupLinesFor({ credentials, presets, caHash, noProxy }) {
     for (const line of presetLines(p, credentials.filter((c) => presetsNaming(presets, c).includes(p)))) if (!lines.includes(line)) lines.push(line);
   }
   for (const c of credentials) {
-    if (!(c.env || []).length && CREDENTIAL_ID.test(c.id)) lines.push(`# ${c.id} has no placeholder names: add them with Edit placeholders under Credentials`);
+    if (!(c.env || []).length && CREDENTIAL_ID.test(c.id)) {
+      const add = (c.fields || []).length ? "store it again with env=NAME after a field" : "add them with Edit placeholders under Credentials";
+      lines.push(`# ${c.id} has no placeholder names: ${add}`);
+    }
   }
   return [...lines, ...placeholderLines(presets, credentials.flatMap((c) => (c.env || []).map((n) => [n, envValue(c, n) || placeholderOf(presets, c)])))];
 }

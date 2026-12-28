@@ -978,4 +978,11 @@ test("analyzeRulesProposal shows a changed placement, and a new query placement 
   assert.deepEqual(url.warnings.map((w) => [w.kind, w.tone]), [["inject_change", "warn"], ["query_placement", "danger"]]);
   assert.match(url.warnings[1].text, /apikey on api\.example\.com\. The service's logs may keep it/);
   assert.deepEqual(rm.analyzeRulesProposal(rules(query), rules(query, header)).warnings.map((w) => w.kind), ["inject_change"]);
+  // The same parameter that starts to carry a secret field needs the second
+  // confirmation too; one that turns to an identifier does not.
+  const fields = [{ name: "client_id", kind: "identifier", value: "abc" }, { name: "app_key", kind: "secret" }];
+  const ident = { ...query, value: "{client_id}" };
+  const swapped = rm.analyzeRulesProposal({ ...rules(ident, header), fields }, rules(query, header));
+  assert.deepEqual([swapped.widens, swapped.warnings.at(-1).kind], [true, "query_placement"]);
+  assert.equal(rm.analyzeRulesProposal({ ...rules(query, header), fields }, rules(ident, header)).widens, false);
 });

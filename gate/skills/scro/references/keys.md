@@ -33,7 +33,9 @@
   credential has them. Give the person the link, and never write them steps
   for the vault page. The credential id is the one `scro key request`
   printed, or the end of the name's placeholder value: `cloudflare-ypaaqvqu`
-  in `scro-cloudflare-ypaaqvqu`.
+  in `scro-cloudflare-ypaaqvqu`. A credential with fields refuses it
+  (`has_fields`): its names change only when the person stores it again with
+  other `env=NAME` parts.
 - When the person has several keys to add, write them the file of
   `scro key add-batch` with each credential's preset, label, machines and
   names, and never a key. They save it on the computer where they watch the

@@ -239,14 +239,14 @@ export const whileLocked = (command: string) => {
 }
 
 /** The stored line; refreshes this machine's env file and any beside env files newly created in this run. */
-const stored = (result: typeof OfferResult.Type, created: ReadonlyMap<string, ProxySetup>) =>
+const stored = (result: typeof OfferResult.Type, created: ReadonlyMap<string, ProxySetup>, hasFields: boolean) =>
   Effect.gen(function* () {
     const id = e(result.credential_id)
     const agents = result.agents.map(e)
     const names = result.env.map(e).join(", ")
     if (agents.length === 0) return yield* say(`Stored as ${id}. No machine uses it yet.`)
     if (names === "") {
-      return yield* say(`Stored as ${id} for ${listed(agents)}. It has no placeholder names yet: add them with Edit placeholders under Credentials.`)
+      return yield* say(`Stored as ${id} for ${listed(agents)}. It has no placeholder names yet: ${hasFields ? "store it again with env=NAME after a --field" : "add them with Edit placeholders under Credentials"}.`)
     }
     const one = agents.length === 1
     const line = `Stored as ${id}. ${listed(agents)} ${one ? "gets" : "get"} ${names} at ${one ? "its" : "their"} next scro run.`
@@ -321,6 +321,7 @@ const finishSignIn = (credentialId: string, client: string, hasAgents: boolean) 
 /** Reads the offer's result every 2 s until it is stored or closed (§5.2 `waiting`). */
 const waitForStore = (
   preset: string,
+  hasFields: boolean,
   offerId: string,
   sentAt: number,
   until: string,
@@ -339,7 +340,7 @@ const waitForStore = (
       )
       if (Result.isSuccess(answer)) {
         if (answer.success.state === "stored") {
-          yield* stored(answer.success, created)
+          yield* stored(answer.success, created, hasFields)
           if (preset === "gcp" || preset === "google-search-console" || preset === "azure") yield* finishRoot(preset, file, answer.success.agents.length > 0)
           if (signIn !== undefined) yield* finishSignIn(answer.success.credential_id, signIn.client, answer.success.agents.length > 0)
           return 0
@@ -418,7 +419,7 @@ const sendAndWait = (
       `Code ${code}. Store it on your phone only if the phone shows the same.`,
       `Waiting for you until ${until}. Ctrl-C stops waiting; the key still waits.`,
     )
-    return yield* waitForStore(input.preset, offerIdText, sentAt, until, created, input.file, input.signIn).pipe(
+    return yield* waitForStore(input.preset, secretNames(input.custom?.fields).length > 0, offerIdText, sentAt, until, created, input.file, input.signIn).pipe(
       Effect.onInterrupt(() => say(`Stopped waiting. The key still waits on the vault page until ${until}.`)),
     )
   })

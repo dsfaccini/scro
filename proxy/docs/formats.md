@@ -468,7 +468,7 @@ its record MAC and its actions keep their bytes.
 | Member | Value |
 |---|---|
 | `fields` | 1 to 8 fields, at least one of them secret; names unique, 1 to 32 of `a-z`, `0-9` and `_`, starting with a letter |
-| `kind` | `secret`, with no `value`, or `identifier`, with its `value` |
+| `kind` | `secret`, with no `value`, or `identifier`, with its `value`: 1 to 256 printable ASCII characters and no space, or, with an `env`, 1 to 128 of `A-Z`, `a-z`, `0-9`, `_`, `.` and `-` |
 | a field's `env` | The variable a machine sets, absent for none: the credential's placeholder for a secret field, the value itself for an identifier field. The credential's `env` is exactly these names, sorted |
 | `place` | 1 to 8 placements, no two filling the same header or parameter |
 | a `header` placement | `name`, and `value`: text that names at least one field as `{field}`, such as `Key {api_key}` |

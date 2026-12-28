@@ -9,11 +9,13 @@
   that carries it in any placement picks the credential.
 - The proxy process drops what the request itself puts in a header or
   parameter a placement fills, then scrubs every secret field from the
-  response with the forms it was sent in: the filled template, Basic's base64
-  and the URL encoding.
+  response with the filled template, Basic's base64, and their JSON-escaped
+  and URL-encoded forms as the common encoders write them. Like the rest of
+  the scrub it is a backstop: a service can still write a value another way.
 - `query` returns after proxy D53 removed it, for custom credentials with
   fields only. No preset uses it, a carried socket refuses it, and the audit
-  log names the parameter and never its value.
+  log names the parameter and never a secret field's value. A parameter that
+  starts to carry a secret field needs the second confirmation again.
 - Fields change only when the credential is stored again; Edit rules may move
   the placements. `scro key replace` takes every secret field at once.
 - Left out: fields on a preset, on a credential with a gate, in

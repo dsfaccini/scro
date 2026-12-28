@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -123,14 +124,46 @@ func setQuery(query, name, value string) (string, error) {
 // queryValue percent-encodes s for a query, a space as %20.
 func queryValue(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
 
-// textForms are the ways an answer can carry the value s back: as it is, as a
-// query or path encodes it with upper- or lowercase hex, and as a JSON string
-// escapes it.
-func textForms(s string) [][]byte {
-	encoded := []string{s, url.QueryEscape(s), queryValue(s), url.PathEscape(s)}
-	for _, e := range encoded[1:] {
-		encoded = append(encoded, lowerHex(e))
+// urlForms are the ways the common URL encoders write s, with upper- and
+// lowercase hex. They differ in the characters they leave as they are.
+func urlForms(s string) []string {
+	out := []string{url.QueryEscape(s), queryValue(s), url.PathEscape(s)}
+	for _, keep := range []string{
+		"-._~/",                                    // Python's quote
+		"-._~!*'()",                                // JavaScript's encodeURIComponent
+		"-._~!*'();,/?:@&=+$#",                     // JavaScript's encodeURI
+		"*-._",                                     // JavaScript's URLSearchParams, Java's URLEncoder
+		"-._",                                      // PHP's urlencode
+		"-._~!$&'()*+,;=:@", "-._~!$&'()*+,;=:@/?", // the characters a path segment and a query may hold
+	} {
+		e := percentEncode(s, keep)
+		out = append(out, e, strings.ReplaceAll(e, "%20", "+"))
 	}
+	for _, e := range out {
+		out = append(out, lowerHex(e))
+	}
+	return out
+}
+
+// percentEncode percent-encodes each byte of s but letters, digits and those
+// in keep.
+func percentEncode(s, keep string) string {
+	var b strings.Builder
+	for i := range len(s) {
+		c := s[i]
+		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte(keep, c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+// textForms are the ways an answer can carry the value s back: as it is, as a
+// URL encodes it, and as a JSON string escapes it.
+func textForms(s string) [][]byte {
+	encoded := append([]string{s}, urlForms(s)...)
 	if b, err := json.Marshal(s); err == nil {
 		escaped := string(b[1 : len(b)-1])
 		encoded = append(encoded, escaped, strings.ReplaceAll(s, "/", `\/`))
@@ -141,12 +174,12 @@ func textForms(s string) [][]byte {
 }
 
 // base64Forms are the base64 encodings of s, in both alphabets, with and
-// without padding, and each as a query encodes it.
+// without padding, and each as a URL encodes it.
 func base64Forms(s string) [][]byte {
 	var out []string
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
 		e := enc.EncodeToString([]byte(s))
-		out = append(out, e, url.QueryEscape(e), lowerHex(url.QueryEscape(e)))
+		out = append(append(out, e), urlForms(e)...)
 	}
 	return uniqueForms(out)
 }
@@ -196,19 +229,27 @@ func carriesFields(req *http.Request, c store.Credential, inj store.Injection) b
 			if user, password, ok := decodeBasicPair(rest); ok && (user == c.Placeholder || password == c.Placeholder) {
 				return true
 			}
-		case store.PlaceQuery:
-			_, query, _ := strings.Cut(req.RequestURI, "?")
-			for part := range strings.SplitSeq(query, "&") {
-				key, value, _ := strings.Cut(part, "=")
-				k, errK := url.QueryUnescape(key)
-				v, errV := url.QueryUnescape(value)
-				if errK == nil && errV == nil && strings.EqualFold(k, p.Name) && v == c.Placeholder {
-					return true
-				}
-			}
 		}
 	}
-	return false
+	return slices.Contains(placedInQuery(req, inj), c.Placeholder)
+}
+
+// placedInQuery are the values req itself puts in the query parameters inj
+// fills.
+func placedInQuery(req *http.Request, inj store.Injection) []string {
+	var out []string
+	_, query, _ := strings.Cut(req.RequestURI, "?")
+	for part := range strings.SplitSeq(query, "&") {
+		key, value, _ := strings.Cut(part, "=")
+		k, errK := url.QueryUnescape(key)
+		v, errV := url.QueryUnescape(value)
+		if errK == nil && errV == nil && slices.ContainsFunc(inj.Place, func(p store.Placement) bool {
+			return p.In == store.PlaceQuery && strings.EqualFold(k, p.Name)
+		}) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // identifierValues are the values c's identifier placements on inj's host

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -93,7 +94,8 @@ func TestFieldsScrubbed(t *testing.T) {
 	for name, form := range map[string]string{
 		"app key": appKey, "app key as JSON": `s3cr/et+va lue\"&x`, "app key as JSON with an escaped slash": `s3cr\/et+va lue\"&x`,
 		"app key as HTML-safe JSON": `s3cr/et+va lue\"\u0026x`, "app key in a query": url.QueryEscape(appKey), "app key in a path": url.PathEscape(appKey),
-		"pin": pin, "pin in a query": url.QueryEscape(pin), "pin in a query, lowercase": lowerHex(url.QueryEscape(pin)),
+		"app key by quote": "s3cr/et%2Bva%20lue%22%26x", "app key by encodeURI": "s3cr/et+va%20lue%22&x",
+		"app key by URLSearchParams, lowercase": "s3cr%2fet%2bva+lue%22%26x", "pin": pin, "pin in a query": url.QueryEscape(pin), "pin in a query, lowercase": lowerHex(url.QueryEscape(pin)),
 		"pair": pair, "pair in base64": base64.StdEncoding.EncodeToString([]byte(pair)), "pair in URL base64": base64.URLEncoding.EncodeToString([]byte(pair)),
 		"pair in raw base64": base64.RawStdEncoding.EncodeToString([]byte(pair)), "pair in raw URL base64": base64.RawURLEncoding.EncodeToString([]byte(pair)),
 	} {
@@ -113,6 +115,23 @@ func TestFieldsScrubbed(t *testing.T) {
 		}
 		if v := r.header.Get("Location"); strings.Contains(v, queryValue(pin)) {
 			t.Error("the location carries the query value")
+		}
+	}
+}
+
+// TestURLForms: each common encoder's form of a value is one of urlForms.
+func TestURLForms(t *testing.T) {
+	t.Parallel()
+	for secret, forms := range map[string][]string{
+		"ab/c+dEf==": {"ab/c%2BdEf%3D%3D", "ab%2Fc%2BdEf%3D%3D", "ab%2fc%2bdEf%3d%3d", "ab/c+dEf=="},
+		"p@ss!word":  {"p%40ss!word", "p%40ss%21word", "p@ss!word"},
+		"p~ss@w":     {"p%7Ess%40w", "p~ss%40w"},
+	} {
+		got := urlForms(secret)
+		for _, form := range forms {
+			if !slices.Contains(got, form) {
+				t.Errorf("urlForms(%q) lacks %q", secret, form)
+			}
 		}
 	}
 }
@@ -155,12 +174,13 @@ func TestFieldsPlaceholderPicks(t *testing.T) {
 		header http.Header
 		picked bool
 	}{
-		"a header":           {"/repos/o/r", http.Header{"X-App-Key": {fieldsPlaceholder}}, true},
-		"a templated header": {"/repos/o/r", http.Header{"X-App-Key": {"Key " + fieldsPlaceholder}}, true},
-		"a Basic password":   {"/repos/o/r", http.Header{"Authorization": {basicAuth("client.access", fieldsPlaceholder)}}, true},
-		"a query parameter":  {"/repos/o/r?apikey=" + fieldsPlaceholder, nil, true},
-		"another parameter":  {"/repos/o/r?other=" + fieldsPlaceholder, nil, false},
-		"nothing":            {"/repos/o/r", nil, false},
+		"a header":                              {"/repos/o/r", http.Header{"X-App-Key": {fieldsPlaceholder}}, true},
+		"a templated header":                    {"/repos/o/r", http.Header{"X-App-Key": {"Key " + fieldsPlaceholder}}, true},
+		"a Basic password":                      {"/repos/o/r", http.Header{"Authorization": {basicAuth("client.access", fieldsPlaceholder)}}, true},
+		"a query parameter":                     {"/repos/o/r?apikey=" + fieldsPlaceholder, nil, true},
+		"a query parameter beside an own login": {"/repos/o/r?apikey=" + fieldsPlaceholder, http.Header{"Authorization": {"Bearer own"}}, true},
+		"another parameter":                     {"/repos/o/r?other=" + fieldsPlaceholder, nil, false},
+		"nothing":                               {"/repos/o/r", nil, false},
 	} {
 		h := newHarness(t)
 		addFieldsCredential(h, place...)

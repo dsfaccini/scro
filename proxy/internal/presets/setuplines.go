@@ -416,7 +416,11 @@ func setupLines(lines []string, creds []store.Credential, noProxy []string) []st
 	}
 	for _, c := range creds {
 		if len(c.Env) == 0 && credentialID.MatchString(c.ID) {
-			lines = append(lines, "# "+c.ID+" has no placeholder names: add them with Edit placeholders under Credentials")
+			add := "add them with Edit placeholders under Credentials"
+			if len(c.Fields) > 0 {
+				add = "store it again with env=NAME after a field"
+			}
+			lines = append(lines, "# "+c.ID+" has no placeholder names: "+add)
 		}
 	}
 	reserved := SetupNames()
