@@ -1205,6 +1205,17 @@ r = await approve();
 expect("policy next: done, version 6", /Version 6 is the policy in force/.test(r.done.join()) && lastFinish()?.confirm_loosening === false && lastFinish()?.ok, [r, lastFinish()]);
 expect("R8: a policy version goes back to the page that sent it", JSON.stringify(await viewLinks()) === JSON.stringify(["https://scro.example/policy"]), await viewLinks());
 
+await open("#policy=firstAccountAAAAAAAAAA");
+{
+  const main = await page.evaluate(() => document.querySelector("#ceremony-main").innerText);
+  expect("policy AWS first account: every change of reach shows before the tap, which waits for the confirm",
+    /ci, laptop-claude may ask you to approve:/.test(main) && (await visible(".confirm-block")) && !(await enabled("#ceremony-approve")), main);
+}
+await capture("policy-aws-first-account");
+await page.check("#ceremony-confirm");
+r = await approve();
+expect("policy AWS first account: done, version 2", /Version 2 is the policy in force/.test(r.done.join()) && lastFinish()?.confirm_loosening === true && lastFinish()?.ok, [r, lastFinish()]);
+
 await open("#policy=loosenAAAAAAAAAAAAAAAA");
 expect("policy loosening: confirm required over a verified base", (await visible(".confirm-block")) && (await text("ul.loosening li")).length === 1 && (await text("ul.edits li")).some((t) => /rules/.test(t)), [await text("ul.loosening li"), await text("ul.edits li")]);
 checks.policyConfirmPhone = await atPhone(".confirm-block");
@@ -5553,6 +5564,108 @@ checks.lockedRenew.after = await href();
 expect("renew link: while the vault is locked it says to unlock, and the unlock opens the token's renew dial",
   checks.lockedRenew.href === "https://broker.test/#vault" && checks.lockedRenew.notice === "Unlock the vault, and Renew opens."
   && checks.lockedRenew.focused && checks.lockedRenew.after === "https://broker.test/#tokens", checks.lockedRenew);
+const lockForLink = async () => {
+  await openLink("#vault");
+  await page.click("#header-lock");
+  await tapApprove();
+  await page.waitForSelector("#unlock-card:not([hidden])", { timeout: 15000 });
+};
+// The unlock's tap is open when the page load's lists land: the link still opens, once, after the unlock.
+await lockForLink();
+let releaseTokens;
+const tokensHeld = new Promise((resolve) => { releaseTokens = resolve; });
+await setRoute("https://broker.test/v1/tokens", async (route) => { await tokensHeld; await route.fallback(); });
+await openLink("#mint=laptop-overlap&cidr=100.64.0.10/32&host=broker.test");
+await page.click("#header-unlock");
+await page.selectOption("#unlock-duration", String(3600));
+await page.click("#unlock-button");
+await page.waitForSelector("#tap[open] .tap-body");
+releaseTokens();
+await clearRoute("https://broker.test/v1/tokens");
+await page.waitForFunction(() => document.querySelectorAll("#token-list .token-card").length > 0);
+await tapApprove();
+const overlapped = await settle(() => page.evaluate(() => ({ agent: document.getElementById("token-agent").value, open: document.getElementById("token-dialog").open,
+  busy: document.body.classList.contains("busy"), hash: location.hash })), (x) => x.open && !x.busy);
+expect("mint request: an unlock that overlaps the page load's reads still opens the mint form with it",
+  overlapped.ok && overlapped.last.agent === "laptop-overlap" && overlapped.last.hash === "#tokens", overlapped.last);
+// A credential link waits for the unlock too.
+await lockForLink();
+await openLink("#credential=github-octo");
+await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
+const lockedCredential = (await text("#notice"))[0];
+await page.selectOption("#unlock-duration", String(3600));
+await page.click("#unlock-button");
+await tapApprove();
+const credentialShown = await settle(() => page.evaluate(() => ({ dialog: document.querySelector("dialog[open]:not(#tap)")?.textContent.includes("github-octo") ?? false, hash: location.hash })), (x) => x.dialog);
+expect("credential link: while the vault is locked it says to unlock, and the unlock opens the credential",
+  lockedCredential === "Unlock the vault, and the credential opens." && credentialShown.ok && credentialShown.last.hash === "#credentials", [lockedCredential, credentialShown.last]);
+// When the read after an unlock with a waiting link fails, the banner says the page is not up to date, not that the unlock failed.
+await lockForLink();
+await openLink("#mint=laptop-stale&cidr=100.64.0.10/32&host=broker.test");
+await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
+await page.selectOption("#unlock-duration", String(3600));
+await page.click("#unlock-button");
+await page.waitForSelector("#tap[open] .tap-body");
+await setRoute("https://broker.test/v1/status", (route) => route.fulfill({
+  status: 500,
+  json: { error: "internal", message: "status read failed" },
+  headers: { "cache-control": "no-store" },
+}));
+await tapApprove();
+await page.waitForSelector("#error:not([hidden])", { timeout: 15000 });
+const unlockStaleErr = (await text("#error p"))[0];
+await clearRoute("https://broker.test/v1/status");
+expect("link after unlock: a failed post-unlock read says Not up to date, not Not done",
+  unlockStaleErr.startsWith("Not up to date: "), unlockStaleErr);
+// A link opened in a page already open, by a hashchange and no load, does what it does at a load.
+const followLink = (fragment) => page.evaluate((f) => { location.hash = f; }, fragment);
+// linkInHistory says whether a link's fragment is left in any entry of the tab's history.
+const linkInHistory = async () => (await cdp.send("Page.getNavigationHistory")).entries.some((x) => /#(setup|mint|renew)=/.test(x.url));
+await openLink("#vault");
+await page.waitForFunction(() => !document.getElementById("vault").hidden);
+await page.evaluate(() => { window.sameDocument = true; });
+await followLink("#mint=laptop-open&cidr=100.64.0.11/32&host=broker.test");
+await page.waitForSelector("#token-dialog[open]", { timeout: 15000 });
+checks.openPageMint = { href: await href(), agent: await page.inputValue("#token-agent"), cidrs: await page.inputValue("#token-cidrs"), host: await page.inputValue("#token-host"),
+  note: await visible("#token-request-note"), left: await linkInHistory(), same: await page.evaluate(() => window.sameDocument === true) };
+expect("mint request: opened in a page already open, it opens the filled mint form, the fragment gone from the address bar and the history",
+  checks.openPageMint.href === "https://broker.test/#tokens" && checks.openPageMint.agent === "laptop-open" && checks.openPageMint.cidrs === "100.64.0.11/32"
+  && checks.openPageMint.host === "broker.test" && checks.openPageMint.note && !checks.openPageMint.left && checks.openPageMint.same, checks.openPageMint);
+// The page drew its token list before the token the renew link names was in it.
+await setRoute("https://broker.test/v1/tokens", async (route) => {
+  const list = await vaultRead("/v1/tokens");
+  await route.fulfill({ json: { ...list, tokens: list.tokens.filter((t) => t.id !== awsLinked.id) }, headers: { "cache-control": "no-store" } });
+});
+await openLink("#tokens");
+await page.waitForFunction(() => document.getElementById("tokens").textContent.includes("laptop-codex"));
+await clearRoute("https://broker.test/v1/tokens");
+await followLink(`#renew=${awsLinked.id}`);
+checks.openPageRenew = { focused: (await renewDialOpen()).ok, href: await href(), left: await linkInHistory(), error: await visible("#error"), said: await text("#error p"), rows: await page.locator(`#renew-${awsLinked.id}`).count() };
+expect("renew link: opened in a page already open, it reads the machines again and opens the token's renew dial, the fragment gone",
+  checks.openPageRenew.focused && checks.openPageRenew.href === "https://broker.test/#tokens" && !checks.openPageRenew.left && !checks.openPageRenew.error, checks.openPageRenew);
+// A link that arrives during a flow waits for it: the tap closes, the flow ends, then the link opens.
+await openLink("#mint=laptop-busy&cidr=100.64.0.12/32&host=broker.test");
+await page.waitForSelector("#token-dialog[open]", { timeout: 15000 });
+await page.click("#token-form button[type=submit]");
+await page.waitForSelector("#tap[open] .tap-body");
+await page.waitForFunction(() => history.state?.layer === 2);
+await followLink("#mint=laptop-next&cidr=100.64.0.13/32&host=broker.test");
+const nextMint = await settle(() => page.evaluate(() => ({ agent: document.getElementById("token-agent").value, open: document.getElementById("token-dialog").open,
+  tap: document.getElementById("tap").open, busy: document.body.classList.contains("busy"), layer: history.state?.layer ?? 0 })),
+(x) => x.agent === "laptop-next" && x.open && !x.tap && !x.busy && x.layer === 1);
+checks.openPageBusy = { ...nextMint.last, left: await linkInHistory() };
+expect("link: one that arrives during a passkey tap opens once the flow ends, and no history entry keeps its fragment", nextMint.ok && !checks.openPageBusy.left, checks.openPageBusy);
+checks.openPageRefused = [];
+for (const [fragment, said] of [["#mint=laptop-open&credentials=github-octo", "This link's request"], ["#renew=short", "This link's token id"], ["#setup=short", "This link's setup code"]]) {
+  await openLink("#vault");
+  await page.waitForFunction(() => !document.getElementById("vault").hidden);
+  await followLink(fragment);
+  await page.waitForSelector("#error:not([hidden])", { timeout: 15000 });
+  checks.openPageRefused.push({ said, href: await href(), error: (await text("#error p"))[0], open: await dialogOpen(), left: await linkInHistory() });
+}
+expect("link: a refused one opened in a page already open is named, opens nothing and leaves the address bar and the history",
+  checks.openPageRefused.every((x) => x.href === "https://broker.test/" && x.open === 0 && !x.left
+    && x.error.startsWith(`Not done: ${x.said} was refused, and nothing was filled: `)), checks.openPageRefused);
 // A setup link once the vault is set up is not used.
 await openLink("#setup=7WHQISYB6TIIA2B3C4D5E6F7GH");
 await page.waitForSelector("#notice:not([hidden])", { timeout: 15000 });
@@ -5587,6 +5700,15 @@ expect("setup: the info fold says a synced passkey opens the vault too, and the 
 expect("setup link: the code fills Setup code, the fragment is gone from the address bar and the history, no storage holds it, and the passkey name is next",
   checks.setupView.href === "https://broker.test/" && checks.setupView.code === "7WHQISYB6TIIA2B3C4D5E6F7GH" && checks.setupView.focus === "setup-name"
   && checks.setupView.stored.length === 0, checks.setupView);
+await openLink("");
+await page.waitForSelector("#setup:not([hidden])");
+const setupBefore = await page.inputValue("#setup-code");
+await followLink("#setup=7WHQISYB6TIIA2B3C4D5E6F7GH");
+const setupFilled = await settle(() => page.inputValue("#setup-code"), (code) => code !== "");
+checks.openPageSetup = { before: setupBefore, code: setupFilled.last, href: await href(), left: await linkInHistory(), focus: await page.evaluate(() => document.activeElement?.id) };
+expect("setup link: opened in a page already open, the code fills Setup code and the fragment is gone from the address bar and the history",
+  checks.openPageSetup.before === "" && checks.openPageSetup.code === "7WHQISYB6TIIA2B3C4D5E6F7GH" && checks.openPageSetup.href === "https://broker.test/"
+  && !checks.openPageSetup.left && checks.openPageSetup.focus === "setup-name", checks.openPageSetup);
 checks.setupHeadingRect = await page.evaluate(() => {
   const r = document.getElementById("setup-title").getBoundingClientRect();
   return { width: Math.round(r.width), height: Math.round(r.height) };

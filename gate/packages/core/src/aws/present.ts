@@ -215,6 +215,7 @@ const approval = (intent: AwsIntent): ReadonlyArray<ViewSection> => {
             ]),
         { ref: "/credential/id", label: "AWS credential", style: "code" },
         ...(intent.credential.account === undefined ? [] : [{ ref: "/credential/account", label: "Credential's account", style: "code" } satisfies ViewItem]),
+        ...(intent.credential.stamp === undefined ? [] : [{ ref: "/credential/stamp", label: "Credential stamp", style: "code" } satisfies ViewItem]),
       ],
     },
     { title: "What scro found in the request", items: factItems(intent, isFinding) },
@@ -312,6 +313,12 @@ const grant = (intent: AwsIntent, width: string, scope: AwsGrantScope): GrantPre
       ...(scope.regionMatch === undefined ? [] : [{ ref: "/regionMatch", label: "Region match", style: "code" } satisfies ViewItem]),
       { ref: "/agentId", label: agentIdLabel(intent), style: "code" },
       { ref: "/account", label: "Credential's account, which every bucket owner must be", style: "code" },
+      ...(scope.credential === undefined
+        ? []
+        : [
+            { ref: "/credential/id", label: "AWS credential", style: "code" } satisfies ViewItem,
+            { ref: "/credential/stamp", label: "Credential stamp", style: "code" } satisfies ViewItem,
+          ]),
       { ref: "/width", label: "Width", style: "code" },
       ...(prefix === undefined ? [] : [{ ref: "/keyPrefix", label: "Any key under", style: "code" } satisfies ViewItem]),
       ...targetItems("/targets", scope.targets, ""),

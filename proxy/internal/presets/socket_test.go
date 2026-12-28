@@ -177,6 +177,7 @@ func TestDenyRulesSpareSocketRoutes(t *testing.T) {
 // a secret or a phone call each have one.
 func TestDenyNotes(t *testing.T) {
 	want := map[string][]string{
+		"aws": {"* bedrock-runtime.{r}.amazonaws.com/model/*/invoke-with-bidirectional-stream"},
 		"openai": {
 			"* api.openai.com/v1/realtime/sessions/**", "* api.openai.com/v1/realtime/transcription_sessions/**",
 			"* api.openai.com/v1/realtime/calls/*/accept/**", "* api.openai.com/v1/realtime/calls/*/reject/**", "* api.openai.com/v1/realtime/calls/*/refer/**",
@@ -332,6 +333,80 @@ func TestDenyNotes(t *testing.T) {
 		}
 		if !slices.Equal(got, want[p.Name]) {
 			t.Errorf("%s deny notes = %q, want %q", p.Name, got, want[p.Name])
+		}
+	}
+}
+
+// unnotedDenyRules counts, per preset, the deny rules without a deny note.
+// Such a rule refuses with the plain deny-rule refusal, which tells the agent
+// neither why nor what to do instead. A preset not named here notes every
+// deny rule. Lower a count, or drop its preset, when you add notes; never
+// raise one.
+var unnotedDenyRules = map[string]int{
+	"github":        35,
+	"openai":        5,
+	"anthropic":     4,
+	"claude-code":   5,
+	"gemini":        2,
+	"mistral":       5,
+	"openrouter":    13,
+	"huggingface":   5,
+	"fireworks":     23,
+	"together":      5,
+	"deepinfra":     4,
+	"xai":           2,
+	"refuseless":    1,
+	"tavily":        2,
+	"pinecone":      1,
+	"elevenlabs":    14,
+	"cloudflare":    47,
+	"hetzner-cloud": 6,
+	"tailscale":     25,
+	"fly":           11,
+}
+
+// TestDenyNoteParity: every deny rule of every preset has a deny note, but for
+// the ones unnotedDenyRules counts, so a new deny rule needs a note.
+func TestDenyNoteParity(t *testing.T) {
+	named := map[string]bool{}
+	for _, p := range All() {
+		named[p.Name] = true
+		if got, want := len(p.Deny)-len(p.DenyNotes), unnotedDenyRules[p.Name]; got != want {
+			t.Errorf("%s: %d deny notes for %d deny rules leave %d without a note, want %d", p.Name, len(p.DenyNotes), len(p.Deny), got, want)
+		}
+		for _, n := range p.DenyNotes {
+			if strings.TrimSpace(n.Why) == "" {
+				t.Errorf("%s: the deny note on %s gives no reason", p.Name, allowlist.FormatRule(n.Rule))
+			}
+		}
+	}
+	for name := range unnotedDenyRules {
+		if !named[name] {
+			t.Errorf("unnotedDenyRules names %s, which is no preset", name)
+		}
+	}
+}
+
+// TestDenyNoteFor: a preset with host templates finds its note by the rule a
+// credential stores, whose host is a real one, and by no other rule.
+func TestDenyNoteFor(t *testing.T) {
+	stored := AWS().Fill(map[string][]string{RegionParam: {"us-east-1", "eu-west-1"}}, nil).Deny
+	if len(stored) != 2 {
+		t.Fatalf("aws in two regions stores %d deny rules, want 2", len(stored))
+	}
+	for _, r := range stored {
+		if n, ok := AWS().DenyNoteFor(r); !ok || n.Why == "" {
+			t.Errorf("no deny note for the stored rule %s", allowlist.FormatRule(r))
+		}
+	}
+	r := stored[0]
+	for _, other := range []allowlist.Rule{
+		{Host: r.Host, Methods: []string{"POST"}, Path: r.Path},
+		{Host: r.Host, Methods: r.Methods, Path: "/model/*/converse"},
+		{Host: "bedrock.us-east-1.amazonaws.com", Methods: r.Methods, Path: r.Path},
+	} {
+		if _, ok := AWS().DenyNoteFor(other); ok {
+			t.Errorf("a deny note for %s, which the preset does not name", allowlist.FormatRule(other))
 		}
 	}
 }

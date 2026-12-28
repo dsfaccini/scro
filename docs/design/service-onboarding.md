@@ -317,7 +317,10 @@ and secret at hidden prompts: 1 tap (C221).
    Edit the AWS policy. Add `{"credential": "aws-…", "account": "…"}` under
    `credentials`, as JSON, and sign: 1 tap
    (`gate/apps/web/src/components/AwsPolicyPanel.tsx`). `/onboarding` serves
-   GitHub only.
+   GitHub only. An agent on a machine that holds the credential can propose
+   the entry instead, with a `MapCredential` edit
+   (`scro policy propose --gate aws`); the person reviews what it changes and
+   signs (C-aws-initial-map-proposal).
 3. **Map before the first ask.** An unmapped credential's asks are denied
    with nothing to tap: "the policy maps aws-… to no account, so no approval
    can let it through" (`awsUnapprovable`, `gate/packages/core/src/aws/intent.ts`,

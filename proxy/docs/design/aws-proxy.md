@@ -431,7 +431,7 @@ s3transfer, which switches to multipart at 8 MiB with 8 MiB parts
 | `Name`, `Gate` | `aws`, `aws` |
 | hosts, per region `{r}` the person picks | `bedrock-runtime.{r}`, `bedrock.{r}`, `sts.{r}`, `secretsmanager.{r}`, `ssm.{r}`, `ec2.{r}`, `servicequotas.{r}`, `s3.{r}`, each `.amazonaws.com`; once, `iam.amazonaws.com`; with `us-east-1`, also `s3.amazonaws.com`. Optionally, per bucket `{b}` the person names, `{b}.s3.{r}.amazonaws.com`, plus `{b}.s3.amazonaws.com` in `us-east-1` |
 | allow | `* /**` on the Bedrock and S3 hosts; `POST /` on the IAM, STS, Secrets Manager, SSM, EC2 and Service Quotas hosts |
-| deny | `* /model/*/invoke-with-bidirectional-stream` on the runtime host: its input is an event stream whose events are signed one by one (`sigv4.md` §2), so the proxy cannot sign it |
+| deny | `* /model/*/invoke-with-bidirectional-stream` on the runtime host: its input is an event stream whose events are signed one by one (`sigv4.md` §2), so the proxy cannot sign it. Its deny note names `converse-stream` for text |
 | inject | `sigv4` on every host |
 | `Env`, `Placeholder` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; `scro` (section 11, #2) |
 | `Setup` | section 7 |

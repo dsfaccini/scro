@@ -46,6 +46,8 @@ import type { ApprovalStoreOf } from "../approvals/store"
 import type { ProxyCredentials } from "../proxy-credentials"
 import type { WebConfig } from "../config"
 import type { GrantStoreOf } from "../approvals/grant-store"
+import type { ProposalEvidence } from "../policy/drafts"
+import type { EvidenceRefused } from "../policy/evidence"
 import type { ProposalStoreOf } from "../policy/proposal-store"
 import type { PolicyStoreOf } from "../policy/store"
 import type { ApprovalOptions, EntityChip, StopAskingReach } from "../../lib/approval-api"
@@ -271,6 +273,17 @@ export interface ApprovalPages<T extends GateTypes, R> {
    */
   readonly grantContains: (outer: T["grantScope"], inner: T["grantScope"]) => boolean
   /**
+   * Completes a grant bundle member's scope for `agentId` with what a signed
+   * template cannot name because it moves, such as the key pair an AWS grant
+   * keeps, or fails with why it cannot. A gate whose scopes a template
+   * writes whole leaves it out.
+   */
+  readonly bindBundleScope?: (input: {
+    readonly policy: T["policy"]
+    readonly agentId: string
+    readonly scope: Readonly<Record<string, unknown>>
+  }) => Effect.Effect<Result.Result<Record<string, unknown>, string>, never, ProxyCredentials>
+  /**
    * Whether `a` and `b` overlap on any request both would cover
    * (`approval-scopes.md` §6.5, Q7). Defaults to `grantContains(a, b)`.
    */
@@ -432,6 +445,22 @@ export interface PolicyPages<T extends GateTypes> {
   readonly checkProposal?: (
     edits: ReadonlyArray<T["edit"]>,
   ) => Effect.Effect<string | undefined, never, ProxyCredentials>
+  /**
+   * What the gate must verify outside the policy before `edits` of a proposal
+   * by `agentId` may be proposed, signed or stored: `undefined` for edits
+   * that need nothing, and a failure when it cannot verify them. The passkey
+   * signs the evidence, and `policy/evidence.ts` gathers it again at finish.
+   */
+  readonly proposalEvidence?: (input: {
+    readonly agentId: string
+    readonly inForce: T["policy"]
+    readonly edits: ReadonlyArray<T["edit"]>
+  }) => Effect.Effect<ProposalEvidence | undefined, EvidenceRefused, ProxyCredentials | WebConfig | SqlClient.SqlClient>
+  /** What `edits` change in effect beyond the policy diff, for the proposal page, read without the service. */
+  readonly proposalReach?: (input: {
+    readonly inForce: T["policy"]
+    readonly edits: ReadonlyArray<T["edit"]>
+  }) => Effect.Effect<ReadonlyArray<string>, never, ProxyCredentials>
   /** What the person's first version is reviewed against: the defaults it adopts (C17). */
   readonly firstBaseline: (draft: T["policy"]) => T["policy"]
   /** A fresh set of comparisons for one request. */

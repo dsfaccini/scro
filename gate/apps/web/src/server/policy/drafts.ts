@@ -7,8 +7,24 @@ import { countUsage } from "../telemetry/usage"
 /** A draft lives this long for the vault page to sign it. */
 export const draftTtlMillis = 24 * 60 * 60 * 1000
 
-/** The proposal a draft applies: its id and the indexes of the edits the person accepted. */
-export const DraftProposal = Schema.Struct({ id: Schema.String, edits: Schema.Array(Schema.Int), all: Schema.Boolean })
+/**
+ * What a gate verified outside the policy for a proposal's edits
+ * (`PolicyPages.proposalEvidence`): the `signed` record the passkey signs
+ * with the policy, and the `lines` that say what the edits change in effect.
+ */
+export const ProposalEvidence = Schema.Struct({
+  signed: Schema.Record(Schema.String, Schema.Json),
+  lines: Schema.Array(Schema.String),
+})
+export type ProposalEvidence = typeof ProposalEvidence.Type
+
+/** The proposal a draft applies: its id, the indexes of the edits the person accepted, and what its gate verified for them. */
+export const DraftProposal = Schema.Struct({
+  id: Schema.String,
+  edits: Schema.Array(Schema.Int),
+  all: Schema.Boolean,
+  evidence: Schema.optionalKey(ProposalEvidence),
+})
 export type DraftProposal = typeof DraftProposal.Type
 
 /** What the UI origin hands the vault page to sign, by id (`proxy/docs/vault-relay.md` §3). */

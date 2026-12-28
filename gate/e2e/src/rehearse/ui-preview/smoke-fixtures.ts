@@ -148,7 +148,7 @@ export const SMOKE_FIXTURES: ReadonlyArray<PreviewFixture> = [
     intent: {
       version: 3,
       agentId: "laptop-claude",
-      credential: { id: "aws-main", account: "123456789012" },
+      credential: { id: "aws-main", account: "123456789012", stamp: "5a".repeat(16) },
       request: {
         method: "POST",
         url: "https://ec2.us-east-1.amazonaws.com/",

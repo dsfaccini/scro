@@ -922,12 +922,16 @@ export const bundleActivateView = (change: {
   ),
 ]
 
-/** The view of a `policy.version` change; the module's policy shows whole, as a document. */
-export const policyVersionView = (proposal: boolean, gated = false): ReadonlyArray<ViewSection> => {
+/**
+ * The view of a `policy.version` change; the module's policy shows whole, as
+ * a document, and so does the `evidence` a proposal's gate verified, if any.
+ */
+export const policyVersionView = (proposal: boolean, gated = false, evidence = false): ReadonlyArray<ViewSection> => {
   const applies: ReadonlyArray<ViewItem> = proposal
     ? [
         { ref: "/proposal", label: "Applies the agent's proposal", style: "code" },
         { ref: "/edits", label: "Accepted edits", style: "document" },
+        ...(evidence ? [{ ref: "/evidence", label: "What scro verified", style: "document" } satisfies ViewItem] : []),
       ]
     : [{ ref: "/proposal", label: "Proposal", style: "plain" }]
   return [

@@ -197,11 +197,11 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   actions), dropping an ask label or a merge label, allowing `label.add` or
   `label.remove` of an ask label, dropping a chatops command (a remap splits
   into a single-edit drop followed by an add once signed), or switching a
-  chatops command other than `/gemini` to `word` — only as a single-edit
+  chatops command other than `/gemini` to `word`, or giving an unmapped AWS
+  credential its first account (`MapCredential`) — only as a single-edit
   proposal, so a red edit never hides inside a larger proposal (revising
-  D177→D235→D249, D266, C187, C211, C284, C491; AWS's `credential-map` check
-  follows the same rule in `proposals.ts`, though `AwsPolicyEdit` exposes no
-  credential-map edit). The proposal review shows it in red under "Only you
+  D177→D235→D249, D266, C187, C211, C284, C491,
+  C-aws-initial-map-proposal). The proposal review shows it in red under "Only you
   can make this change" and keeps the sign button disabled until the person
   ticks "I reviewed the changes in red and want them". Bundling a high-impact
   edit with another edit or exceeding the diff work budget (`TooLarge`) is

@@ -1,7 +1,7 @@
 /**
  * The credential read (`proxy/docs/seam.md` §8): the id, gate, credential
  * group, display label, and (for `aws` credentials) allowed regional
- * `sts_regions` of each credential the proxy process holds that carries a
+ * `sts_regions`, credential stamp and holding machines of each credential the proxy process holds that carries a
  * gate, read from `GET /v1/credentials` on its fetch listener with the seam
  * secret. The proxy process assigns credential ids (C149), so the gate process
  * reads them here instead of a person typing one. The proxy process serves the
@@ -10,7 +10,7 @@
  * A label is the person's note and decides nothing: the gate process may show
  * it beside the id, and never reads it for a decision, a policy or a lookup.
  */
-import { CredentialId, GateId } from "@scro/core"
+import { CredentialId, CredentialStamp, GateId } from "@scro/core"
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
 import { fetchListenerUrl } from "./fetch-listener"
@@ -23,7 +23,10 @@ const AwsRegion = Schema.String.check(Schema.isPattern(/^(us|eu|ap|sa|ca|me|af|i
  * `label` are `""` for none; a label is at most 100 characters, so at most 200
  * UTF-16 code units. `sts_regions` is present only on AWS credentials whose
  * allowlist permits `POST /` to one or more regional `sts.<region>.amazonaws.com`
- * endpoints.
+ * endpoints. `stamp`, the credential stamp of the sealed key pair, and
+ * `agents`, the machine names whose machine token or JWT trust holds the
+ * credential, are present only on AWS credentials; without them no agent may
+ * map the credential.
  */
 export const ProxyCredential = Schema.Struct({
   id: CredentialId,
@@ -31,9 +34,11 @@ export const ProxyCredential = Schema.Struct({
   group: Schema.Union([Schema.Literal(""), CredentialId]),
   label: Schema.String.check(Schema.isMaxLength(200)),
   sts_regions: Schema.optionalKey(Schema.Array(AwsRegion).check(Schema.isMinLength(1))),
+  stamp: Schema.optionalKey(CredentialStamp),
+  agents: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
 }).check(
-  Schema.makeFilter((c) => c.sts_regions === undefined || c.gate === "aws", {
-    title: "sts_regions only on aws credentials",
+  Schema.makeFilter((c) => c.gate === "aws" || (c.sts_regions === undefined && c.stamp === undefined && c.agents === undefined), {
+    title: "sts_regions, stamp and agents only on aws credentials",
   }),
 )
 export type ProxyCredential = typeof ProxyCredential.Type

@@ -44,6 +44,7 @@ import {
   AwsActionNameSchema,
   type AwsCallAction,
   type AwsDecision,
+  AwsCredentialKey,
   awsGrantCapFor,
   awsTargetKinds,
   type AwsPolicy,
@@ -223,6 +224,8 @@ export const AwsGrantScope = Schema.Struct({
   operation: Schema.NonEmptyString,
   /** The account the credential map gives the credential, which every S3 owner must equal. */
   account: AccountId,
+  /** The key pair the approved request went out with. Absent on a grant from before grants kept it, which covers nothing. */
+  credential: Schema.optionalKey(AwsCredentialKey),
   width: AwsGrantWidth,
   /** Optional additive matchers (absent defaults fail-closed to `"exact"`). */
   modelMatch: Schema.optionalKey(AwsModelMatch),
@@ -326,6 +329,9 @@ export const awsGrantWidthIssue = (action: AwsCallAction, width: AwsGrantWidth):
       return `${indefinite(action.action)} grant needs the bucket's expected owner to be the credential's account ${call.credentialAccount}; send the request with x-amz-expected-bucket-owner`
     }
   }
+  if (call.credentialKey === undefined) {
+    return "this approval does not say which key pair sent the request, and a grant keeps the key pair; send the request again"
+  }
   if (width === "exact") return undefined
   if (width === "keyPrefix") {
     if (!keyPrefixActions.includes(action.action)) return `${action.action} gets an exact grant only`
@@ -417,8 +423,8 @@ export const awsGrantScopeOf = (options: {
   readonly width: AwsGrantWidth
 }): AwsGrantScope | undefined => {
   const { agentId, groupId, action, limit, width } = options
-  const account = action.call.credentialAccount
-  if (account === undefined || awsGrantWidthIssue(action, width) !== undefined) return undefined
+  const { credentialAccount: account, credentialKey: credential } = action.call
+  if (account === undefined || credential === undefined || awsGrantWidthIssue(action, width) !== undefined) return undefined
   const prefix = width === "keyPrefix" ? keyParent(action.targets.key?.name ?? "") : undefined
   const m = widthMatchers(width)
   const baseModel = m.modelMatch === "baseModel" ? bedrockTargetBaseModel(action.targets.model) : undefined
@@ -429,6 +435,7 @@ export const awsGrantScopeOf = (options: {
     action: action.action,
     operation: action.call.operation,
     account,
+    credential,
     width,
     ...(m.modelMatch === "exact" ? {} : { modelMatch: m.modelMatch }),
     ...(baseModel === undefined ? {} : { baseModel }),
@@ -492,6 +499,10 @@ export const checkedAwsGrant = (
   )
 }
 
+/** Whether both name one sealed key pair. A side without one matches nothing, so a grant from before grants kept the key covers no call. */
+const sameKey = (a: AwsCredentialKey | undefined, b: AwsCredentialKey | undefined): boolean =>
+  a !== undefined && b !== undefined && a.id === b.id && a.stamp === b.stamp
+
 const sameTarget = (a: AwsGrantScopeTarget | undefined, b: AwsGrantScopeTarget | undefined): boolean =>
   a === undefined || b === undefined
     ? a === b
@@ -519,7 +530,7 @@ export const awsFactsCovered = (granted: AwsActionFactsSchema, call: AwsActionFa
 
 /**
  * Whether an active grant covers one action: same agent, action, credential
- * account, operation (unless `operationMatch === "anyAction"`), a width the
+ * account, key pair (credential id and stamp), operation (unless `operationMatch === "anyAction"`), a width the
  * action still fits (including S3 owner rule and model requirement), the
  * grant within the policy's current per-width cap, matching retained targets,
  * `baseModel` when `modelMatch === "baseModel"`, a `keyPrefix` grant's key
@@ -541,6 +552,7 @@ export const awsGrantCovers = (
     scope.action !== action.action ||
     (m.operationMatch === "exact" && scope.operation !== action.call.operation) ||
     scope.account !== action.call.credentialAccount ||
+    !sameKey(scope.credential, action.call.credentialKey) ||
     awsGrantWidthIssue(action, scope.width) !== undefined ||
     !awsFactsCovered(scope.facts, action.facts)
   ) {
@@ -588,6 +600,7 @@ export const awsGrantContains = (outer: AwsGrantScope, inner: AwsGrantScope): bo
     !grantGroupContains(outer.groupId, inner.groupId) ||
     outer.action !== inner.action ||
     outer.account !== inner.account ||
+    !sameKey(outer.credential, inner.credential) ||
     !awsFactsCovered(outer.facts, inner.facts)
   ) {
     return false

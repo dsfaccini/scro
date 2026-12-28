@@ -19,7 +19,7 @@ import type { Signer } from "../assertion"
 import type { ServedGate } from "../authorize/served-gate"
 import { ApiError } from "../http"
 import { vaultError } from "../vault/http"
-import type { DraftProposal } from "./drafts"
+import type { DraftProposal, ProposalEvidence } from "./drafts"
 import { canonicalPolicy } from "./store"
 import { endForPolicy, policyEnds } from "../approvals/policy-ends"
 import { refuseHeldVersion } from "../approvals/standing-denies"
@@ -48,6 +48,8 @@ export type PolicyChange = (
       readonly policy: unknown
       readonly proposal: string
       readonly edits: ReadonlyArray<number>
+      /** What the gate verified for the edits, checked again before the version is stored. */
+      readonly evidence?: ProposalEvidence["signed"]
       readonly nonce: string
     }
 ) & { readonly gate?: string }
@@ -61,7 +63,7 @@ export const policyChange = <T extends GateTypes, R>(
   const named = gate.policyPages.changeNamesGate ? { gate: gate.module.id } : {}
   return proposal === null
     ? { kind: "policy.version", ...named, base, policy, proposal: null, nonce }
-    : { kind: "policy.version", ...named, base, policy, proposal: proposal.id, edits: proposal.edits, nonce }
+    : { kind: "policy.version", ...named, base, policy, proposal: proposal.id, edits: proposal.edits, ...(proposal.evidence === undefined ? {} : { evidence: proposal.evidence.signed }), nonce }
 }
 
 export const stalePolicy = new ApiError({

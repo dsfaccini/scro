@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
@@ -21,6 +22,29 @@ type credentialView struct {
 	Group      string   `json:"group"`
 	Label      string   `json:"label"`
 	STSRegions []string `json:"sts_regions,omitempty"`
+	// Stamp and Agents are pointers, so an AWS credential no machine holds
+	// serves an empty list and any other gate's serves neither.
+	Stamp  *string   `json:"stamp,omitempty"`
+	Agents *[]string `json:"agents,omitempty"`
+}
+
+// holders returns the agent ids whose stored token or JWT trust lists
+// credentialID, sorted and unique. An expired token counts: a renewal keeps
+// its credentials.
+func holders(credentialID string, tokens []store.Token, trusts []store.JWTTrust) []string {
+	ids := []string{}
+	for _, t := range tokens {
+		if slices.Contains(t.Credentials, credentialID) {
+			ids = append(ids, t.CanonicalAgentID())
+		}
+	}
+	for _, t := range trusts {
+		if slices.Contains(t.Credentials, credentialID) {
+			ids = append(ids, t.CanonicalAgentID())
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // stsRegions returns the AWS regions whose regional STS endpoint
@@ -63,7 +87,9 @@ func stsRegions(c store.Credential) []string {
 // group and display label of every stored credential that carries a gate, in
 // state.json order, so the gate process can name the one it reads with when
 // no one typed an id (C149). For AWS credentials, it also returns sts_regions:
-// the regions whose regional sts.<region>.amazonaws.com host allows POST /.
+// the regions whose regional sts.<region>.amazonaws.com host allows POST /, the
+// credential stamp, and the agent ids that hold the credential, which the gate
+// checks an agent's proposed account mapping against.
 // It serves only while unlocked: the unlock verified every record and the
 // state MAC, and every later record is the proxy process's own, so it never
 // serves one a state.json writer added. A credential without a gate, which the
@@ -86,17 +112,18 @@ func (h *Handler) serveCredentials(w http.ResponseWriter, r *http.Request) {
 		h.credentialsFail(w, http.StatusServiceUnavailable, "vault locked")
 		return
 	}
+	tokens, trusts := h.cfg.Tokens.Tokens(), h.cfg.Tokens.JWTTrusts()
 	out := []credentialView{}
 	for _, c := range h.cfg.Credentials.Credentials() {
-		if c.Gate != "" {
-			out = append(out, credentialView{
-				ID:         c.ID,
-				Gate:       c.Gate,
-				Group:      c.Group,
-				Label:      c.Label,
-				STSRegions: stsRegions(c),
-			})
+		if c.Gate == "" {
+			continue
 		}
+		view := credentialView{ID: c.ID, Gate: c.Gate, Group: c.Group, Label: c.Label, STSRegions: stsRegions(c)}
+		if c.Gate == sigv4.Gate {
+			stamp, agents := c.Stamp(), holders(c.ID, tokens, trusts)
+			view.Stamp, view.Agents = &stamp, &agents
+		}
+		out = append(out, view)
 	}
 	body, err := json.Marshal(struct {
 		Credentials []credentialView `json:"credentials"`

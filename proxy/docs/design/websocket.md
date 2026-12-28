@@ -330,7 +330,9 @@ deny note on a deny rule: why the rule denies the route, and, where there
 is one, what to do instead, such as another route (`presets.DenyNote`). When
 a deny rule refuses a request, or an upgrade at its match (§4 step 4), and
 that rule, as stored, is one its credential's preset notes, the refusal
-reads:
+reads as below. A note on a host template, such as
+`bedrock-runtime.{r}.amazonaws.com`, covers the rule stored for each real host
+the template fills (`presets.Preset.DenyNoteFor`).
 
 ```
 scro: no credential allows {route}: a deny rule matches: {why}[; {instead}]. The person can allow this route in Edit rules on the vault page.

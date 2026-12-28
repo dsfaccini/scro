@@ -65,6 +65,7 @@ export {
   awsCallActions,
   AwsConditions,
   type AwsCredentialChoice,
+  AwsCredentialKey,
   awsCredentialChoice,
   type AwsDecision,
   awsDefaultPolicy,
@@ -83,6 +84,7 @@ export {
   awsTargetKinds,
   type BucketOwner,
   callAccount,
+  callCredentialKey,
   conditionMatches,
   CredentialAccount,
   ExactBaseModel,
@@ -178,6 +180,15 @@ export {
   s3LookupUrl,
   unavailableAwsResolver,
 } from "./lookup"
+export {
+  AwsEffectiveMode,
+  AwsMappingEvidence,
+  awsMappingLines,
+  awsMappingReach,
+  AwsReachChange,
+  awsReachLines,
+  maxReachLines,
+} from "./credential-map"
 export {
   applyAwsEdits,
   awsEditGuide,

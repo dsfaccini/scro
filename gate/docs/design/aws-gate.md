@@ -796,7 +796,8 @@ holds, and D71 stays.
 Intent version 3 (`vault-relay.md` §4) with AWS actions and targets, plus:
 
 - `credential.account`: the account the credential map gives the credential
-  (section 6).
+  (section 6), and `credential.stamp`, the credential stamp of a mapped
+  credential, which a grant keeps (C-aws-initial-map-proposal).
 - `request.operation`: the SDK operation, which a grant keeps (C72).
 - `request.signing`: the call's `signing`, all three members.
 - `request.userAgent`: the client's `user-agent`, which the call carries. The
@@ -1055,6 +1056,11 @@ on, so approving lets one retry through (glossary: hold). The retry matches it b
   | every other AWS ask | none: each request needs its own approval | `none` |
 
   - `exact` is the same operation on the same targets, account and owner.
+  - A grant of any width covers only the key pair it was given for: its scope
+    names the credential id and the credential stamp, and a request that goes
+    out with another credential, or with a key stored again, asks. A grant
+    whose scope names no key pair covers nothing
+    (C-aws-initial-map-proposal).
   - Composable Bedrock widths (`bedrock.invoke`, `bedrock.async_invoke`)
     normalize cross-region inference profile ids strictly through
     `bedrockBaseModel()` (`gate/packages/core/src/aws/bedrock.ts`) using the
@@ -1179,6 +1185,11 @@ warnings, high-impact), `policy.ts` (rules, credential map, default policy,
   candidate the map does not name has an unknown credential account. Only
   rules scoped `*` can allow targets whose account is unknown. The candidate
   gets no grant and its asks are denied without an approval (spar-14 §2.1).
+  An agent may propose the first entry of one unmapped credential its machine
+  holds (`MapCredential`, alone in its proposal). scro checks the account with
+  `GetCallerIdentity`, shows what the mapping changes in red, and checks both
+  again before it stores the version. Only the person changes or removes an
+  entry (C-aws-initial-map-proposal).
 - **The account check's record** (C85, spar-13 §3.3): the gate keeps, per
   credential and outside the signed policy, what its last account check read:
   the credential stamp of the key pair and the account `GetCallerIdentity`
@@ -1220,14 +1231,14 @@ warnings, high-impact), `policy.ts` (rules, credential map, default policy,
   `approval.begin` and `approval.finish` expire and refuse (`not_pending`)
   an approval whose credential the policy in force, or the last account
   check, now puts in another account (`awsCredentialMoved`); and the
-  re-check runs only after that match. A grant already keeps the account
-  and covers only a call mapped to it.
+  re-check runs only after that match. A grant keeps the account and
+  the key pair, and covers only a call mapped to that account with that key pair.
 - **Every lookup answer names the call's stamp** (spar-14 §3.3): a lookup
   whose fetch answer carries another `credential_stamp` than the call's, or
   none, fails, so a key pair sealed again between the authorize call and a
   lookup never gives the approval or the re-check another account's
   documents.
-- **Grants** keep the SDK operation, the credential's account, each
+- **Grants** keep the SDK operation, the credential's account, id and stamp, each
   target's name, ARN, account and region, and the approved action's facts
   (`awsFactsCovered`, spar-13 §1.1, spar-14 §2.2): a call whose facts
   differ asks. Three facts may only narrow: a grant from a create-only put
@@ -1243,8 +1254,8 @@ warnings, high-impact), `policy.ts` (rules, credential map, default policy,
   `approval.finish`'s check is `checkedAwsGrant`.
 - **High-impact** adds `iam.credential_remove` and `iam.federation_remove`
   (every `iam.*` write); `awsAgentProposalIssue` also flags credential-map
-  changes as high-impact, and `AwsPolicyEdit` exposes no edit for the
-  credential map.
+  changes as high-impact. `AwsPolicyEdit` has one edit for the credential
+  map, `MapCredential`, which gives an unmapped credential its first account.
 - **A rule with no scope** ties with the default rule of its action, and the
   stricter wins: a person's `allow` names an account, region, resource or
   condition, or replaces the default.
@@ -1472,8 +1483,9 @@ members and the per-attempt SDK headers.
 Every lookup but the account check runs inside an authorize call, through the
 read-through fetch (`proxy/docs/seam.md` §2), with the credential the call
 would use. The account check runs from the policy page, which `seam.md` §2
-allows without a call (spar §2 row 7), and inside an authorize call whose
-credential stamp it has not read (C85, section 6). None returns a secret. Lookups happen
+allows without a call (spar §2 row 7), for a proposed first account when it is
+created, drafted and signed (C-aws-initial-map-proposal), and inside an
+authorize call whose credential stamp it has not read (C85, section 6). None returns a secret. Lookups happen
 only when classifying or rendering an `ask`, never for an `allow`.
 
 | Lookup | Operation, protocol, request | Why | On failure |

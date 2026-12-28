@@ -18572,14 +18572,14 @@ describe("R21 Gate integration preparation against real Go scro-proxy (7a39bf4c 
             signing: { service: "s3", region: "us-east-1", service_model: "s3" },
           })
           const classified = Result.getOrThrow(classifyAwsCall(call, { credentialAccount: awsOrigAccount }))
-          const actions = awsCallActions(classified, awsOrigAccount)
+          const actions = awsCallActions(classified, awsOrigAccount, { id: "aws-main", stamp: "1".repeat(32) })
           const decision = evaluateAws(awsPolicyV1, { agentId: call.agent_id, actions })
           const intent = buildAwsIntent({
             call,
             url: classified.url,
             decision,
             gathered: { facts: [], agentText: [], unreviewable: [] },
-            credential: { id: "aws-main", account: awsOrigAccount },
+            credential: { id: "aws-main", account: awsOrigAccount, stamp: "1".repeat(32) },
             bodyHmac: sha256Hex(`aws-hmac-${keyName}`),
           })
           return Result.getOrThrow(canonicalJson(intent))
