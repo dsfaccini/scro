@@ -291,7 +291,7 @@ leave the canonical form unchanged (inference: check before building).
 **Today**, for an agent nobody watches (`gate/docs/ARCHITECTURE.md` "Decision
 flow"):
 
-1. The phone gets a push, at most once a minute per agent (gate D238).
+1. The phone gets a push, at most twice a minute per agent (gate D238, C-approval-notice-deadline).
 2. GitHub holds the call 90 s, then denies with the approval id. AWS answers the
    ask refusal at once (C45).
 3. The approval stays pending 1 h (gate D56). Once approved, it lets one retry

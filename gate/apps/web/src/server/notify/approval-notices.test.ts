@@ -1,6 +1,6 @@
 // When an agent's batched approvals are announced (C-approval-notice-deadline).
 import { assert, describe, it } from "@effect/vitest"
-import { Clock, ConfigProvider, Effect, Layer } from "effect"
+import { Clock, ConfigProvider, Deferred, Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { settle } from "../../../test/harness"
 import { ApprovalStore } from "../approvals/store"
@@ -17,6 +17,7 @@ import { Notifier } from "./notifier"
 class Desk {
   readonly pending = new Set<string>()
   readonly sent: Array<{ readonly at: number; readonly body: string; readonly waits: ReadonlyArray<string> }> = []
+  readonly pauseReads: Array<Deferred.Deferred<void>> = []
 
   open(id: string, module: { readonly holdMillis: number }) {
     this.pending.add(id)
@@ -37,11 +38,18 @@ class Desk {
   }
 
   get layer() {
-    const { pending, sent } = this
+    const { pending, sent, pauseReads } = this
     return ApprovalNotices.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
-          Layer.mock(ApprovalStore, { pendingIds: () => Effect.sync(() => [...pending]) }),
+          Layer.mock(ApprovalStore, {
+            pendingIds: () =>
+              Effect.gen(function* () {
+                const gate = pauseReads.shift()
+                if (gate !== undefined) yield* Deferred.await(gate)
+                return [...pending]
+              }),
+          }),
           Layer.mock(Notifier, {
             notify: (notice) =>
               Effect.map(Clock.currentTimeMillis, (at) => {
@@ -175,6 +183,27 @@ describe("when an agent's batched approvals are announced", () => {
           const before = desk.sentAt[i - noticesPerWindow]
           if (before !== undefined) assert.isAtLeast(at - before, noticeWindowMillis)
         })
+      }),
+    ),
+  )
+
+  it.effect("an ask that joins while pendingIds is in flight and appears in the batch is not announced a second time", () =>
+    withDesk((desk) =>
+      Effect.gen(function* () {
+        yield* desk.open("first", githubModule)
+        yield* pass(1000)
+        yield* desk.open("github", githubModule)
+        const gate = yield* Deferred.make<void>()
+        desk.pauseReads.push(gate)
+        yield* pass(noticeWindowMillis - 1000)
+        // Batch is due and blocked inside pendingIds; a Slack ask joins before pendingIds returns.
+        yield* desk.open("slack", slackModule)
+        yield* Deferred.succeed(gate, undefined)
+        yield* settle
+        assert.deepStrictEqual(desk.sentAt, [0, noticeWindowMillis])
+        assert.deepStrictEqual(desk.sent[1]?.waits, ["approval:first", "approval:github", "approval:slack"])
+        yield* pass(3 * noticeWindowMillis)
+        assert.lengthOf(desk.sent, 2)
       }),
     ),
   )

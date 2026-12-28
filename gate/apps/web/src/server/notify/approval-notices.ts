@@ -89,7 +89,8 @@ export class ApprovalNotices extends Context.Service<
             if (batch === undefined) return
             const woken = yield* Deferred.make<void>()
             joined.set(agentId, woken)
-            // An approval that joins while the store answers is not among `read`, so it stays for the next round.
+            // Approvals already in `batch` when the read starts can be pruned if settled;
+            // any that joined concurrently and appear in `pending` are announced too.
             const read = [...batch.keys()]
             const pending = yield* store.pendingIds(agentId)
             for (const id of read) if (!pending.includes(id)) batch.delete(id)
@@ -99,7 +100,7 @@ export class ApprovalNotices extends Context.Service<
               yield* Deferred.await(woken).pipe(Effect.timeoutOption(wait))
               continue
             }
-            const announced = read.filter((id) => batch.delete(id))
+            const announced = [...batch.keys()].filter((id) => pending.includes(id) && batch.delete(id))
             if (batch.size === 0) unannounced.delete(agentId)
             if (announced.length === 0) continue
             noteSent(agentId, now)
@@ -111,7 +112,13 @@ export class ApprovalNotices extends Context.Service<
               waits: pending.map(waitingId.approval),
             })
           }
-        })
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              joined.delete(agentId)
+            }),
+          ),
+        )
 
       return ApprovalNotices.of({
         opened: (record) =>

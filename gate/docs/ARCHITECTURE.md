@@ -101,8 +101,9 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
    template, which the proxy process returns verbatim, so `gh`, git and the AWS SDKs print the reason,
    and `pending_approval`: true only when the deny names a pending approval
    the call opened or joined (`proxy/docs/seam.md` §1).
-4. `ask` creates an approval, notifies the approver device (at most once a
-   minute per agent; approvals in between are announced together), and holds
+4. `ask` creates an approval, notifies the approver device (at most two
+   approval notices a minute per agent; approvals in between are announced
+   together at the minute's end or 20 s before the earliest hold ends), and holds
    the response up to the gate module's hold limit (`holdMillis`, 90 s for
    GitHub). A module with no hold, as AWS's, answers the ask refusal at
    once, and a retry rides the approval. An approval the vault page could
@@ -370,11 +371,11 @@ agent and on the page.
   full-body hash it sends upstream (D122, D186). A retry that differs upstream
   in any of them, the token included, is a new request. A gate module may
   give a retry digest to hash in place of `request_hash`, which leaves out
-  what its client fills afresh on each call: AWS idempotency tokens, and of
-  a git push the pack, which git builds again on each push, so the GitHub
-  gate keys a push on its ref updates (C199), and of a secret write the
-  value, which `gh` seals anew on each run (C-secret-write-retry). The
-  re-check still classifies the retry as sent. The fingerprint is
+  what its client fills afresh on each call: AWS idempotency tokens; of
+  a git push, the pack, which git builds again on each push, so the GitHub
+  gate keys a push on its ref updates (C199); and of a secret write,
+  `encrypted_value`, which `gh` seals anew on each run (C-secret-write-retry).
+  The re-check still classifies the retry as sent. The fingerprint is
   keyed, as the intent's body HMAC is, so nothing the gate stores lets a
   reader test guesses at a secret in a body (C86).
 
