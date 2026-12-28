@@ -458,6 +458,35 @@ describe("telemetry", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("counts aws_mapping_proposals by outcome without leaking credential or account ids", () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDir
+      const world = sendingWorld(dir, "local")
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* untilFirstReport
+        const mapEdits = JSON.stringify([{ _tag: "MapCredential", credential: "aws-secret-cred", account: "123456789012" }])
+        const ruleEdits = JSON.stringify([{ _tag: "AddRule", rule: { action: "object.read", mode: "allow" } }])
+        yield* sql`INSERT INTO policy_versions (gate, version, policy, change, signed_by, signature, created_at)
+                   VALUES ('aws', 1, '{"rules":[],"grantCaps":[]}', '{}', 'pk', 'sig', ${wednesday})`
+        yield* sql`INSERT INTO proposals (id, gate, agent_id, reason, edits, policy, base, status, version, created_at, closed_at)
+                   VALUES ('prp_map_1', 'aws', 'laptop', 'map prod', ${mapEdits}, '{}', 1, 'applied', 1, ${wednesday}, ${wednesday + 1000})`
+        yield* sql`INSERT INTO proposals (id, gate, agent_id, reason, edits, policy, base, status, created_at, closed_at)
+                   VALUES ('prp_map_2', 'aws', 'laptop', 'map staging', ${mapEdits}, '{}', 1, 'withdrawn', ${wednesday}, ${wednesday + 2000})`
+        yield* sql`INSERT INTO proposals (id, gate, agent_id, reason, edits, policy, base, status, created_at, closed_at)
+                   VALUES ('prp_rule_1', 'aws', 'laptop', 'add rule', ${ruleEdits}, '{}', 1, 'rejected', ${wednesday}, ${wednesday + 3000})`
+        yield* TestClock.setTime(mondayAfter + 60_000)
+        yield* tick
+      }).pipe(Effect.provide(worldLayer(world)))
+      const [line] = readLines(dir)
+      assert.strictEqual(line?.outcome, "local")
+      const body = line?.body ?? ""
+      const report = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(body)
+      assert.deepStrictEqual(report["aws_mapping_proposals"], { created: 2, signed: 1, withdrawn: 1 })
+      for (const leak of ["aws-secret-cred", "123456789012", "prp_map_1"]) assert.notInclude(body, leak)
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("leaves pg grants and approvals out of the report so an uncounted gate never refuses it", () =>
     Effect.gen(function* () {
       const dir = yield* tempDir

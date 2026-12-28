@@ -269,6 +269,18 @@ export const gatherActivity = ({ start, end }: Week): Effect.Effect<GateActivity
       byGate.add("proposals", row.gate, row.name, row.n)
     }
 
+    const awsMappingProposals = yield* all(
+      PairRow,
+      sql`SELECT '' AS gate, 'created' AS name, count(*) AS n FROM proposals
+          WHERE gate = 'aws' AND json_array_length(edits) = 1 AND json_extract(edits, '$[0]._tag') = 'MapCredential'
+            AND created_at >= ${start} AND created_at < ${end}
+          HAVING count(*) > 0
+          UNION ALL
+          SELECT '' AS gate, CASE WHEN status = 'applied' THEN 'signed' ELSE status END AS name, count(*) AS n FROM proposals
+          WHERE gate = 'aws' AND json_array_length(edits) = 1 AND json_extract(edits, '$[0]._tag') = 'MapCredential'
+            AND closed_at >= ${start} AND closed_at < ${end}
+          GROUP BY 2`,
+    )
     const signed = yield* all(
       PairRow,
       sql`SELECT gate, 'signed' AS name, count(*) AS n FROM policy_versions WHERE created_at >= ${start} AND created_at < ${end} GROUP BY 1`,
@@ -309,6 +321,7 @@ export const gatherActivity = ({ start, end }: Week): Effect.Effect<GateActivity
         grants_created: created,
         grant_hours: hours,
         policy_signed: perGate(signed.map((row) => [row.gate, row.n])),
+        aws_mapping_proposals: named(awsMappingProposals),
         audit_exports: named(exports),
         branch_freezes: named(freezes),
       },

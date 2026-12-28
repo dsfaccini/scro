@@ -358,6 +358,7 @@ export const proxyRefusalKinds = [
 export const approvalOutcomes = ["asked", "approved", "denied", "expired", "settled", "withdrawn"] as const
 export const approvalReaches = ["once", "group", "grant", "stop_asking"] as const
 export const proposalOutcomes = ["created", "signed", "signed_in_part", "rejected", "withdrawn"] as const
+export const awsMappingProposalOutcomes = ["created", "signed", "rejected", "withdrawn"] as const
 export const auditExportStatuses = ["pending", "approved", "denied", "collected", "expired", "withdrawn"] as const
 export const branchFreezeKinds = ["frozen", "lifted"] as const
 export const lockReasons = ["start", "upgrade", "setup", "passkey", "local", "window", "error"] as const
