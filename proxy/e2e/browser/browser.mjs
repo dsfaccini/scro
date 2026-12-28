@@ -452,6 +452,13 @@ expect("approval once: verified source, target, short head, and risks before the
     .every((value) => onceSummary.includes(value)) && !onceSummary.includes(fullHead)
   && (await text("#ceremony-approve"))[0] === "Approve once with passkey", onceSummary);
 await capture("ceremony-approval-once");
+for (const scheme of SCHEMES) {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+  await nextPaint();
+  if (keepShots) await page.screenshot({ path: `${out}/ceremony-approval-once-320-${scheme}.png`, fullPage: true });
+}
+await page.setViewportSize({ width: 390, height: 844 });
 expect("the signing review check runs on one approval", signingReviews.has("ceremony-approval-once"), [...signingReviews]);
 await page.click('button[data-fold-for="ceremony-signed"]');
 await page.waitForSelector("#ceremony-signed[open]");
@@ -669,6 +676,7 @@ await openApprovalFixture("apr_upload0000000000", "aws-approval-media", async ()
   const mediaState = await page.evaluate(() => {
     const lead = document.querySelector(".lead-box");
     const payload = lead?.querySelector("details.agent-review-group");
+    const payloadHint = lead?.querySelector(".agent-info-hint");
     const notes = document.querySelector("details.ceremony-notes");
     const tap = document.getElementById("ceremony-approve");
     return {
@@ -677,35 +685,60 @@ await openApprovalFixture("apr_upload0000000000", "aws-approval-media", async ()
       payloadClosed: Boolean(payload && !payload.open),
       payloadText: payload?.textContent ?? "",
       payloadSummary: payload?.querySelector("summary")?.textContent ?? "",
+      payloadHintText: payloadHint?.textContent ?? "",
+      hasWrittenByAgent: /Written by the agent/i.test(document.body.textContent ?? ""),
+      hasNoMarquee: document.querySelectorAll(".ceremony-notes-track, .marquee-sm, .marquee-md, .marquee-lg").length === 0,
+      hasNoGrantReach: !document.getElementById("grant-reach"),
       notesClosed: Boolean(notes && !notes.open),
       notesSummary: notes?.querySelector("summary")?.textContent ?? "",
       notesBeforeTap: Boolean(notes && tap && (notes.compareDocumentPosition(tap) & Node.DOCUMENT_POSITION_FOLLOWING)),
       inlineAgents: [...(lead?.querySelectorAll(".agent-text-inline") ?? [])].map((el) => el.textContent),
     };
   });
-  expect("AWS upload review keeps deduplicated metadata, calm collapsed payload, and neutral dashed chips",
+  expect("AWS upload review keeps deduplicated metadata, collapsed Request payload with info hint, no marquee, and no scope subtitle on just once",
     mediaState.metaGrid.includes("PutObject") && mediaState.metaGrid.includes("111122223333") && mediaState.metaGrid.includes("us-east-1")
     && !mediaState.leadText.includes("IAM actions") && !mediaState.leadText.includes("Service model")
-    && mediaState.payloadClosed && mediaState.payloadSummary.includes("What the request carries") && mediaState.payloadSummary.includes("3 fields")
+    && mediaState.payloadClosed && mediaState.payloadSummary.includes("Request payload") && mediaState.payloadSummary.includes("3 fields")
+    && mediaState.payloadText.includes("What the request carries")
+    && mediaState.payloadHintText.includes("Sent in the request body.")
+    && !mediaState.hasWrittenByAgent
+    && mediaState.hasNoMarquee
+    && mediaState.hasNoGrantReach
     && mediaState.payloadText.includes('"__proto__":"fixture marker"') && mediaState.payloadText.includes('"format":"text"')
     && mediaState.inlineAgents.some((t) => t.includes("team-reports")), mediaState);
   expect("AWS upload Notes bar names unshown body and may-replace caveat before the passkey button",
     mediaState.notesClosed && mediaState.notesSummary.includes("Not shown: the body")
     && mediaState.notesSummary.includes("May replace an object") && mediaState.notesBeforeTap, mediaState);
   await capture("ceremony-aws-media");
+  // Capture 320px light+dark (collapsed) and open Request payload state too.
+  for (const scheme of SCHEMES) {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+    await nextPaint();
+    if (keepShots) await page.screenshot({ path: `${out}/ceremony-aws-media-320-${scheme}.png`, fullPage: true });
+  }
+  await page.locator("details.agent-review-group > summary").click();
+  await page.waitForSelector("details.agent-review-group[open]");
+  await capture("ceremony-aws-media-open");
+  for (const scheme of SCHEMES) {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+    await nextPaint();
+    if (keepShots) await page.screenshot({ path: `${out}/ceremony-aws-media-open-320-${scheme}.png`, fullPage: true });
+  }
 });
 
 await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document", async () => {
   const bedrock = await page.evaluate(() => ({
     leadText: document.querySelector(".lead-box")?.textContent ?? "",
-    findings: [...document.querySelectorAll(".lead-findings .lead-finding-row > summary")].map((el) => ({
+    findings: [...document.querySelectorAll(".lead-findings .lead-finding-row")].map((el) => ({
       text: el.textContent?.replace(/\s+/g, " ").trim() ?? "",
-      role: el.querySelector("[role='alert']")?.getAttribute("role") ?? null,
+      role: el.getAttribute("role") ?? null,
     })),
     docSummary: document.querySelector("details.lead-doc-row > summary")?.textContent?.replace(/\s+/g, " ").trim() ?? "",
     moreSummary: document.querySelector("details.lead-more-fields > summary")?.textContent?.replace(/\s+/g, " ").trim() ?? "",
     docPreCount: document.querySelectorAll("details.lead-doc-row pre").length,
-    tier1: [...document.querySelectorAll(".gate-lines dd")].map((el) => el.textContent),
+    tier1: [...document.querySelectorAll(".gate-lines .gate-line-text, .gate-lines dd")].map((el) => el.textContent),
     notesSummary: document.querySelector("details.ceremony-notes > summary")?.textContent ?? "",
     findingsBeforeNotes: Boolean(
       document.querySelector(".lead-findings")
@@ -713,12 +746,12 @@ await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document"
       && (document.querySelector(".lead-findings").compareDocumentPosition(document.querySelector("details.ceremony-notes")) & Node.DOCUMENT_POSITION_FOLLOWING),
     ),
   }));
-  expect("Bedrock signing mismatch keeps both Service model and Signing name; dense findings render as 3-slot chips with exact dedup, 1-line JSON doc, and More fields",
+  expect("Bedrock signing mismatch keeps both Service model and Signing name; generic expanded findings dedup exactly with 1-line JSON doc and More fields",
     bedrock.leadText.includes("Service model") && bedrock.leadText.includes("Signing name")
     && bedrock.leadText.includes("bedrock-runtime")
     && bedrock.findings.some((f) => f.text.includes("High-risk model tools") && f.text.includes("mcp_servers") && f.role === "alert")
     && bedrock.findings.some((f) => f.text.includes("Another account") && f.text.includes("210987654321") && f.role === "alert")
-    && bedrock.findings.some((f) => f.text.includes("No bucket owner") && f.text.includes("team-reports"))
+    && bedrock.findings.some((f) => f.text.includes("No bucket owner") && f.text.includes("team-reports") && f.role === "alert")
     && !bedrock.findings.some((f) => f.text.includes("Loophole: bucket.policy_write"))
     && bedrock.docSummary.includes("Policy, as the request carries it") && bedrock.docSummary.includes("JSON")
     && bedrock.docPreCount === 1
@@ -733,6 +766,75 @@ await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document"
   intent.request.sentUrl = "https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-sonnet-4-5/invoke";
   intent.request.url = intent.request.sentUrl;
 });
+
+{
+  const cfRecordURL = `https://broker.test/v1/requests/${cases["approval-once"].model.request_id}`;
+  await setRoute(cfRecordURL, (route) => route.fulfill({
+    json: {
+      gate: "cloudflare",
+      agent_id: "laptop-claude",
+      credential_ids: ["cloudflare-b4g8t2kq"],
+      method: "PUT",
+      url: "https://api.cloudflare.com/client/v4/accounts/acct_demo_001/workers/scripts/edge-router",
+      body_hmac: "a".repeat(64),
+      body_truncated: true,
+      held: true,
+      arrived_at: Date.now(),
+    },
+  }));
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open("#approval=apr_cfdeploy00000000");
+    await page.locator("#ceremony-approve").waitFor();
+    const cf = await page.evaluate(() => {
+      const gateLines = [...document.querySelectorAll(".gate-lines .gate-line")].map((row) => ({
+        label: row.querySelector(".gate-line-label")?.textContent ?? "",
+        text: row.querySelector(".gate-line-text")?.textContent ?? "",
+        cls: row.className,
+        role: row.getAttribute("role"),
+        hasTriangle: row.textContent?.includes("⚠") ?? false,
+        hasDot: Boolean(row.querySelector(".gate-line-dot")),
+      }));
+      const leadFindings = [...document.querySelectorAll(".lead-findings .lead-finding-row")].map((el) => ({
+        text: el.textContent?.replace(/\s+/g, " ").trim() ?? "",
+        role: el.getAttribute("role"),
+      }));
+      return {
+        gateLines,
+        leadFindings,
+        hasGrantReach: Boolean(document.getElementById("grant-reach")),
+        notesBar: Boolean(document.querySelector("details.ceremony-notes")),
+        marqueeCount: document.querySelectorAll(".marquee-sm, .marquee-md, .marquee-lg").length,
+      };
+    });
+    const stores = cf.gateLines.find((l) => l.label === "Stores");
+    const secrets = cf.gateLines.find((l) => l.label === "Secrets");
+    const elevated = cf.gateLines.find((l) => l.label === "Hyperdrive & AI");
+    const cut = cf.gateLines.find((l) => l.label === "Upload cut");
+    expect("Cloudflare dense deploy renders calm info Stores (no triangle/alert), amber Secrets/Hyperdrive/Upload cut, red unknown danger finding, no duplicate bindings, and no scope subtitle on just once",
+      Boolean(stores && !stores.hasTriangle && stores.hasDot && stores.role === null && stores.text.includes("SESSION_KV"))
+      && Boolean(secrets && secrets.hasTriangle && secrets.role === null && secrets.cls.includes("tone-warning") && secrets.text.includes("STRIPE_KEY"))
+      && Boolean(elevated && elevated.hasTriangle && elevated.role === null && elevated.cls.includes("tone-warning") && elevated.text.includes("DB_POOL"))
+      && Boolean(cut && cut.hasTriangle && cut.role === null && cut.cls.includes("tone-warning"))
+      && cf.leadFindings.length === 1 && cf.leadFindings[0].text.includes("Edge route overlap") && cf.leadFindings[0].role === "alert"
+      && !cf.hasGrantReach && !cf.notesBar && cf.marqueeCount === 0, cf);
+    await capture("ceremony-cf-deploy");
+    for (const scheme of SCHEMES) {
+      await page.setViewportSize({ width: 320, height: 700 });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await nextPaint();
+      if (keepShots) await page.screenshot({ path: `${out}/ceremony-cf-deploy-320-${scheme}.png`, fullPage: true });
+    }
+    await page.locator('button[data-fold-for="ceremony-signed"]').click();
+    await page.waitForSelector("#ceremony-signed[open]");
+    const signedText = await page.evaluate(() => document.getElementById("ceremony-signed")?.textContent ?? "");
+    expect("Cloudflare dense deploy keeps every individual signed binding inside Everything the passkey signs",
+      ["SESSION_KV", "CALL_ROOM", "CALLS_R2", "DB", "STRIPE_KEY", "SESSION_SECRET"].every((n) => signedText.includes(n)), signedText.slice(0, 400));
+    await page.keyboard.press("Escape");
+  } finally {
+    await clearRoute(cfRecordURL);
+  }
+}
 
 await openApprovalFixture("apr_crossacct0000000", "aws-approval-media", async () => {
   const cross = await page.evaluate(() => ({
@@ -822,7 +924,7 @@ expect("group: shared scope once, both requests and material changes on the firs
   && groupReview[0].includes(".github/workflows/ci.yml") && !groupReview[0].includes("release.yml")
   && groupReview[1].includes(".github/workflows/release.yml") && !groupReview[1].includes("ci.yml")
   && groupReview[0].includes(fullHead.slice(0, 12)) && groupReview[1].includes("1207abc07123")
-  && checks.groupSecondPhone.bottom <= 844 && (await text("#ceremony-main > .gate-lines dt")).filter((label) => label === "First time").length === 1,
+  && checks.groupSecondPhone.bottom <= 844 && (await text("#ceremony-main > .gate-lines .gate-line-label, #ceremony-main > .gate-lines dt")).filter((label) => label === "First time").length === 1,
   [checks.groupSecondPhone, groupReview]);
 await capture("approval-group");
 expect("the signing review check runs on an approval group", signingReviews.has("approval-group"), [...signingReviews]);
@@ -933,7 +1035,7 @@ await page.click('button[data-fold-for="ceremony-signed"]');
 await page.waitForSelector("#ceremony-signed[open]");
 checks.changed.open = await atPhone(null);
 checks.changedRows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#ceremony-signed .signed-section dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent])));
-checks.changedLines = await text(".gate-lines dd");
+checks.changedLines = await text(".gate-lines .gate-line-text, .gate-lines dd");
 expect("changed since: the URL scro classified, the same as the URL as sent, says so inside Technical details; diff details stay folded until opened",
   checks.changedRows["URL as sent"] === advisoryURL && checks.changedRows["URL scro classified"] === "same as URL as sent"
   && checks.changedLines[0] === "You approved the same action on the same target on 2026-11-25 18:04 UTC."
@@ -1027,6 +1129,13 @@ expect("C243, C286: what the chosen grant ends and the denies that stay, one lin
   ]) && checks.chosenLinesOrder && !checks.chosenFoldLabels.some((l) => l.startsWith("Replaces") || l.startsWith("Stays denied")),
   [await text("#grant-lines li"), checks.chosenLinesOrder, checks.chosenFoldLabels]);
 await capture("approval-chosen");
+for (const scheme of SCHEMES) {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+  await nextPaint();
+  if (keepShots) await page.screenshot({ path: `${out}/approval-chosen-320-${scheme}.png`, fullPage: true });
+}
+await page.setViewportSize({ width: 390, height: 844 });
 // The time is the device's own picker; a typed time keeps the cap, and a time over it keeps the pick.
 const [sentenceBefore, buttonBefore] = [await sentenceText(), (await text("#ceremony-approve"))[0]];
 await page.selectOption("#grant-minutes", "15");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { checkBrowserSource, loaderBlock, runCheck } from "./check-ui-static.mjs"
+import { checkBrowserSource, checkRetiredCopy, loaderBlock, runCheck } from "./check-ui-static.mjs"
 
 describe("check-ui-static browser guardrails", () => {
   it("rejects raw Playwright .route(), .unroute(), and .unrouteAll() calls outside the route helper", () => {
@@ -75,6 +75,32 @@ describe("check-ui-static browser guardrails", () => {
     const block = "/* Loader: begin. */\n.loader { width: 20px; }\n/* Loader: end */"
     assert.strictEqual(loaderBlock(`a {}\n${block}\nb {}`), block)
     assert.strictEqual(loaderBlock(".loader { width: 20px; }"), null)
+  })
+
+  it("rejects retired approval copy and ungated Written by the agent on API payload sections", () => {
+    const bad = [
+      'const a = "Text scro did not check"',
+      'const b = "scro did not check their contents"',
+      'const c = "not checked by scro"',
+      'const d = "Approve a temporary grant"',
+      'const e = "Written by the agent. scro verified the action and targets."',
+    ].join("\n")
+    const issues = checkRetiredCopy("proxy/internal/admin/assets/app.js", bad)
+    assert.deepStrictEqual(
+      issues.map((x) => [x.line, x.rule]),
+      [
+        [1, "retired-copy"],
+        [2, "retired-copy"],
+        [3, "retired-copy"],
+        [4, "retired-copy"],
+        [5, "retired-copy"],
+      ],
+    )
+    const ok = [
+      "// Text scro did not check (comment only)",
+      'const AGENT_TEXT_EXPLANATION = "Written by the agent. scro verified the action and targets, not this content — it can say anything.";',
+    ].join("\n")
+    assert.deepStrictEqual(checkRetiredCopy("proxy/internal/admin/assets/app.js", ok), [])
   })
 
   it("passes cleanly across all surfaces on the current repository", () => {
