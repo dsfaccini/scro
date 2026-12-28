@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -514,4 +515,126 @@ func TestScroInitBootReportGatingAndNoSync(t *testing.T) {
 			t.Fatalf("placeholder mode calls = %v, want exactly 1 sync before 1 nc on 8090", calls)
 		}
 	})
+}
+
+// extractForModuleList parses the module tokens from a POSIX shell
+// `for m in ...; do <bodyNeedle> ... done` loop, ignoring `#` comment lines
+// and joining `\` line continuations so comments cannot cause false passes.
+func extractForModuleList(script, bodyNeedle string) ([]string, error) {
+	lines := strings.Split(script, "\n")
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "#") || !strings.HasPrefix(trimmed, "for m in ") {
+			continue
+		}
+		var header strings.Builder
+		j := i
+		for ; j < len(lines); j++ {
+			part := strings.TrimSpace(lines[j])
+			if strings.HasPrefix(part, "#") {
+				continue
+			}
+			cont := strings.HasSuffix(part, `\`)
+			part = strings.TrimSpace(strings.TrimSuffix(part, `\`))
+			if header.Len() > 0 && part != "" {
+				header.WriteByte(' ')
+			}
+			header.WriteString(part)
+			if !cont {
+				break
+			}
+		}
+		hdr := header.String()
+		if !strings.HasSuffix(hdr, "; do") {
+			continue
+		}
+		var body strings.Builder
+		foundDone := false
+		for k := j + 1; k < len(lines); k++ {
+			bl := strings.TrimSpace(lines[k])
+			if strings.HasPrefix(bl, "#") {
+				continue
+			}
+			if bl == "done" {
+				foundDone = true
+				break
+			}
+			body.WriteString(bl)
+			body.WriteByte('\n')
+		}
+		if !foundDone || !strings.Contains(body.String(), bodyNeedle) {
+			continue
+		}
+		modStr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(hdr, "for m in "), "; do"))
+		return strings.Fields(modStr), nil
+	}
+	return nil, fmt.Errorf("module loop with body %q not found", bodyNeedle)
+}
+
+func TestInitrdSevGuestCryptoModules(t *testing.T) {
+	// Guard against comment-only false passes.
+	commentOnly := "# sev-guest gcm ghash_generic ghash_clmulni_intel aesni_intel\nfor m in ext4; do\n  copy_mod \"$m\"\ndone\n"
+	gotCommentOnly, err := extractForModuleList(commentOnly, `copy_mod "$m"`)
+	if err != nil {
+		t.Fatalf("extractForModuleList(commentOnly): %v", err)
+	}
+	if len(gotCommentOnly) != 1 || gotCommentOnly[0] != "ext4" {
+		t.Fatalf("comment leaked into parsed module list: %v", gotCommentOnly)
+	}
+
+	buildRaw, err := os.ReadFile(filepath.Join("..", "..", "build.sh"))
+	if err != nil {
+		t.Fatalf("read image/build.sh: %v", err)
+	}
+	initRaw, err := os.ReadFile(filepath.Join("..", "..", "initrd", "init"))
+	if err != nil {
+		t.Fatalf("read image/initrd/init: %v", err)
+	}
+
+	buildMods, err := extractForModuleList(string(buildRaw), `copy_mod "$m"`)
+	if err != nil {
+		t.Fatalf("parse image/build.sh: %v", err)
+	}
+	initMods, err := extractForModuleList(string(initRaw), `modprobe "$m"`)
+	if err != nil {
+		t.Fatalf("parse image/initrd/init: %v", err)
+	}
+
+	indexUnique := func(label string, mods []string) map[string]int {
+		t.Helper()
+		pos := make(map[string]int, len(mods))
+		for i, m := range mods {
+			if prev, dup := pos[m]; dup {
+				t.Errorf("%s lists module %q more than once (indices %d and %d)", label, m, prev, i)
+				continue
+			}
+			pos[m] = i
+		}
+		return pos
+	}
+
+	buildPos := indexUnique("image/build.sh", buildMods)
+	initPos := indexUnique("image/initrd/init", initMods)
+
+	prereqs := []string{"aesni_intel", "ghash_generic", "ghash_clmulni_intel", "gcm"}
+	for _, mod := range append(append([]string{}, prereqs...), "sev-guest") {
+		if _, ok := buildPos[mod]; !ok {
+			t.Errorf("image/build.sh copy_mod loop missing initrd kernel module %q (got %v)", mod, buildMods)
+		}
+	}
+
+	sevIdx, ok := initPos["sev-guest"]
+	if !ok {
+		t.Fatalf("sev-guest not found in image/initrd/init modprobe loop: %v", initMods)
+	}
+	for _, prereq := range prereqs {
+		idx, ok := initPos[prereq]
+		if !ok {
+			t.Errorf("image/initrd/init modprobe loop missing crypto prerequisite %q before sev-guest", prereq)
+			continue
+		}
+		if idx >= sevIdx {
+			t.Errorf("image/initrd/init loads %q at index %d, must precede sev-guest at index %d", prereq, idx, sevIdx)
+		}
+	}
 }
