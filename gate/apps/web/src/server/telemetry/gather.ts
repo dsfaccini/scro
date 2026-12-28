@@ -59,6 +59,7 @@ const GrantRow = Schema.Struct({
   drops_pr: Schema.Int,
   minutes: Schema.NullOr(Schema.Int),
   grouped: Schema.Int,
+  several: Schema.Int,
 })
 
 /** A grant's width (`GLOSSARY.md`, "grant width"): its scope names it, or, for the GitHub gate, holds it as flags. */
@@ -110,6 +111,7 @@ const grantColumns = `
   json_extract(g.scope, '$.anyRef') AS any_ref,
   json_extract(g.scope, '$.limit.minutes') AS minutes,
   g.group_id IS NOT NULL AS grouped,
+  coalesce(json_type(g.scope, '$.resources') = 'array', 0) AS several,
   json_extract(g.scope, '$.targets.pr') IS NULL AND EXISTS (
     SELECT 1 FROM approvals a, json_each(a.intent, '$.actions') x
     WHERE a.id = g.approval_id
@@ -249,6 +251,7 @@ export const gatherActivity = ({ start, end }: Week): Effect.Effect<GateActivity
     const created: Record<string, number> = {}
     const hours: Record<string, number> = {}
     let grouped = 0
+    let several = 0
     for (const grant of yield* all(
       GrantRow,
       sql`SELECT ${sql.literal(grantColumns)} FROM grants g WHERE g.created_at >= ${start} AND g.created_at < ${end}`,
@@ -257,6 +260,7 @@ export const gatherActivity = ({ start, end }: Week): Effect.Effect<GateActivity
       increment(created, widthOf(grant))
       increment(hours, chips.get(grant.minutes ?? 0) ?? "other")
       grouped += grant.grouped
+      several += grant.several
     }
 
     for (const row of yield* all(
@@ -308,6 +312,7 @@ export const gatherActivity = ({ start, end }: Week): Effect.Effect<GateActivity
         group_blocks: yield* instanceBlocks(true),
         instance_blocks: yield* instanceBlocks(false),
         group_grants: grouped,
+        grants_several: several,
         grants_revoked: yield* ofKind("grant.revoke"),
         sign_ins: yield* ofKind("session.start"),
         mcp_stdio_authorizes: yield* one(

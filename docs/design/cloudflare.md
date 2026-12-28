@@ -792,7 +792,8 @@ create also offers `teardown`, only the delete of the database it makes
 five: `exact`, this operation on these targets; `anyOperation`,
 any operation of the same action on the same targets (including
 `recordType` on `dns.record_write` and `dns.record_delete`, where
-type-changing or renaming writes offer `exact` only), offered only where
+type-changing or renaming writes offer `exact` only), or on several Workers
+the person picks (§8.7, C-observed-values), offered only where
 the action names a resource; `anyResource`, on the four v1 data-plane
 actions (`d1.query`, `d1.write`, `kv.write`, `r2.object_write`) with a
 pinned account and a kind- and jurisdiction-pinned wildcard resource
@@ -1009,6 +1010,16 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   A `worker.tail` approval preselects the same width at its
   row's cap (1 h, 20 uses), so `wrangler tail`'s `DELETE` of its session on
   exit passes under it (C379).
+- **One grant for several Workers (C-observed-values).** The approval of a
+  `worker.deploy`, `worker.settings_write`, `worker.route_write`,
+  `assets.upload`, `secret.write` or `worker.tail` that names `worker/<name>`
+  offers the account's other Workers scro knows: the ones the person signed
+  for, and the ones the same agent's waiting requests name. The request's own
+  Worker is always part of the grant, the others start unticked, and the
+  account and zone stay pinned. The scope then holds
+  `resources: ["worker/api","worker/web"]`, sorted, 2 to 16, in place of
+  `targets.resource`. A waiting request the grant covers settles with it.
+  `worker.delete` offers none.
 - **D1 export polls** (a `POST` with `current_bookmark`) and import steps
   (`action` `poll`) match their start's action and target, and the start's
   approval preselects a grant at the row's cap and the width `exact`, since
@@ -1031,7 +1042,9 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   findings. The vault page needs no Cloudflare-specific code (C15).
 - **The policy page** gains a Cloudflare tab and `CloudflarePolicyPanel`,
   after the Google Cloud one. Both edit the policy as JSON in
-  `JsonPolicyPanel`.
+  `JsonPolicyPanel`. Once scro knows a Worker, the Cloudflare tab also shows
+  "Rules for several Workers" (`WorkerRulesCard`): the person ticks known
+  Workers, types others, and reviews one rule for each.
 - Built (step 3): `intent.ts`, `present.ts`, `grant.ts` and the web gate's
   `pages.ts`. The approval page offers every gate's approval options
   (`docs/design/gate-parity.md` G1, G2; C386). `gate.test.ts`

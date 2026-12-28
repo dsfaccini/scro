@@ -33,12 +33,15 @@ import {
   type ContextLine,
 } from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+import { recordEndorsed } from "../approvals/observed-values"
 import { containedYeses, replacesLines } from "../approvals/replace"
 import { alsoLetsThrough, settleWaiting, waitingLetThrough } from "../approvals/settle"
 import { ApprovalSignals } from "../approvals/signals"
 import { endApproved } from "../approvals/approvals"
 import { Audit } from "../audit"
 import {
+  decodeFullScopeFor,
   revalidateActivationMember,
   validateTemplateMember,
 } from "../bundles/floor"
@@ -286,6 +289,8 @@ export const bundleTemplateFinish = vaultCall(
       const members = decodeTemplateMembers(data.members)
       const now = yield* Clock.currentTimeMillis
       const bundles = yield* GrantBundles
+      const gates = yield* Gates
+      const sql = yield* SqlClient.SqlClient
 
       const redoPayloadJson = Result.getOrThrow(
         canonicalJson({
@@ -323,6 +328,25 @@ export const bundleTemplateFinish = vaultCall(
           now,
         })
         .pipe(
+          // The template the person signed endorses the values its members name.
+          Effect.andThen(
+            Effect.forEach(
+              members,
+              (member) =>
+                Effect.forEach(
+                  gates.filter((g) => g.id === member.gate),
+                  (g) =>
+                    g.use((served) => {
+                      const scope = decodeFullScopeFor(served, member.scope, data.allowedAgents[0] ?? "agent", undefined, member.defaultLimit)
+                      return Result.isFailure(scope) ? Effect.void : recordEndorsed(served, { at: now, scope: scope.success })
+                    }),
+                  { discard: true },
+                ),
+              { discard: true },
+            ),
+          ),
+          sql.withTransaction,
+          Effect.catchTag("SqlError", Effect.die),
           Effect.map(() => ({
             ok: true as const,
             name: data.name,

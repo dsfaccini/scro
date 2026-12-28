@@ -1,4 +1,4 @@
-import { EntityChip, ExpireReason, GrantAudience, GrantLimit, ScopeAxis, SentencePart, ViewSection } from "@scro/core"
+import { EntityChip, ExpireReason, GrantAudience, GrantLimit, maxSelectedValues, ScopeAxis, SentencePart, ViewSection } from "@scro/core"
 import { Schema } from "effect"
 import { StandingDeny } from "./api"
 
@@ -275,6 +275,23 @@ export const ApprovalOptions = Schema.Struct({
       reaches: Schema.Array(StopAskingReach),
     }),
   ),
+  /** What the person may add to the request's own target (C-observed-values); absent when nothing else is known. */
+  selection: Schema.optionalKey(
+    Schema.Struct({
+      /** The request's own value, always part of what is picked. */
+      current: Schema.String,
+      currentLabel: Schema.String,
+      /** One value and several, in words: `Worker`, `Workers`. */
+      noun: Schema.String,
+      plural: Schema.String,
+      /** The width whose grant may name several, and the reach that adds one rule each. */
+      width: Schema.String,
+      reach: Schema.String,
+      /** The most a yes names, the request's own among them. */
+      max: Schema.Int,
+      values: Schema.Array(Schema.Struct({ value: Schema.String, label: Schema.String, waiting: Schema.Boolean })),
+    }),
+  ),
   /** Optional gate-owned `ScopeAxis` descriptors, for the choices that are not offered and why. */
   scopeAxes: Schema.optionalKey(Schema.Array(ScopeAxis)),
 })
@@ -290,6 +307,8 @@ export const ChooseRequest = Schema.Struct({
       uses: Schema.optionalKey(Schema.Int),
       audience: Schema.optionalKey(GrantAudience),
       prefix: Schema.optionalKey(Schema.String),
+      /** The values picked beside the request's own, of the ones `selection` offers. */
+      selected: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(maxSelectedValues))),
     }),
   ),
 })
@@ -299,6 +318,8 @@ export const StopAskingRequest = Schema.Struct({
   approvalId: Schema.String,
   reach: StopAskingReach.fields.reach,
   machine: Schema.optionalKey(StopAskingMachineReach),
+  /** The values picked beside the request's own: one rule each. */
+  selected: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(maxSelectedValues))),
 })
 
 /** `POST /api/remembered-picks/forget`: forgets one remembered pick (session-only). */

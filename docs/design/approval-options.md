@@ -248,6 +248,13 @@ A word that names what the request reaches, such as its pull request, is a
 choice too when the action has a wider width. Picking a width that needs a
 grant while the sentence says "just once" also picks a time.
 
+When scro knows other names a target may stand for, such as other Workers of the
+account, the target opens a sheet of checkboxes instead of the device's picker (C-observed-values). The request's
+own name is ticked and stays so, and `+2` after it counts the ones the person
+added. Adding one to a narrower yes, such as "just once", also picks a time and
+the wider width that holds several names; the sheet says what that covers, and
+unticking the last one goes back to the yes it opened on.
+
 Then Deny and one filled button: "Review and approve", or "Review the policy
 change". A word with one choice is plain text, so an action with neither 2 nor
 3 shows a sentence with nothing to pick (§6.4).

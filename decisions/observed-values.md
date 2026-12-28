@@ -1,0 +1,13 @@
+- C-observed-values [approvals] scro keeps the names the person signed for along a gate's high-cardinality dimension, Cloudflare Workers first, and an approval offers them beside its own target, unticked, so one grant or one "from now on" names up to 16 — saves one tap per name without a wildcard, and no request can plant a name.
+
+- **Only a signature adds a value.** `observed_values` (migration `0058_observed_values.ts`) is written inside the transaction of `approval.finish`, `policy.finish` and `bundle_template.finish`, by `recordEndorsed`. A policy version adds only the values its predecessor lacks. A `deny` rule and a delete add none. The migration fills the table from approved Cloudflare approvals and the policy in force.
+- **A waiting request is offered, not kept.** The approval page also lists what the same agent's other pending requests on that account name, marked "waiting now". Another agent's are not listed.
+- A gate declares a dimension on its module (`GateModule.observableDimensions`): what partitions its values, their anchored pattern, and which values an intent, a grant scope and a policy name. The pattern is checked when a value is written, offered and signed. One partition keeps the 64 values endorsed last.
+- **The signed set.** A Cloudflare grant of several Workers holds them sorted in `resources` in place of `targets.resource`, at the width `anyOperation`, 2 to 16 of them. A gate process that does not know the member matches nothing with it. The render model stays at version 1, and the vault page lists each Worker before the tap, in an approval and in a bundle. Its bundle summary (`bundleTargetSummary`) prints any scope member it has no words for, so none is signed unseen.
+- `approval.finish` refuses a Worker that is neither endorsed nor stored by `POST /api/approvals/choose`, which takes only what the page offers. A Worker the policy denies or already allows is not offered.
+- A grant ends when a policy version denies any of its Workers, and gives way to a version only when that version allows them all.
+- "From now on" adds one exact rule per Worker, so the rule order, the policy diff and standing denies work as for one.
+- `worker.delete` names one Worker only: a delete cannot be undone. The actions that take several are `cloudflareSeveralWorkersActions`.
+- The policy page's card "Rules for several Workers" sets no limit: it writes ordinary rules, which the person reviews.
+- `ScopeAxis.observable` (C-composable-scopes) describes a value on screen; only `GateModule.observableDimensions` makes scro keep one.
+- A dispatch namespace's scripts (`worker/<namespace>/<name>`) stay out of the dimension.

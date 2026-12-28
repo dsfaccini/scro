@@ -30,6 +30,7 @@ import {
   cloudflareGrantCapFor,
   cloudflareTeardownCreate,
   cloudflareTeardownTarget,
+  cloudflareWorkerDimension,
 } from "@scro/core/cloudflare"
 import { Effect, Result } from "effect"
 import { expireApprovalIn, expireOverdueIn } from "../approvals/approvals"
@@ -48,6 +49,7 @@ export const cloudflareModule: GateModule<CloudflareGateTypes> = {
   hosts: [cloudflareHost],
   targetKeys: cloudflareTargetKinds,
   rules: cloudflarePolicyRules,
+  observableDimensions: [cloudflareWorkerDimension],
   defaultPolicy: cloudflareDefaultPolicy,
   // §7.5: `cf` aborts an API call after 60 s, so an ask holds 50 s; past it the agent gets the ask refusal,
   // runs scro wait, and sends the request again.

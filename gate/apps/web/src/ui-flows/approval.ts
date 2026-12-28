@@ -44,8 +44,15 @@ export type ApprovalPick =
       readonly uses?: number | undefined
       readonly audience?: GrantAudience | undefined
       readonly prefix?: string | undefined
+      readonly selected?: ReadonlyArray<string> | undefined
     }
-  | { readonly _tag: "StopAsking"; readonly reach: StopAskingReach["reach"]; readonly machine?: StopAskingMachineReach | undefined }
+  | {
+      readonly _tag: "StopAsking"
+      readonly reach: StopAskingReach["reach"]
+      readonly machine?: StopAskingMachineReach | undefined
+      /** The values picked beside the request's own, as on a grant (C-observed-values). */
+      readonly selected?: ReadonlyArray<string> | undefined
+    }
 
 export const pickOnce: ApprovalPick = { _tag: "Once" }
 
@@ -66,6 +73,13 @@ export const openingPick = (options: ApprovalOptions | null): ApprovalPick => {
 /** The longest grant the person may pick, in minutes: the grant cap, which ends the offered durations (`durationsUnder`). */
 export const capMinutes = (durations: ReadonlyArray<number>): number => Math.max(0, ...durations)
 
+/** Whether the options still offer every value picked beside the request's own, at the pick's width or reach. */
+const selectionHolds = (options: ApprovalOptions | null, at: boolean, selected: ReadonlyArray<string> | undefined): boolean => {
+  if (selected === undefined || selected.length === 0) return true
+  const selection = options?.selection
+  return selection !== undefined && at && selected.length < selection.max && selected.every((value) => selection.values.some((offered) => offered.value === value))
+}
+
 /** Whether the options still hold `pick`: a read may bring other options after the policy changed. */
 export const pickHolds = (options: ApprovalOptions | null, pick: ApprovalPick): boolean => {
   switch (pick._tag) {
@@ -82,12 +96,13 @@ export const pickHolds = (options: ApprovalOptions | null, pick: ApprovalPick): 
         pick.minutes >= 1 &&
         pick.minutes <= maxMinutes &&
         usesOk &&
+        selectionHolds(options, pick.key === options.selection?.width, pick.selected) &&
         (pick.audience !== "group" || options.forAWhile.group !== undefined)
       )
     }
     case "StopAsking": {
       const reach = options?.stopAsking?.reaches.find((r) => r.reach === pick.reach)
-      if (reach === undefined) return false
+      if (reach === undefined || !selectionHolds(options, pick.reach === options?.selection?.reach, pick.selected)) return false
       return pick.machine === undefined || reach.machines === undefined || reach.machines.some((m) => m.reach === pick.machine)
     }
   }
@@ -107,11 +122,13 @@ const KeptPick = Schema.Union([
     uses: Schema.optionalKey(Schema.Int),
     audience: Schema.optionalKey(GrantAudience),
     prefix: Schema.optionalKey(Schema.String),
+    selected: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
   Schema.Struct({
     _tag: Schema.Literal("StopAsking"),
     reach: StopAskingReach.fields.reach,
     machine: Schema.optionalKey(StopAskingMachineReach),
+    selected: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
 ])
 const decodeKeptPick = Schema.decodeUnknownOption(Schema.fromJsonString(KeptPick))

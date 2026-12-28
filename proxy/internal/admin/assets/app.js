@@ -12121,6 +12121,8 @@ async function bundleTemplateChecks(c) {
   }
 }
 
+// bundleTargetSummary is what a bundle member's signed scope reaches. A member
+// of the scope with no words of its own shows by its name, so none is signed unseen.
 function bundleTargetSummary(scope) {
   if (!scope || typeof scope !== "object") return "";
   const formatVal = (val) => {
@@ -12143,6 +12145,14 @@ function bundleTargetSummary(scope) {
   if (scope.target) parts.push(`target: ${scope.target}`);
   if (scope.server) parts.push(`server: ${scope.server}`);
   if (scope.resource) parts.push(`resource: ${scope.resource}`);
+  if (Array.isArray(scope.resources)) parts.push(`resources: ${scope.resources.map(formatVal).join(", ")}`);
+  // The member's heading and its limit line say the action and the limit; a grant's machine is in the page's heading.
+  const said = new Set(["action", "agentId", "groupId", "limit", "repo", "width", "targets", "credential", "target", "server", "resource"]);
+  if (Array.isArray(scope.resources)) said.add("resources");
+  for (const [k, val] of Object.entries(scope)) {
+    if (said.has(k) || val === undefined || (k === "wholeRepo" && val === false)) continue;
+    parts.push(`${k}: ${formatVal(val)}`);
+  }
   return parts.join(" · ");
 }
 

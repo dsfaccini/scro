@@ -186,6 +186,12 @@ test("grant bundles vault UI: formats object-valued scope.targets and uses --des
     }),
     'bucket: my-bucket (us-east-1) · secret: arn:aws:secretsmanager:us-west-2:123456789012:secret:db · volume: vol_123 · extra: {"key":"val"} · base: main · fork: false',
   );
+  // Every name of a set, and a member this page has no words for: none is signed unseen (C-observed-values).
+  assert.equal(
+    bundleTargetSummary({ action: "worker.deploy", width: "anyOperation", targets: { account: "acc" }, resources: ["worker/api", "worker/web"], wholeRepo: false }),
+    "anyOperation · account: acc · resources: worker/api, worker/web",
+  );
+  assert.equal(bundleTargetSummary({ action: "x", later: ["a"], limit: { minutes: 1, uses: 1 } }), 'later: ["a"]');
   assert.ok(!bundleTargetSummary({ targets: { bucket: { name: "b", region: "eu-central-1" } } }).includes("[object Object]"));
 });
 

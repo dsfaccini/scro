@@ -17,6 +17,7 @@ import { protectedRead, readAuthenticatedJson } from "../sessions"
 import { PolicyDrafts, type PolicyDraft } from "./drafts"
 import { reviewBaseline, stalePolicy } from "./sign"
 import { canonicalPolicy } from "./store"
+import { observedOf } from "../approvals/observed-values"
 
 /** The gate a request names when it names none. */
 export const defaultGate = "github"
@@ -76,6 +77,7 @@ const inForceOf = <T extends GateTypes>(gate: ServedGate<T, GateServices>) =>
       signedAt: inForce.signedAt,
       signedBy: inForce.signedBy,
       needsResign: inForce.version !== null && !inForce.vaultSigned,
+      ...(gate.module.observableDimensions === undefined ? {} : { observed: yield* observedOf(gate.module.id) }),
       ...(suggestions === undefined ? {} : { suggestions: yield* suggestions }),
       ...(credentialRegions === undefined ? {} : { credentialRegions: yield* credentialRegions }),
     }

@@ -143,6 +143,7 @@ export const TelemetryReport = Schema.Struct({
   instance_blocks: bucket,
   grants_created: buckets(grantWidths),
   group_grants: bucket,
+  grants_several: bucket,
   grant_hours: buckets(hours),
   grants_revoked: bucket,
   policy_signed: buckets(credentialGates),

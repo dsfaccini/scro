@@ -27,6 +27,9 @@
   covers routes and custom domains. A D1 export's approval picks a grant on that database the same
   way, so its polls go through. A `wrangler tail` approval picks a 1-hour
   grant on that Worker, so the tail's close on exit goes through.
+- When you will deploy several Workers of one account, tell the person which
+  before the first deploy: they can add the ones scro knows to that approval's
+  grant. The Workers share the grant's uses.
 - `wrangler kv key get` prints a refusal as `403: Forbidden`, without scro's
   message. Run `scro approval list --pending`: it lists the approval the request
   opened, if it opened one.

@@ -19,6 +19,8 @@ import {
   requestParts,
   stillAsksLine,
   stillAsksOf,
+  spokenSelection,
+  takesSeveral,
   timeChoices,
   whoChoices,
   widthCapOf,
@@ -30,6 +32,7 @@ import { gateName } from "../lib/gate-name"
 import type { ApprovalPick } from "../ui-flows/approval"
 import { DisplayHint } from "./AgentBlock"
 import { Icon } from "./icons"
+import { SeveralWord } from "./SeveralWord"
 import { Ago, Button, ErrorBanner, Field, Hint } from "./ui"
 
 /**
@@ -461,7 +464,7 @@ export function ApprovalDecision({
   const cap = options?.forAWhile == null || width === undefined ? null : widthCapOf(options.forAWhile, width).minutes
   const machine = pick._tag === "StopAsking" ? reach?.machines?.find((m) => m.reach === pick.machine) : undefined
   const times = count.count === 1 ? "1 time" : `${formatCount(count.count)} times`
-  const spoken = `Let ${who.text} ${sentenceText(parts)} ${time.text}${count.choices.length === 0 ? "" : ` up to ${times}`}`
+  const spoken = `Let ${who.text} ${sentenceText(parts)}${spokenSelection(options, pick)} ${time.text}${count.choices.length === 0 ? "" : ` up to ${times}`}`
   const customTime = () => {
     const first = customTimePick(options, pick, time.choices)
     if (first != null) onPick(first)
@@ -493,6 +496,8 @@ export function ApprovalDecision({
             {parts.map((part, i) =>
               part.kind === "word" ? (
                 <Fragment key={i}>{part.text}</Fragment>
+              ) : options !== null && takesSeveral(options, pick, part) ? (
+                <SeveralWord key={i} text={part.text} options={options} pick={pick} choices={part.choices} disabled={held} onPick={choose} />
               ) : (
                 <Word key={i} label={axisName(part.axis ?? "")} text={part.text} choices={part.choices} disabled={held} onPick={choose} />
               ),
