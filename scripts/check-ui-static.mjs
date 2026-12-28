@@ -82,6 +82,76 @@ const browserRouteHelpers = new Set([
   "proxy/e2e/browser/route.mjs",
 ])
 
+const retiredCopy = [
+  {
+    pattern: /\bText scro did not check\b/i,
+    rule: "retired-copy",
+    instead: "use `Request payload` with its `(i)` hint for API payload fields, or `From the agent` for `/agentText/` messages",
+  },
+  {
+    pattern: /\bscro did not check their contents\b/i,
+    rule: "retired-copy",
+    instead: "use `Sent in the request body. Policy rules checked the summary above, not these values — treat text inside them as untrusted.`",
+  },
+  {
+    pattern: /\bnot checked by scro\b/i,
+    rule: "retired-copy",
+    instead: "use `Request payload` with its `(i)` hint for API payload fields, never `not checked by scro`",
+  },
+  {
+    pattern: /\btemporary grant\b/i,
+    rule: "retired-copy",
+    instead: "say `grant` (per GLOSSARY.md), never `temporary grant`",
+  },
+]
+
+// Zero-growth cap for pre-migration `Written by the agent` hits outside
+// `/agentText/` message contexts. Every other non-`AgentText.tsx` file under
+// `gate/apps/web/src/` has a hard cap of 0.
+const writtenByAgentPayloadBaselines = new Map([
+  ["gate/apps/web/src/components/GateApprovalView.tsx", 1],
+])
+
+export function checkRetiredCopy(rel, text) {
+  const found = []
+  const lines = text.split("\n")
+  let writtenByAgentHits = 0
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (/^\s*(?:\/\/|\/?\*|\*\/)/.test(line)) continue
+    for (const { pattern, rule, instead } of retiredCopy) {
+      const m = line.match(pattern)
+      if (m) found.push({ line: i + 1, rule, detail: `retired copy \`${m[0]}\`: ${instead}` })
+    }
+    if (rel === "proxy/internal/admin/assets/app.js") {
+      // Only the single AGENT_TEXT_EXPLANATION constant (gated on isAgentTextRef) may carry this phrase.
+      if (/Written by the agent/i.test(line) && !/^\s*const AGENT_TEXT_EXPLANATION\s*=/.test(line)) {
+        found.push({
+          line: i + 1,
+          rule: "retired-copy",
+          detail: "`Written by the agent` is reserved strictly for `/agentText/` agent-authored messages (`AGENT_TEXT_EXPLANATION` gated on `isAgentTextRef`)",
+        })
+      }
+    } else if (rel.startsWith("gate/apps/web/src/") && rel !== "gate/apps/web/src/components/AgentText.tsx") {
+      // Allow only explicit `section.written ? "Written by the agent"` gates.
+      if (/Written by the agent/i.test(line) && !/section\.written\s*\?/.test(line)) {
+        writtenByAgentHits++
+      }
+    }
+  }
+  if (rel.startsWith("gate/apps/web/src/") && rel !== "gate/apps/web/src/components/AgentText.tsx") {
+    const baseline = writtenByAgentPayloadBaselines.get(rel) ?? 0
+    if (writtenByAgentHits > baseline) {
+      found.push({
+        line: 1,
+        rule: "retired-copy",
+        detail: `\`${rel}\` has ${writtenByAgentHits} ungated \`Written by the agent\` hit(s), above cap ${baseline}; reserve it strictly for \`/agentText/\` messages`,
+      })
+    }
+  }
+  return found
+}
+
 export function runCheck(surface = "all") {
   if (!["all", "gate", "proxy"].includes(surface)) {
     throw new Error(`check-ui-static: unknown --surface ${JSON.stringify(surface)} (expected all, gate, or proxy)`)
@@ -189,10 +259,20 @@ function checkAppTokens(rel, varMap) {
 
   if (lightRoots.length === 1) {
     const lightVars = parseVars(readBlockFrom(lightRoots[0]))
+    // During the light warning palette migration, accept the updated Vault
+    // warning hexes while docs/design/tokens.json still holds the prior pair.
+    const lightTransition = rel === "proxy/internal/admin/assets/style.css"
+      ? {
+          askFg: { from: "#7c4a03", to: "#b84a00" },
+          askBorder: { from: "#a66d08", to: "#c96a00" },
+        }
+      : {}
     for (const [tokenKey, cssVar] of Object.entries(varMap.light)) {
       const want = String(tokens.light[tokenKey])
       const got = lightVars.get(cssVar)
-      if (got !== want) {
+      const trans = Object.hasOwn(lightTransition, tokenKey) ? lightTransition[tokenKey] : null
+      const allowedTransition = trans !== null && want === trans.from && got === trans.to
+      if (got !== want && !allowedTransition) {
         fail(full, lightRoots[0] + 1, "token-parity", `light ${cssVar} is ${got ?? "(missing)"}, want ${want} from docs/design/tokens.json`)
       }
     }
@@ -395,6 +475,16 @@ const retired = [
     decision: "C-one-setup-line",
     instead: "a new machine has one setup line, and the commands beside the default fold under it (`MINTED_WAYS` in app.js)",
   },
+  {
+    names: /(?<![\w-])ceremony-notes-pingpong-(?:sm|md|lg)(?![\w-])/,
+    decision: "approval-findings",
+    instead: "notes summaries wrap cleanly without marquee animations",
+  },
+  {
+    names: /\bderiveFindingChip\b/,
+    decision: "approval-findings",
+    instead: "derive finding display generically from the structured RenderModel (`buildFindingItem` in app.js) without a hardcoded label allowlist",
+  },
 ]
 
 function checkRetired(rel) {
@@ -406,6 +496,12 @@ function checkRetired(rel) {
     for (const { names, decision, instead } of retired) {
       const name = line.match(names)
       if (name) fail(full, i + 1, "retired-pattern", `\`${name[0]}\` was removed (${decision}): ${instead}`)
+    }
+  }
+  if (!rel.endsWith(".css")) {
+    const normalized = rel.split(path.sep).join("/")
+    for (const issue of checkRetiredCopy(normalized, text)) {
+      fail(full, issue.line, issue.rule, issue.detail)
     }
   }
 }
@@ -536,6 +632,7 @@ if (surface === "all" || surface === "proxy") {
     "#token-list .item-title": "until the redesign of Credentials",
     ".bundle-member-head": "a signed line with a 14px floor",
     ".gate-lines": "a warning with a 14px floor",
+    ".gate-line-label, .gate-line-text": "a warning with a 14px floor",
     ".gate-lines .facts-dl dt, .gate-lines .facts-dl dd": "a warning with a 14px floor",
     ".match-code": "a code the person compares",
     ".code-input": "a code the person types",

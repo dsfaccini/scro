@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { checkBrowserSource, loaderBlock, runCheck } from "./check-ui-static.mjs"
+import { checkBrowserSource, checkRetiredCopy, loaderBlock, runCheck } from "./check-ui-static.mjs"
 
 describe("check-ui-static browser guardrails", () => {
   it("rejects raw Playwright .route(), .unroute(), and .unrouteAll() calls outside the route helper", () => {
@@ -75,6 +75,43 @@ describe("check-ui-static browser guardrails", () => {
     const block = "/* Loader: begin. */\n.loader { width: 20px; }\n/* Loader: end */"
     assert.strictEqual(loaderBlock(`a {}\n${block}\nb {}`), block)
     assert.strictEqual(loaderBlock(".loader { width: 20px; }"), null)
+  })
+
+  it("rejects retired approval copy and ungated Written by the agent on API payload sections", () => {
+    const bad = [
+      'const a = "Text scro did not check"',
+      'const b = "scro did not check their contents"',
+      'const c = "not checked by scro"',
+      'const d = "Approve a temporary grant"',
+      'const e = "Written by the agent. scro verified the action and targets."',
+    ].join("\n")
+    const issues = checkRetiredCopy("proxy/internal/admin/assets/app.js", bad)
+    assert.deepStrictEqual(
+      issues.map((x) => [x.line, x.rule]),
+      [
+        [1, "retired-copy"],
+        [2, "retired-copy"],
+        [3, "retired-copy"],
+        [4, "retired-copy"],
+        [5, "retired-copy"],
+      ],
+    )
+    const ok = [
+      "// Text scro did not check (comment only)",
+      'const AGENT_TEXT_EXPLANATION = "Written by the agent. scro verified the action and targets, not this content — it can say anything.";',
+    ].join("\n")
+    assert.deepStrictEqual(checkRetiredCopy("proxy/internal/admin/assets/app.js", ok), [])
+
+    // Monotonic cap on GateApprovalView.tsx allows 0 or 1 ungated hit and fails on 2+.
+    const gatePath = "gate/apps/web/src/components/GateApprovalView.tsx"
+    assert.deepStrictEqual(checkRetiredCopy(gatePath, 'const a = section.written ? "Written by the agent" : "Request payload"'), [])
+    assert.deepStrictEqual(checkRetiredCopy(gatePath, '<p>Written by the agent.</p>'), [])
+    assert.strictEqual(checkRetiredCopy(gatePath, '<p>Written by the agent.</p>\n<p>Written by the agent.</p>').length, 1)
+
+    // Any other non-AgentText.tsx file under gate/apps/web/src/ has a hard cap of 0.
+    const otherGatePath = "gate/apps/web/src/components/OtherView.tsx"
+    assert.strictEqual(checkRetiredCopy(otherGatePath, '<p>Written by the agent.</p>').length, 1)
+    assert.deepStrictEqual(checkRetiredCopy("gate/apps/web/src/components/AgentText.tsx", '<p>Written by the agent.</p>'), [])
   })
 
   it("passes cleanly across all surfaces on the current repository", () => {

@@ -218,6 +218,7 @@ function bedrockLlmApproval(model, intent) {
   model.view[0].title = "Invoke model";
   model.view[0].items.push({ ref: `/facts/${intent.facts.length - 1}/value`, label: "Finding: High-risk model tools", style: "plain" });
   model.context = [
+    ...model.context,
     { label: "Finding: High-risk model tools", text: "Request declares high-risk model tools: mcp_servers", tone: "danger" },
     { label: "First time", text: "laptop-claude has not called InvokeModel here before.", tone: "warning" },
   ];
@@ -308,6 +309,82 @@ function pgRetryApproval(model, targetIntent) {
   ];
 }
 
+function cloudflareDeployApproval(model, targetIntent) {
+  const cfIntent = {
+    version: 3,
+    gate: "cloudflare",
+    agentId: "laptop-claude",
+    credential: { id: "cloudflare-b4g8t2kq" },
+    request: {
+      method: "PUT",
+      url: "https://api.cloudflare.com/client/v4/accounts/acct_demo_001/workers/scripts/edge-router",
+      sentUrl: "https://api.cloudflare.com/client/v4/accounts/acct_demo_001/workers/scripts/edge-router",
+      bodyHmac: "a".repeat(64),
+      bodyTruncated: true,
+    },
+    actions: [
+      {
+        action: "worker.deploy",
+        mode: "ask",
+        account: "acct_demo_001",
+        resource: "edge-router",
+        worker: {
+          metadata: "partial",
+          bindings: [
+            { type: "kv_namespace", name: "SESSION_KV" },
+            { type: "durable_object_namespace", name: "CALL_ROOM" },
+            { type: "r2_bucket", name: "CALLS_R2" },
+            { type: "d1", name: "DB" },
+            { type: "secret_text", name: "STRIPE_KEY" },
+            { type: "secret_text", name: "SESSION_SECRET" },
+            { type: "hyperdrive", name: "DB_POOL" },
+            { type: "ai", name: "AI" },
+          ],
+        },
+        unknown: [],
+      },
+    ],
+    facts: [
+      { key: "finding:0:store-kv", label: "Finding: Store binding", value: 'The code can reach KV "SESSION_KV"', code: false },
+      { key: "finding:1:store-do", label: "Finding: Store binding", value: 'The code can reach Durable Object "CALL_ROOM"', code: false },
+      { key: "finding:2:store-r2", label: "Finding: Store binding", value: 'The code can reach R2 "CALLS_R2"', code: false },
+      { key: "finding:3:store-d1", label: "Finding: Store binding", value: 'The code can reach D1 "DB"', code: false },
+      { key: "finding:4:secret-1", label: "Finding: Secret binding", value: 'The code can read secret "STRIPE_KEY"', code: false },
+      { key: "finding:5:secret-2", label: "Finding: Secret binding", value: 'The code can read secret "SESSION_SECRET"', code: false },
+      { key: "finding:6:bindings-cut", label: "Finding: Bindings not read", value: "Part of the upload exceeded 64 KiB.", code: false },
+      { key: "finding:7:edge-route", label: "Finding: Edge route overlap", value: "Replaces the live route on api.example.test/*.", code: false },
+    ],
+    agentText: [],
+  };
+  for (const k of Object.keys(targetIntent)) delete targetIntent[k];
+  Object.assign(targetIntent, cfIntent);
+  model.gate = "cloudflare";
+  model.grant = null;
+  model.signed.change = jcs(cfIntent);
+  model.view = [
+    {
+      title: "Deploy Worker",
+      items: [
+        { label: "Action", ref: "/actions/0/action", style: "code" },
+        { label: "Mode", ref: "/actions/0/mode", style: "code" },
+        { label: "Account", ref: "/actions/0/account", style: "code" },
+        { label: "Worker", ref: "/actions/0/resource", style: "code" },
+      ],
+    },
+    {
+      title: "What scro found",
+      items: cfIntent.facts.map((f, i) => ({ label: f.label, ref: `/facts/${i}/value`, style: "plain" })),
+    },
+  ];
+  model.context = [
+    { label: "Upload cut", text: "Part of this upload was too large for scro to read. The code may reach more than is listed.", tone: "warning" },
+    { label: "Finding: Edge route overlap", text: "Replaces the live route on api.example.test/*.", tone: "danger" },
+    { label: "Secrets", text: 'The code can read 2 secrets: "STRIPE_KEY", "SESSION_SECRET"', tone: "warning" },
+    { label: "Hyperdrive & AI", text: 'The code can use 2 elevated bindings: "DB_POOL" (Hyperdrive), "AI" (AI)', tone: "warning" },
+    { label: "Stores", text: 'The code can reach 4 stores: "SESSION_KV" (KV), "CALL_ROOM" (Durable Object), "CALLS_R2" (R2), "DB" (D1)', tone: "info" },
+  ];
+}
+
 const APPROVALS = {
   apr_once000000000000: { vector: "approval-once", patch: true },
   apr_source0000000000: { vector: "approval-text-sources", patch: false },
@@ -347,6 +424,7 @@ const APPROVALS = {
   apr_asksafter0000000: autoMergeLabeled((label) => `${label} on "fix. Still asks: x"`),
   apr_askscutoff000000: autoMergeLabeled((label) => `${named(label, `"fix. Still asks: ${"x".repeat(200)}"`).slice(0, 199)}…`),
   apr_pgretry000000000: { vector: "approval-once", patch: false, present: pgRetryApproval },
+  apr_cfdeploy00000000: { vector: "approval-once", patch: false, present: cloudflareDeployApproval },
 };
 const DRAFTS = {
   firstAAAAAAAAAAAAAAAAA: { vector: "policy-first" },
