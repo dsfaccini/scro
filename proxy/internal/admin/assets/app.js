@@ -16,15 +16,24 @@ import {
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
 
-// A fragment that fills a form, #setup=…, a mint request's #mint=… or an
-// expiry alert's #renew=…, or names a machine (vault.js parseLinkFragment), is taken
-// and replaced in the address bar and the history before any other code of
-// the page runs: a fragment never reaches the server, but it stays in the
-// history until replaced. LINKED_VIEW names the view a link leaves in its
-// place; a refused one and a setup link leave none.
-let linked = v.parseLinkFragment(location.hash);
+// LINKED_VIEW names the view a link leaves in the address bar in place of its
+// fragment; a refused one and a setup link leave none.
 const LINKED_VIEW = { mint: "#tokens", renew: "#tokens", machine: "#tokens", "machine-offer": "#tokens", offer: "#credentials", request: "#credentials", credential: "#credentials", "pg-target": "#vault" };
-if (linked) history.replaceState(null, "", !linked.refused && LINKED_VIEW[linked.kind] ? LINKED_VIEW[linked.kind] : `${location.pathname}${location.search}`);
+
+// takeLink takes a fragment that fills a form, #setup=…, a mint request's
+// #mint=… or an expiry alert's #renew=…, or names a machine (vault.js
+// parseLinkFragment), and replaces it in the address bar and the history: a
+// fragment never reaches the server, but it stays in the history until
+// replaced. Null for any other fragment.
+function takeLink() {
+  const l = v.parseLinkFragment(location.hash);
+  if (l) history.replaceState(null, "", !l.refused && LINKED_VIEW[l.kind] ? LINKED_VIEW[l.kind] : `${location.pathname}${location.search}`);
+  return l;
+}
+
+// linked is the link the page acts on next (openLinked). The one the page
+// loads with is taken before any other code of the page runs.
+let linked = takeLink();
 
 const $ = (id) => document.getElementById(id);
 
@@ -859,7 +868,10 @@ function run(flow, { refreshAfter = true } = {}) {
       busy = false;
       document.body.classList.remove("busy");
       setBusyNotes(false);
-      if (refreshAfter) refresh().catch((err) => showDashboardError(err, { acted }));
+      if (linkWaits) {
+        linkWaits = false;
+        followLinked({ acted });
+      } else if (refreshAfter) refresh().catch((err) => showDashboardError(err, { acted }));
     }
   };
   return wrapped;
@@ -2164,8 +2176,7 @@ async function unlock() {
   const duration = await openWindow(unlockField);
   if (duration === null) throw new Cancelled();
   notice(`The vault is unlocked for ${fmtDuration(duration)}.`);
-  if (linked && linked.kind === "mint" && !linked.refused) openMintRequest();
-  if (linked && linked.kind === "renew" && !linked.refused) openRenewLink();
+  linkWaits = Boolean(linked);
 }
 
 // extend sets the open window's end with one tap of a passkey that unlocks;
@@ -6107,8 +6118,8 @@ function mintAgain(t) {
 
 // ---- links that fill a form (C150) ----
 
-// openLinked acts on the fragment the page took at load, once the first
-// status read is in: it names a refused one; a setup link fills Setup code
+// openLinked acts on the fragment the page took, once the status read that
+// follows is in: it names a refused one; a setup link fills Setup code
 // while the vault needs setup; a mint request opens the mint form, and a
 // renew link its token's Renew, once the vault is set up and unlocked, after
 // the unlock while it is locked; a machine link shows its machine or cloud
@@ -6198,8 +6209,39 @@ function openLinked() {
   }
 }
 
+// linkWaits: a link opens once the running flow ends: it arrived while the
+// flow ran, which may still use the form the link fills, or the flow was the
+// unlock or the read tap it needs.
+let linkWaits = false;
+
+// linkFollows counts the calls of followLinked: only the latest acts on the
+// link, since an earlier one may have read its lists before the link arrived.
+let linkFollows = 0;
+
+// followLinked acts on the link once the page has read its lists. A read that
+// a newer status read overtook read no list, so it is done again, once.
+async function followLinked({ acted = false } = {}) {
+  const follow = ++linkFollows;
+  if (busy) {
+    linkWaits = true;
+    return;
+  }
+  // A flow that has just ended may have kept its dialog open.
+  closeLayers(0);
+  queueSync();
+  try {
+    let read = await refresh();
+    if (!read && follow === linkFollows && !busy) read = await refresh();
+    if (follow !== linkFollows) return;
+    if (busy) linkWaits = Boolean(linked);
+    else if (read) openLinked();
+  } catch (err) {
+    showDashboardError(err, { runOpenLinked: follow === linkFollows, acted });
+  }
+}
+
 // openMintRequest opens the mint form filled from the mint request the page
-// took at load: its agent id, source CIDR and proxy host, never a credential,
+// took: its agent id, source CIDR and proxy host, never a credential,
 // a label or a lifetime, and not the form draft. Whoever got the person to
 // open the link wrote it, an agent among them: the note lists each value it
 // proposed, and token.mint keeps its passkey tap, which shows what it signs.
@@ -6232,7 +6274,7 @@ function openMintRequest() {
   focusOnFine(f.agent);
 }
 
-// renewLinked is the token id of the renew link the page took at load, whose
+// renewLinked is the token id of the renew link the page took, whose
 // row shows Renew whatever the token's time left; renewFocus asks the next
 // draw of the token list while unlocked to open its dial (C179).
 let renewLinked = null;
@@ -6240,8 +6282,7 @@ let renewFocus = false;
 
 // openRenewLink shows the token an expiry alert's link names, with its renew
 // dial open. The link names a token id only, and Renew keeps its tap, which
-// shows what it signs. Called within the unlock, it opens the dial at the
-// refresh that follows.
+// shows what it signs.
 function openRenewLink() {
   const id = linked.tokenId;
   linked = null;
@@ -15173,7 +15214,8 @@ async function readVault() {
     }
     throw err;
   }
-  if (await refreshAfterAction({ runOpenLinked: true })) openLinked();
+  if (linked) linkWaits = true;
+  else await refreshAfterAction();
 }
 
 // listsWaiting: the views' lists were left out of the first refresh while a
@@ -15246,12 +15288,12 @@ async function refresh() {
 // refreshAfterAction runs read inside a flow whose action is done, for what the
 // flow shows next. A read that fails is the page's to report, never the
 // action's failure, and this returns false.
-async function refreshAfterAction({ read = refresh, runOpenLinked = false } = {}) {
+async function refreshAfterAction({ read = refresh } = {}) {
   try {
     await read();
     return true;
   } catch (err) {
-    showDashboardError(err, { runOpenLinked, acted: true });
+    showDashboardError(err, { acted: true });
     return false;
   }
 }
@@ -15341,7 +15383,25 @@ function layerClosed(el) {
   queueSync();
 }
 
+// closeLayers leaves each layer above depth, as Escape would; a layer a flow
+// keeps stays.
+function closeLayers(depth) {
+  while (layers.length > depth) {
+    const top = layers.pop();
+    if (!top.cancel()) {
+      layers.push(top);
+      break;
+    }
+  }
+}
+
+// arrivedLink is a link popstate took, for the hashchange that follows it.
+let arrivedLink = null;
+
 addEventListener("popstate", () => {
+  // A new fragment fires popstate, then hashchange. The link is taken first:
+  // the entry of a layer a flow keeps open would copy its fragment.
+  arrivedLink = takeLink() ?? arrivedLink;
   // A traversal that closes a dialog leaves the page where it is: restoring the
   // scroll, Chrome would scroll to the view the URL's fragment names and drop
   // the focus the dialog gave back. Chrome reads the mode after popstate.
@@ -15351,16 +15411,8 @@ addEventListener("popstate", () => {
     syncHistory();
     return;
   }
-  // The person went back: leave each layer above the entry they reached,
-  // as Escape would; a layer a flow keeps stays.
-  const depth = depthOf(history.state);
-  while (layers.length > depth) {
-    const top = layers.pop();
-    if (!top.cancel()) {
-      layers.push(top);
-      break;
-    }
-  }
+  // The person went back: leave each layer above the entry they reached.
+  closeLayers(depthOf(history.state));
   queueSync();
 });
 
@@ -17547,22 +17599,20 @@ function init() {
     }
     selectTab(hash);
   });
+  const loadView = () => {
+    readHandoff();
+    followLinked();
+  };
   window.addEventListener("hashchange", () => {
     $("notice").hidden = true;
-    // A notice's link may land in a page already open.
-    const l = v.parseLinkFragment(location.hash);
-    if (l?.kind === "setup") {
-      history.replaceState(null, "", location.pathname + location.search);
+    // A link may land in a page already open. It is read as a page load reads
+    // it: the lists are read again first, since a list this page drew earlier
+    // may lack the machine or credential the link names.
+    const l = arrivedLink ?? takeLink();
+    arrivedLink = null;
+    if (l) {
       linked = l;
-      refresh().then(openLinked).catch((err) => showDashboardError(err, { runOpenLinked: true }));
-      return;
-    }
-    if (l && (l.kind === "machine" || l.kind === "machine-offer" || l.kind === "pg-target" || LINKED_VIEW[l.kind] === "#credentials")) {
-      history.replaceState(null, "", LINKED_VIEW[l.kind]);
-      linked = l;
-      readHandoff();
-      if (listsWaiting) refresh().then(openLinked).catch((err) => showDashboardError(err, { runOpenLinked: true }));
-      else openLinked();
+      loadView();
       return;
     }
     if (ak) closeKeyView();
@@ -17572,8 +17622,7 @@ function init() {
     window.scrollTo(0, 0);
   });
   updateRulesSummary();
-  readHandoff();
-  refresh().then(openLinked).catch((err) => showDashboardError(err, { runOpenLinked: true }));
+  loadView();
   setInterval(() => {
     if (document.hidden) return;
     if (busy) {

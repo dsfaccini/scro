@@ -1945,7 +1945,9 @@ credential offers and credential requests in memory only.
 - Three links fill a form (C150, C179). `parseLinkFragment` in `assets/vault.js`
   reads the fragment, and the page replaces it in the address bar and the
   history with `history.replaceState` before any other code of the page
-  runs. `#setup=<code>`, which `scro-host setup-code --qr` draws, fills
+  runs. A link opened in a page already open, by a `hashchange`, is taken the
+  same way; the page reads the lists again before it acts on it, and waits for
+  a flow in progress, such as a passkey tap, to end. `#setup=<code>`, which `scro-host setup-code --qr` draws, fills
   **Setup code** while the vault needs setup. `#mint=<machine name>&cidr=<IPv4>/32&host=<proxy host>`,
   the mint request `scro token request` prints, opens the mint form once the
   vault is set up and unlocked, after the unlock while it is locked, with
