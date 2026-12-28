@@ -183,6 +183,7 @@ export {
 export {
   AwsEffectiveMode,
   AwsMappingEvidence,
+  awsMappingLines,
   awsMappingReach,
   AwsReachChange,
   awsReachLines,

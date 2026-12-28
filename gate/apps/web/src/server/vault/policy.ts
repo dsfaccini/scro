@@ -74,6 +74,16 @@ const gateOf = (id: string) =>
     return Option.isSome(gate) ? gate.value : yield* noDraft
   })
 
+const requireOpenProposal = <T extends GateTypes>(gate: ServedGate<T, GateServices>, id: string) =>
+  Effect.gen(function* () {
+    const stored = yield* (yield* gate.proposals).find(id)
+    if (Option.isNone(stored)) return yield* closedProposalError
+    if (stored.value.state._tag === "Withdrawn") {
+      return yield* vaultError("closed_proposal", "The agent withdrew this proposal. Nothing to sign.")
+    }
+    if (stored.value.state._tag !== "Open") return yield* closedProposalError
+  })
+
 const begin = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
   draft: { readonly id: string; readonly base: number | null; readonly policy: string; readonly proposal: DraftProposal | null },
@@ -82,14 +92,7 @@ const begin = <T extends GateTypes>(
     const { base, proposal } = draft
     const policy = yield* Schema.decodeEffect(gate.policyPages.policyJson)(draft.policy).pipe(Effect.orDie)
     const inForce = yield* checkBase(gate, base, proposal)
-    if (proposal !== null) {
-      const stored = yield* (yield* gate.proposals).find(proposal.id)
-      if (Option.isNone(stored)) return yield* closedProposalError
-      if (stored.value.state._tag === "Withdrawn") {
-        return yield* vaultError("closed_proposal", "The agent withdrew this proposal. Nothing to sign.")
-      }
-      if (stored.value.state._tag !== "Open") return yield* closedProposalError
-    }
+    if (proposal !== null) yield* requireOpenProposal(gate, proposal.id)
     yield* refuseHeldVersion(gate, policy)
     const { change, nonce } = yield* signableChange((nonce) => policyChange(gate, { base, policy, proposal, nonce }))
     const assertion = yield* baseAssertion(inForce.signature, inForce.vaultSigned)
@@ -190,6 +193,7 @@ const finish = <T extends GateTypes>(
       )
     }
     if (proposal !== null) {
+      yield* requireOpenProposal(gate, proposal.id)
       yield* recheckEvidence(gate, inForce.policy, proposal).pipe(
         Effect.mapError((refused) => vaultError("stale_proposal", `This version was not stored: ${refused.message}.`)),
       )

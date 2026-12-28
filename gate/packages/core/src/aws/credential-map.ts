@@ -190,7 +190,7 @@ export const awsMappingReach = (
   }
   const order: Readonly<Record<AwsEffectiveMode, number>> = { allow: 0, ask: 1, refused: 2 }
   const reach = [...groups.values()].toSorted((x, y) => order[x.after] - order[y.after])
-  const lines = awsReachLines(reach)
+  const lines = awsMappingLines(agents, reach)
   return lines.length > maxReachLines || lines.some((line) => line.length > renderBounds.text)
     ? Result.fail("this mapping changes more than one page can show. The person can map the credential on the policy page")
     : Result.succeed(reach)
@@ -220,3 +220,15 @@ export const awsReachLines = (reach: ReadonlyArray<AwsReachChange>): ReadonlyArr
     }
     return [...lines, line]
   })
+
+/**
+ * The reach lines the proposal page and vault page show: `awsReachLines(reach)`,
+ * or one no-change line naming `agents` when every action's effective mode stays
+ * the same.
+ */
+export const awsMappingLines = (agents: ReadonlyArray<string>, reach: ReadonlyArray<AwsReachChange>): ReadonlyArray<string> => {
+  const lines = awsReachLines(reach)
+  if (lines.length > 0) return lines
+  const unique = [...new Set(agents)].sort()
+  return unique.length === 0 ? [] : [`No change of access for ${unique.join(", ")}.`]
+}

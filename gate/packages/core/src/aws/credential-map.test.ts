@@ -6,7 +6,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Result } from "effect"
 import { renderBounds } from "../render-model"
-import { awsMappingReach, awsReachLines, maxReachLines } from "./credential-map"
+import { awsMappingLines, awsMappingReach, awsReachLines, maxReachLines } from "./credential-map"
 import { awsDefaultPolicy, type AwsPolicy, type AwsRule } from "./policy"
 import { awsAgentProposalIssue } from "./policy-diff"
 import { applyAwsEdits, type AwsPolicyEdit } from "./proposal"
@@ -94,5 +94,15 @@ describe("the reach of a mapping", () => {
     assert.isAbove(lines.length, 0)
     assert.isAtMost(lines.length, maxReachLines)
     for (const line of lines) assert.isAtMost(line.length, renderBounds.text)
+  })
+
+  it("bounds the no-change line when every action's effective mode stays the same", () => {
+    const allDenied: AwsPolicy = { rules: [{ action: "*", mode: "deny" }], grantCaps: [] }
+    const empty = Result.getOrThrow(reachOf(allDenied, ["laptop", "ci"]))
+    assert.deepStrictEqual(empty, [])
+    assert.deepStrictEqual(awsMappingLines(["laptop", "ci"], empty), ["No change of access for ci, laptop."])
+    const manyAgents = Array.from({ length: 40 }, (_, i) => `machine-with-long-name-${String(i).padStart(2, "0")}`)
+    const refused = reachOf(allDenied, manyAgents)
+    assert.include(Result.isFailure(refused) ? refused.failure : "", "more than one page can show")
   })
 })

@@ -12,10 +12,10 @@ import {
   type AwsCredentialKey,
   AwsLookupFailed,
   AwsMappingEvidence,
+  awsMappingLines,
   awsMappingReach,
   type AwsPolicy,
   type AwsPolicyEdit,
-  awsReachLines,
 } from "@scro/core/aws"
 import { Clock, Duration, Effect, Option, Result, Schema } from "effect"
 import { EvidenceRefused } from "../policy/evidence"
@@ -79,11 +79,8 @@ export const awsProposalEvidence = (input: {
     const reach = yield* Effect.fromResult(awsMappingReach(input.inForce, edit.account, agents)).pipe(Effect.mapError(refuse))
     const evidence: AwsMappingEvidence = { credential: edit.credential, stamp, account: edit.account, region, agents, reach }
     const signed = yield* Schema.encodeEffect(AwsMappingEvidence)(evidence).pipe(Effect.orDie)
-    return { signed: { ...signed }, lines: mappingLines(agents, awsReachLines(reach)) } satisfies ProposalEvidence
+    return { signed: { ...signed }, lines: awsMappingLines(agents, reach) } satisfies ProposalEvidence
   })
-
-const mappingLines = (agents: ReadonlyArray<string>, lines: ReadonlyArray<string>): ReadonlyArray<string> =>
-  lines.length === 0 ? [`No change of access for ${agents.join(", ")}.`] : lines
 
 /** The reach lines of a `MapCredential` edit for the proposal page, before STS is asked. */
 export const awsProposalReach = (input: { readonly inForce: AwsPolicy; readonly edits: ReadonlyArray<AwsPolicyEdit> }) =>
@@ -94,7 +91,7 @@ export const awsProposalReach = (input: { readonly inForce: AwsPolicy; readonly 
     const agents = Option.getOrUndefined(list)?.find((c) => c.id === edit.credential)?.agents ?? []
     if (agents.length === 0) return ["scro cannot tell which machines this changes. It checks again before you sign."]
     const reach = awsMappingReach(input.inForce, edit.account, agents)
-    return Result.isFailure(reach) ? [`scro refuses this mapping: ${reach.failure}.`] : mappingLines(agents, awsReachLines(reach.success))
+    return Result.isFailure(reach) ? [`scro refuses this mapping: ${reach.failure}.`] : awsMappingLines(agents, reach.success)
   })
 
 /**

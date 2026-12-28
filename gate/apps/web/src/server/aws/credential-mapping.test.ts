@@ -253,6 +253,22 @@ describe("an agent proposes a credential's first account", () => {
       assert.strictEqual((yield* inForce(browser)).version, 2)
     }).pipe(Effect.provide(worldLayer(worldOf(), undefined, withAwsGate))),
   )
+
+  it.effect("refuses a withdrawn proposal with closed_proposal at finish without calling STS", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* started()
+      const id = yield* proposed
+      const ceremony = yield* begun(browser, id)
+      const withdrawn = yield* new TestAgent("laptop").post(`${agentPaths.proposals}/${id}/withdraw`, {})
+      assert.strictEqual(withdrawn.status, 200)
+      testAws.seen.length = 0
+      testAws.answer = () => undefined
+      const reply = yield* finish(phone, ceremony)
+      assert.deepStrictEqual([reply.status, (yield* decode(Refusal)(reply)).error], [409, "closed_proposal"])
+      assert.deepStrictEqual(testAws.seen, [])
+      assert.strictEqual((yield* inForce(browser)).version, 1)
+    }).pipe(Effect.provide(worldLayer(worldOf(), undefined, withAwsGate))),
+  )
 })
 
 const flow = handlerFor(testAwsGate)
