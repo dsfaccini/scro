@@ -48,6 +48,9 @@ that also creates a store, a queue consumer or a container asks for those too
   15 minutes (20 uses for the upload, 5 for settings and routes). Keep it, and
   the deploy's other requests of that action go through without asking. You can
   narrow it to this operation on this Worker, or approve once.
+- To cover several Workers with one grant, tap the Worker's name and tick the
+  others. They share the grant's uses. scro lists the Workers you signed for before and the ones this
+  machine is asking about now, up to 16 in one grant.
 - With a grant picked for the upload or the settings, the vault page, where
   you tap, warns what it reaches: the code can read every secret binding and
   every bound store, and its answers leave Cloudflare without scro.

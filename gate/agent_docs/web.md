@@ -493,7 +493,7 @@ every migration not yet applied. Services use `SqlClient.SqlClient` from
   bounds both: when the lines do not fit, each kind's last line counts the
   rest, and the loophole lines leave the rule warnings at least that line.
 - `handlers.ts`: `GET /api/policy` (with `needsResign` while the version in
-  force was signed before phase 4), `POST /api/policy/review` (diff of a
+  force was signed before phase 4, and the gate's `observed` names), `POST /api/policy/review` (diff of a
   draft, applies nothing), `POST /api/policy/drafts`. Each names its gate
   with `gate`, in the query or the body; without one, GitHub's.
 - `proposals.ts`: `createProposal(gate, agentId, change, reason)`, the service
@@ -778,7 +778,11 @@ goes through by the grant or rule that settled it.
   `person`), `/api/approvals/ask-again` (ends a standing deny: `denied_until`
   set to now), `/api/approvals/choose` (the grant option
   the vault page preselects) and `/api/approvals/stop-asking` (the draft of
-  "Stop asking", built by the gate's `pages.stopAsking`). `settle.ts` settles the waiting approvals a new grant
+  "Stop asking", built by the gate's `pages.stopAsking`). Both take
+  `selected`, names picked beside the request's own, only from the ones the
+  detail's `options.selection` offers. `observed-values.ts` keeps the names
+  the person signed for along the dimensions a gate's module declares
+  (`observableDimensions`, C-observed-values). `settle.ts` settles the waiting approvals a new grant
   or version lets through. `replace.ts` finds the agent's yeses a new grant
   contains, its grants (`pages.grantContains`) and its approved approvals it
   lets through, which `approveApproval` ends as `replaced` in the

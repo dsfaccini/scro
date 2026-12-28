@@ -35,6 +35,7 @@ import type { Effect } from "effect"
 import type { AuthorizeRequest, DenyShape, Signing } from "./authorize-request"
 import type { GrantOf, GrantScopeShape, GrantUse } from "./grant"
 import type { AgentText, IntentDocument, IntentFact } from "./intent-schema"
+import type { ObservableDimension } from "./observed"
 import type { ClassifiedShape, DecisionOf, Loophole, PolicyRules, PolicyShape, RuleShape } from "./policy"
 import type { PolicySummary, Tone, ViewItem, ViewSection } from "./render-model"
 
@@ -165,6 +166,11 @@ export interface GateModule<T extends GateTypes> {
   readonly targetKeys: ReadonlyArray<T["targetKey"]>
   /** The action table, the rule scope and the conditions, as the evaluator reads them. */
   readonly rules: PolicyRules<T["classified"], T["rule"], T["policy"], T["targetKey"]>
+  /**
+   * The high-cardinality dimensions whose values the gate process keeps once
+   * the person endorses them (C-observed-values). Absent: none.
+   */
+  readonly observableDimensions?: ReadonlyArray<ObservableDimension<T["intent"], T["grantScope"], T["policy"]>>
   /** The policy before the first signed version. */
   readonly defaultPolicy: T["policy"]
   /**

@@ -194,6 +194,7 @@ describe("telemetry", () => {
         group_blocks: 0,
         instance_blocks: 0,
         group_grants: 0,
+        grants_several: 0,
         grants_revoked: 0,
         sign_ins: 0,
         mcp_stdio_authorizes: 0,
@@ -484,6 +485,31 @@ describe("telemetry", () => {
       const report = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(body)
       assert.deepStrictEqual(report["aws_mapping_proposals"], { created: 2, signed: 1, withdrawn: 1 })
       for (const leak of ["aws-secret-cred", "123456789012", "prp_map_1"]) assert.notInclude(body, leak)
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("counts the grants that name several Workers, and none of their names", () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDir
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* untilFirstReport
+        const targets = { account: "023e105f4ecef8ad9ca31a8372d0c353" }
+        const scopes = [{ targets, resources: ["worker/api", "worker/billing"] }, { targets: { ...targets, resource: "worker/shop" } }]
+        for (const [i, scope] of scopes.entries()) {
+          const text = JSON.stringify({ action: "worker.deploy", agentId: "laptop", width: "anyOperation", limit: { minutes: 15, uses: 5 }, ...scope })
+          yield* sql`INSERT INTO approvals (id, gate, agent_id, fingerprint, subject, intent, request_id, status, state, created_at, deadline, approved_at)
+                     VALUES (${`apr_cf_${i}`}, 'cloudflare', 'laptop', ${`fp${i}`}, 'worker.deploy', '{"actions":[{"action":"worker.deploy"}]}', ${`req_cf_${i}`}, 'approved', '{}', ${wednesday}, ${wednesday + 60_000}, ${wednesday + 1000})`
+          yield* sql`INSERT INTO grants (id, gate, approval_id, agent_id, scope, created_at, expires_at, uses, used)
+                     VALUES (${`gr_cf_${i}`}, 'cloudflare', ${`apr_cf_${i}`}, 'laptop', ${text}, ${wednesday}, ${mondayAfter + day}, 5, 0)`
+        }
+        yield* TestClock.setTime(mondayAfter + 60_000)
+        yield* tick
+      }).pipe(Effect.provide(worldLayer(sendingWorld(dir, "local"))))
+      const body = readLines(dir)[0]?.body ?? ""
+      assert.include(body, '"grants_several":1')
+      assert.include(body, '"grants_created":{"anyOperation":2}')
+      for (const name of ["api", "billing", "shop"]) assert.notInclude(body, `worker/${name}`)
     }).pipe(Effect.scoped),
   )
 

@@ -1,9 +1,9 @@
 import { choice, fact, type Sentence, sentence, sentenceText } from "@scro/core"
 import { assert, describe, it } from "vitest"
 import { reachedPicks, wrongSelections } from "../../test/approval-picks"
-import type { ApprovalPick } from "../ui-flows/approval"
+import { type ApprovalPick, pickHolds } from "../ui-flows/approval"
 import type { ApprovalOptions, ForAWhileWidth } from "./approval-api"
-import { countChoices, customTimePick, type FormDetail, formParts, isPairedDeleteWidth, notOffered, pickParts, pickWidth, stillAsksOf, timeChoices, whoChoices, widthCapOf } from "./approval-form"
+import { countChoices, customTimePick, type FormDetail, formParts, isPairedDeleteWidth, notOffered, pickParts, pickReach, pickSelected, pickWidth, selectedOf, spokenSelection, stillAsksOf, takesSeveral, timeChoices, whoChoices, widthCapOf } from "./approval-form"
 import { endsAbout } from "./duration"
 
 const once: ApprovalPick = { _tag: "Once" }
@@ -310,5 +310,63 @@ describe("a teardown width", () => {
     const customFromOnce = customTimePick(server.options, once, timeChoices(server, once, 0).choices)
     assert.deepInclude(customFromOnce, { _tag: "ForAWhile", key: "server" })
     assert.isNull(customTimePick(server.options, teardownPick(server), timeChoices(server, teardownPick(server), 0).choices))
+  })
+})
+
+describe("several values in one yes", () => {
+  const request = sentence`${choice("operation", "deploy")} ${choice("target", "the Worker api")}`
+  const wide = sentence`${choice("operation", "do any operation of deploy")} ${choice("target", "the Worker api")}`
+  const [exact, wideGrant] = [width("exact", request), width("anyOperation", wide)]
+  const resource = { reach: "resource" as const, chip: "this Worker", sentence: "any deploy of api", stillAsks: [], highImpact: false, parts: request }
+  const options: ApprovalOptions = {
+    once: "",
+    forAWhile: grants([exact, wideGrant]),
+    stopAsking: { label: "Stop asking", reaches: [resource, { ...resource, reach: "account" }] },
+    selection: {
+      current: "worker/api",
+      currentLabel: "api",
+      noun: "Worker",
+      plural: "Workers",
+      width: "anyOperation",
+      reach: "resource",
+      max: 3,
+      values: [
+        { value: "worker/web", label: "web", waiting: true },
+        { value: "worker/docs", label: "docs", waiting: false },
+        { value: "worker/shop", label: "shop", waiting: false },
+      ],
+    },
+  }
+  const grant = pickWidth(options, wideGrant, once)
+
+  it("turns a yes for once into a grant that holds them, and drops the set with the last one", () => {
+    const picked = pickSelected(options, once, ["worker/web"])
+    assert.deepInclude(picked, { _tag: "ForAWhile", key: "anyOperation", selected: ["worker/web"] })
+    assert.deepStrictEqual(pickSelected(options, picked, []), grant)
+    assert.strictEqual(pickSelected(options, once, []), once)
+  })
+
+  it("keeps the set across a change of time or to from now on, and drops it where one value is all there is", () => {
+    const picked = pickSelected(options, grant, ["worker/web"])
+    assert.deepStrictEqual(selectedOf(pickWidth(options, wideGrant, picked, 15)), ["worker/web"])
+    assert.deepStrictEqual(selectedOf(pickReach(resource, picked, options)), ["worker/web"])
+    assert.deepStrictEqual(selectedOf(pickReach({ ...resource, reach: "account" }, picked, options)), [])
+    assert.deepStrictEqual(selectedOf(pickWidth(options, exact, picked)), [])
+    assert.strictEqual(spokenSelection(options, picked), ", and web")
+  })
+
+  it("holds only what the options still offer, under the most a yes names", () => {
+    assert.isTrue(pickHolds(options, pickSelected(options, grant, ["worker/web", "worker/docs"])))
+    assert.isFalse(pickHolds(options, pickSelected(options, grant, ["worker/web", "worker/docs", "worker/shop"])))
+    assert.isFalse(pickHolds(options, pickSelected(options, grant, ["worker/planted"])))
+    const { selection: _gone, ...without } = options
+    assert.isFalse(pickHolds(without, pickSelected(options, grant, ["worker/web"])))
+  })
+
+  it("opens from the target word only, and not once the policy change reaches all of them", () => {
+    const [operation, target] = [choice("operation", "deploy"), choice("target", "the Worker api")]
+    assert.isTrue(takesSeveral(options, grant, target))
+    assert.isFalse(takesSeveral(options, grant, operation))
+    assert.isFalse(takesSeveral(options, { _tag: "StopAsking", reach: "account" }, target))
   })
 })

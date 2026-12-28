@@ -116,6 +116,57 @@ export const policyLocked = (options: ApprovalOptions, width: ForAWhileWidth | u
 
 const groupOf = (options: ApprovalOptions) => (options.forAWhile?.group === undefined ? {} : { audience: "group" as const })
 
+/** The values picked beside the request's own (C-observed-values). */
+export const selectedOf = (pick: ApprovalPick): ReadonlyArray<string> => (pick._tag === "Once" ? [] : (pick.selected ?? []))
+
+/** What was picked beside the request's own, where the next pick takes several values too. */
+const carried = (from: ApprovalPick, takesSeveral: boolean): { readonly selected?: ReadonlyArray<string> } => {
+  const selected = selectedOf(from)
+  return takesSeveral && selected.length > 0 ? { selected } : {}
+}
+
+/** What the width that takes several values lets the agent do, in the sentence's words up to the target: `deploy any code of`. */
+export const severalAction = (options: ApprovalOptions): string | undefined => {
+  const parts = options.forAWhile?.widths.find((w) => w.key === options.selection?.width)?.parts ?? []
+  const target = parts.findIndex((p) => p.axis === "target")
+  return target < 1 ? undefined : parts.slice(0, target).map((p) => p.text.trim()).join(" ")
+}
+
+/** Whether the pick is at the width or the reach that takes several values. */
+export const holdsSeveral = (options: ApprovalOptions, pick: ApprovalPick): boolean =>
+  pick._tag === "StopAsking" ? pick.reach === options.selection?.reach : pick._tag === "ForAWhile" && pick.key === options.selection?.width
+
+/**
+ * The pick with `selected` beside the request's own value: at the width or
+ * the reach that takes several. A yes for once becomes one for a while, as a
+ * wider word does; with nothing selected the pick stays where it is.
+ */
+export const pickSelected = (options: ApprovalOptions, pick: ApprovalPick, selected: ReadonlyArray<string>): ApprovalPick => {
+  if (pick._tag !== "Once") {
+    const { selected: _before, ...rest } = pick
+    if (selected.length === 0) return rest
+    if (holdsSeveral(options, pick)) return { ...rest, selected }
+  }
+  if (selected.length === 0) return pick
+  const width = options.forAWhile?.widths.find((w) => w.key === options.selection?.width)
+  const wider = width === undefined ? pick : pickWidth(options, width, pick)
+  return wider._tag === "ForAWhile" ? { ...wider, selected } : pick
+}
+
+/**
+ * Whether `part` is the word that several values may stand for: what the yes
+ * acts on, unless the pick is a policy change that already reaches all of them.
+ */
+export const takesSeveral = (options: ApprovalOptions, pick: ApprovalPick, part: SentencePart): boolean =>
+  options.selection !== undefined && part.axis === "target" && (pick._tag !== "StopAsking" || pick.reach === options.selection.reach)
+
+/** What a screen reader hears of the values picked beside the request's own. */
+export const spokenSelection = (options: ApprovalOptions | null, pick: ApprovalPick): string => {
+  const selected = selectedOf(pick)
+  const labels = (options?.selection?.values ?? []).flatMap(({ value, label }) => (selected.includes(value) ? [revealInvisible(label)] : []))
+  return labels.length === 0 ? "" : `, and ${labels.join(", ")}`
+}
+
 /** The pick of `width`, which keeps the time, count and audience of `from` where the width's cap allows them. */
 export const pickWidth = (options: ApprovalOptions, width: ForAWhileWidth, from: ApprovalPick, minutes?: number): ApprovalPick => {
   const { forAWhile } = options
@@ -131,14 +182,15 @@ export const pickWidth = (options: ApprovalOptions, width: ForAWhileWidth, from:
     ...(timed?.uses === undefined ? {} : { uses: Math.min(timed.uses, cap.uses) }),
     ...(timed?.audience === undefined ? groupOf(options) : { audience: timed.audience }),
     ...(prefix === undefined ? {} : { prefix }),
+    ...carried(from, width.key === options.selection?.width),
   }
 }
 
 /** The pick of `reach` from now on, for this machine unless the person already picked every machine. */
-export const pickReach = (reach: StopAskingReach, from: ApprovalPick): ApprovalPick => {
+export const pickReach = (reach: StopAskingReach, from: ApprovalPick, options: ApprovalOptions): ApprovalPick => {
   const wanted = from._tag === "StopAsking" ? from.machine : undefined
   const machine = reach.machines?.find((m) => m.reach === wanted) ?? reach.machines?.find((m) => m.reach === "thisMachine") ?? reach.machines?.[0]
-  return { _tag: "StopAsking", reach: reach.reach, ...(machine === undefined ? {} : { machine: machine.reach }) }
+  return { _tag: "StopAsking", reach: reach.reach, ...(machine === undefined ? {} : { machine: machine.reach }), ...carried(from, reach.reach === options.selection?.reach) }
 }
 
 /** The width a time or a wider word leads to: the one closest to what the sentence says now. */
@@ -183,7 +235,7 @@ export const formParts = (detail: FormDetail, pick: ApprovalPick): ReadonlyArray
       if (text === part.text) return pick
       if (pick._tag === "StopAsking") {
         const reach = closest(reaches.filter((r) => axisText(reachParts(r), axis) === text), reachParts, wanted(text))
-        return reach === undefined ? null : pickReach(reach, pick)
+        return reach === undefined ? null : pickReach(reach, pick, options)
       }
       if (pick._tag === "Once" && axisText(request, axis) === text) return pick
       const width = closest(widths.filter((w) => axisText(widthParts(w), axis) === text), widthParts, wanted(text))
@@ -267,7 +319,7 @@ export const timeChoices = (
         ? []
         : [
             locked === null || pick._tag === "StopAsking"
-              ? { text: "from now on (changes your policy)", pick: pick._tag === "StopAsking" ? pick : pickReach(reach, pick), selected: pick._tag === "StopAsking" }
+              ? { text: "from now on (changes your policy)", pick: pick._tag === "StopAsking" ? pick : pickReach(reach, pick, options), selected: pick._tag === "StopAsking" }
               : { text: `from now on (${locked})`, pick: null, selected: false },
           ]),
     ],
@@ -326,7 +378,7 @@ export const whoChoices = (detail: FormDetail, pick: ApprovalPick): { readonly t
     choices:
       (reach.machines?.length ?? 0) < 2
         ? []
-        : (reach.machines ?? []).map((m) => ({ text: words(m), pick: { _tag: "StopAsking", reach: pick.reach, machine: m.reach }, selected: m.reach === machine?.reach })),
+        : (reach.machines ?? []).map((m) => ({ text: words(m), pick: { ...pick, machine: m.reach }, selected: m.reach === machine?.reach })),
   }
 }
 

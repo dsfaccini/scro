@@ -493,3 +493,13 @@ export {
   type StopAskingMachineReach,
   withMachineReach,
 } from "./stop-asking"
+export {
+  canonicalValues,
+  isCanonicalSelection,
+  maxObservedValues,
+  maxSelectedValues,
+  type ObservableDimension,
+  type ObservedValue,
+  type SelectionAxis,
+  severalValues,
+} from "./observed"

@@ -129,6 +129,7 @@ export interface ApprovalStoreOf<I, G> {
       readonly uses?: number | undefined
       readonly audience?: GrantAudience | undefined
       readonly prefix?: string | undefined
+      readonly selected?: ReadonlyArray<string> | undefined
     } | null,
   ): Effect.Effect<void>
   /** Every pending approval, oldest first. */
@@ -211,6 +212,7 @@ const ApprovalRow = Schema.Struct({
         uses: Schema.optionalKey(Schema.Int),
         audience: Schema.optionalKey(GrantAudience),
         prefix: Schema.optionalKey(Schema.String),
+        selected: Schema.optionalKey(Schema.Array(Schema.String)),
       }),
     ),
   ),
@@ -401,6 +403,7 @@ export const makeApprovalStore = <I, G>(gate: string, codecs: ApprovalCodecs<I, 
                 ...(chosen.uses === undefined ? {} : { uses: chosen.uses }),
                 ...(chosen.audience === undefined ? {} : { audience: chosen.audience }),
                 ...(chosen.prefix === undefined ? {} : { prefix: chosen.prefix }),
+                ...(chosen.selected === undefined ? {} : { selected: chosen.selected }),
               })
         }
             WHERE id = ${id} AND gate = ${gate} AND status = 'pending'`.pipe(Effect.asVoid, Effect.orDie),

@@ -204,7 +204,12 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
       if (pick._tag === "StopAsking") {
         const review = await postJson(
           "/api/approvals/stop-asking",
-          { approvalId: id, reach: pick.reach, ...(pick.machine === undefined ? {} : { machine: pick.machine }) },
+          {
+            approvalId: id,
+            reach: pick.reach,
+            ...(pick.machine === undefined ? {} : { machine: pick.machine }),
+            ...(pick.selected === undefined ? {} : { selected: pick.selected }),
+          },
           StopAskingReply,
         )
         if (review.highImpact || review.standingDenies.length > 0) {
@@ -223,6 +228,7 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
               ...(pick.uses === undefined ? {} : { uses: pick.uses }),
               ...(pick.audience === undefined ? {} : { audience: pick.audience }),
               ...(pick.prefix === undefined ? {} : { prefix: pick.prefix }),
+              ...(pick.selected === undefined ? {} : { selected: pick.selected }),
             }
           : null
       await postJson("/api/approvals/choose", { approvalId: id, chosen }, Ok)

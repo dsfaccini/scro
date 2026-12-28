@@ -20,6 +20,7 @@
  */
 import { Schema } from "effect"
 import { revealInvisible } from "../intent-schema"
+import { canonicalValues, maxSelectedValues } from "../observed"
 import {
   letsThroughWith,
   policyEndsWith,
@@ -30,7 +31,7 @@ import {
 } from "../stop-asking"
 import { teardownEnds } from "../teardown"
 import { cloudflareModelFamily } from "./ai-model"
-import { type CloudflareGrant, coveringCloudflareGrants, isAccountWorkerRoute, isCloudflareModelAction, cloudflareTeardownMode } from "./grant"
+import { type CloudflareGrant, coveringCloudflareGrants, cloudflareTakesSeveral, isAccountWorkerRoute, isCloudflareModelAction, cloudflareTeardownMode } from "./grant"
 import { type CloudflareIntent, cloudflareIntentActions } from "./intent"
 import {
   type CloudflareConditions,
@@ -44,6 +45,7 @@ import {
   cloudflareGrantCapFor,
 } from "./policy"
 import { cloudflareAskedAction } from "./present"
+import { cloudflareWorkerPattern } from "./workers"
 
 /** Where a Cloudflare "from now on" rule reaches. */
 export type CloudflareStopAskingReach = "resource" | "account" | "exact" | "modelFamily" | "anyModel"
@@ -138,6 +140,29 @@ export const cloudflareStopAskingDrafts = (
   return ruleDraftsWith(cloudflarePolicyRules, { policy, agentId: intent.agentId, action, candidates, isPolicy, machine })
 }
 
+/**
+ * The policy that stops the asking for the request's own Worker and each of
+ * `selected`: one rule per Worker, at the `resource` reach only, each drafted
+ * on the policy the last one made. `undefined` when a rule for one of them
+ * would not stop the asking.
+ */
+export const cloudflareStopAskingFor = (
+  policy: CloudflarePolicy,
+  intent: CloudflareIntent,
+  reach: string,
+  machine: StopAskingMachineReach | undefined,
+  selected: ReadonlyArray<string> = [],
+): CloudflarePolicy | undefined => {
+  const own = cloudflareStopAskingDrafts(policy, intent, machine).find((d) => d.reach === reach)?.policy
+  const others = [...new Set(selected)].filter((r) => r !== cloudflareAskedAction(intent)?.resource)
+  if (others.length === 0) return own
+  if (reach !== "resource" || others.length >= maxSelectedValues || cloudflareSelectable(policy, intent, others).length !== others.length) return undefined
+  return others.reduce<CloudflarePolicy | undefined>(
+    (next, resource) => (next === undefined ? undefined : cloudflareStopAskingDrafts(next, onWorker(intent, resource), machine).find((d) => d.reach === reach)?.policy),
+    own,
+  )
+}
+
 /** What a draft's rule lets every agent do, after "may": `do d1.query on d1/x in account 1a2b`. */
 export const cloudflareRuleReach = (rule: CloudflareRule): string => {
   const account = rule.account ?? "*"
@@ -154,6 +179,25 @@ export const cloudflareRuleReach = (rule: CloudflareRule): string => {
     ...(rule.when?.secretBindings === undefined ? [] : [rule.when.secretBindings ? "whose code can read a secret" : "whose code can read no secret"]),
   ]
   return revealInvisible(`do ${rule.action} on ${where}${when.length === 0 ? "" : ` ${when.join(", ")}`}`)
+}
+
+/** The intent as if its one asked action named `resource`: what the policy says of another Worker a grant covers. */
+const onWorker = (intent: CloudflareIntent, resource: string): CloudflareIntent => ({
+  ...intent,
+  actions: intent.actions.map((a) => (a.mode === "ask" ? { ...a, resource } : a)),
+})
+
+/**
+ * The `candidates` a grant or a rule for this request may also name: Workers
+ * the policy asks about for the same action. One it denies stays denied
+ * whatever the grant says, and one it allows needs none.
+ */
+export const cloudflareSelectable = (policy: CloudflarePolicy, intent: CloudflareIntent, candidates: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const action = cloudflareAskedAction(intent)
+  if (action === undefined || !cloudflareTakesSeveral(action)) return []
+  return canonicalValues(cloudflareWorkerPattern, candidates).filter(
+    (resource) => resource !== action.resource && evaluateCloudflare(policy, { agentId: intent.agentId, actions: [{ ...action, resource }] }).mode === "ask",
+  )
 }
 
 const storedDecision = (policy: CloudflarePolicy, intent: CloudflareIntent) =>
@@ -177,6 +221,14 @@ export const cloudflarePolicyEnds = (
     const [create] = cloudflareIntentActions(intent)
     const deleteMode = create === undefined ? "deny" : cloudflareTeardownMode(policy, intent.agentId, create)
     return teardownEnds(decision.mode, deleteMode, grant.scope.limit, cloudflareGrantCapFor(policy, grant.scope.deletes))
+  }
+  if (grant?.scope.resources !== undefined) {
+    // Every Worker the person signed counts: one the policy now denies ends the grant, and only a policy that allows them all replaces it.
+    const decisions = grant.scope.resources.map((resource) => storedDecision(policy, onWorker(intent, resource)))
+    if (decisions.some((d) => d.mode === "deny")) return "forbidden"
+    const asking = decisions.filter((d) => d.mode === "ask")
+    if (asking.length === 0) return "policy"
+    return asking.every((d) => coveringCloudflareGrants(policy, d, [grant], { agentId: intent.agentId, instanceId: intent.instanceId, now }) !== undefined) ? null : "forbidden"
   }
   return policyEndsWith(
     decision.mode,

@@ -3953,6 +3953,94 @@ html:has(.ask) {
   }
 }
 
+/* A word that may stand for several values: it opens a sheet of checkboxes instead of the device's picker. */
+.ask-several {
+  border: 0;
+  color: inherit;
+  font: inherit;
+  line-height: 1.36;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+/* The tap target reaches past the word, as a picker's does. */
+.ask-several::after {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: max(var(--tap), calc(100% + 12px));
+  transform: translateY(-50%);
+}
+
+.ask-several:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.ask-several:disabled {
+  opacity: 0.6;
+}
+
+.ask-plus {
+  margin-inline-start: 6px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.several {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.several > .field-label {
+  padding-top: var(--space-2);
+}
+
+.several-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--tap);
+  padding: 4px 0;
+}
+
+.several-row + .several-row {
+  border-top: 1px solid var(--border);
+}
+
+.several-row input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+
+.several-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.several-foot > p {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
+.several-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: calc(-1 * var(--space-4));
+  padding: 12px 0 var(--space-4);
+  background: var(--surface);
+}
+
 /* Notes and warnings: an icon and words in the warning color, and no box. */
 .ask-note,
 .ask .banner {

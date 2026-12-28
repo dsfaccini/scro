@@ -541,7 +541,7 @@ const applyRecoveredOrdinaryApproval = <T extends GateTypes>(
               `Historic redo ${input.commitId} references unknown policy version ${String(policyVersion)}.`,
             )
           })
-    const checked = input.grant === null ? Result.succeed(null) : gate.pages.checkedGrant(originalPolicy, record.intent, input.grant)
+    const checked = input.grant === null ? Result.succeed(null) : gate.pages.checkedGrant(originalPolicy, record.intent, input.grant, "committed")
     if (Result.isFailure(checked)) {
       return yield* redoApplyFailed(`Historic redo ${input.commitId} grant rejected: ${checked.failure}`)
     }
