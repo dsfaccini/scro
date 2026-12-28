@@ -83,6 +83,7 @@ export const hetznerGate: ServedGate<HetznerGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: hetznerModule.holdMillis,
         summary: hetznerIntentSummary(record.intent),
         view: hetznerPresenter.approval(record.intent),
       })

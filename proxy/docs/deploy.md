@@ -313,8 +313,8 @@ it.
 An agent nobody watches asks as any other agent does.
 
 - The gate process notifies the approver device by Web Push, and by ntfy when
-  `SCRO_GATE_NTFY_URL` is set, at most once a minute per machine name (gate D112,
-  D238). Anyone who knows an ntfy topic can read it and post to it, so an
+  `SCRO_GATE_NTFY_URL` is set, at most twice a minute per machine name (gate D112,
+  D238, C-approval-notice-deadline). Anyone who knows an ntfy topic can read it and post to it, so an
   "all clear" there means nothing; `SCRO_GATE_NTFY_TOKEN` sends an access
   token with each post, for a server that lets only that token post.
 - On GitHub the request holds 90 s, then fails with the approval id. The

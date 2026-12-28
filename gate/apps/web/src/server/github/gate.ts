@@ -251,6 +251,7 @@ export const githubGate: ServedGate<GithubGateTypes, GithubGateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: githubModule.holdMillis,
         summary: intentSummary(record.intent),
         view: githubPresenter.approval(record.intent),
       })

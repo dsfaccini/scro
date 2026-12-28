@@ -3,7 +3,7 @@
  * polls the notice read every 3 s, since the person waits at the computer
  * for the phone, and notifies every device of each new credential offer and
  * credential request, with a link to it on the vault page. An agent notifies
- * at most once a `noticeWindowMillis`, as approvals do: an item held back
+ * at most once a `noticeWindowMillis`: an item held back
  * goes out, on its own, at a poll once its agent's window is over, if the
  * read still lists it. A passkey offer, which no agent sends, notifies as
  * its own kind with no window: the proxy process holds one offer at a time,

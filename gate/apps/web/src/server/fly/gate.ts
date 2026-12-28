@@ -95,6 +95,7 @@ export const flyGate: ServedGate<FlyGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: flyModule.holdMillis,
         summary: flyIntentSummary(record.intent),
         view: flyPresenter.approval(record.intent),
       })

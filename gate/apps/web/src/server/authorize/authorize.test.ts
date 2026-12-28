@@ -988,6 +988,33 @@ describe("authorize: facts for the approval page", () => {
       )
     }
 
+    it.effect("a retry of gh secret set, whose value is sealed anew, rides its approval; another target or key asks again", () =>
+      Effect.gen(function* () {
+        const { browser, phone } = yield* signedIn
+        const set = (path: string, value: string, keyId = pair.key_id) => ({
+          method: "PUT",
+          url: `https://api.github.com${path}`,
+          body: JSON.stringify({ encrypted_value: Buffer.alloc(64, value).toString("base64"), key_id: keyId }),
+        })
+        yield* approvedLate(browser, phone, set(repoPath, "a"))
+        for (const other of [
+          set("/repos/octo/hello/actions/secrets/OTHER_KEY", "b"),
+          set("/repos/octo/hello/environments/production/secrets/API_KEY", "b"),
+          set(repoPath, "b", "another-key-id"),
+        ]) {
+          const held = yield* Effect.forkChild(brokerCall(other))
+          yield* runOutHold()
+          assert.include(denied(yield* Fiber.join(held)).body, "is waiting for approval")
+        }
+        const retry = set(repoPath, "b")
+        assert.deepStrictEqual(yield* brokerCall(retry), allowed(retry))
+        // The approval let one request through: the next write of the same secret asks again.
+        const again = yield* Effect.forkChild(brokerCall(set(repoPath, "c")))
+        yield* runOutHold()
+        assert.include(denied(yield* Fiber.join(again)).body, "is waiting for approval")
+      }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+    )
+
     it.effect("still refuses malformed and truncated bodies or an approval with too many unseen fields", () =>
       Effect.gen(function* () {
         const { browser } = yield* signedIn
@@ -1118,6 +1145,7 @@ describe("authorize: facts for the approval page", () => {
   it.effect("denies a default-branch push of a commit GitHub does not have, and asks nothing", () => {
     const world = new TestWorld()
     world.github.defaultBranches.push({ repo: "octo/hello", branch: "main" })
+    world.github = { ...world.github, refs: [{ repo: "octo/hello", ref: "refs/heads/main", sha: shaC }] }
     return Effect.gen(function* () {
       const { browser } = yield* signedIn
       const answer = denied(yield* brokerCall(gitPush("main", shaB)))
@@ -1645,6 +1673,7 @@ describe("authorize: the deny shapes gh and git show (proxy D111)", () => {
   const withMain = () => {
     const world = new TestWorld()
     world.github.defaultBranches.push({ repo: "octo/hello", branch: "main" })
+    world.github = { ...world.github, refs: [{ repo: "octo/hello", ref: "refs/heads/main", sha: shaC }] }
     return worldLayer(world)
   }
 
@@ -2015,6 +2044,8 @@ describe("authorize: tag pushes (spar-01 §2.4)", () => {
 
   it.effect("denies a tag push of a commit GitHub does not have, telling the agent to push a branch first", () => {
     const world = new TestWorld()
+    world.github.defaultBranches.push({ repo: "octo/hello", branch: "main" })
+    world.github = { ...world.github, refs: [{ repo: "octo/hello", ref: "refs/heads/main", sha: shaC }] }
     return Effect.gen(function* () {
       const { browser } = yield* signedIn
       const answer = denied(yield* brokerCall(tagPush(shaB)))

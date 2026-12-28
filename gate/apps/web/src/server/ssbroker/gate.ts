@@ -77,6 +77,7 @@ export const ssbrokerGate: ServedGate<SsbrokerGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: ssbrokerModule.holdMillis,
         summary: ssbrokerIntentSummary(record.intent),
         view: ssbrokerPresenter.approval(record.intent),
       })

@@ -130,8 +130,8 @@ const reporting = (capability: string): boolean =>
 const receivePackUrl = /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/git-receive-pack$/
 
 /**
- * The GitHub `retryRequest` (C199): for a `git push`, `POST
- * …/git-receive-pack`, its ref updates in place of the body. git builds the
+ * The `retryRequest` of a `git push` (C199): for
+ * `POST …/git-receive-pack`, its ref updates in place of the body. git builds the
  * pack again on each push with a multi-threaded delta search, so its bytes
  * differ, and sends `quiet` only when it shows no progress. The ids fix what
  * the push does: GitHub checks the pack against the new ids and moves a ref
@@ -150,7 +150,7 @@ const receivePackUrl = /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/git-receive-pa
  * compressed body, and ref updates the parser refuses, which the classifier
  * denies.
  */
-export const githubRetryRequest = (call: AuthorizeRequest): RetryRequest | undefined => {
+export const pushRetryRequest = (call: AuthorizeRequest): RetryRequest | undefined => {
   if (call.method !== "POST" || !receivePackUrl.test(call.url)) return undefined
   const encoding = call.headers["content-encoding"]
   if (encoding !== undefined && encoding.trim().toLowerCase() !== "identity") return undefined

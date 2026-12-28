@@ -328,6 +328,37 @@ const inlinePatch = (
   })
 
 /**
+ * What to do about a pushed commit GitHub does not have: `pushFirst`, which
+ * pushes it to another branch, or, in a repo whose default branch does not
+ * exist yet, how to create that branch and then `onceCreated`. There the first
+ * branch pushed becomes the default branch, so `pushFirst` would make its
+ * branch the default. GitHub names a default branch for an empty repo too, so
+ * the lookup is of the branch, not of its name.
+ */
+const missingCommitNextStep = (
+  repo: RepoName,
+  defaultBranch: Effect.Effect<string, ResolverError>,
+  pushFirst: string,
+  onceCreated: (defaultBranch: string) => string,
+): Effect.Effect<string, never, Resolver> =>
+  Effect.gen(function* () {
+    const resolver = yield* Resolver
+    const name = yield* Effect.result(defaultBranch)
+    const head = Result.isFailure(name) ? name : yield* Effect.result(resolver.refCommit(repo, `refs/heads/${name.success}`))
+    if (Result.isSuccess(head)) return pushFirst
+    if (Result.isFailure(name) || head.failure.reason !== "not-found") {
+      const failed = lookupFailure(head.failure, yield* Clock.currentTimeMillis)
+      return `scro could not check whether the repo has its default branch yet${failed.why === undefined ? "" : `: ${failed.why}`}. ${failed.next}`
+    }
+    const branch = name.success
+    return [
+      `The repo has no ${branch} branch yet, and the first branch pushed to an empty repo becomes its default branch, so push no other branch first.`,
+      `Create ${branch} with one commit through the contents API (gh api -X PUT repos/${repo}/contents/.gitkeep -f message="Initial commit" -f content="Cg==").`,
+      onceCreated(branch),
+    ].join("\n")
+  })
+
+/**
  * A push to the default branch (spar 2.4): what moving the branch to the new
  * commit changes, and CI at that commit. GitHub must already have the commit,
  * or the person would approve a SHA blind: an `ask` push is then unreviewable.
@@ -366,10 +397,17 @@ const defaultBranchPush: Gatherer = ({ action, mode }) => {
           ],
         }
       }
+      const next = yield* missingCommitNextStep(
+        repo,
+        Effect.succeed(branch),
+        `Push the commits to another branch first (git push origin ${sha}:refs/heads/<branch>), then push ${branch} again.`,
+        (created) =>
+          `Then run git fetch origin and git rebase origin/${created}, push the rebased commits to another branch (git push origin HEAD:refs/heads/<branch>), and push ${created} again.`,
+      )
       return {
         ...none,
         unreviewable: [
-          `${denied}: GitHub does not have commit ${sha}, so the approval page cannot show what the push changes\nPush the commits to another branch first (git push origin ${sha}:refs/heads/<branch>), then push ${branch} again.`,
+          `${denied}: GitHub does not have commit ${sha}, so the approval page cannot show what the push changes\n${next}`,
         ],
       }
     }
@@ -614,7 +652,8 @@ const tagPush: Gatherer = ({ action, mode }) => {
     return Effect.succeed({ ...none, facts: [fact("commit", "commit", "not shown: the request does not name the commit")] })
   }
   return Effect.gen(function* () {
-    const exists = yield* Effect.result((yield* Resolver).commitExists(repo, sha))
+    const resolver = yield* Resolver
+    const exists = yield* Effect.result(resolver.commitExists(repo, sha))
     if (Result.isFailure(exists) || !exists.success) {
       if (mode !== "ask") {
         const value = Result.isFailure(exists) ? unknown : `${sha}, which GitHub does not have`
@@ -630,10 +669,17 @@ const tagPush: Gatherer = ({ action, mode }) => {
           ],
         }
       }
+      const pushFirst = "Push the commit to a branch first (git push origin <commit>:refs/heads/<branch>), then push the tag again."
+      const next = yield* missingCommitNextStep(
+        repo,
+        resolver.defaultBranch(repo),
+        pushFirst,
+        () => "Then push the commit to another branch (git push origin <commit>:refs/heads/<branch>), and push the tag again.",
+      )
       return {
         ...none,
         unreviewable: [
-          `${denied}: GitHub does not have the commit the tag points to (${sha}), so the approval page cannot show what it tags\nPush the commit to a branch first (git push origin <commit>:refs/heads/<branch>), then push the tag again.`,
+          `${denied}: GitHub does not have the commit the tag points to (${sha}), so the approval page cannot show what it tags\n${next}`,
         ],
       }
     }

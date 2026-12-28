@@ -93,6 +93,7 @@ export const cloudflareGate: ServedGate<CloudflareGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: cloudflareModule.holdMillis,
         summary: cloudflareIntentSummary(record.intent),
         view: cloudflarePresenter.approval(record.intent),
       })

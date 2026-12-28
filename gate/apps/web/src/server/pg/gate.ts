@@ -96,6 +96,7 @@ export const pgGate: ServedGate<PgGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: pgModule.holdMillis,
         summary: pgIntentSummary(record.intent),
         view: pgPresenter.approval(record.intent),
       })

@@ -95,6 +95,7 @@ export const azureGate: ServedGate<AzureGateTypes, GateServices> = {
       yield* (yield* ApprovalNotices).opened({
         id: record.id,
         agentId: record.agentId,
+        holdMillis: azureModule.holdMillis,
         summary: azureIntentSummary(record.intent),
         view: azurePresenter.approval(record.intent),
       })

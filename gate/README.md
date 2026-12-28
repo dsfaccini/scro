@@ -120,7 +120,10 @@ model and the tamper resistance in full.
 Two checks sit outside the table. A merge must pin the PR head
 (`gh pr merge --match-head-commit <sha>`). A default-branch push that would ask
 is denied when GitHub does not have the commit yet, because the approval page
-could show only a SHA; the agent pushes to a branch first.
+could show only a SHA; the agent pushes to
+another branch first. In a repo with no default branch yet, it creates that
+branch first instead, as the deny shows, since the first branch pushed becomes
+the default.
 [docs/actions.md](docs/actions.md) lists every action, its default and its grant
 cap.
 
