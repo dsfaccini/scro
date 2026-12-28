@@ -1153,7 +1153,6 @@ func TestEncfsInit_MissingCCEPolicyRemovesOldCopy(t *testing.T) {
 	}
 }
 
-
 func TestEncfsInit_RejectsSymlinkAndNonAbsoluteCCEPolicy(t *testing.T) {
 	t.Run("symlink policy file", func(t *testing.T) {
 		e := newInitTestEnv(t, "0")
@@ -1195,9 +1194,42 @@ func TestEncfsInit_RejectsSymlinkAndNonAbsoluteCCEPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		dst := filepath.Join(e.root, "attest-public/security-policy-base64")
-		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+linkDir)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("b2xk"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+linkDir+"/")
 		if _, err := os.Stat(dst); !os.IsNotExist(err) {
-			t.Fatalf("symlink context dir was published: %v", err)
+			t.Fatalf("symlink context dir (with trailing slash) was published or kept stale copy: %v", err)
+		}
+	})
+
+	t.Run("symlink policy dir", func(t *testing.T) {
+		e := newInitTestEnv(t, "0")
+		targetDir := filepath.Join(e.root, "real-attest-target")
+		if err := os.Mkdir(targetDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(targetDir, "security-policy-base64")
+		if err := os.WriteFile(sentinel, []byte("a2VlcA=="), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(targetDir, filepath.Join(e.root, "attest-public")); err != nil {
+			t.Fatal(err)
+		}
+		contextDir := filepath.Join(e.root, "security-context-ok")
+		if err := os.Mkdir(contextDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(contextDir, "security-policy-base64"), []byte("bmV3"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runInitUntilReady(t, e, "EncfsSideCarArgs=dGVzdA==", "UVM_SECURITY_CONTEXT_DIR="+contextDir)
+		got, err := os.ReadFile(sentinel)
+		if err != nil || string(got) != "a2VlcA==" {
+			t.Fatalf("symlink policy dir target was modified: got %q err=%v", got, err)
 		}
 	})
 

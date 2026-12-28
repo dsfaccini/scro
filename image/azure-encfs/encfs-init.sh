@@ -49,6 +49,9 @@ azmount_alive() {
 # checks its digest against HOST_DATA in the signed report.
 publish_cce_policy() {
   local ctx_dir="${UVM_SECURITY_CONTEXT_DIR:-}"
+  while [ "${#ctx_dir}" -gt 1 ] && [ "${ctx_dir%/}" != "$ctx_dir" ]; do
+    ctx_dir="${ctx_dir%/}"
+  done
   local src="$ctx_dir/security-policy-base64"
   local dst="$policy_dir/security-policy-base64" tmp="$policy_dir/.security-policy-base64.tmp"
   if [ -L "$policy_dir" ]; then
