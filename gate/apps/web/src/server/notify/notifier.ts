@@ -740,6 +740,15 @@ export class Notifier extends Context.Service<
     /** This one device, whatever it mutes, and not the ntfy topic: a notice about the device itself. */
     notifyDevice(device: NotificationDevice, notice: Pick<Notice, "title" | "body" | "url">): Effect.Effect<void>
     /**
+     * Sends one signed P-384 HPKE v1 alert (`purpose: "alert"`, omitting
+     * `waiting`) to a single v1 registration without filtering by mutes.
+     * Returns the relay outcome, or `undefined` if refused before transport.
+     */
+    readonly sendSignedAlert?: (
+      recipient: AlertRecipient,
+      notice: Pick<Notice, "title" | "body" | "url"> & { readonly waits?: ReadonlyArray<string> },
+    ) => Effect.Effect<RelayOutcome | undefined>
+    /**
      * Sends one minimal security notice to one recipient without `waiting`,
      * returning `"acked"` only on HTTP 2xx, `"gone"` on permanent unregistration,
      * and `"retryable_error"` otherwise.
@@ -1244,34 +1253,18 @@ export class Notifier extends Context.Service<
           }
         })
 
-      /**
-       * Dispatches signed iOS notices v1 (`notice_version = 1`) via P-384
-       * `sealSignedAlertFrame` → `POST <relay>/v1/send` (`level: "active"`).
-       * Fails closed (zero v1 sends, never falling back to legacy plain push)
-       * when `NoticeFence` is not `Ready`, no active P-384 signing key matches
-       * the live fence generation/namespace, or enforced R21 authorization fails.
-       */
-      const dispatchSignedAlerts = (
-        kind: NoticeKind,
-        payload: PushPayload,
-        mode: OrdinaryNotifyAuthorityMode,
-      ): Effect.Effect<{ readonly handedToTransport: number; readonly allResolved: boolean }> =>
+      const loadReadySignedAlertContext = (
+        store: typeof SignedNoticeStore.Service,
+        fence: typeof NoticeFence.Service,
+      ) =>
         Effect.gen(function* () {
-          if (config.pushRelayUrl === undefined) return { handedToTransport: 0, allResolved: true }
-          if (Option.isNone(signedNoticeStore) || Option.isNone(noticeFence)) {
-            return { handedToTransport: 0, allResolved: true }
-          }
-          const relayUrl = config.pushRelayUrl
-          const store = signedNoticeStore.value
-          const fence = noticeFence.value
-
           const fenceState = yield* fence.current
           if (fenceState._tag !== "Ready") {
             const hasV1 = yield* store.hasActiveV1AlertRecipients
             if (hasV1) {
               yield* Effect.logWarning(`signed alert refused: notice fence ${fenceState._tag}`)
             }
-            return { handedToTransport: 0, allResolved: !hasV1 }
+            return { ready: false as const, allResolved: !hasV1 }
           }
           const activeOpt = yield* store.loadActiveKey
           if (
@@ -1283,33 +1276,34 @@ export class Notifier extends Context.Service<
             if (hasV1) {
               yield* Effect.logWarning("signed alert refused: active P-384 signing key unavailable or mismatched")
             }
-            return { handedToTransport: 0, allResolved: !hasV1 }
+            return { ready: false as const, allResolved: !hasV1 }
           }
-          const active = activeOpt.value
-          const nowMs = yield* Clock.currentTimeMillis
-          const recipients = yield* store.listAlertRecipients(active.namespace, nowMs)
-          const unmuted = recipients.filter((r) => !r.muted.includes(kind))
-          if (unmuted.length === 0) return { handedToTransport: 0, allResolved: true }
+          return { ready: true as const, active: activeOpt.value }
+        })
 
-          const plaintextJson = buildAlertPlaintextJson({
-            purpose: "alert",
-            title: payload.title,
-            body: payload.body,
-            url: payload.url,
-            waits: payload.waits ?? [],
-            ...(payload.waiting === undefined ? {} : { waiting: payload.waiting }),
-          })
-          if (plaintextJson === undefined) {
-            yield* Effect.logWarning("a notice is too long to seal for the scro app")
-            return { handedToTransport: 0, allResolved: true }
-          }
-
-          const latestCap = yield* store.latestWaitingCapture
-          const frameRevision = Option.isSome(latestCap) && BigInt(latestCap.value.revision) >= 1n
-            ? BigInt(latestCap.value.revision)
-            : 1n
-          const level = relayLevel({ kind })
-
+      const sendSignedAlertTargets = (input: {
+        readonly recipients: ReadonlyArray<AlertRecipient>
+        readonly plaintextJson: string
+        readonly frameRevision: bigint
+        readonly level: RelayLevel
+        readonly mode: OrdinaryNotifyAuthorityMode
+        readonly active: {
+          readonly namespace: string
+          readonly epoch: bigint
+          readonly keyId: string
+          readonly privateKey: Parameters<typeof sealSignedAlertFrame>[0]["signingPrivateKey"]
+          readonly launchGeneration: string
+        }
+        readonly store: typeof SignedNoticeStore.Service
+        readonly fence: typeof NoticeFence.Service
+        readonly relayUrl: string
+      }): Effect.Effect<{
+        readonly handedToTransport: number
+        readonly allResolved: boolean
+        readonly outcomes: ReadonlyArray<{ readonly recipient: AlertRecipient; readonly outcome: RelayOutcome | undefined }>
+      }> =>
+        Effect.gen(function* () {
+          const { recipients, plaintextJson, frameRevision, level, mode, active, store, fence, relayUrl } = input
           let targets: Array<{ readonly recipient: AlertRecipient; readonly dispatchExpiresAtS?: bigint }>
           if (mode._tag === "Enforced") {
             if (
@@ -1318,10 +1312,10 @@ export class Notifier extends Context.Service<
               config.seamSecret === undefined
             ) {
               yield* Effect.logWarning("signed alert refused: proxy ordinary-notify seam unavailable")
-              return { handedToTransport: 0, allResolved: false }
+              return { handedToTransport: 0, allResolved: false, outcomes: [] }
             }
             const validCandidates: Array<AlertRecipient> = []
-            for (const recipient of unmuted) {
+            for (const recipient of recipients) {
               if (recipient.deviceId === null || recipient.sessionBindingId === null) continue
               let expectedDestSha: string
               try {
@@ -1337,7 +1331,7 @@ export class Notifier extends Context.Service<
               if (expectedDestSha !== recipient.destinationSha256) continue
               validCandidates.push(recipient)
             }
-            if (validCandidates.length === 0) return { handedToTransport: 0, allResolved: true }
+            if (validCandidates.length === 0) return { handedToTransport: 0, allResolved: true, outcomes: [] }
 
             const payloadSha256 = createHash("sha256").update(plaintextJson, "utf8").digest("hex")
             const dispatchBatchId = yield* randomBase64Url(16)
@@ -1362,7 +1356,7 @@ export class Notifier extends Context.Service<
             })
             if (Option.isNone(checked)) {
               yield* Effect.logWarning("signed alert refused: check-ordinary-notify returned no permit")
-              return { handedToTransport: 0, allResolved: false }
+              return { handedToTransport: 0, allResolved: false, outcomes: [] }
             }
             const allow = checked.value
             const verifyNow = yield* Clock.currentTimeMillis
@@ -1380,7 +1374,7 @@ export class Notifier extends Context.Service<
             )
             if (!verified.ok) {
               yield* Effect.logWarning(`signed alert refused: ${verified.reason}`)
-              return { handedToTransport: 0, allResolved: false }
+              return { handedToTransport: 0, allResolved: false, outcomes: [] }
             }
 
             const bySubId = new Map(validCandidates.map((r) => [r.subscriptionId, r]))
@@ -1416,18 +1410,23 @@ export class Notifier extends Context.Service<
               }
               targets.push({ recipient: candidate, dispatchExpiresAtS })
             }
-            if (targets.length === 0) return { handedToTransport: 0, allResolved: true }
+            if (targets.length === 0) return { handedToTransport: 0, allResolved: true, outcomes: [] }
           } else {
-            targets = unmuted.map((recipient) => ({ recipient }))
+            targets = recipients.map((recipient) => ({ recipient }))
           }
 
+          type SignedAlertSendResult = {
+            readonly recipient: AlertRecipient
+            readonly outcome: RelayOutcome | undefined
+          }
           let handedToTransport = 0
           const outcomes = yield* Effect.forEach(
             targets,
-            ({ recipient, dispatchExpiresAtS }): Effect.Effect<RelayOutcome | undefined> =>
-              Effect.gen(function* () {
+            ({ recipient, dispatchExpiresAtS }): Effect.Effect<SignedAlertSendResult> => {
+              const skipped = (outcome?: RelayOutcome): SignedAlertSendResult => ({ recipient, outcome })
+              return Effect.gen(function* () {
                 const seqOpt = yield* store.allocateSendSequence(recipient.registrationId, recipient.sessionHash)
-                if (Option.isNone(seqOpt)) return undefined
+                if (Option.isNone(seqOpt)) return skipped()
                 const sealNowMs = yield* Clock.currentTimeMillis
                 const issuedAtS = BigInt(Math.floor(sealNowMs / 1000))
                 const expiresAtS = issuedAtS + defaultNoticeLifetimeS
@@ -1447,7 +1446,7 @@ export class Notifier extends Context.Service<
                     }),
                   catch: () => new Error("signed alert sealing failed"),
                 }).pipe(Effect.option)
-                if (Option.isNone(sealed)) return undefined
+                if (Option.isNone(sealed)) return skipped()
 
                 // Final pre-transmit recheck: TTL in (0, 300], enforced permit unexpired,
                 // live NoticeFence generation/namespace, live P-384 key, and recipient binding.
@@ -1459,7 +1458,7 @@ export class Notifier extends Context.Service<
                   remainingTtlS > maxNoticeLifetimeS ||
                   (dispatchExpiresAtS !== undefined && preTransmitS >= dispatchExpiresAtS)
                 ) {
-                  return undefined
+                  return skipped()
                 }
                 const liveFence = yield* fence.current
                 if (
@@ -1467,7 +1466,7 @@ export class Notifier extends Context.Service<
                   liveFence.launchGeneration !== active.launchGeneration ||
                   liveFence.namespace !== active.namespace
                 ) {
-                  return undefined
+                  return skipped()
                 }
                 const liveKey = yield* store.loadActiveKey
                 if (
@@ -1476,11 +1475,11 @@ export class Notifier extends Context.Service<
                   liveKey.value.keyId !== active.keyId ||
                   liveKey.value.launchGeneration !== active.launchGeneration
                 ) {
-                  return undefined
+                  return skipped()
                 }
                 const localCheck = yield* store.recheckAlertRecipientBeforeTransmit(recipient, preTransmitMs)
                 if (localCheck !== "ok") {
-                  return localCheck === "token_expired" ? ("expired" satisfies RelayOutcome) : undefined
+                  return skipped(localCheck === "token_expired" ? "expired" : undefined)
                 }
                 const request = sendRequest(
                   relayUrl,
@@ -1493,25 +1492,136 @@ export class Notifier extends Context.Service<
                   level,
                 )
                 handedToTransport += 1
-                return yield* sendPreparedApns(relayUrl, request, () =>
+                const outcome = yield* sendPreparedApns(relayUrl, request, () =>
                   store.deactivateRegistration(recipient.registrationId, recipient.sessionHash),
                 )
+                return skipped(outcome)
               }).pipe(
                 Effect.catchCause((cause) =>
-                  Effect.logWarning("signed alert failed", cause).pipe(Effect.as<RelayOutcome>("other")),
+                  Effect.logWarning("signed alert failed", cause).pipe(
+                    Effect.as<SignedAlertSendResult>(skipped("other")),
+                  ),
                 ),
-                Effect.tap(countRelayFailure),
-              ),
+                Effect.tap(({ outcome }) => countRelayFailure(outcome)),
+              )
+            },
             { concurrency: "unbounded" },
           )
 
-          const expiredCount = outcomes.filter((outcome) => outcome === "expired").length
+          const expiredCount = outcomes.filter((entry) => entry.outcome === "expired").length
           if (expiredCount > 0) {
             yield* Effect.logWarning(
               `push relay: ${expiredCount} APNs device(s) hold an expired relay token; each gets a new one when the scro app opens`,
             )
           }
-          return { handedToTransport, allResolved: handedToTransport > 0 }
+          return { handedToTransport, allResolved: handedToTransport > 0, outcomes }
+        })
+
+      /**
+       * Dispatches signed iOS notices v1 (`notice_version = 1`) via P-384
+       * `sealSignedAlertFrame` → `POST <relay>/v1/send` (`level: "active"`).
+       * Fails closed (zero v1 sends, never falling back to legacy plain push)
+       * when `NoticeFence` is not `Ready`, no active P-384 signing key matches
+       * the live fence generation/namespace, or enforced R21 authorization fails.
+       */
+      const dispatchSignedAlerts = (
+        kind: NoticeKind,
+        payload: PushPayload,
+        mode: OrdinaryNotifyAuthorityMode,
+      ): Effect.Effect<{ readonly handedToTransport: number; readonly allResolved: boolean }> =>
+        Effect.gen(function* () {
+          if (config.pushRelayUrl === undefined) return { handedToTransport: 0, allResolved: true }
+          if (Option.isNone(signedNoticeStore) || Option.isNone(noticeFence)) {
+            return { handedToTransport: 0, allResolved: true }
+          }
+          const relayUrl = config.pushRelayUrl
+          const store = signedNoticeStore.value
+          const fence = noticeFence.value
+
+          const ctx = yield* loadReadySignedAlertContext(store, fence)
+          if (!ctx.ready) return { handedToTransport: 0, allResolved: ctx.allResolved }
+          const active = ctx.active
+          const nowMs = yield* Clock.currentTimeMillis
+          const recipients = yield* store.listAlertRecipients(active.namespace, nowMs)
+          const unmuted = recipients.filter((r) => !r.muted.includes(kind))
+          if (unmuted.length === 0) return { handedToTransport: 0, allResolved: true }
+
+          const plaintextJson = buildAlertPlaintextJson({
+            purpose: "alert",
+            title: payload.title,
+            body: payload.body,
+            url: payload.url,
+            waits: payload.waits ?? [],
+            ...(payload.waiting === undefined ? {} : { waiting: payload.waiting }),
+          })
+          if (plaintextJson === undefined) {
+            yield* Effect.logWarning("a notice is too long to seal for the scro app")
+            return { handedToTransport: 0, allResolved: true }
+          }
+
+          const latestCap = yield* store.latestWaitingCapture
+          const frameRevision = Option.isSome(latestCap) && BigInt(latestCap.value.revision) >= 1n
+            ? BigInt(latestCap.value.revision)
+            : 1n
+          const level = relayLevel({ kind })
+          const res = yield* sendSignedAlertTargets({
+            recipients: unmuted,
+            plaintextJson,
+            frameRevision,
+            level,
+            mode,
+            active,
+            store,
+            fence,
+            relayUrl,
+          })
+          return { handedToTransport: res.handedToTransport, allResolved: res.allResolved }
+        })
+
+      const sendSignedAlert = (
+        recipient: AlertRecipient,
+        notice: Pick<Notice, "title" | "body" | "url"> & { readonly waits?: ReadonlyArray<string> },
+      ): Effect.Effect<RelayOutcome | undefined> =>
+        Effect.gen(function* () {
+          if (config.pushRelayUrl === undefined) return undefined
+          if (Option.isNone(signedNoticeStore) || Option.isNone(noticeFence)) return undefined
+          const mode = yield* resolveAuthorityMode()
+          if (mode._tag === "Fenced") {
+            yield* Effect.logWarning(`signed alert refused: ${mode.reason}`)
+            return undefined
+          }
+          const store = signedNoticeStore.value
+          const fence = noticeFence.value
+          const ctx = yield* loadReadySignedAlertContext(store, fence)
+          if (!ctx.ready) return undefined
+          if (recipient.namespace !== ctx.active.namespace) return undefined
+          const plaintextJson = buildAlertPlaintextJson({
+            purpose: "alert",
+            title: notice.title,
+            body: notice.body,
+            url: notice.url,
+            waits: notice.waits ?? [],
+          })
+          if (plaintextJson === undefined) {
+            yield* Effect.logWarning("a notice is too long to seal for the scro app")
+            return undefined
+          }
+          const latestCap = yield* store.latestWaitingCapture
+          const frameRevision = Option.isSome(latestCap) && BigInt(latestCap.value.revision) >= 1n
+            ? BigInt(latestCap.value.revision)
+            : 1n
+          const res = yield* sendSignedAlertTargets({
+            recipients: [recipient],
+            plaintextJson,
+            frameRevision,
+            level: relayLevel(undefined),
+            mode,
+            active: ctx.active,
+            store,
+            fence,
+            relayUrl: config.pushRelayUrl,
+          })
+          return res.outcomes[0]?.outcome
         })
 
       const sendRetainedWebPush = (
@@ -1699,6 +1809,7 @@ export class Notifier extends Context.Service<
               { concurrency: "unbounded", discard: true },
             )
           }),
+        sendSignedAlert,
         sendSecurityNotice,
       })
     }),

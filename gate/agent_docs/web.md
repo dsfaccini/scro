@@ -1011,10 +1011,16 @@ list names none of them (C263). The ntfy topic gets none of them.
   `relay_expires_at` already past, which the gate does not send, keeps it
   and logs a count. `docs/testdata/notice_hpke.json` pins the seal for the
   native app's tests.
-- `lapse-notices.ts`: a subscription or APNs device gets one notice, to that device only
-  (`Notifier.notifyDevice`), 7 days before its 30-day lapse, naming the date
-  (`lapse_noticed_at`); a visit puts the lapse out again. Production only:
-  `runtime.ts` polls it every hour.
+- `lapse-notices.ts`: a legacy (`notice_version = 0`) subscription or APNs device
+  gets one notice, to that device only (`Notifier.notifyDevice`), 7 days before
+  its 30-day lapse, naming the date (`lapse_noticed_at`); a visit puts the lapse
+  out again. A signed iOS v1 (`notice_version = 1`) registration strictly uses
+  `Notifier.sendSignedAlert` (never unsigned v0) with a fixed iOS 1.0 alert:
+  7 days before inactivity lapse (bounded by `created_at + 30 d` when enforced,
+  gated once per `seen_at` via `lapse_noticed_at`) or 24 hours before
+  `relay_expires_at` (gated once per `relay_expires_at` via
+  `relay_lapse_noticed_for`), updating those columns only after `sent` without
+  bumping `seen_at`. Production only: `runtime.ts` polls it every hour.
 - `handlers.ts`: `GET /api/push/key`, `POST /api/push/subscribe` (answers
   the kinds the device mutes), `/api/push/muted` (sets them; only this
   session's), `/api/push/unsubscribe` (only this session's), `POST
