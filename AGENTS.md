@@ -186,6 +186,10 @@ These rules are for the maintainers' agents. An outside contributor follows
 - `main` is the integration branch.
 - A bare `#N` names an issue of this repo. Cite no issue of the private
   repo: not in a file, a commit message or a pull request.
+- Before running `gh issue create` or `gh pr create`, and before implementing a
+  small issue that may batch with sibling open issues, load the `github-filing`
+  skill (`.agents/skills/github-filing/SKILL.md`) through your harness's skill
+  tool (`Skill` in Claude Code) and apply matching labels from `gh label list`.
 - Link each new issue as a GitHub Sub-issue under its matching pinned epic:
   `#27` (CLI, setup & local safety), `#28` (presets, rules & provider gates),
   or `#29` (deploy guides, packaging & docs), with
@@ -200,8 +204,8 @@ These rules are for the maintainers' agents. An outside contributor follows
   yourself, and push with `git push origin HEAD:main`. Fast-forward only; never
   force push.
 - A branch reaches `main` only through a pull request. Open it with
-  `gh pr create --base main` as soon as the branch's checks pass, so the review
-  and its discussion happen on GitHub.
+  `gh pr create --base main --label <labels>` as soon as the branch's checks
+  pass, so the review and its discussion happen on GitHub.
 - Put `Fixes #N` or `Closes #N` in the pull request description for each
   issue in this repo the change resolves. Record private issue links in the
   private merge handoff.
