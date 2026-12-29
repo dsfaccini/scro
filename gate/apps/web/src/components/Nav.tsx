@@ -7,7 +7,7 @@ import { reads } from "../lib/reads"
 import {
   createOpenSwipe,
   hasHorizontalScrollAncestor,
-  isInteractiveTarget,
+  isFormControlTarget,
   isTouchCapable,
   type OpenSwipeState,
   shouldCloseSwipe,
@@ -108,7 +108,7 @@ export function Menu() {
       if (shouldGuardLeftEdge(touch.clientX, event.target, event.touches.length)) {
         event.preventDefault()
       }
-      if (isInteractiveTarget(event.target) || hasHorizontalScrollAncestor(event.target)) {
+      if (isFormControlTarget(event.target) || hasHorizontalScrollAncestor(event.target)) {
         tracker = null
         return
       }

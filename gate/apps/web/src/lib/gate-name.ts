@@ -1,3 +1,5 @@
+import { revealInvisible } from "@scro/core"
+
 const names: ReadonlyMap<string, string> = new Map([
   ["github", "GitHub"],
   ["aws", "AWS"],
@@ -43,8 +45,8 @@ const llmProviders: ReadonlyMap<string, string> = new Map([
   ["mistral", "Mistral"],
 ])
 
-/** A gate's name as the app shows it, and its id when the app knows no name for it. */
-export const gateName = (id: string): string => names.get(id) ?? id
+/** A gate's name as the app shows it, and its id (invisible chars revealed) when the app knows no name for it. */
+export const gateName = (id: string): string => names.get(id) ?? revealInvisible(id)
 
 /** Proxy-verified structural caller channel: service gate, API key, or MCP. */
 export type CallerSurfaceKind = "service" | "api-key" | "mcp"
@@ -65,7 +67,7 @@ export const llmProviderName = (raw: string): string => {
   if (trimmed === "") return ""
   const known = llmProviders.get(trimmed.toLowerCase())
   if (known !== undefined) return known
-  return `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`
+  return revealInvisible(`${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`)
 }
 
 const providerHintOf = (hint: ProviderHint): string => {

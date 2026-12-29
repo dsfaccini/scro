@@ -10,7 +10,7 @@ import { Ok } from "../lib/api"
 import { StopAskingReply } from "../lib/approval-api"
 import { approveGroupOnVault, approveOnVault, errorMessage, postJson, RequestFailed, returnMember, vaultHref } from "../lib/client"
 import { desktopClassHere } from "../lib/device"
-import { cameBackToFinished, ensurePopTracking, markFinished, onReturnToFinished } from "../lib/finished-approval"
+import { cameBackToFinished, consumeFinishedReturn, ensurePopTracking, markFinished, onReturnToFinished } from "../lib/finished-approval"
 import { decided, reads } from "../lib/reads"
 import { type ApprovalPage, type ApprovalPick, approvalFlow, approvalReads, keepPick, keptPick } from "../ui-flows/approval"
 import { readCommittedDecision, useApprovalReads, useUiFlow } from "../ui-flows/flow"
@@ -112,7 +112,10 @@ export function ApprovalFlow({ id, moveOn }: { readonly id: string; readonly mov
   useEffect(() => {
     ensurePopTracking()
     const list = () => void navigate({ to: "/approvals", replace: true })
-    if (passing) list()
+    if (passing) {
+      consumeFinishedReturn(id)
+      list()
+    }
     return onReturnToFinished(id, () => {
       setPassing(true)
       list()

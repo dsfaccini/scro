@@ -101,15 +101,6 @@ const lineMarks: Readonly<Record<string, ReactNode>> = {
       <path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" />
     </>
   ),
-  mcp: (
-    <>
-      <path d="M12 22v-5" />
-      <path d="M9 8V2" />
-      <path d="M15 8V2" />
-      <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
-    </>
-  ),
-  llm: <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z" />,
   ssbroker: (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />

@@ -13052,25 +13052,26 @@ const GATE_SURFACE_ICONS = {
   polar: "icon-gate-polar",
   pg: "icon-gate-pg",
 };
-const LLM_PROVIDER_LABELS = {
-  openai: "OpenAI",
-  anthropic: "Anthropic",
-  google: "Google",
-  gemini: "Google",
-  openrouter: "OpenRouter",
-  deepseek: "DeepSeek",
-  xai: "xAI",
-  mistral: "Mistral",
+const LLM_HOST_PROVIDERS = {
+  "api.openai.com": "OpenAI",
+  "api.anthropic.com": "Anthropic",
+  "generativelanguage.googleapis.com": "Google",
+  "openrouter.ai": "OpenRouter",
 };
 
-function callerSurfaceOf(gate, change) {
+function verifiedLlmProvider(record, change) {
+  const raw = (record && typeof record.url === "string" && record.url) || (change && change.request && typeof change.request.sentUrl === "string" && change.request.sentUrl) || "";
+  if (!raw) return "";
+  const match = /^https:\/\/([^/?#:@]+)(?::443)?(?:[/?#]|$)/i.exec(raw);
+  if (!match) return "";
+  const host = match[1].toLowerCase();
+  return Object.hasOwn(LLM_HOST_PROVIDERS, host) ? LLM_HOST_PROVIDERS[host] : "";
+}
+
+function callerSurfaceOf(gate, record, change) {
   if (gate === "route") return { kind: "api-key", label: "API key", badge: "KEY", iconId: "icon-key" };
   if (gate === "llm") {
-    const raw = change && Array.isArray(change.actions) ? change.actions[0]?.provider : "";
-    const trimmed = typeof raw === "string" ? raw.trim() : "";
-    const provider = trimmed
-      ? (Object.hasOwn(LLM_PROVIDER_LABELS, trimmed.toLowerCase()) ? LLM_PROVIDER_LABELS[trimmed.toLowerCase()] : `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`)
-      : "";
+    const provider = verifiedLlmProvider(record, change);
     return { kind: "api-key", label: provider ? `${provider} · API key` : "Direct LLM · API key", badge: "KEY", iconId: "icon-key" };
   }
   if (gate === "mcp") return { kind: "mcp", label: "MCP server", badge: "MCP", iconId: null };
@@ -13086,17 +13087,17 @@ function surfaceIcon(iconId) {
   return tpl && tpl.content && tpl.content.firstElementChild ? tpl.content.firstElementChild.cloneNode(true) : null;
 }
 
-function callerSurfacePrefix(gate, change) {
+function callerSurfacePrefix(gate, record, change) {
   if (!gate) return null;
-  const s = callerSurfaceOf(gate, change);
+  const s = callerSurfaceOf(gate, record, change);
   if (s.badge === "MCP") {
     return h("span", { class: "sign-surface" },
       h("span", { class: "surface-tag", "aria-hidden": "true" }, "MCP"),
-      h("span", null, s.label));
+      h("span", null, rm.reveal(s.label)));
   }
   return h("span", { class: "sign-surface" },
     s.iconId ? h("span", { class: "surface-mark", "aria-hidden": "true" }, surfaceIcon(s.iconId)) : null,
-    h("span", null, s.label));
+    h("span", null, rm.reveal(s.label)));
 }
 
 const requestAction = (action) => action ? h("code", { class: "meta", translate: "no" }, breakable(action)) : null;
@@ -13317,7 +13318,7 @@ function renderReady(c) {
         reach ? reach.subtitle : null,
         sensitiveNotice(sensitive ? [sensitive] : [], { widened }),
         ...alertBanners,
-        h("p", { class: "meta sign-meta" }, callerSurfacePrefix(c.model.gate, review.change), granted?.title ? h("span", null, granted.title) : null, requestAction(review.actionId), showCredInHeader ? h("code", { translate: "no" }, review.credentialId) : null),
+        h("p", { class: "meta sign-meta" }, callerSurfacePrefix(c.model.gate, c.record, review.change), granted?.title ? h("span", null, granted.title) : null, requestAction(review.actionId), showCredInHeader ? h("code", { translate: "no" }, review.credentialId) : null),
         requestFacts(partitioned.primaryRows, { inlineAgent: true, change: review.change, primarySection: review.primarySection, afterPrimary: metaGrid }),
         findingsStack,
         docsStack,
@@ -13402,11 +13403,13 @@ function renderGroup(c, notices) {
         requestDetails(m, r, `ceremony-signed-${i + 1}`, `Details for request ${i + 1}`, { withChecks: true })));
   });
   const denyHref = rm.returnHref(status && status.ui_origin, "/approvals");
+  const groupGate = c.members[0]?.model?.gate;
+  const homogeneousGate = Boolean(groupGate) && c.members.every((m) => m?.model?.gate === groupGate);
   fill($("ceremony-main"), notices,
     h("section", { class: "group-summary", "aria-label": "Shared request facts" },
       sentence,
       sensitiveNotice(reviews.map((r) => sensitiveChange(r.change)).filter(Boolean)),
-      h("p", { class: "meta sign-meta" }, callerSurfacePrefix(c.members[0]?.model?.gate, first.change), requestAction(first.actionId)),
+      h("p", { class: "meta sign-meta" }, homogeneousGate ? callerSurfacePrefix(groupGate, c.members[0]?.record, first.change) : null, requestAction(first.actionId)),
       requestFacts([...sharedUnsaid, ...sharedCredentials]),
       h("p", { class: "meta" }, "Each request matches the proxy’s record.")),
     h("ol", { class: "plain group-list" }, items),

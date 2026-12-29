@@ -1635,6 +1635,38 @@ describe("phone layout", () => {
     // Symmetrical left swipe closes Menu cleanly.
     await swipe(220, 320, 60, 322)
     await menu.waitFor({ state: "hidden" })
+
+    // Swiping right from 17–28px across a pending QueueItem card (<a class="list-row">) still opens Menu
+    // while keeping touchstart preventDefault() off the card link itself.
+    const cardId = await holdAuthorize(
+      origin,
+      authorizeCall("laptop-swipe-card", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "swipe-card" })),
+      held.signal,
+    )
+    await page.goto(`${origin}/approvals`)
+    const cardLink = page.locator(`a.list-row[href="/approvals/${cardId}"]`)
+    await cardLink.waitFor({ state: "visible" })
+    const cardBox = await cardLink.boundingBox()
+    if (cardBox === null) return assert.fail("pending QueueItem card has no box")
+    const cardMidY = Math.round(cardBox.y + cardBox.height / 2)
+    const cardEdgeX = Math.max(17, Math.min(28, Math.round(cardBox.x + 8)))
+    const cardDefaultPrevented = await page.evaluate(
+      ({ id, x, y }) => {
+        const el = document.querySelector(`a.list-row[href="/approvals/${id}"]`)
+        if (el === null) return true
+        const touch = new Touch({ identifier: 2, target: el, clientX: x, clientY: y, screenX: x, screenY: y, pageX: x, pageY: y })
+        const ev = new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [touch], targetTouches: [touch], changedTouches: [touch] })
+        el.dispatchEvent(ev)
+        return ev.defaultPrevented
+      },
+      { id: cardId, x: cardEdgeX, y: cardMidY },
+    )
+    assert.isFalse(cardDefaultPrevented, "left-edge touchstart on QueueItem card link must not call preventDefault")
+    await swipe(cardEdgeX, cardMidY, cardEdgeX + 100, cardMidY + 4)
+    await menu.waitFor({ state: "visible" })
+    await swipe(220, cardMidY, 60, cardMidY + 2)
+    await menu.waitFor({ state: "hidden" })
+
     await cdp.detach()
     assert.deepStrictEqual(errors, [])
   })

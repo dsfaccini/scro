@@ -616,6 +616,7 @@ strong {
 .modal.modal-side.is-closing {
   transform: translateX(-100%);
   opacity: 0;
+  pointer-events: none;
 }
 
 .modal.modal-side::backdrop {

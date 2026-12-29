@@ -376,8 +376,7 @@ export function EndedList({
                     <code translate="no">{revealInvisible(yes.agentId)}</code> may {yes.reach}
                   </span>
                   <span className="list-meta history-meta">
-                    <ProviderLabel gate={yes.gate} compact />
-                    {endedWords(yes)} ·{" "}
+                    <ProviderLabel gate={yes.gate} compact /> {endedWords(yes)} ·{" "}
                     {scope === undefined ? (
                       "machine-wide"
                     ) : (

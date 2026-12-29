@@ -7,6 +7,7 @@ const key = (id: string) => `scro.approval-finished.${id}`
 
 const POP_FRESH_MS = 1_000
 let lastPopped: { readonly pathname: string; readonly at: number } | null = null
+const consumedBackForward = new Set<string>()
 let listeningPop = false
 
 const recordPop = () => {
@@ -21,9 +22,10 @@ export const ensurePopTracking = (): void => {
   window.addEventListener("popstate", recordPop)
 }
 
-/** Reset internal `popstate` tracking state (unit tests only). */
+/** Reset internal `popstate` and one-shot `back_forward` tracking state (unit tests only). */
 export const resetPopTracking = (): void => {
   lastPopped = null
+  consumedBackForward.clear()
   if (listeningPop && typeof window !== "undefined") {
     window.removeEventListener("popstate", recordPop)
     listeningPop = false
@@ -46,23 +48,32 @@ export const isFinished = (id: string): boolean => {
   }
 }
 
-/** Whether the latest `popstate` landed on approval `id`'s own page. */
-export const wasPoppedTo = (id: string, now = Date.now()): boolean => {
-  if (lastPopped === null) return false
-  if (lastPopped.pathname !== `/approvals/${id}`) return false
-  if (now - lastPopped.at > POP_FRESH_MS) return false
-  lastPopped = null
-  return true
+/** Pure read: whether the latest `popstate` landed on approval `id`'s own page. */
+export const wasPoppedTo = (id: string, now = Date.now()): boolean =>
+  lastPopped !== null && lastPopped.pathname === `/approvals/${id}` && now - lastPopped.at <= POP_FRESH_MS
+
+/** Consume the latest `popstate` and one-shot `back_forward` entry for approval `id` (call from effects or handlers, never during render). */
+export const consumeFinishedReturn = (id: string): void => {
+  if (lastPopped !== null && lastPopped.pathname === `/approvals/${id}`) {
+    lastPopped = null
+  }
+  consumedBackForward.add(id)
 }
 
-/** Whether Back or Forward landed on approval `id`'s own page (SPA `popstate` or full `back_forward` load) after it was decided. */
+/** Pure read: whether Back or Forward landed on approval `id`'s own page (SPA `popstate` or one-shot `back_forward` load) after it was decided. */
 export const cameBackToFinished = (id: string, options?: { readonly popped?: boolean }): boolean => {
   if (!isFinished(id)) return false
   if (options?.popped === true) return true
   if (wasPoppedTo(id)) return true
+  if (consumedBackForward.has(id)) return false
   if (typeof performance === "undefined" || typeof PerformanceNavigationTiming === "undefined") return false
   const [entry] = performance.getEntriesByType("navigation")
-  return entry instanceof PerformanceNavigationTiming && entry.type === "back_forward" && new URL(entry.name).pathname === `/approvals/${id}`
+  if (!(entry instanceof PerformanceNavigationTiming) || entry.type !== "back_forward") return false
+  try {
+    return new URL(entry.name).pathname === `/approvals/${id}`
+  } catch {
+    return false
+  }
 }
 
 /** Runs `leave` each time Back/Forward (BFCache `pageshow` or SPA `popstate`) returns to finished approval `id`. */
@@ -72,7 +83,7 @@ export const onReturnToFinished = (id: string, leave: () => void): (() => void) 
   }
   const popped = () => {
     if (isFinished(id) && window.location.pathname === `/approvals/${id}`) {
-      lastPopped = null
+      consumeFinishedReturn(id)
       leave()
     }
   }

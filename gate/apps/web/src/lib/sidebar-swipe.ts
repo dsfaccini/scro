@@ -16,6 +16,7 @@ export const CLOSE_FLICK_VELOCITY = 0.35
 export const CLOSE_FLICK_MIN_DX_PX = 24
 
 const INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, summary, [role="button"]'
+const FORM_CONTROL_SELECTOR = "input, select, textarea, button, summary"
 
 export type OpenSwipePhase = "tracking" | "locked-horizontal" | "aborted"
 
@@ -83,6 +84,9 @@ export const shouldCloseSwipe = (dx: number, dy: number, elapsedMs: number): boo
 
 export const isInteractiveTarget = (target: EventTarget | null): boolean =>
   typeof Element !== "undefined" && target instanceof Element && target.closest(INTERACTIVE_SELECTOR) !== null
+
+export const isFormControlTarget = (target: EventTarget | null): boolean =>
+  typeof Element !== "undefined" && target instanceof Element && target.closest(FORM_CONTROL_SELECTOR) !== null
 
 export const hasHorizontalScrollAncestor = (target: EventTarget | null): boolean => {
   if (typeof Element === "undefined" || typeof HTMLElement === "undefined") return false

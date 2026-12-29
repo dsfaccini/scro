@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { cameBackToFinished, ensurePopTracking, isFinished, markFinished, onReturnToFinished, resetPopTracking } from "./finished-approval"
+import { cameBackToFinished, consumeFinishedReturn, ensurePopTracking, isFinished, markFinished, onReturnToFinished, resetPopTracking } from "./finished-approval"
 
 describe("finished-approval SPA back navigation", () => {
   const makeStorage = () => {
@@ -56,7 +56,7 @@ describe("finished-approval SPA back navigation", () => {
     }
   }
 
-  it("marks approvals finished and detects SPA popstate back navigation", () => {
+  it("keeps cameBackToFinished pure across double renders and clears only via consumeFinishedReturn", () => {
     withBrowserStub((dispatch, setPath) => {
       ensurePopTracking()
       assert.isFalse(isFinished("apr_done"))
@@ -64,14 +64,60 @@ describe("finished-approval SPA back navigation", () => {
       assert.isTrue(isFinished("apr_done"))
       // Normal forward/link visit does not trigger skip.
       assert.isFalse(cameBackToFinished("apr_done"))
-      // SPA popstate onto the finished approval triggers skip once.
+      // SPA popstate onto the finished approval triggers skip purely (StrictMode double render returns true both times).
       setPath("/approvals/apr_done")
       dispatch("popstate")
       assert.isTrue(cameBackToFinished("apr_done"))
-      // Consumed so a later deliberate History link visit opens normally.
+      assert.isTrue(cameBackToFinished("apr_done"))
+      // Effect consumes it so a later deliberate History link visit opens normally.
+      consumeFinishedReturn("apr_done")
       assert.isFalse(cameBackToFinished("apr_done"))
       // Explicit popped option always skips finished approvals.
       assert.isTrue(cameBackToFinished("apr_done", { popped: true }))
+    })
+  })
+
+  it("skips a back_forward initial load once and allows a subsequent deliberate History revisit", () => {
+    const prevPerf = Object.getOwnPropertyDescriptor(globalThis, "performance")
+    const prevTiming = Object.getOwnPropertyDescriptor(globalThis, "PerformanceNavigationTiming")
+    class FakeTiming {
+      readonly type: string
+      readonly name: string
+      constructor(type: string, name: string) {
+        this.type = type
+        this.name = name
+      }
+    }
+    Object.defineProperty(globalThis, "PerformanceNavigationTiming", { value: FakeTiming, configurable: true })
+    Object.defineProperty(globalThis, "performance", {
+      value: { getEntriesByType: () => [new FakeTiming("back_forward", "https://scro.example/approvals/apr_bf_once")] },
+      configurable: true,
+    })
+    try {
+      withBrowserStub(() => {
+        markFinished("apr_bf_once")
+        // Pure check returns true both times during render.
+        assert.isTrue(cameBackToFinished("apr_bf_once"))
+        assert.isTrue(cameBackToFinished("apr_bf_once"))
+        // Once consumed by the redirect effect, a deliberate History revisit opens normally.
+        consumeFinishedReturn("apr_bf_once")
+        assert.isFalse(cameBackToFinished("apr_bf_once"))
+      })
+    } finally {
+      if (prevPerf) Object.defineProperty(globalThis, "performance", prevPerf)
+      else Reflect.deleteProperty(globalThis, "performance")
+      if (prevTiming) Object.defineProperty(globalThis, "PerformanceNavigationTiming", prevTiming)
+      else Reflect.deleteProperty(globalThis, "PerformanceNavigationTiming")
+    }
+  })
+
+  it("never skips pending (unmarked) approvals even on popstate or back_forward", () => {
+    withBrowserStub((dispatch, setPath) => {
+      ensurePopTracking()
+      setPath("/approvals/apr_pending")
+      dispatch("popstate")
+      assert.isFalse(cameBackToFinished("apr_pending"))
+      assert.isFalse(cameBackToFinished("apr_pending", { popped: true }))
     })
   })
 
