@@ -1,0 +1,212 @@
+#!/usr/bin/env node
+"use strict"
+// REST-only GitHub pre-flight lookup for issue filing and PR opening.
+// Fetches labels, open PRs, open issues, and optional search matches via `gh api`
+// without consuming GitHub GraphQL quota.
+
+const { execFileSync } = require("node:child_process")
+
+const usage = () => {
+  process.stderr.write(
+    [
+      "Usage: gh-preflight [--repo OWNER/REPO] [--query \"<terms>\"] [--label <name>]... [--limit N]",
+      "",
+      "Options:",
+      "  --repo, -R OWNER/REPO  Target GitHub repository (defaults to origin remote)",
+      "  --query, -q TERMS      Search open and closed issues matching TERMS",
+      "  --label, -l LABEL      Filter open_issues by label (repeatable)",
+      "  --limit N              Max open issues to fetch (1-100, default 50)",
+      "  --help, -h             Show this help",
+      "",
+    ].join("\n"),
+  )
+}
+
+const parseLimit = (raw) => {
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`Invalid --limit value: ${raw} (expected integer 1-100)`)
+  }
+  const parsed = Number.parseInt(raw, 10)
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+    throw new Error(`Invalid --limit value: ${raw} (expected integer 1-100)`)
+  }
+  return parsed
+}
+
+const isValidRepo = (repo) => {
+  const parts = repo.split("/")
+  if (parts.length !== 2) return false
+  const [owner, name] = parts
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(owner)) return false
+  if (name === "." || name === "..") return false
+  return /^[A-Za-z0-9_.-]+$/.test(name)
+}
+
+const parseArgs = (argv) => {
+  let repo = null
+  let query = null
+  const labels = []
+  let limit = 50
+
+  const nextValue = (flag, index) => {
+    if (index + 1 >= argv.length) {
+      throw new Error(`Missing value for ${flag}`)
+    }
+    return argv[index + 1]
+  }
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === "--help" || arg === "-h") {
+      usage()
+      process.exit(0)
+    } else if (arg === "--repo" || arg === "-R") {
+      repo = nextValue(arg, i)
+      i += 1
+    } else if (arg.startsWith("--repo=")) {
+      repo = arg.slice("--repo=".length)
+    } else if (arg === "--query" || arg === "-q") {
+      query = nextValue(arg, i)
+      i += 1
+    } else if (arg.startsWith("--query=")) {
+      query = arg.slice("--query=".length)
+    } else if (arg === "--label" || arg === "-l") {
+      labels.push(nextValue(arg, i))
+      i += 1
+    } else if (arg.startsWith("--label=")) {
+      labels.push(arg.slice("--label=".length))
+    } else if (arg === "--limit") {
+      limit = parseLimit(nextValue(arg, i))
+      i += 1
+    } else if (arg.startsWith("--limit=")) {
+      limit = parseLimit(arg.slice("--limit=".length))
+    } else {
+      throw new Error(`Unknown argument: ${arg}`)
+    }
+  }
+
+  return { repo, query: query !== null && query.trim().length > 0 ? query.trim() : null, labels: labels.filter((l) => l.trim().length > 0), limit }
+}
+
+const detectRepoFromOrigin = () => {
+  let url = ""
+  try {
+    url = execFileSync("git", ["remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+  } catch {
+    throw new Error("Could not detect repository from git remote origin; pass --repo OWNER/REPO.")
+  }
+  const match = url.match(/(?:^|[@/])github\.com[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i)
+  if (match === null || !isValidRepo(match[1])) {
+    throw new Error("Origin remote is not a GitHub repository URL; pass --repo OWNER/REPO.")
+  }
+  return match[1]
+}
+
+const ghApiJson = (args) => {
+  const out = execFileSync("gh", ["api", ...args], {
+    encoding: "utf8",
+    maxBuffer: 10 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+  return JSON.parse(out)
+}
+
+const extractLabelNames = (rawLabels) => {
+  if (!Array.isArray(rawLabels)) return []
+  const names = []
+  for (const item of rawLabels) {
+    if (typeof item === "string") {
+      names.push(item)
+    } else if (item !== null && typeof item === "object" && typeof item.name === "string") {
+      names.push(item.name)
+    }
+  }
+  return names
+}
+
+const main = () => {
+  const opts = parseArgs(process.argv.slice(2))
+  const repo = opts.repo !== null ? opts.repo.trim() : detectRepoFromOrigin()
+  if (!isValidRepo(repo)) {
+    throw new Error(`Invalid --repo format: ${repo} (expected OWNER/REPO)`)
+  }
+
+  const rawLabels = ghApiJson([`repos/${repo}/labels?per_page=100`])
+  const labels = Array.isArray(rawLabels)
+    ? rawLabels
+        .filter((l) => l !== null && typeof l === "object" && typeof l.name === "string")
+        .map((l) => ({
+          name: l.name,
+          description: typeof l.description === "string" ? l.description : "",
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name))
+    : []
+
+  const rawPrs = ghApiJson([`repos/${repo}/pulls?state=open&per_page=30`])
+  const openPrs = Array.isArray(rawPrs)
+    ? rawPrs
+        .filter((p) => p !== null && typeof p === "object" && typeof p.number === "number")
+        .map((p) => ({
+          number: p.number,
+          title: typeof p.title === "string" ? p.title : "",
+          labels: extractLabelNames(p.labels),
+          head: p.head !== null && typeof p.head === "object" && typeof p.head.ref === "string" ? p.head.ref : "",
+        }))
+    : []
+
+  const issueParams = new URLSearchParams({
+    state: "open",
+    per_page: String(opts.limit),
+  })
+  if (opts.labels.length > 0) {
+    issueParams.set("labels", opts.labels.join(","))
+  }
+  const rawIssues = ghApiJson([`repos/${repo}/issues?${issueParams.toString()}`])
+  const openIssues = Array.isArray(rawIssues)
+    ? rawIssues
+        .filter((item) => item !== null && typeof item === "object" && typeof item.number === "number" && item.pull_request === undefined)
+        .map((item) => ({
+          number: item.number,
+          title: typeof item.title === "string" ? item.title : "",
+          labels: extractLabelNames(item.labels),
+        }))
+    : []
+
+  const result = {
+    repo,
+    labels,
+    open_prs: openPrs,
+    open_issues: openIssues,
+  }
+
+  if (opts.query !== null) {
+    const searchRaw = ghApiJson([
+      "-X",
+      "GET",
+      "search/issues",
+      "-f",
+      `q=repo:${repo} is:issue ${opts.query}`,
+      "-f",
+      "per_page=15",
+    ])
+    const items = searchRaw !== null && typeof searchRaw === "object" && Array.isArray(searchRaw.items) ? searchRaw.items : []
+    result.search_matches = items
+      .filter((item) => item !== null && typeof item === "object" && typeof item.number === "number")
+      .map((item) => ({
+        number: item.number,
+        state: typeof item.state === "string" ? item.state : "",
+        title: typeof item.title === "string" ? item.title : "",
+        labels: extractLabelNames(item.labels),
+      }))
+  }
+
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
+}
+
+try {
+  main()
+} catch (err) {
+  const message = err instanceof Error ? err.message : String(err)
+  process.stderr.write(`gh-preflight: ${message}\n`)
+  process.exit(1)
+}
