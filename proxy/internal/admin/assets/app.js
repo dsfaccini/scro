@@ -10309,9 +10309,9 @@ const ADD_KEY_VIEWS = {
         } }, "Let a machine use it"),
         h("button", { type: "button", "data-close": "" }, "Done"))));
     $("key-done").focus();
-    if (oauthReturn && !next && typeof window !== "undefined" && window.location && typeof window.location.assign === "function") {
+    if (oauthReturn && !next && typeof window !== "undefined" && window.location && typeof window.location.replace === "function") {
       try {
-        window.location.assign(oauthReturn);
+        window.location.replace(oauthReturn);
       } catch {}
     }
   },
@@ -12835,14 +12835,14 @@ function requestReview(c, rows) {
 // test compares the two.
 const SENTENCE_VERBS = new Set((
   "abort accept activate add advertise allocate apply approve archive assign associate attach authorize backup batch begin bulk " +
-  "bundle buy cancel change charge clear close comment commit complete configure confirm converse convert copy count create " +
-  "deactivate deallocate decode decrypt delete deploy deprovision deregister describe destroy detach disable disassociate " +
-  "dismiss download edit embed enable encrypt enroll execute expire export extend fetch finish fork generate get give import insert " +
-  "install invalidate invite invoke issue join kick label leave list lock make mark merge mint modify monitor move open pass " +
+  "bundle buy cancel change charge clear close comment commit complete configure confirm control converse convert copy count create " +
+  "deactivate deallocate decode decrypt delete deploy deprovision deregister describe destroy detach disable disassociate dispatch " +
+  "dismiss download edit embed enable encrypt enroll execute expire export extend expose fetch finish fork generate get give import insert " +
+  "install invalidate invite invoke issue join kick label leave list lock make manage mark merge mint modify monitor move open organize pass " +
   "patch pause pin post predict provision publish purchase purge push put query re-run read reboot rebuild register reject " +
   "release remove rename renew reopen replace replicate report request rerun reset resize resolve restart restore resume retry " +
   "revoke roll rotate run scale schedule search select send set share sign start stop stream submit subscribe suspend swap sync " +
-  "tag take terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlabel unlink unlock unmerge " +
+  "tag tail take terminate transfer trash trigger turn unarchive unassign undelete undeploy uninstall unlabel unlink unlock unmerge " +
   "unmonitor unpin unpublish unshare unsubscribe untag unwrap update upgrade upload use validate verify watch withdraw wrap " +
   "write"
 ).split(" "));
@@ -13017,6 +13017,87 @@ function routeEditRulesLink(c, change) {
     rel: "noopener noreferrer",
     "aria-label": `Edit rules for ${rm.reveal(id)}`,
   }, "Edit rules");
+}
+
+const GATE_SURFACE_LABELS = {
+  github: "GitHub",
+  aws: "AWS",
+  gcp: "Google Cloud",
+  googleworkspace: "Google Workspace",
+  azure: "Azure",
+  cloudflare: "Cloudflare",
+  railway: "Railway",
+  fly: "Fly.io",
+  hetzner: "Hetzner Cloud",
+  slack: "Slack",
+  ssbroker: "Session Syncer broker",
+  polar: "Polar",
+  llm: "Direct LLM",
+  mcp: "MCP",
+  pg: "PostgreSQL",
+  route: "API key",
+};
+const GATE_SURFACE_ICONS = {
+  github: "icon-gate-github",
+  aws: "icon-gate-aws",
+  gcp: "icon-gate-gcp",
+  googleworkspace: "icon-gate-googleworkspace",
+  azure: "icon-gate-azure",
+  cloudflare: "icon-gate-cloudflare",
+  railway: "icon-gate-railway",
+  fly: "icon-gate-fly",
+  hetzner: "icon-gate-hetzner",
+  slack: "icon-gate-slack",
+  ssbroker: "icon-gate-ssbroker",
+  polar: "icon-gate-polar",
+  pg: "icon-gate-pg",
+};
+const LLM_HOST_PROVIDERS = {
+  "api.openai.com": "OpenAI",
+  "api.anthropic.com": "Anthropic",
+  "generativelanguage.googleapis.com": "Google",
+  "openrouter.ai": "OpenRouter",
+};
+
+function verifiedLlmProvider(record, change) {
+  const raw = (record && typeof record.url === "string" && record.url) || (change && change.request && typeof change.request.sentUrl === "string" && change.request.sentUrl) || "";
+  if (!raw) return "";
+  const match = /^https:\/\/([^/?#:@]+)(?::443)?(?:[/?#]|$)/i.exec(raw);
+  if (!match) return "";
+  const host = match[1].toLowerCase();
+  return Object.hasOwn(LLM_HOST_PROVIDERS, host) ? LLM_HOST_PROVIDERS[host] : "";
+}
+
+function callerSurfaceOf(gate, record, change) {
+  if (gate === "route") return { kind: "api-key", label: "API key", badge: "KEY", iconId: "icon-key" };
+  if (gate === "llm") {
+    const provider = verifiedLlmProvider(record, change);
+    return { kind: "api-key", label: provider ? `${provider} · API key` : "Direct LLM · API key", badge: "KEY", iconId: "icon-key" };
+  }
+  if (gate === "mcp") return { kind: "mcp", label: "MCP server", badge: "MCP", iconId: null };
+  if (gate === "pg") return { kind: "mcp", label: "PostgreSQL · MCP", badge: null, iconId: "icon-gate-pg" };
+  const label = Object.hasOwn(GATE_SURFACE_LABELS, gate) ? GATE_SURFACE_LABELS[gate] : (gate || "");
+  const iconId = Object.hasOwn(GATE_SURFACE_ICONS, gate) ? GATE_SURFACE_ICONS[gate] : null;
+  return { kind: "service", label, badge: null, iconId };
+}
+
+function surfaceIcon(iconId) {
+  if (!iconId) return null;
+  const tpl = typeof document !== "undefined" ? document.getElementById(iconId) : null;
+  return tpl && tpl.content && tpl.content.firstElementChild ? tpl.content.firstElementChild.cloneNode(true) : null;
+}
+
+function callerSurfacePrefix(gate, record, change) {
+  if (!gate) return null;
+  const s = callerSurfaceOf(gate, record, change);
+  if (s.badge === "MCP") {
+    return h("span", { class: "sign-surface" },
+      h("span", { class: "surface-tag", "aria-hidden": "true" }, "MCP"),
+      h("span", null, rm.reveal(s.label)));
+  }
+  return h("span", { class: "sign-surface" },
+    s.iconId ? h("span", { class: "surface-mark", "aria-hidden": "true" }, surfaceIcon(s.iconId)) : null,
+    h("span", null, rm.reveal(s.label)));
 }
 
 const requestAction = (action) => action ? h("code", { class: "meta", translate: "no" }, breakable(action)) : null;
@@ -13237,7 +13318,7 @@ function renderReady(c) {
         reach ? reach.subtitle : null,
         sensitiveNotice(sensitive ? [sensitive] : [], { widened }),
         ...alertBanners,
-        h("p", { class: "meta sign-meta" }, granted?.title ? h("span", null, granted.title) : null, requestAction(review.actionId), showCredInHeader ? h("code", { translate: "no" }, review.credentialId) : null),
+        h("p", { class: "meta sign-meta" }, callerSurfacePrefix(c.model.gate, c.record, review.change), granted?.title ? h("span", null, granted.title) : null, requestAction(review.actionId), showCredInHeader ? h("code", { translate: "no" }, review.credentialId) : null),
         requestFacts(partitioned.primaryRows, { inlineAgent: true, change: review.change, primarySection: review.primarySection, afterPrimary: metaGrid }),
         findingsStack,
         docsStack,
@@ -13322,11 +13403,13 @@ function renderGroup(c, notices) {
         requestDetails(m, r, `ceremony-signed-${i + 1}`, `Details for request ${i + 1}`, { withChecks: true })));
   });
   const denyHref = rm.returnHref(status && status.ui_origin, "/approvals");
+  const groupGate = c.members[0]?.model?.gate;
+  const homogeneousGate = Boolean(groupGate) && c.members.every((m) => m?.model?.gate === groupGate);
   fill($("ceremony-main"), notices,
     h("section", { class: "group-summary", "aria-label": "Shared request facts" },
       sentence,
       sensitiveNotice(reviews.map((r) => sensitiveChange(r.change)).filter(Boolean)),
-      h("p", { class: "meta sign-meta" }, requestAction(first.actionId)),
+      h("p", { class: "meta sign-meta" }, homogeneousGate ? callerSurfacePrefix(groupGate, c.members[0]?.record, first.change) : null, requestAction(first.actionId)),
       requestFacts([...sharedUnsaid, ...sharedCredentials]),
       h("p", { class: "meta" }, "Each request matches the proxy’s record.")),
     h("ol", { class: "plain group-list" }, items),
@@ -16237,7 +16320,7 @@ async function claimConfirmedAttempt() {
     const ceremony = res.data.ceremony_id ? `&ceremony=${res.data.ceremony_id}` : "";
     const ret = validateUiOriginHref(`${status.ui_origin}/signin#code=${res.data.code}${ceremony}`, status.ui_origin);
     if (ret) {
-      location.assign(ret);
+      location.replace(ret);
       return;
     }
   }
@@ -16286,7 +16369,7 @@ async function recoverWithC268Passkey() {
       const ceremony = out.ceremony_id ? `&ceremony=${out.ceremony_id}` : "";
       const ret = validateUiOriginHref(`${status.ui_origin}/signin#code=${out.code}${ceremony}`, status.ui_origin);
       if (ret) {
-        location.assign(ret);
+        location.replace(ret);
         return;
       }
     }

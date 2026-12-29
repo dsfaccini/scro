@@ -246,41 +246,92 @@ describe("Now's Waiting for you", () => {
     assert.include(html, 'class="gate-badge" data-tip="GitHub"')
     assert.include(html, 'class="gate-badge" data-tip="Fly.io"')
     assert.include(html, 'class="gate-badge" data-tip="custom-provider"')
-    // Brand marks stay icon-only (no .queue-provider-touch in .list-meta); generic/unknown marks emit .queue-provider-touch for @media (hover: none).
-    const metaBlocks = [...html.matchAll(/class="list-meta">([\s\S]*?)<\/span>(?=\s*<\/span>|\s*<span class="chevron">)/g)].map((m) => m[1] ?? "")
-    assert.isAbove(metaBlocks.length, 0)
+    // Brand marks and KEY/MCP surface tags omit .queue-provider-touch; only pg, ssbroker, and unknown icon-only marks emit it on touch.
     assert.notInclude(html, 'class="queue-provider-touch" aria-hidden="true">Cloudflare')
     assert.notInclude(html, 'class="queue-provider-touch" aria-hidden="true">GitHub')
     assert.notInclude(html, 'class="queue-provider-touch" aria-hidden="true">Fly.io')
     assert.include(html, 'class="queue-provider-touch" aria-hidden="true">custom-provider')
-    // Also verify all generic line-icon gates emit .queue-provider-touch on QueueItem.
-    const genericGates: ReadonlyArray<string> = ["pg", "mcp", "llm", "ssbroker", "route"]
-    const genericRouter = createRouter({
+    // Verify all 3 caller surface channels across canonical gates + LLM provider hint.
+    const surfaceRouter = createRouter({
       routeTree: createRootRoute({
         component: () => (
           <>
-            {genericGates.map((gate) => (
-              <QueueItem
-                key={gate}
-                agentId="buildbox"
-                approval={{
-                  id: `apr_${gate}`,
-                  gate,
-                  summary: `${gate}.call target`,
-                  title: null,
-                  createdAt: t0 - minute,
-                  waiting: true,
-                }}
-              />
-            ))}
+            <QueueItem
+              agentId="buildbox"
+              approval={{
+                id: "apr_route",
+                gate: "route",
+                summary: "POST api.stripe.com/v1/charges",
+                title: null,
+                createdAt: t0 - minute,
+                waiting: true,
+              }}
+            />
+            <QueueItem
+              agentId="buildbox"
+              approval={{
+                id: "apr_llm",
+                gate: "llm",
+                summary: "llm.invoke gpt-5",
+                title: null,
+                createdAt: t0 - minute,
+                waiting: true,
+                targetChips: [
+                  { label: "Model", text: "gpt-5", tone: "a" },
+                  { label: "Provider", text: "openai", tone: "b" },
+                ],
+              }}
+            />
+            <QueueItem
+              agentId="buildbox"
+              approval={{
+                id: "apr_mcp",
+                gate: "mcp",
+                summary: "call create_issue",
+                title: null,
+                createdAt: t0 - minute,
+                waiting: true,
+              }}
+            />
+            <QueueItem
+              agentId="buildbox"
+              approval={{
+                id: "apr_pg",
+                gate: "pg",
+                summary: "pg.mutation billing_prod",
+                title: null,
+                createdAt: t0 - minute,
+                waiting: true,
+              }}
+            />
+            <QueueItem
+              agentId="buildbox"
+              approval={{
+                id: "apr_ssbroker",
+                gate: "ssbroker",
+                summary: "session.read",
+                title: null,
+                createdAt: t0 - minute,
+                waiting: true,
+              }}
+            />
           </>
         ),
       }),
       history: createMemoryHistory({ initialEntries: ["/"] }),
     })
-    await genericRouter.load()
-    const genericHtml = renderToStaticMarkup(<RouterProvider router={genericRouter} />)
-    assert.strictEqual(genericHtml.match(/class="queue-provider-touch"/g)?.length, genericGates.length)
+    await surfaceRouter.load()
+    const surfaceHtml = renderToStaticMarkup(<RouterProvider router={surfaceRouter} />)
+    assert.include(surfaceHtml, 'class="surface-tag" data-tip="API key"')
+    assert.include(surfaceHtml, 'class="surface-tag" data-tip="OpenAI · API key"')
+    assert.include(surfaceHtml, 'class="surface-tag" data-tip="MCP server"')
+    assert.include(surfaceHtml, 'class="gate-badge" data-tip="PostgreSQL · MCP"')
+    assert.include(surfaceHtml, 'class="gate-badge" data-tip="Session Syncer broker"')
+    assert.strictEqual(surfaceHtml.match(/class="surface-tag"/g)?.length, 3)
+    assert.strictEqual(surfaceHtml.match(/class="queue-provider-touch"/g)?.length, 2)
+    assert.include(surfaceHtml, 'class="queue-provider-touch" aria-hidden="true">PostgreSQL · MCP')
+    assert.include(surfaceHtml, 'class="queue-provider-touch" aria-hidden="true">Session Syncer broker')
+    assert.notInclude(surfaceHtml, 'data-tip="Route"')
     // Grouped/agentless QueueItem omits the machine chip and separator (no orphan dot).
     const ghRow = html.slice(html.indexOf("pull_request.merge") - 400, html.indexOf("pull_request.merge"))
     assert.notInclude(ghRow, "queue-sep")

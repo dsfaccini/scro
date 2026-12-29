@@ -2,6 +2,7 @@ import { QueryClientProvider } from "@tanstack/react-query"
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 import { onWaitingPush, sweepNotifications } from "../lib/push"
+import { ensurePopTracking } from "../lib/finished-approval"
 import { newQueryClient, reads } from "../lib/reads"
 import { useTextSize } from "../lib/text-size"
 import stylesheet from "../styles.css?url"
@@ -33,6 +34,7 @@ function RootComponent() {
       if (event.persisted) sweepNotifications()
     }
     sweepNotifications()
+    ensurePopTracking()
     document.addEventListener("visibilitychange", sweepNotifications)
     window.addEventListener("pageshow", restored)
     return () => {

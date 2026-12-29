@@ -162,8 +162,6 @@ describe("what an approval opens on", () => {
   it.effect("says what a wider yes covers in words that read on from the machine's name, with no action's id but one no words cover", () =>
     Effect.gen(function* () {
       const said = new Map<string, string>()
-      // Short ReachChip opening verbs pending joint sync into core sentenceVerbs and Vault SENTENCE_VERBS.
-      const shortChipVerbs = new Set(["control", "dispatch", "expose", "manage", "organize", "tail", "trash"])
       const details = new Map<string, string | undefined>()
       for (const { kind, options } of yield* opened) {
         const wider = [
@@ -178,7 +176,7 @@ describe("what an approval opens on", () => {
           if (kind.endsWith(" write.other")) continue
           assert.isFalse(text.includes(`${kind.split(" ")[1]} `) && kind.includes("."), `${kind} ${key}: ${text}`)
           const firstVerb = text.split(/[\s,]/, 1)[0] ?? ""
-          assert.isTrue(sentenceVerbs.has(firstVerb) || shortChipVerbs.has(firstVerb), `${kind} ${key}: ${text}`)
+          assert.isTrue(sentenceVerbs.has(firstVerb), `${kind} ${key}: ${text}`)
         }
       }
       for (const [key, text, scope] of [

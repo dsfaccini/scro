@@ -124,6 +124,11 @@
 
   --mark-bg: #14181e;
   --mark-fg: #ffffff;
+
+  /* Caller surface tag (KEY / MCP), distinct from entity pills and semantic colors. */
+  --surface-tag-bg: #eef1f5;
+  --surface-tag-fg: #2b3442;
+  --surface-tag-border: #8d97a6;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -182,6 +187,10 @@
 
     --mark-bg: #ededed;
     --mark-fg: #111111;
+
+    --surface-tag-bg: #222833;
+    --surface-tag-fg: #d7dde7;
+    --surface-tag-border: #687385;
   }
 }
 
@@ -2341,7 +2350,28 @@ ul.edits .edit-removed .edit-sign { color: var(--destructive-text); font-weight:
 .sign-notice { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .notice-icon, .sign-notice > [aria-hidden] { flex: none; color: var(--warn-border); font-weight: 600; }
 .sign-notice strong { color: var(--warn-fg); font-weight: 600; }
-.sign-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.sign-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.sign-surface { display: inline-flex; align-items: center; gap: var(--space-1); }
+.surface-mark { display: inline-flex; align-items: center; justify-content: center; width: 1rem; height: 1rem; flex: none; color: var(--foreground); }
+.surface-mark svg { width: 1rem; height: 1rem; display: block; }
+.surface-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface-tag-bg);
+  color: var(--surface-tag-fg);
+  border: 1px solid color-mix(in srgb, var(--surface-tag-border) 55%, transparent);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.surface-tag svg { width: 0.85em; height: 0.85em; flex: none; display: block; }
 .pull-link { display: inline-flex; align-items: center; justify-self: start; min-height: var(--control); font-size: var(--text-sm); }
 .lead-box .meta, .group-summary .meta { overflow-wrap: anywhere; }
 .lead-meta-grid {

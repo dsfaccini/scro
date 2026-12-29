@@ -269,9 +269,9 @@ describe("gate web approval UX", () => {
       await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
       await page.evaluate(() => document.fonts.ready)
 
-      // Top header shows provider badge + asked + 44px wait indicator, NO Last approved.
+      // Top header shows unified provider label + asked + 44px wait indicator, NO Last approved.
       assert.strictEqual(await page.locator(".decided-line").count(), 0)
-      assert.strictEqual(await page.locator(".ask-head .gate-badge[data-tip='Cloudflare']").count(), 1)
+      assert.include((await page.locator(".ask-head .ask-provider-line").textContent()) ?? "", "Cloudflare")
       const waitBtn = page.locator(".ask-head .wait-indicator-btn")
       assert.strictEqual(await waitBtn.getAttribute("aria-label"), "The agent is waiting now.")
       const waitBox = await waitBtn.boundingBox()
@@ -420,32 +420,110 @@ describe("gate web approval UX", () => {
     }
   })
 
-  it("Now touch view: shows inline provider name only for generic/unknown icons on touch", async () => {
+  it("Now shows unified caller surfaces (brand marks, KEY/MCP tags, and PG touch meta)", async () => {
+    const now = Date.now()
     const waitingReply = {
-      count: 3,
+      count: 6,
       unread: [],
       holding: [],
       items: [
         {
           kind: "approval",
-          id: "approval:apr_cf",
+          id: "approval:apr_gh",
           agentId: "laptop-claude",
-          at: Date.now() - 60_000,
-          approval: { id: "apr_cf", gate: "cloudflare", summary: "worker.deploy api-worker", title: null, createdAt: Date.now() - 60_000, waiting: true },
+          at: now - 30_000,
+          approval: {
+            id: "apr_gh",
+            gate: "github",
+            summary: "pr.merge acme/web#12",
+            title: "Fix OAuth redirect on Safari",
+            createdAt: now - 30_000,
+            waiting: true,
+            targetChips: [
+              { label: "Repo", text: "acme/web", tone: "a" },
+              { label: "Base", text: "main", tone: "b" },
+            ],
+          },
         },
         {
           kind: "approval",
-          id: "approval:apr_gh",
+          id: "approval:apr_cf",
           agentId: "laptop-claude",
-          at: Date.now() - 90_000,
-          approval: { id: "apr_gh", gate: "github", summary: "pr.merge acme/web#12", title: null, createdAt: Date.now() - 90_000, waiting: true },
+          at: now - 60_000,
+          approval: {
+            id: "apr_cf",
+            gate: "cloudflare",
+            summary: "worker.deploy api-worker",
+            title: null,
+            createdAt: now - 60_000,
+            waiting: true,
+            targetChips: [{ label: "Worker", text: "api-worker", tone: "a" }],
+          },
+        },
+        {
+          kind: "approval",
+          id: "approval:apr_llm",
+          agentId: "laptop-claude",
+          at: now - 90_000,
+          approval: {
+            id: "apr_llm",
+            gate: "llm",
+            summary: "llm.invoke gpt-5",
+            title: null,
+            createdAt: now - 90_000,
+            waiting: true,
+            targetChips: [
+              { label: "Model", text: "gpt-5", tone: "a" },
+              { label: "Provider", text: "openai", tone: "b" },
+            ],
+          },
+        },
+        {
+          kind: "approval",
+          id: "approval:apr_route",
+          agentId: "laptop-claude",
+          at: now - 120_000,
+          approval: {
+            id: "apr_route",
+            gate: "route",
+            summary: "POST api.stripe.com/v1/charges",
+            title: null,
+            createdAt: now - 120_000,
+            waiting: true,
+          },
         },
         {
           kind: "approval",
           id: "approval:apr_mcp",
           agentId: "laptop-claude",
-          at: Date.now() - 120_000,
-          approval: { id: "apr_mcp", gate: "mcp", summary: "tool.call query", title: null, createdAt: Date.now() - 120_000, waiting: false },
+          at: now - 150_000,
+          approval: {
+            id: "apr_mcp",
+            gate: "mcp",
+            summary: "call create_issue",
+            title: null,
+            createdAt: now - 150_000,
+            waiting: false,
+            targetChips: [
+              { label: "Tool", text: "create_issue", tone: "a" },
+              { label: "Server", text: "linear", tone: "b" },
+            ],
+          },
+        },
+        {
+          kind: "approval",
+          id: "approval:apr_pg",
+          agentId: "laptop-claude",
+          at: now - 180_000,
+          approval: {
+            id: "apr_pg",
+            gate: "pg",
+            summary: "pg.mutation billing_prod",
+            title: null,
+            createdAt: now - 180_000,
+            waiting: true,
+            targetChips: [{ label: "Database", text: "billing_prod", tone: "a" }],
+          },
         },
       ],
     }
@@ -456,14 +534,28 @@ describe("gate web approval UX", () => {
       await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
       await page.goto(`${origin}/approvals`)
       await page.getByText("worker.deploy").waitFor()
+      // Only pg shows .queue-provider-touch (route, llm, and mcp use explicit KEY/MCP .surface-tag chips).
+      assert.strictEqual(await page.locator(".surface-tag").count(), 3)
       assert.strictEqual(await page.locator(".queue-provider-touch").count(), 1)
-      assert.include((await page.locator(".queue-provider-touch").textContent()) ?? "", "MCP")
-      await saveShot(page, "now-touch-light-390x844.png")
+      assert.include((await page.locator(".queue-provider-touch").textContent()) ?? "", "PostgreSQL · MCP")
+      assert.isTrue((await checkNoHorizontalOverflow(page)).ok)
+      await saveShot(page, "now-surfaces-light-390x844.png")
       await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })
-      await saveShot(page, "now-touch-dark-390x844.png")
+      await saveShot(page, "now-surfaces-dark-390x844.png")
+      // Capture open sidebar drawer on /now too.
+      await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+      await page.getByRole("button", { name: "Menu" }).click()
+      await page.getByRole("dialog", { name: "Menu" }).waitFor({ state: "visible" })
+      await saveShot(page, "now-sidebar-light-390x844.png", false)
+      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })
+      await saveShot(page, "now-sidebar-dark-390x844.png", false)
+      await page.keyboard.press("Escape")
+      await page.getByRole("dialog", { name: "Menu" }).waitFor({ state: "hidden" })
       await page.setViewportSize(desktop)
       await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
-      await saveShot(page, "now-desktop-light-1280x800.png")
+      await saveShot(page, "now-surfaces-light-1280x800.png")
+      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })
+      await saveShot(page, "now-surfaces-dark-1280x800.png")
     } finally {
       await clearRoute(page, readWaiting)
     }
