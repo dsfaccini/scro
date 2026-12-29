@@ -67,7 +67,7 @@ export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSu
         )}
         <span className="list-meta">
           {isGenericProvider(approval.gate) && (
-            <span className="queue-provider-touch">
+            <span className="queue-provider-touch" aria-hidden="true">
               {gateName(approval.gate)}
               {sep}
             </span>

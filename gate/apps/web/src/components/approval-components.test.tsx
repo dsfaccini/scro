@@ -685,11 +685,11 @@ describe("approval page components", () => {
         at("ask-head"),
         at("ask-sentence"),
         at("A first time."),
-        at("Your decision"),
         // persona-03 §8: the person knows a PR by its title, so the page shows it, labelled as from GitHub.
         at("PR #12 title — From GitHub"),
         at("Head commit"),
         at(`href="https://github.com/octo/hello/compare/main%E2%80%AE...${sha}"`),
+        at("Your decision"),
         at("Request details"),
         at("GitHub details</summary>"),
         at("Base branch"),
@@ -1444,7 +1444,7 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     // Short single-line agent field stays inline inside the all-agent section (no nested box).
     assert.include(html, `class="agent-section-value">${shortConfig.replace(/"/g, "&quot;")}</span>`)
     // Mixed Request section keeps per-row agent-text-inline with a visible Request payload marker for User agent.
-    assert.include(html, 'class="agent-text-inline"><span class="agent-text-inline-note">Request payload</span> Botocore/1.44.15</span>')
+    assert.include(html, 'class="agent-text-inline"><span class="agent-text-inline-note">Request payload</span> <span>Botocore/1.44.15</span></span>')
   })
 
   it("renders calm redacted by policy pill in explicit redacted mode and keeps llm prose in body sans", () => {
@@ -1624,8 +1624,8 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     assert.notInclude(infoMatch?.[1] ?? "", "<svg")
     // Warning line keeps triangle icon.
     assert.include(html, 'The code can read 2 secrets')
-    // Danger line uses ask-note-danger.
-    assert.include(html, '<div class="ask-note ask-note-danger">')
+    // Danger line uses ask-note-danger and role="alert".
+    assert.include(html, '<div class="ask-note ask-note-danger" role="alert">')
     assert.include(html, "Routes become publicly reachable.")
     // Merged >64 KiB upload warning suppresses duplicate "Body sent unseen".
     assert.include(html, "Part of this upload was too large for scro to read.")
@@ -1662,5 +1662,61 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     )
     assert.include(html, '<span class="payload-section-title">Request payload (2 fields)</span>')
     assert.include(html, `<span class="payload-summary-preview">${promptText}</span>`)
+  })
+
+  it("keeps the 110-char summary preview for >2000-char outbound LLM prompts inside collapsed Request payload", () => {
+    const promptText = `Deploy checklist item: ${"verify database migration safety ".repeat(80)}`
+    assert.isAbove(promptText.length, 2_000)
+    const facts = [{ key: "llm:latest-user", label: "Latest user prompt", value: promptText, code: false }]
+    const view: ApprovalDetail["view"] = [
+      { title: "Send message", items: [] },
+      { title: "What the request carries", items: [{ ref: "/facts/0/value", label: "Latest user prompt", style: "agent" }] },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    assert.include(html, '<span class="payload-section-title">Request payload (1 field)</span>')
+    assert.include(html, `<span class="payload-summary-preview">${promptText.slice(0, 110)}…</span>`)
+  })
+
+  it("keeps Request payload markers on standalone all-agent hero items and preserves danger tone on >500-char truncated findings", () => {
+    const longDanger = `Public bucket policy exposes customer records permanently: ${"grant * on * ".repeat(50)}`
+    assert.isAbove(longDanger.length, 500)
+    const facts = [
+      { key: "req:note", label: "Request body field", value: "custom-value", code: false },
+      { key: "finding:public", label: "Public access", value: longDanger, code: false },
+    ]
+    const view: ApprovalDetail["view"] = [
+      { title: "Update bucket", items: [{ ref: "/facts/0/value", label: "Request body field", style: "agent" }] },
+      { title: "What scro found in the request", items: [{ ref: "/facts/1/value", label: "Public access", style: "plain" }] },
+    ]
+    const detailWithTruncatedDanger: ApprovalDetail = {
+      ...makeDetail(view, facts),
+      context: [{ label: "Public access", text: `${longDanger.slice(0, 499)}…`, tone: "danger" }],
+    }
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={detailWithTruncatedDanger}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    assert.include(html, '<span class="agent-text-inline-note">Request payload</span>')
+    assert.include(html, '<div class="ask-note ask-note-danger" role="alert">')
+    assert.include(html, "Public bucket policy exposes customer records permanently:")
   })
 })

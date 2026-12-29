@@ -37,6 +37,7 @@ import {
   checkDecisionScreen,
   checkNoHorizontalOverflow,
   checkNoNestedInteractive,
+  checkNoTextOverlap,
   checkTouchTargets,
 } from "../../../../scripts/browser-a11y-checks.mjs"
 import { cloudflareAccount, freePort, recordFlowMoves, signIn, startServer, stopServer, vaultOrigin, type VaultPlayer } from "./app"
@@ -277,11 +278,22 @@ describe("gate web approval UX", () => {
       assert.isAtLeast(waitBox?.height ?? 0, 43.5)
       assert.isAtLeast(waitBox?.width ?? 0, 43.5)
 
-      // Dense fixture invariants: <= 3 top-level lines, calm info without icon, zero folded warnings.
+      // Dense fixture invariants: <= 3 top-level lines, calm info without icon, zero folded warnings, no duplicate unshown banner.
+      assert.strictEqual(await page.locator(".banner.unshown-notice").count(), 0, "no duplicate unshown banner alongside Upload cut")
       const noteCount = await page.locator(".ask-notes .ask-note").count()
       assert.isAtMost(noteCount, 3, `expected <= 3 top-level warning/info lines, got ${noteCount}`)
       assert.strictEqual(await page.locator(".ask-notes .ask-note-info svg").count(), 0, "info Stores line has no warning icon")
       assert.strictEqual(await page.locator(".ask-more .ask-note").count(), 0, "zero folded warnings in .ask-more")
+
+      // Tapping AgentWaitIndicator opens its status popover.
+      await waitBtn.click()
+      const waitHintId = await waitBtn.getAttribute("aria-controls")
+      assert.isNotNull(waitHintId)
+      const waitHint = page.locator(`[id="${waitHintId}"]`)
+      await waitHint.waitFor({ state: "visible" })
+      assert.include((await waitHint.textContent()) ?? "", "The agent is waiting now.")
+      await page.keyboard.press("Escape")
+      await waitHint.waitFor({ state: "hidden" })
 
       // Light-mode warning amber palette: #b84a00 (rgb(184, 74, 0)) text, #c96a00 (rgb(201, 106, 0)) icon.
       const warnColors = await page.locator(".ask-notes .ask-note:not(.ask-note-info)").first().evaluate((el) => {
@@ -297,6 +309,7 @@ describe("gate web approval UX", () => {
       assert.strictEqual(await page.locator(".ask-scope-detail").count(), 0)
       assert.strictEqual(await page.locator(".ask-foot.is-sticky").count(), 1)
       assert.deepStrictEqual(await checkDecisionScreen(page), [])
+      assert.deepStrictEqual(await checkNoTextOverlap(page), { ok: true, failures: [] })
       assert.isTrue((await checkNoHorizontalOverflow(page)).ok)
       assert.deepStrictEqual(await checkNoNestedInteractive(page), [])
       assert.deepStrictEqual((await checkTouchTargets(page, { minSize: 43.5 })).failures, [])

@@ -102,11 +102,11 @@ describe("check-ui-static browser guardrails", () => {
     ].join("\n")
     assert.deepStrictEqual(checkRetiredCopy("proxy/internal/admin/assets/app.js", ok), [])
 
-    // Monotonic cap on GateApprovalView.tsx allows 0 or 1 ungated hit and fails on 2+.
+    // GateApprovalView.tsx allows only explicit section.written gates or the hoisted AGENT_TEXT_EXPLANATION constant.
     const gatePath = "gate/apps/web/src/components/GateApprovalView.tsx"
     assert.deepStrictEqual(checkRetiredCopy(gatePath, 'const a = section.written ? "Written by the agent" : "Request payload"'), [])
-    assert.deepStrictEqual(checkRetiredCopy(gatePath, '<p>Written by the agent.</p>'), [])
-    assert.strictEqual(checkRetiredCopy(gatePath, '<p>Written by the agent.</p>\n<p>Written by the agent.</p>').length, 1)
+    assert.deepStrictEqual(checkRetiredCopy(gatePath, 'const AGENT_TEXT_EXPLANATION = "Written by the agent."'), [])
+    assert.strictEqual(checkRetiredCopy(gatePath, '<p>Written by the agent.</p>').length, 1)
 
     // Any other non-AgentText.tsx file under gate/apps/web/src/ has a hard cap of 0.
     const otherGatePath = "gate/apps/web/src/components/OtherView.tsx"

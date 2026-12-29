@@ -10,6 +10,5 @@ export const Route = createFileRoute("/approvals/$id")({
 
 function Approval() {
   const { id } = Route.useParams()
-  const { after } = Route.useSearch()
-  return <ApprovalFlow key={id} id={id} moveOn={false} {...(after === undefined ? {} : { after })} />
+  return <ApprovalFlow key={id} id={id} moveOn={false} />
 }

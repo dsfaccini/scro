@@ -21,7 +21,7 @@ import { C, call, D, found, realRequests, resolver, send, type Sent } from "../.
 import { wrongSelections } from "../../test/approval-picks"
 import type { ApprovalDetail } from "../lib/approval-api"
 import { formParts, notOffered, pickParts, timeChoices } from "../lib/approval-form"
-import { workspaceApprovalPages, workspaceTargetChips } from "../server/googleworkspace/pages"
+import { otherRuleSentence, workspaceApprovalPages, workspaceTargetChips } from "../server/googleworkspace/pages"
 import { type ApprovalPick, pickOnce } from "../ui-flows/approval"
 import { GateApprovalDeciding } from "./GateApprovalView"
 import { domainsToAdd, InternalDomainsCard } from "./InternalDomainsCard"
@@ -351,4 +351,26 @@ describe("the internal domains", () => {
     assert.include(card(internal), 'aria-label="Remove internal domain example.com"')
     assert.notInclude(card(internal), "your account")
   })
+})
+
+describe("account-wide rule sentences select the anywhere reach variant", () => {
+  it.effect("uses anywhere chips and scopeDetail for file.write, file.read, file.trash, and event.delete", () =>
+    Effect.gen(function* () {
+      const ask: WorkspacePolicy = { ...workspaceDefaultPolicy, rules: [{ action: "*", mode: "ask" }] }
+      const cases = [
+        { key: "file.write", chip: "edit files", detail: "creating, copying, editing, renaming, relabeling or moving any file" },
+        { key: "file.read", chip: "read files", detail: "reading metadata, content, comments or sharing of any file or shared drive" },
+        { key: "file.trash", chip: "trash files", detail: "moving any file to the trash" },
+        { key: "event.delete", chip: "delete events", detail: "deleting any event or series of events on any calendar" },
+      ] as const
+      for (const { key, chip, detail } of cases) {
+        const intent = yield* intentOf(call(realRequests[key]), ask)
+        const result = otherRuleSentence(intent, { action: key, mode: "allow" })
+        assert.isDefined(result, `expected sentence for account-wide ${key}`)
+        const text = (result?.parts ?? []).map((p) => p.text).join("")
+        assert.include(text, chip, `${key} chip`)
+        assert.include(result?.scopeDetail ?? "", detail, `${key} scopeDetail`)
+      }
+    }),
+  )
 })

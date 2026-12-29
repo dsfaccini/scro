@@ -199,7 +199,7 @@ export function AskNote({
 }) {
   const toneClass = tone === "info" ? "ask-note-info is-calm" : tone === "danger" ? "ask-note-danger" : ""
   return (
-    <div className={`ask-note ${toneClass} ${className}`.trim()}>
+    <div className={`ask-note ${toneClass} ${className}`.trim()} role={tone === "danger" ? "alert" : undefined}>
       {tone !== "info" && <Icon name="alert" />}
       <p>{children}</p>
     </div>
@@ -441,7 +441,12 @@ export function ApprovalDecision({
 
   useLayoutEffect(() => {
     if (denying) return
+    const phoneQuery = typeof window.matchMedia === "function" ? window.matchMedia("(width < 45rem)") : null
     const measure = () => {
+      if (phoneQuery !== null && !phoneQuery.matches) {
+        setFootSticky(false)
+        return
+      }
       const top = topRef.current
       const foot = footRef.current
       if (top === null || foot === null) return
@@ -454,11 +459,15 @@ export function ApprovalDecision({
     if (observer !== null) {
       if (topRef.current !== null) observer.observe(topRef.current)
       if (footRef.current !== null) observer.observe(footRef.current)
+      const main = topRef.current?.closest("main")
+      if (main != null) observer.observe(main)
     }
     window.addEventListener("resize", measure)
+    phoneQuery?.addEventListener("change", measure)
     return () => {
       observer?.disconnect()
       window.removeEventListener("resize", measure)
+      phoneQuery?.removeEventListener("change", measure)
     }
   }, [denying, pick, error, detail.id])
 
@@ -657,6 +666,12 @@ export function ApprovalDecision({
         </div>
       </div>
 
+      {facts !== null && (
+        <section className="ask-facts" aria-label="About this request" id={factsId}>
+          {facts}
+        </section>
+      )}
+
       <div
         className={footSticky ? "ask-foot is-sticky" : "ask-foot is-inline"}
         ref={footRef}
@@ -680,11 +695,6 @@ export function ApprovalDecision({
       </div>
 
       <div className="ask-after">
-        {facts !== null && (
-          <section className="ask-facts" aria-label="About this request" id={factsId}>
-            {facts}
-          </section>
-        )}
         {alwaysAllow !== undefined && (
           <div className="ask-always">
             <a className="ask-link" href={alwaysAllowHref(alwaysAllow)}>

@@ -145,9 +145,11 @@ export const reachChipOf = (
   phrase: ReachPhrase | undefined,
   override?: ReachChip,
   target?: string,
+  options?: { readonly anywhere?: boolean },
 ): { readonly chip: string; readonly joins: string; readonly scopeDetail?: string | undefined } => {
+  const useAnywhere = options?.anywhere === true || isPlaceTarget(target)
   if (override !== undefined) {
-    const selected: ReachChipVariant = isPlaceTarget(target) && override.anywhere !== undefined ? override.anywhere : override
+    const selected: ReachChipVariant = useAnywhere && override.anywhere !== undefined ? override.anywhere : override
     return {
       chip: selected.chip,
       joins: selected.joins ?? "",
@@ -155,7 +157,7 @@ export const reachChipOf = (
     }
   }
   const { operation, joins } =
-    isPlaceTarget(target) && phrase !== undefined && typeof phrase !== "string"
+    useAnywhere && phrase !== undefined && typeof phrase !== "string"
       ? { operation: phrase[1].replace(/,+$/, ""), joins: "" }
       : anyOperation(action, phrase)
   const clean = operation.trim()

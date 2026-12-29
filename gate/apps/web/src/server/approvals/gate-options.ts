@@ -59,16 +59,19 @@ export const shortAnySentence = (
   phrase: ReachPhrase | undefined,
   override: ReachChip | undefined,
   target: string,
+  options?: { readonly anywhere?: boolean },
 ): { readonly parts: Sentence; readonly scopeDetail?: string | undefined } => {
   const place =
     /^any(?:thing| target) (.+)$/s.exec(target)?.[1] ??
     (/^(?:account|app|org|zone) /.test(target) ? `in ${target}` : undefined)
-  const { chip, joins, scopeDetail } = reachChipOf(action, phrase, override, target)
+  const { chip, joins, scopeDetail } = reachChipOf(action, phrase, override, target, options)
   const cleanChip = chip.replace(/,+$/, "")
   const cleanJoins = joins.replace(/,+$/, "")
-  const isPlace = place !== undefined && (cleanJoins === " of" || (phrase !== undefined && typeof phrase !== "string") || (override?.anywhere !== undefined))
+  const bareTarget = /^(?:account|app|org|zone) /.test(target)
+  const dropOf = cleanJoins === " of" && !bareTarget
+  const isPlace = place !== undefined && (dropOf || (phrase !== undefined && typeof phrase !== "string") || (override?.anywhere !== undefined))
   const shownTarget = isPlace ? (cleanJoins === " in" && place.startsWith("in ") ? place.slice(3) : place) : target
-  const effectiveJoins = isPlace ? (cleanJoins === " of" ? "" : cleanJoins) : cleanJoins
+  const effectiveJoins = isPlace ? (dropOf ? "" : cleanJoins) : cleanJoins
   const parts =
     shownTarget === ""
       ? [choice("operation", cleanChip)]

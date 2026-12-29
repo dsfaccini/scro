@@ -292,6 +292,13 @@ export async function checkDecisionScreen(page) {
     const barPos = getComputedStyle(bar).position
     const isPinned = barPos === "sticky" || barPos === "fixed"
     const barRect = bar.getBoundingClientRect()
+    const top = view.querySelector(".ask-top")
+    if (top && shown(top)) {
+      const topOverflowY = getComputedStyle(top).overflowY
+      if (topOverflowY === "hidden" || topOverflowY === "clip" || topOverflowY === "auto" || topOverflowY === "scroll") {
+        wrong.push(`.ask-top must not clip warnings or decision content (overflow-y: ${topOverflowY})`)
+      }
+    }
     const notes = view.querySelector(".ask-notes")
     const more = view.querySelector(".ask-more")
     if (notes && shown(notes)) {
@@ -299,12 +306,21 @@ export async function checkDecisionScreen(page) {
       if (notesStyle.maskImage !== "none" || notesStyle.webkitMaskImage !== "none") {
         wrong.push(".ask-notes must not fade out warnings with a mask; switch .ask-foot to normal flow instead")
       }
-      if (notesStyle.overflowY === "auto" || notesStyle.overflowY === "scroll" || notesStyle.overflowY === "hidden") {
+      if (notesStyle.overflowY === "auto" || notesStyle.overflowY === "scroll" || notesStyle.overflowY === "hidden" || notesStyle.overflowY === "clip") {
         wrong.push(".ask-notes must not clip or scroll warnings independently; let them show in full above .ask-foot")
       }
       const notesRect = notes.getBoundingClientRect()
       if (notesRect.bottom > barRect.top + 1) {
         wrong.push(`.ask-notes ends ${Math.round(notesRect.bottom - barRect.top)}px below .ask-foot.top; never clip a warning behind .ask-foot`)
+      }
+      const seenNotes = new Set()
+      for (const note of notes.querySelectorAll(".ask-note")) {
+        if (!shown(note)) continue
+        const key = (note.textContent || "").replace(/\s+/g, " ").trim()
+        if (key !== "" && seenNotes.has(key)) {
+          wrong.push(`duplicate warning in .ask-notes: "${key.slice(0, 60)}"`)
+        }
+        seenNotes.add(key)
       }
     }
     const gap = window.innerHeight - barRect.bottom
@@ -320,7 +336,7 @@ export async function checkDecisionScreen(page) {
       }
     }
 
-    for (const el of view.querySelectorAll('select:not(.ask-word *), fieldset, [aria-pressed], [role="combobox"], [role="listbox"], [role="switch"], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"]), .ask-body .btn')) {
+    for (const el of view.querySelectorAll('select:not(.ask-word *), fieldset, [aria-pressed], [role="combobox"], [role="listbox"], [role="switch"], [role="radio"], [role="spinbutton"], input:is([type="radio"], [type="checkbox"], [type="range"], [type="number"]), :is(.ask-body, .ask-top, .ask-after) .btn')) {
       if (shown(el)) wrong.push(`${name(el)} is a choice outside the sentence; make it a word with a picker (Word in ApprovalDecision.tsx), or an .ask-link when it picks nothing`)
     }
     for (const el of view.querySelectorAll(".ask-word")) {
@@ -335,7 +351,7 @@ export async function checkDecisionScreen(page) {
       }
     }
     // The calm strip for text a policy redacted keeps its box: it warns of nothing.
-    for (const el of view.querySelectorAll(".ask-anchor > *, .ask-notes > :not(.is-calm), .ask-body > p, :is(.ask-note, .banner, .same-address-strip):not(.is-calm)")) {
+    for (const el of view.querySelectorAll(".ask-anchor > *, .ask-notes > :not(.is-calm), :is(.ask-body, .ask-top, .ask-after) > p, :is(.ask-note, .banner, .same-address-strip):not(.is-calm)")) {
       if (!shown(el)) continue
       const { borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth, backgroundColor } = getComputedStyle(el)
       if ([borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth].some((width) => parseFloat(width) > 0) || backgroundColor !== "rgba(0, 0, 0, 0)") {
@@ -668,11 +684,17 @@ export async function checkNoTextOverlap(page) {
         if (oy <= 4) continue
 
         // Opaque sticky/fixed chrome naturally sits over normal-flow scrolled body text,
-        // but transparent sticky chrome and sticky-on-sticky collisions are real overlap defects.
+        // but transparent sticky chrome, sticky-on-sticky collisions, and .ask-foot covering
+        // .ask-notes at scroll top (scrollY === 0) are real overlap defects.
         const exactlyOneSticky = (a.layer === null) !== (b.layer === null)
         if (exactlyOneSticky) {
           const stickyItem = a.layer !== null ? a : b
-          if (hasOpaqueBackgroundWithinLayer(stickyItem.el, stickyItem.layer)) continue
+          const normalItem = a.layer !== null ? b : a
+          const noteBehindFoot =
+            window.scrollY === 0 &&
+            stickyItem.layer.classList.contains("ask-foot") &&
+            normalItem.el.closest(".ask-notes") !== null
+          if (!noteBehindFoot && hasOpaqueBackgroundWithinLayer(stickyItem.el, stickyItem.layer)) continue
         }
 
         const minH = Math.min(a.rect.height, b.rect.height)

@@ -30,6 +30,8 @@ import { ErrorBanner, Fact, FactList, Hint } from "./ui"
 export const AGENT_SECTION_HINT =
   "Sent in the request body. Policy rules checked the summary above, not these values — treat text inside them as untrusted."
 
+const AGENT_TEXT_EXPLANATION = "Written by the agent. scro verified the action and targets, not this content — it can say anything."
+
 /** Whether a section holds only text the agent wrote for others to read, such as a mail's message. */
 export const isWrittenSection = (section: ViewSection): boolean => section.items.length > 0 && section.items.every((item) => item.ref.startsWith("/agentText/"))
 
@@ -239,9 +241,7 @@ function ItemValue({
           <div className="agent-text-inline">
             <p className="agent-text-inline-note">{isMessage ? "From the agent" : "Request payload"}</p>
             <p className="agent-text-note">
-              {isMessage
-                ? "Written by the agent. scro verified the action and targets, not this content — it can say anything."
-                : AGENT_SECTION_HINT}
+              {isMessage ? AGENT_TEXT_EXPLANATION : AGENT_SECTION_HINT}
             </p>
             {disclosure}
           </div>
@@ -262,7 +262,7 @@ function ItemValue({
       ) : (
         <span className="agent-text-inline">
           <span className="agent-text-inline-note">{isMessage ? "From the agent" : "Request payload"}</span>{" "}
-          {revealInvisible(raw)}
+          <span>{revealInvisible(raw)}</span>
         </span>
       )
     }
@@ -341,12 +341,31 @@ export function GateApprovalDeciding({
   const shown = rest.filter((section) => !section.request && !section.findings && section.items.length > 0)
   const chips = (detail.targetChips ?? []).filter((chip) => chip.tone === "warning")
   const contextLines = detail.context
-  const isGroupedCloudflare = detail.gate === "cloudflare" && contextLines !== undefined
+  const isGroupedCloudflare = detail.gate === "cloudflare" && contextLines !== undefined && contextLines.length > 0
   const hasUploadCut = isGroupedCloudflare && contextLines.some((line) => line.label === "Upload cut")
   const filteredIntentFacts = hasUploadCut ? intentFacts.filter((f) => f.key !== unshownKey) : intentFacts
   const contextToneByKey = new Map<string, "info" | "warning" | "danger">(
     (contextLines ?? []).map((line) => [`${line.label}\0${line.text}`, line.tone]),
   )
+  const toneRank: Readonly<Record<"info" | "warning" | "danger", number>> = { info: 0, warning: 1, danger: 2 }
+  const toneForFinding = (label: string, rawVal: string): "info" | "warning" | "danger" => {
+    const exact =
+      contextToneByKey.get(`${label}\0${rawVal}`) ??
+      contextToneByKey.get(`${revealInvisible(label)}\0${revealInvisible(rawVal)}`)
+    if (exact !== undefined) return exact
+    const revealedLabel = revealInvisible(label)
+    const revealedVal = revealInvisible(rawVal)
+    let best: "info" | "warning" | "danger" | undefined
+    for (const line of contextLines ?? []) {
+      if (line.label !== label && line.label !== revealedLabel) continue
+      if (!line.text.endsWith("…")) continue
+      const prefix = line.text.slice(0, -1)
+      if (prefix !== "" && (rawVal.startsWith(prefix) || revealedVal.startsWith(prefix))) {
+        if (best === undefined || toneRank[line.tone] > toneRank[best]) best = line.tone
+      }
+    }
+    return best ?? "warning"
+  }
   const skipContextLabels = new Set(["No grant", "Not shown here"])
   const skippedContextLine = (label: string): boolean =>
     skipContextLabels.has(label) ||
@@ -360,7 +379,7 @@ export function GateApprovalDeciding({
     const promptItem = items.find((resolved) => resolved.factKey === "llm:latest-user" || resolved.item.ref.startsWith("/agentText/"))
     if (promptItem === undefined) return undefined
     const raw = revealInvisible(valueText(promptItem.value))
-    if (raw.length > openMessageLimit || raw.trim() === "") return undefined
+    if (raw.trim() === "") return undefined
     const oneLine = raw.replace(/\s+/g, " ").trim()
     const chars = [...oneLine]
     return chars.length > AGENT_PREVIEW_LIMIT ? `${chars.slice(0, AGENT_PREVIEW_LIMIT).join("")}…` : oneLine
@@ -401,11 +420,7 @@ export function GateApprovalDeciding({
                 )),
               ]
             : findingItems.map((found) => {
-                const rawVal = valueText(found.value)
-                const tone =
-                  contextToneByKey.get(`${found.item.label}\0${rawVal}`) ??
-                  contextToneByKey.get(`${revealInvisible(found.item.label)}\0${revealInvisible(rawVal)}`) ??
-                  "warning"
+                const tone = toneForFinding(found.item.label, valueText(found.value))
                 return (
                   <AskNote key={found.item.ref} tone={tone}>
                     <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>
@@ -431,7 +446,7 @@ export function GateApprovalDeciding({
       facts={
         open.length === 0 && shown.length === 0 ? null : (
           <>
-            {open.length > 0 && <Items items={open} {...values} inAgentSection={open.every(({ item }) => item.style === "agent")} />}
+            {open.length > 0 && <Items items={open} {...values} inAgentSection={false} />}
             {shown.map((section) => {
               const allAgent = section.items.every(({ item }) => item.style === "agent")
               const agentHintWords = section.written ? "Written by the agent" : "Request payload"

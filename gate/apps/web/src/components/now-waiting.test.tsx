@@ -249,10 +249,10 @@ describe("Now's Waiting for you", () => {
     // Brand marks stay icon-only (no .queue-provider-touch in .list-meta); generic/unknown marks emit .queue-provider-touch for @media (hover: none).
     const metaBlocks = [...html.matchAll(/class="list-meta">([\s\S]*?)<\/span>(?=\s*<\/span>|\s*<span class="chevron">)/g)].map((m) => m[1] ?? "")
     assert.isAbove(metaBlocks.length, 0)
-    assert.notInclude(html, 'class="queue-provider-touch">Cloudflare')
-    assert.notInclude(html, 'class="queue-provider-touch">GitHub')
-    assert.notInclude(html, 'class="queue-provider-touch">Fly.io')
-    assert.include(html, 'class="queue-provider-touch">custom-provider')
+    assert.notInclude(html, 'class="queue-provider-touch" aria-hidden="true">Cloudflare')
+    assert.notInclude(html, 'class="queue-provider-touch" aria-hidden="true">GitHub')
+    assert.notInclude(html, 'class="queue-provider-touch" aria-hidden="true">Fly.io')
+    assert.include(html, 'class="queue-provider-touch" aria-hidden="true">custom-provider')
     // Also verify all generic line-icon gates emit .queue-provider-touch on QueueItem.
     const genericGates: ReadonlyArray<string> = ["pg", "mcp", "llm", "ssbroker", "route"]
     const genericRouter = createRouter({

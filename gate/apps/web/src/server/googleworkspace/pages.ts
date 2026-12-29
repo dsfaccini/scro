@@ -356,7 +356,7 @@ const eventRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): Senten
 const isActionName = (action: string): action is WorkspaceActionName => Object.hasOwn(workspaceActions, action)
 
 /** The approval sentence of a non-recipient rule, naming files, folders, and calendars with `workspaceReachWords`. */
-const otherRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): { readonly parts: Sentence; readonly scopeDetail?: string | undefined } | undefined => {
+export const otherRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): { readonly parts: Sentence; readonly scopeDetail?: string | undefined } | undefined => {
   const { file, folder, calendar } = rule.when ?? {}
   const noun = fileNoun(intent)
   if (rule.action === "file.write") {
@@ -383,7 +383,7 @@ const otherRuleSentence = (intent: WorkspaceIntent, rule: WorkspaceRule): { read
   if (file !== undefined) return shortAnySentence(rule.action, phrase, chip, `${noun} ${shownFile(intent, file)}`)
   if (calendar !== undefined) return shortAnySentence(rule.action, phrase, chip, `calendar ${calendar}`)
   if (phrase !== undefined) {
-    return shortAnySentence(rule.action, phrase, chip, "")
+    return shortAnySentence(rule.action, phrase, chip, "", { anywhere: true })
   }
   return undefined
 }

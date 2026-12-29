@@ -4398,7 +4398,7 @@ html:has(.ask) {
   font-size: max(16px, 1rem);
 }
 
-/* The decision: Deny, then the one filled button. Sits sticky at bottom: 0 on a phone only while every warning fits above it; otherwise normal flow directly after .ask-notes (before .ask-more). */
+/* The decision: Deny, then the one filled button. Sits sticky at bottom: 0 on a phone only while every warning fits above it; otherwise (and on desktop) normal flow after .ask-facts (before .ask-more). */
 .ask-foot {
   z-index: var(--z-sticky);
   display: flex;
@@ -4412,7 +4412,6 @@ html:has(.ask) {
 
 .ask-foot.is-inline {
   position: static;
-  padding-bottom: var(--space-3);
 }
 
 @media (width < 45rem) {
