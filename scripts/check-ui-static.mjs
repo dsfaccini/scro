@@ -105,13 +105,6 @@ const retiredCopy = [
   },
 ]
 
-// Zero-growth cap for pre-migration `Written by the agent` hits outside
-// `/agentText/` message contexts. Every other non-`AgentText.tsx` file under
-// `gate/apps/web/src/` has a hard cap of 0.
-const writtenByAgentPayloadBaselines = new Map([
-  ["gate/apps/web/src/components/GateApprovalView.tsx", 1],
-])
-
 export function checkRetiredCopy(rel, text) {
   const found = []
   const lines = text.split("\n")
@@ -133,21 +126,19 @@ export function checkRetiredCopy(rel, text) {
         })
       }
     } else if (rel.startsWith("gate/apps/web/src/") && rel !== "gate/apps/web/src/components/AgentText.tsx") {
-      // Allow only explicit `section.written ? "Written by the agent"` gates.
-      if (/Written by the agent/i.test(line) && !/section\.written\s*\?/.test(line)) {
+      // Allow only explicit `section.written ? "Written by the agent"` gates or the hoisted `AGENT_TEXT_EXPLANATION` constant in GateApprovalView.tsx.
+      const allowedConst = rel === "gate/apps/web/src/components/GateApprovalView.tsx" && /^\s*(?:export\s+)?const AGENT_TEXT_EXPLANATION\s*=/.test(line)
+      if (/Written by the agent/i.test(line) && !/section\.written\s*\?/.test(line) && !allowedConst) {
         writtenByAgentHits++
       }
     }
   }
-  if (rel.startsWith("gate/apps/web/src/") && rel !== "gate/apps/web/src/components/AgentText.tsx") {
-    const baseline = writtenByAgentPayloadBaselines.get(rel) ?? 0
-    if (writtenByAgentHits > baseline) {
-      found.push({
-        line: 1,
-        rule: "retired-copy",
-        detail: `\`${rel}\` has ${writtenByAgentHits} ungated \`Written by the agent\` hit(s), above cap ${baseline}; reserve it strictly for \`/agentText/\` messages`,
-      })
-    }
+  if (rel.startsWith("gate/apps/web/src/") && rel !== "gate/apps/web/src/components/AgentText.tsx" && writtenByAgentHits > 0) {
+    found.push({
+      line: 1,
+      rule: "retired-copy",
+      detail: `\`${rel}\` has ${writtenByAgentHits} ungated \`Written by the agent\` hit(s), above cap 0; reserve it strictly for \`/agentText/\` messages`,
+    })
   }
   return found
 }
@@ -259,20 +250,10 @@ function checkAppTokens(rel, varMap) {
 
   if (lightRoots.length === 1) {
     const lightVars = parseVars(readBlockFrom(lightRoots[0]))
-    // During the light warning palette migration, accept the updated Vault
-    // warning hexes while docs/design/tokens.json still holds the prior pair.
-    const lightTransition = rel === "proxy/internal/admin/assets/style.css"
-      ? {
-          askFg: { from: "#7c4a03", to: "#b84a00" },
-          askBorder: { from: "#a66d08", to: "#c96a00" },
-        }
-      : {}
     for (const [tokenKey, cssVar] of Object.entries(varMap.light)) {
       const want = String(tokens.light[tokenKey])
       const got = lightVars.get(cssVar)
-      const trans = Object.hasOwn(lightTransition, tokenKey) ? lightTransition[tokenKey] : null
-      const allowedTransition = trans !== null && want === trans.from && got === trans.to
-      if (got !== want && !allowedTransition) {
+      if (got !== want) {
         fail(full, lightRoots[0] + 1, "token-parity", `light ${cssVar} is ${got ?? "(missing)"}, want ${want} from docs/design/tokens.json`)
       }
     }

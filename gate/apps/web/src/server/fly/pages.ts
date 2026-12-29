@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { anySentence, approvalSchemas, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, type Sentence, teardownWidth } from "@scro/core"
+import { anySentence, approvalSchemas, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, type Sentence, teardownWidth } from "@scro/core"
 import {
   flyActions,
   applyFlyEdits,
@@ -46,12 +46,13 @@ import {
   flyTeardownMode,
   flyWidthCapFor,
   flyPresenter,
+  flyReachChips,
   flyReachWords,
   flyPolicyRules,
   flyTargetNames,
 } from "@scro/core/fly"
 import { Effect, Result, Schema } from "effect"
-import { gateApprovalOptions, operationOf, teardownWords } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf, shortOperationSentence, shortRuleSentence, teardownWords } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import { ruleLoopholesWith } from "../../lib/policy-view"
@@ -135,15 +136,22 @@ const widthWords = (policy: FlyPolicy, intent: FlyIntent, action: FlyCallAction,
   const { app } = scope.targets
   const shownApp = isShown(app) ? app : undefined
   const wholeAppTarget = shownApp === undefined ? undefined : action.resource === "" ? `app ${shownApp}` : `anything in app ${shownApp}`
-  const parts =
+  const built =
     operation === undefined
       ? undefined
       : operation.action === "app.delete"
-        ? appDeleteSentence(operation.target)
-        : splitInAppTarget(
-          operationSentence(operation, { any: width !== "exact", ...(width === "wholeApp" && wholeAppTarget !== undefined ? { target: wholeAppTarget } : {}) }),
-        )
-  return { chip, reach: `do ${flyGrantText(scope)}`, ...(parts === undefined ? {} : { parts }) }
+        ? { parts: appDeleteSentence(operation.target) }
+        : shortOperationSentence(operation, flyReachChips[action.action], {
+            any: width !== "exact",
+            ...(width === "wholeApp" && wholeAppTarget !== undefined ? { target: wholeAppTarget } : {}),
+          })
+  const parts = built === undefined ? undefined : operation?.action === "app.delete" ? built.parts : splitInAppTarget(built.parts)
+  return {
+    chip,
+    reach: `do ${flyGrantText(scope)}`,
+    ...(parts === undefined ? {} : { parts }),
+    ...(built?.scopeDetail === undefined ? {} : { scopeDetail: built.scopeDetail }),
+  }
 }
 
 const flyStopAskingChip = (reach: FlyStopAskingReach, rule: { readonly resource?: string; readonly app?: string }): string => {
@@ -182,14 +190,21 @@ const flyOptions = (policy: FlyPolicy, intent: FlyIntent) => {
     width: (width) => widthWords(policy, intent, action, operationIn(intent), width),
     preselected: opensOn(action),
     scopeAxes: flyRuntimeAxes(intent),
-    drafts: flyStopAskingDrafts(policy, intent).map((draft) => ({
-      reach: draft.reach,
-      chip: flyStopAskingChip(draft.reach, draft.rule),
-      may: flyRuleReach(draft.rule),
-      parts: action.action === "app.delete" && draft.rule.app !== undefined ? appDeleteSentence(`app ${draft.rule.app} in org ${draft.rule.org ?? "*"}`) : ruleSentence(action.action, flyRuleReach(draft.rule), flyReachWords[action.action], flyTargetNames),
-      anyOf: draft.anyOf,
-      highImpact: flyAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
-    })),
+    drafts: flyStopAskingDrafts(policy, intent).map((draft) => {
+      const builtDraft =
+        action.action === "app.delete" && draft.rule.app !== undefined
+          ? { parts: appDeleteSentence(`app ${draft.rule.app} in org ${draft.rule.org ?? "*"}`) }
+          : shortRuleSentence(action.action, flyRuleReach(draft.rule), flyReachWords[action.action], flyReachChips[action.action], flyTargetNames)
+      return {
+        reach: draft.reach,
+        chip: flyStopAskingChip(draft.reach, draft.rule),
+        may: flyRuleReach(draft.rule),
+        parts: builtDraft.parts,
+        ...(builtDraft.scopeDetail === undefined ? {} : { scopeDetail: builtDraft.scopeDetail }),
+        anyOf: draft.anyOf,
+        highImpact: flyAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+      }
+    }),
   })
 }
 

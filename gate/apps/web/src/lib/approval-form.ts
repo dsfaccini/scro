@@ -125,12 +125,22 @@ const carried = (from: ApprovalPick, takesSeveral: boolean): { readonly selected
   return takesSeveral && selected.length > 0 ? { selected } : {}
 }
 
-/** What the width that takes several values lets the agent do, in the sentence's words up to the target: `deploy any code of`. */
+/** What the width that takes several values lets the agent do, in the sentence's words up to the target: `deploy and manage`. */
 export const severalAction = (options: ApprovalOptions): string | undefined => {
   const parts = options.forAWhile?.widths.find((w) => w.key === options.selection?.width)?.parts ?? []
   const target = parts.findIndex((p) => p.axis === "target")
-  return target < 1 ? undefined : parts.slice(0, target).map((p) => p.text.trim()).join(" ")
+  return target < 1
+    ? undefined
+    : parts
+        .slice(0, target)
+        .map((p) => p.text.trim())
+        .filter((t) => t !== "")
+        .join(" ")
 }
+
+/** The scope detail behind `severalAction`, when the width shortens its sentence chip. */
+export const severalActionDetail = (options: ApprovalOptions): string | undefined =>
+  options.forAWhile?.widths.find((w) => w.key === options.selection?.width)?.scopeDetail
 
 /** Whether the pick is at the width or the reach that takes several values. */
 export const holdsSeveral = (options: ApprovalOptions, pick: ApprovalPick): boolean =>

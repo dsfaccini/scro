@@ -2,7 +2,7 @@ import { revealInvisible } from "@scro/core"
 import { useId, useState } from "react"
 import { createPortal } from "react-dom"
 import type { ApprovalOptions } from "../lib/approval-api"
-import { type FormChoice, holdsSeveral, pickSelected, selectedOf, severalAction } from "../lib/approval-form"
+import { type FormChoice, holdsSeveral, pickSelected, selectedOf, severalAction, severalActionDetail } from "../lib/approval-form"
 import type { ApprovalPick } from "../ui-flows/approval"
 import { Icon } from "./icons"
 import { Button, Modal } from "./ui"
@@ -41,6 +41,7 @@ export function SeveralWord({
   // A yes for once, or for one operation, becomes a wider grant with the first tick; the sheet covers the sentence, so it says so itself.
   const widens = !holdsSeveral(options, opened)
   const action = severalAction(options)
+  const actionDetail = severalActionDetail(options)
   const toggle = (value: string, on: boolean) => {
     const next = selection.values.flatMap((v) => ((v.value === value ? on : selected.includes(v.value)) ? [v.value] : []))
     onPick(next.length === 0 && widens ? opened : pickSelected(options, pick, next))
@@ -75,7 +76,7 @@ export function SeveralWord({
       <div className="several-foot">
         {widens && action !== undefined && (
           <p className="muted small">
-            With another {selection.noun}, the yes lets it {revealInvisible(action)} each.
+            With another {selection.noun}, the yes lets it {revealInvisible(action)} each.{actionDetail === undefined ? "" : ` ${actionDetail}`}
           </p>
         )}
         {full && <p className="muted small">At most {selection.max} at once.</p>}

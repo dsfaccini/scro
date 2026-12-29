@@ -281,7 +281,8 @@ describe("a Cloudflare approval's options", () => {
       const r2Any = r2Detail.options?.forAWhile?.widths.find((w) => w.key === "anyOperation")
       assert.include(sentenceText(r2Exact?.parts ?? []), "releases/v1.tar.gz")
       assert.notInclude(sentenceText(r2Any?.parts ?? []), "releases/v1.tar.gz")
-      assert.strictEqual(sentenceText(r2Any?.parts ?? []), "put or replace any object in the R2 bucket default/my-bucket")
+      assert.strictEqual(sentenceText(r2Any?.parts ?? []), "write objects in the R2 bucket default/my-bucket")
+      assert.strictEqual(r2Any?.scopeDetail, "Covers putting or replacing any object in the bucket.")
       assert.strictEqual(r2Detail.options?.stopAsking?.reaches.find((r) => r.reach === "resource")?.chip, "the R2 bucket default/my-bucket")
     }).pipe(Effect.provide(layer())),
   )

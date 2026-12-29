@@ -119,7 +119,7 @@ describe("one yes for several Workers", () => {
     await pickWord(page, "How long", /^just once$/)
     const once = await says(page)
     await word().tap()
-    await sheet().getByText(/^With another Worker, the yes lets it deploy any code, .* of each\.$/).waitFor()
+    await sheet().getByText(/^With another Worker, the yes lets it deploy and manage each\. Covers code, settings, triggers, and deleting versions, deployments and previews\.$/).waitFor()
     await check("workers-from-once", false)
     await web.check()
     assert.include(await says(page), "+1")

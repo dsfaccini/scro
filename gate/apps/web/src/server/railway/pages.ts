@@ -4,7 +4,7 @@
  * page, the policy page, the proposals pages and the agent API serve its
  * records beside the other gates'.
  */
-import { approvalSchemas, fact, ruleSentence, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, sentence, teardownWidth } from "@scro/core"
+import { approvalSchemas, fact, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, type OperationWords, type ScopeAxis, sentence, teardownWidth } from "@scro/core"
 import {
   railwayActions,
   railwayActionWhere,
@@ -45,6 +45,7 @@ import {
   railwayStopAskingDrafts,
   type RailwayStopAskingReach,
   railwayPresenter,
+  railwayReachChips,
   railwayReachWords,
   railwayPolicyRules,
   railwayTargetNames,
@@ -54,7 +55,7 @@ import {
 } from "@scro/core/railway"
 import { Effect, Result, Schema } from "effect"
 import { ruleLoopholesWith } from "../../lib/policy-view"
-import { gateApprovalOptions, operationOf, teardownWords } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf, shortOperationSentence, shortRuleSentence, teardownWords } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import type { ApprovalPages, PolicyPages } from "../authorize/served-gate"
@@ -122,10 +123,12 @@ const widthWords = (policy: RailwayPolicy, intent: RailwayIntent, action: Railwa
   if (scope !== undefined && create !== undefined && cap !== "none") {
     return teardownWords(create, operation, railwayPresenter.approval(intent), railwayIntentSummary(intent), `do ${railwayGrantText(scope)}`, cap)
   }
+  const built = operation === undefined ? undefined : shortOperationSentence(operation, railwayReachChips[action.action], { any: width === "anyOperation" })
   return scope === undefined ? undefined : {
     chip: width === "anyOperation" ? "Any request" : "This field",
     reach: `do ${railwayGrantText(scope)}`,
-    ...(operation === undefined ? {} : { parts: operationSentence(operation, { any: width === "anyOperation" }) }),
+    ...(built === undefined ? {} : { parts: built.parts }),
+    ...(built?.scopeDetail === undefined ? {} : { scopeDetail: built.scopeDetail }),
   }
 }
 
@@ -188,12 +191,14 @@ const railwayOptions = (policy: RailwayPolicy, intent: RailwayIntent) => {
     scopeAxes: railwayRuntimeAxes(intent),
     drafts: railwayStopAskingDrafts(policy, intent).map((draft) => {
       const may = railwayRuleReach(draft.rule, namedForRule(action, draft.rule))
+      // A rule on an environment's own actions acts on the environment, not on something in it.
+      const builtDraft = shortRuleSentence(action.action, may.replace(/^(do environment\.\w+) in environment /, "$1 on environment "), railwayReachWords[action.action], railwayReachChips[action.action], railwayTargetNames)
       return {
         reach: draft.reach,
         chip: reachChips[draft.reach],
         may,
-        // A rule on an environment's own actions acts on the environment, not on something in it.
-        parts: ruleSentence(action.action, may.replace(/^(do environment\.\w+) in environment /, "$1 on environment "), railwayReachWords[action.action], railwayTargetNames),
+        parts: builtDraft.parts,
+        ...(builtDraft.scopeDetail === undefined ? {} : { scopeDetail: builtDraft.scopeDetail }),
         anyOf: draft.anyOf,
         highImpact: railwayAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
       }

@@ -1,4 +1,4 @@
-import { EntityChip, ExpireReason, GrantAudience, GrantLimit, maxSelectedValues, ScopeAxis, SentencePart, ViewSection } from "@scro/core"
+import { ContextLine, EntityChip, ExpireReason, GrantAudience, GrantLimit, maxSelectedValues, ScopeAxis, SentencePart, ViewSection } from "@scro/core"
 import { Schema } from "effect"
 import { StandingDeny } from "./api"
 
@@ -111,6 +111,8 @@ export const ForAWhileWidth = Schema.Struct({
   reach: Schema.String,
   /** The approval sentence of this width, after the machine's name; without it the page shows `reach`. */
   parts: Schema.optionalKey(Schema.Array(SentencePart)),
+  /** Always-visible scope subtitle shown under the sentence when this timed or widened width is picked. */
+  scopeDetail: Schema.optionalKey(Schema.String),
   /** What still asks, one phrase each: `force pushes`. */
   stillAsks: Schema.Array(Schema.String),
   /** Optional per-width cap (e.g. `anyWorkflow` on `workflow.rerun` allows 24 h / 20 uses while other widths keep 1 h / 20). */
@@ -206,6 +208,8 @@ export const StopAskingReach = Schema.Struct({
   sentence: Schema.String,
   /** The approval sentence of this reach, after the machine's name; without it the page shows `sentence`. */
   parts: Schema.optionalKey(Schema.Array(SentencePart)),
+  /** Always-visible scope subtitle shown under the sentence when this reach is picked. */
+  scopeDetail: Schema.optionalKey(Schema.String),
   /** What still asks after the change, one phrase each. */
   stillAsks: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What the reach covers beyond the sentence, such as a target scro could not read. */
@@ -408,6 +412,8 @@ export const ApprovalDetail = Schema.Struct({
   targetChips: Schema.optionalKey(Schema.Array(EntityChip)),
   /** The gate's presenter sections over the intent: JSON Pointers the page resolves in `intent`, as the vault page does. */
   view: Schema.Array(ViewSection),
+  /** Severity-tiered context lines from the gate's presenter (grouped findings, calm info stores, merged warnings). */
+  context: Schema.optionalKey(Schema.Array(ContextLine)),
   /** The action a grant would cover, the vault page's grant offer's; `null` when the policy allows no grant. */
   grantAction: Schema.NullOr(Schema.String),
   /** The grant cap for the one action that needs approval; `null` when it cannot be granted. */

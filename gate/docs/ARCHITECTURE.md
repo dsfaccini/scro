@@ -300,8 +300,9 @@ agent and on the page.
   the next request, the same agent's oldest other pending approval, else the
   oldest of any agent's, or to the Now page when none waits or the
   person's setting after a decision says Show the list (`person_settings`,
-  one row, `POST /api/settings`). The page it lands on starts with one line,
-  read from the server, of what the person decided (`?after=<id>`) (C217).
+  one row, `POST /api/settings`). The Now page starts with one line, read from
+  the server, of what the person decided (`?after=<id>`) (C217); active
+  approval screens omit it.
 - The person chooses on the vault page: approve once, approve with a grant (this action on this
   repo for N minutes or N uses, capped per action, up to 24 h), or deny. A grant covers
   this target; the same kind of target on any issue or PR (fork PRs and PRs

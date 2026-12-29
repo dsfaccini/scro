@@ -389,7 +389,7 @@ stateDiagram-v2
   Denying --> Deciding: deny failed
   Decided --> Loading: Next approval
   MovingOn --> MovingOn: Read, landing while the page leaves
-  MovingOn --> [*]: the next request or the list, with the outcome in one line
+  MovingOn --> [*]: the next request (no outcome line) or the Now page (with the outcome in one line)
   state Decided {
     Approved
     Consumed
@@ -401,10 +401,10 @@ stateDiagram-v2
 | State | Shows | Today |
 |---|---|---|
 | Loading | "Loading" | as designed |
-| Deciding | the sentence, whether the agent waits, the warnings, such as "A first time", the same-address warning and "Not shown here", when they apply, the facts, then Deny and Review and approve; Deny opens its own screen (C-sentence-approval-form); back from the vault page, the same, every control usable, while the watch reads the approval (`handedOffAt`) | built (C180): "Review and approve" (D6); above it, "Review and approve all N" for the request's approval group (C487); the decision unchanged and disabled from the tap until the page is back in view (C218); no hand-off view of its own (C-approval-page-return) |
+| Deciding | the compact header (`[ProviderBadge] · asked <ago>` and `AgentWaitIndicator`), the sentence (with conditional `scopeDetail` subtitle on non-`Once` picks), the warnings (`.ask-notes`: calm `info` without icon, amber `warning`, red `danger`), the deciding facts (`.ask-facts`), Deny and Review and approve (`.ask-foot`: pinned at `bottom: 0` on phone only while every warning fits above it, else in normal flow after `.ask-facts` before `.ask-more`), then Request details (`.ask-more`); Deny opens its own screen (C-sentence-approval-form); back from the vault page, the same, every control usable, while the watch reads the approval (`handedOffAt`) | built (C180): "Review and approve" (D6); above it, "Review and approve all N" for the request's approval group (C487); the decision unchanged and disabled from the tap until the page is back in view (C218); no hand-off view of its own (C-approval-page-return) |
 | Denying | the decision disabled, "Denying…" | built (C180) |
 | Decided | the badge first, then what it covered (the grant), with the `approvalStatus` line only where the badge does not say it all (C506), and "Next: `label.manage` from ci-runner" when the agent has another pending approval, else "Back to approvals"; nothing else of the decision | built (C180, C192): the grant in force with **End now**, and what settled the approval; "Next" names the next request, of any agent, and only while the setting after a decision opens it (C217) |
-| MovingOn | "Approved `label.manage octo/web`.", one line, while the page replaces itself with the next request, or with the approvals list when none waits or the setting says Show the list; there it stays at the top as "Last approved: `label.manage octo/web`" (C506), `?after=<id>`, read from the server and linked to the approval | built (C217) |
+| MovingOn | "Approved `label.manage octo/web`.", one line, while the page replaces itself with the next request, or with the approvals list when none waits or the setting says Show the list; active approval screens omit `Last approved:` / `Last denied:` from the header while `Now` keeps the decided entry | built (C217) |
 | Unreadable | "This page cannot read this request, so it cannot show what you would sign." and **Deny** | built (C180) |
 | Failed | what failed, **Try again** | built (C180) |
 | (401) | the sign-in page with this approval as its return path | `load` assigns `/login?next=` |

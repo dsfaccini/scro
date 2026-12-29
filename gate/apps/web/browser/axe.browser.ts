@@ -364,12 +364,13 @@ describe("axe on every page", () => {
     await page.waitForURL((url) => url.pathname.startsWith("/approvals/apr_") && url.pathname !== approvalPath && url.searchParams.get("after") === approvalId, {
       timeout: 10_000,
     })
-    await page.locator(".decided-line", { hasText: /^Last approved: label\.manage / }).waitFor()
+    await page.locator(".ask-head").waitFor()
+    assert.strictEqual(await page.locator(".decided-line").count(), 0, "approval screen header omits Last approved:")
     await button("Review and approve").waitFor()
     await auditAsk("approval, the next request after an approval")
     // F3: the decided approval, opened by its address, shows the outcome in place of the decision and its warnings,
     // and its next step is the request that waits.
-    await page.locator(".decided-line a").click()
+    await goto(approvalPath)
     // C506: the badge says what happened; no banner repeats it.
     await page.getByRole("status").filter({ hasText: /^approved/ }).first().waitFor()
     assert.strictEqual(new URL(page.url()).pathname, approvalPath)
@@ -562,9 +563,10 @@ describe("axe on every page", () => {
     // owner feedback item 28: Deny covers this request; the standing deny is its own choice.
     const deniedPath = new URL(page.url()).pathname
     await denyOpen(page, "hour")
-    // C217: the deny moves on to the agent's next request, which opens on just once.
-    await page.locator(".decided-line", { hasText: /^Last denied: label\.manage octo\/web/ }).waitFor()
-    assert.notStrictEqual(new URL(page.url()).pathname, deniedPath)
+    // C217: the deny moves on to the agent's next request, which opens on just once with no Last denied header.
+    await page.waitForURL((url) => url.pathname.startsWith("/approvals/apr_") && url.pathname !== deniedPath)
+    await page.locator(".ask-head").waitFor()
+    assert.strictEqual(await page.locator(".decided-line").count(), 0)
     assert.match(await says(page), / just once$/)
     await auditAsk("approval, the next request after a deny")
     await goto(deniedPath)
@@ -656,7 +658,7 @@ describe("axe on every page", () => {
     await auditAsk("AWS approval")
     await button("Review and approve").click()
     await vault.complete(page, `/approvals/${id}/next`)
-    await page.locator(".decided-line", { hasText: /^Last approved: secret\.read / }).waitFor()
+    await page.waitForURL((url) => url.pathname !== `/approvals/${id}` && url.pathname !== `/approvals/${id}/next`)
     await goto(`/approvals/${id}`)
     await page.getByRole("status").filter({ hasText: /^approved/ }).first().waitFor()
     await audit("AWS approval, approved")

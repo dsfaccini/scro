@@ -7,7 +7,7 @@ import { gcpReachWords } from "./gcp/reach-words"
 import { workspaceReachWords } from "./googleworkspace/reach-words"
 import { llmReachWords } from "./llm/reach-words"
 import { railwayReachWords } from "./railway/reach-words"
-import { anyOperation, anySentence, modelSentence, operationSentence, sentenceText, sentenceVerbs, titleWords } from "./sentence"
+import { anyOperation, anySentence, modelSentence, operationSentence, reachChipOf, sentenceText, sentenceVerbs, titleWords } from "./sentence"
 
 describe("sentence helpers", () => {
   it("strips trailing commas from both operation and joins in anyOperation across all reach phrases", () => {
@@ -121,5 +121,22 @@ describe("sentence helpers", () => {
       assert.strictEqual(titleWords(title), expected)
     }
     assert.strictEqual(titleWords("Machines update"), "run Machines update")
+  })
+
+  it("resolves phrase[1] with empty joins when reachChipOf has no override for a place target", () => {
+    const cases: ReadonlyArray<readonly [action: string, phrase: typeof awsReachWords[keyof typeof awsReachWords], expectedChip: string]> = [
+      ["object.read", awsReachWords["object.read"], "read any object"],
+      ["parameter.read", awsReachWords["parameter.read"], "read any parameter"],
+      ["secret.read", azureReachWords["secret.read"], "read any secret"],
+      ["subscription.cancel", azureReachWords["subscription.cancel"], "cancel any subscription"],
+      ["service.create", railwayReachWords["service.create"], "create any service"],
+    ]
+    for (const [action, phrase, expectedChip] of cases) {
+      assert.isTrue(Array.isArray(phrase), `${action} phrase should be a [named, anywhere] tuple`)
+      assert.deepStrictEqual(reachChipOf(action, phrase, undefined, "anything in org acme"), {
+        chip: expectedChip,
+        joins: "",
+      })
+    }
   })
 })

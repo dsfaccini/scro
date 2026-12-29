@@ -131,8 +131,8 @@ retry through once, within 15 minutes. After a deny that names an approval, the 
 `scro approval wait <id>` and retries once you approve; the skill tells it to, and
 `docs/agent-machine.md`, step 7, says how each harness sets the timeout.
 
-After you approve or deny, scro opens the next request that waits, with
-what you decided in one line on top, or the Now page when nothing
+After you approve or deny, scro opens the next request that waits, or
+the Now page (with what you decided in one line on top) when nothing
 waits. To land on the Now page every time, set **After a decision**,
 on the **Settings** page that the menu opens, to **Show the list**; every
 device you use follows it.

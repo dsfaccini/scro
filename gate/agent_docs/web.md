@@ -148,14 +148,18 @@ covers the toolchain. Terms are in `../GLOSSARY.md`.
     once the person approved a request (`approvedOnce` in `GET
     /api/approvals`) while fewer than two unlock (`backupPasskeyDue`, C155).
   - `ApprovalView` lays out the approval page from the detail and the parsed
-    intent, in one column: the sentence, when the machine asked, the warnings
-    (such as the pull requests that change CI, from `IntentView`'s
-    `sensitiveChanges`), the deciding facts, the GitHub link from
-    `lib/github-link.ts`, Request details in a fold, and the buttons at the
-    bottom. "Review and approve all N" stands above them while the approval
-    group in `detail.group` waits and the sentence is as it opened. `bun run
-    browser` checks at 390×844 that the sentence, the warnings and the buttons
-    are on the first screen (`agent_docs/browser.md`).
+    intent, in one column: the compact header (provider badge, when asked, and
+    `AgentWaitIndicator`), the sentence (plus conditional `scopeDetail`
+    subtitle on non-`Once` picks), the warnings (such as the pull requests that
+    change CI, from `IntentView`'s `sensitiveChanges`), the deciding facts
+    (`.ask-facts`, including the GitHub link from `lib/github-link.ts`), the
+    Deny and Review and approve buttons (`.ask-foot`, pinned at the bottom on
+    phone only while every warning fits above them, otherwise in normal flow
+    after `.ask-facts` before `.ask-more`), and Request details in a fold. "Review and approve
+    all N" stands above the decision buttons while the approval group in
+    `detail.group` waits and the sentence is as it opened. `bun run browser`
+    checks at 390×844 that the sentence, every warning, and `.ask-foot` fit
+    without clipping (`agent_docs/browser.md`).
   - `lib/finished-approval.ts` marks a decided approval in the tab, and
     `ApprovalFlow` steps back past it when Back lands there.
 - A gate's `ApprovalPages` (`src/server/approvals/gate-options.ts`) writes the

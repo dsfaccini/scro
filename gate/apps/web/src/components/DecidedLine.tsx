@@ -18,14 +18,13 @@ export function DecidedText({ detail }: { readonly detail: ApprovalDetail }) {
 }
 
 /**
- * The line the page the person lands on after a decision starts with
- * (`?after=<approval id>`, C217): "Last approved:" and the request, which
- * links to its page, where its grant can end (C506). When the approval created
- * a timed grant, includes its expiry and reach so skipping the vault page's
- * confirmation screen keeps the full receipt visible. Read from the server, or
- * at once from the read cache. Empty while the first read runs, when it fails,
- * and when the approval is still pending, so a link an agent writes can claim
- * nothing.
+ * The summary line for a decided approval (`?after=<approval id>`, C217):
+ * "Last approved:" and the request, linking to its page where its grant can
+ * end. Used on list/history views (active approval screens omit it from the
+ * header). When the approval created a timed grant, includes its expiry and
+ * reach so skipping the vault page's confirmation screen keeps the full
+ * receipt visible. Empty while the first read runs, when it fails, and when
+ * the approval is still pending, so a link an agent writes can claim nothing.
  */
 export function DecidedLine({ id }: { readonly id: string }) {
   const { data } = useQuery(reads.approval(id))

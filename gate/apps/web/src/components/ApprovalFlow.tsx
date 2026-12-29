@@ -3,7 +3,6 @@ import { useNavigate } from "@tanstack/react-router"
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { DenyChoice } from "./ApprovalDecision"
 import { ApprovalScreen, readableApproval } from "./ApprovalScreen"
-import { DecidedLine } from "./DecidedLine"
 import { Page } from "./Page"
 import { LiftStatus, useLift } from "./Lift"
 import { ErrorBanner } from "./ui"
@@ -68,10 +67,8 @@ const dropNotificationMark = () => {
  * or at the state the read cache's copy of it leads to. This tab keeps the
  * pick for the approval, so a load of its page opens with it.
  * `moveOn`: the person just decided it elsewhere (`/approvals/<id>/next`).
- * `after`: the approval decided just before, whose outcome the page starts
- * with while this one waits (C217).
  */
-export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; readonly moveOn: boolean; readonly after?: string }) {
+export function ApprovalFlow({ id, moveOn }: { readonly id: string; readonly moveOn: boolean }) {
   const queries = useQueryClient()
   // An approval the read cache holds shows at once, as read, while it is read again (C238). After a decision
   // elsewhere (`moveOn`) the page waits for the fresh read: what the cache holds is from before it.
@@ -310,10 +307,8 @@ export function ApprovalFlow({ id, moveOn, after }: { readonly id: string; reado
     if (agentId !== undefined) lift.lift({ _tag: "Block", agentId, instanceId: blockedInstanceId })
   }
 
-  const waits = page._tag === "Loading" || page._tag === "Deciding" || page._tag === "Unreadable"
   return (
     <Page>
-      {after !== undefined && waits && <DecidedLine id={after} />}
       <div {...lift.root} className="flow">
         <LiftStatus lift={lift.state} onCheck={lift.check} />
       </div>

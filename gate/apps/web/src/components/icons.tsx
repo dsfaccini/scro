@@ -33,6 +33,18 @@ const paths = {
   ),
   bell: <path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15L6 16zM10 20.5a2 2 0 0 0 4 0" />,
   "bell-off": <path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15L6 16zM10 20.5a2 2 0 0 0 4 0M4 4l16 16" />,
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
+  "clock-off": (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2M4 4l16 16" />
+    </>
+  ),
   chevron: <path d="m9 6 6 6-6 6" />,
   agent: (
     <>

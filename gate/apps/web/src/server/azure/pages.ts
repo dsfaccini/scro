@@ -4,7 +4,7 @@
  * the vault page, the policy page, the proposals pages and the agent API
  * serve its records beside GitHub's and AWS's.
  */
-import { anySentence, approvalSchemas, type EntityChip, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, revealInvisible, shownName } from "@scro/core"
+import { approvalSchemas, type EntityChip, entityChipsFromAxes, type GrantError, lowerRuleAndGrantCapPolicy, operationSentence, revealInvisible, shownName } from "@scro/core"
 import {
   azureActions,
   applyAzureEdits,
@@ -46,10 +46,11 @@ import {
   azureTargetLabels,
   parseAzureIntent,
   azurePresenter,
+  azureReachChips,
   azureReachWords,
 } from "@scro/core/azure"
 import { Effect, Result, Schema } from "effect"
-import { gateApprovalOptions, operationOf } from "../approvals/gate-options"
+import { gateApprovalOptions, operationOf, shortAnySentence, shortOperationSentence } from "../approvals/gate-options"
 import { makeGrantStore } from "../approvals/grant-store"
 import { makeApprovalStore } from "../approvals/store"
 import { ruleLoopholesWith } from "../../lib/policy-view"
@@ -226,38 +227,43 @@ const azureOptions = (policy: AzurePolicy, intent: AzureIntent) => {
       if (!isAzureWidth(width)) return undefined
       const scope = azureGrantScopeOf({ agentId: intent.agentId, action, limit: { minutes: 1, uses: 1 }, width })
       if (scope === undefined) return undefined
+      const built =
+        operation === undefined
+          ? undefined
+          : shortOperationSentence(operation, azureReachChips[action.action], {
+              any: scope.rbacOperation === undefined,
+              ...(width === "exact"
+                ? {}
+                : {
+                    target: grantTarget(scope, {
+                      rbacOperation: action.rbacOperation,
+                      includeSubscription: false,
+                      ...(subscriptionLabel === undefined ? {} : { subscriptionLabel }),
+                    }),
+                  }),
+            })
       return {
         chip: azureWidthChip(width),
         reach: `do ${azureGrantText(scope)}`,
-        ...(operation === undefined
-          ? {}
-          : {
-              parts: operationSentence(operation, {
-                any: scope.rbacOperation === undefined,
-                ...(width === "exact"
-                  ? {}
-                  : {
-                      target: grantTarget(scope, {
-                        rbacOperation: action.rbacOperation,
-                        includeSubscription: false,
-                        ...(subscriptionLabel === undefined ? {} : { subscriptionLabel }),
-                      }),
-                    }),
-              }),
-            }),
+        ...(built === undefined ? {} : { parts: built.parts }),
+        ...(built?.scopeDetail === undefined ? {} : { scopeDetail: built.scopeDetail }),
         ...(width === "exact" ? {} : { tone: "warning" as const }),
       }
     },
     preselected: undefined,
     scopeAxes: azureScopeAxesFor(action.targets),
-    drafts: azureStopAskingDrafts(policy, intent).map((draft) => ({
-      reach: draft.reach,
-      chip: draft.reach === "resource" ? azureRuleChip(draft.rule) : `whole ${azureRuleChip(draft.rule)}`,
-      may: azureRuleReach(draft.rule),
-      parts: anySentence(action.action, azureReachWords[action.action], draftTarget(draft.rule, subName)),
-      anyOf: draft.anyOf,
-      highImpact: azureAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
-    })),
+    drafts: azureStopAskingDrafts(policy, intent).map((draft) => {
+      const builtDraft = shortAnySentence(action.action, azureReachWords[action.action], azureReachChips[action.action], draftTarget(draft.rule, subName))
+      return {
+        reach: draft.reach,
+        chip: draft.reach === "resource" ? azureRuleChip(draft.rule) : `whole ${azureRuleChip(draft.rule)}`,
+        may: azureRuleReach(draft.rule),
+        parts: builtDraft.parts,
+        ...(builtDraft.scopeDetail === undefined ? {} : { scopeDetail: builtDraft.scopeDetail }),
+        anyOf: draft.anyOf,
+        highImpact: azureAgentProposalIssue(policy, draft.policy)?._tag === "HighImpact",
+      }
+    }),
   })
 }
 

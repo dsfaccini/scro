@@ -118,7 +118,7 @@ describe("Fly approval pages", () => {
           options?.stopAsking?.reaches.map((r) => [r.reach, sentenceText(r.parts ?? [])]),
           [
             ["app", `delete app ${app} in org acme`],
-            ["org", "delete any app with no volume in org acme"],
+            ["org", "delete apps in org acme"],
           ],
         )
       }

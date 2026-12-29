@@ -682,20 +682,21 @@ describe("approval page components", () => {
         return index
       }
       const order = [
+        at("ask-head"),
         at("ask-sentence"),
-        at("It is waiting now."),
         at("A first time."),
         // persona-03 §8: the person knows a PR by its title, so the page shows it, labelled as from GitHub.
         at("PR #12 title — From GitHub"),
         at("Head commit"),
         at(`href="https://github.com/octo/hello/compare/main%E2%80%AE...${sha}"`),
+        at("Your decision"),
         at("Request details"),
         at("GitHub details</summary>"),
         at("Base branch"),
         at("What the request does"),
-        at("Your decision"),
       ]
       assert.deepStrictEqual(order, order.toSorted((a, b) => a - b))
+      assert.include(html, 'aria-label="The agent is waiting now."')
       assert.strictEqual(html.split("PR #12 title — From GitHub").length, 2)
       assert.strictEqual(html.split("<span>Head commit</span>").length, 2)
       assert.include(html, 'target="_blank" rel="noopener noreferrer"')
@@ -869,13 +870,45 @@ describe("approval page components", () => {
       assert.isAtLeast(html.indexOf(banner), 0)
     })
 
-    it("says when the agent stopped waiting, and what approving then does", () => {
-      const html = page(detail({ waiting: false }))
-      assert.include(html, "It stopped waiting. Approving lets one retry through within 15 min.")
-      assert.notInclude(html, "It is waiting now.")
-      const timed = page(detail({ waiting: false }), withFacts, { _tag: "ForAWhile", key: "exact", minutes: 60 })
-      assert.include(timed, "It stopped waiting, so the agent has to try again.")
-      assert.notInclude(timed, "one retry")
+    it("shows the AgentWaitIndicator icon status for waiting vs stopped (once vs timed)", () => {
+      const waitingHtml = page(detail({ waiting: true }))
+      assert.include(waitingHtml, 'class="hint wait-indicator is-waiting"')
+      assert.include(waitingHtml, 'aria-label="The agent is waiting now."')
+      const stoppedOnce = page(detail({ waiting: false }))
+      assert.include(stoppedOnce, 'class="hint wait-indicator is-stopped"')
+      assert.include(stoppedOnce, 'aria-label="Stopped waiting · approves one retry for 15 min."')
+      assert.notInclude(stoppedOnce, 'aria-label="The agent is waiting now."')
+      const stoppedTimed = page(detail({ waiting: false }), withFacts, { _tag: "ForAWhile", key: "exact", minutes: 60 })
+      assert.include(stoppedTimed, 'aria-label="Stopped waiting · the agent has to try again."')
+      assert.notInclude(stoppedTimed, "approves one retry")
+    })
+
+    it("hides scopeDetail on just once and displays it directly under the sentence on timed/widened grants", () => {
+      const scopeDetail = "Covers code, settings, triggers, and deleting versions, deployments and previews."
+      const withScope: ApprovalOptions = {
+        once: "This request only",
+        forAWhile: {
+          label: "Requests like this",
+          widths: [{ key: "anyOperation", chip: "Any operation", reach: "deploy and manage", scopeDetail, stillAsks: [] }],
+          durations: [60],
+          uses: 20,
+          usesNoun: "uses",
+          preselected: null,
+        },
+        stopAsking: {
+          label: "From now on",
+          reaches: [{ reach: "resource", chip: "worker/api", sentence: "Changes your policy.", scopeDetail, highImpact: false }],
+        },
+      }
+      const onceHtml = page(detail({ options: withScope }), withFacts, { _tag: "Once" })
+      assert.notInclude(onceHtml, "ask-scope-detail")
+      assert.notInclude(onceHtml, scopeDetail)
+      const timedHtml = page(detail({ options: withScope }), withFacts, { _tag: "ForAWhile", key: "anyOperation", minutes: 60 })
+      assert.include(timedHtml, `<p class="ask-scope-detail">${scopeDetail}</p>`)
+      assert.isBelow(timedHtml.indexOf("ask-sentence"), timedHtml.indexOf("ask-scope-detail"))
+      assert.isBelow(timedHtml.indexOf("ask-scope-detail"), timedHtml.indexOf("ask-notes"))
+      const stopHtml = page(detail({ options: withScope }), withFacts, { _tag: "StopAsking", reach: "resource" })
+      assert.include(stopHtml, `<p class="ask-scope-detail">${scopeDetail}</p>`)
     })
 
     const decided = (shown: ApprovalDetail, next: ApprovalDetail["agentPending"][number] | null = null) =>
@@ -1380,9 +1413,10 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
      onPick={noop}
  />,
     )
-    // "What the request carries" is wrapped in a default-collapsed <details>.
+    // "What the request carries" is wrapped in a default-collapsed <details> titled "Request payload (3 fields)".
     assert.include(html, '<details class="payload-section-details">')
     assert.notInclude(html, '<details class="payload-section-details" open')
+    assert.include(html, '<span class="payload-section-title">Request payload (3 fields)</span>')
     // Summary row carries visible amber warning with named category + count (NOT bare count).
     assert.include(html, 'class="payload-summary-caveat is-warn">⚠ Earlier turns withheld (2) · truncated: system</span>')
     // A11y invariant: zero <button> nested inside <summary>.
@@ -1409,8 +1443,8 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     assert.include(html, '<span class="agent-payload-tag">truncated</span>')
     // Short single-line agent field stays inline inside the all-agent section (no nested box).
     assert.include(html, `class="agent-section-value">${shortConfig.replace(/"/g, "&quot;")}</span>`)
-    // Mixed Request section keeps per-row agent-text-inline for User agent.
-    assert.include(html, 'class="agent-text-inline">Botocore/1.44.15</span>')
+    // Mixed Request section keeps per-row agent-text-inline with a visible Request payload marker for User agent.
+    assert.include(html, 'class="agent-text-inline"><span class="agent-text-inline-note">Request payload</span> <span>Botocore/1.44.15</span></span>')
   })
 
   it("renders calm redacted by policy pill in explicit redacted mode and keeps llm prose in body sans", () => {
@@ -1512,8 +1546,9 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     )
     assert.notInclude(html, "agent-section-card")
     assert.notInclude(html, "agent-section-hint-btn")
-    assert.include(html, 'class="agent-text-inline-note">From the agent</p>')
-    assert.include(html, "Written by the agent. scro verified the action and targets, not this content — it can say anything.")
+    assert.include(html, 'class="agent-text-inline-note">Request payload</p>')
+    assert.include(html, AGENT_SECTION_HINT)
+    assert.notInclude(html, "Written by the agent")
     assert.notInclude(html, "Text scro did not check")
     assert.include(html, "25 bytes, not shown")
   })
@@ -1554,5 +1589,134 @@ describe("GateApprovalDeciding provider payload UX (#70)", () => {
     assert.isAbove(html.indexOf("acc_123"), detailsIdx)
     assert.isAbove(html.indexOf("dns-records-create"), detailsIdx)
     assert.isAbove(html.indexOf("cloudflare-prod"), detailsIdx)
+  })
+
+  it("renders Cloudflare severity-tiered context lines (calm info without triangle, amber warning, red danger) and drops duplicate Upload cut strip", () => {
+    const cfDetail: ApprovalDetail = {
+      ...makeDetail(
+        [{ title: "Deploy Worker", items: [] }],
+        [{ key: "request:unshown", label: "Not shown here", value: "the body", code: false }],
+      ),
+      gate: "cloudflare",
+      context: [
+        { label: "Upload cut", text: "Part of this upload was too large for scro to read. The code may reach more than is listed.", tone: "warning" },
+        { label: "Secrets", text: 'The code can read 2 secrets: "STRIPE_KEY", "SESSION_SECRET"', tone: "warning" },
+        { label: "Stores", text: 'The code can reach 4 stores: "SESSION_KV" (KV), "DB" (D1)', tone: "info" },
+        { label: "Public exposure", text: "Routes become publicly reachable.", tone: "danger" },
+      ],
+    }
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={cfDetail}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    // Calm info Stores line has no warning triangle icon.
+    const infoMatch = /<div class="ask-note ask-note-info is-calm">([\s\S]*?)<\/div>/.exec(html)
+    assert.isNotNull(infoMatch)
+    assert.include(infoMatch?.[1] ?? "", "The code can reach 4 stores")
+    assert.notInclude(infoMatch?.[1] ?? "", "<svg")
+    // Warning line keeps triangle icon.
+    assert.include(html, 'The code can read 2 secrets')
+    // Danger line uses ask-note-danger and role="alert".
+    assert.include(html, '<div class="ask-note ask-note-danger" role="alert">')
+    assert.include(html, "Routes become publicly reachable.")
+    // Merged >64 KiB upload warning suppresses duplicate "Body sent unseen".
+    assert.include(html, "Part of this upload was too large for scro to read.")
+    assert.notInclude(html, "Body sent unseen")
+  })
+
+  it("shows a 1-2 line preview of short outbound LLM prompts in the collapsed Request payload summary", () => {
+    const promptText = "Summarize the staging deploy checklist before I merge PR 42."
+    const facts = [
+      { key: "llm:latest-user", label: "Latest user prompt", value: promptText, code: false },
+      { key: "llm:params", label: "Inference settings", value: "maxTokens: 512", code: false },
+    ]
+    const view: ApprovalDetail["view"] = [
+      { title: "Send message", items: [] },
+      {
+        title: "What the request carries",
+        items: [
+          { ref: "/facts/0/value", label: "Latest user prompt", style: "agent" },
+          { ref: "/facts/1/value", label: "Inference settings", style: "agent" },
+        ],
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    assert.include(html, '<span class="payload-section-title">Request payload (2 fields)</span>')
+    assert.include(html, `<span class="payload-summary-preview">${promptText}</span>`)
+  })
+
+  it("keeps the 110-char summary preview for >2000-char outbound LLM prompts inside collapsed Request payload", () => {
+    const promptText = `Deploy checklist item: ${"verify database migration safety ".repeat(80)}`
+    assert.isAbove(promptText.length, 2_000)
+    const facts = [{ key: "llm:latest-user", label: "Latest user prompt", value: promptText, code: false }]
+    const view: ApprovalDetail["view"] = [
+      { title: "Send message", items: [] },
+      { title: "What the request carries", items: [{ ref: "/facts/0/value", label: "Latest user prompt", style: "agent" }] },
+    ]
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail(view, facts)}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    assert.include(html, '<span class="payload-section-title">Request payload (1 field)</span>')
+    assert.include(html, `<span class="payload-summary-preview">${promptText.slice(0, 110)}…</span>`)
+  })
+
+  it("keeps Request payload markers on standalone all-agent hero items and preserves danger tone on >500-char truncated findings", () => {
+    const longDanger = `Public bucket policy exposes customer records permanently: ${"grant * on * ".repeat(50)}`
+    assert.isAbove(longDanger.length, 500)
+    const facts = [
+      { key: "req:note", label: "Request body field", value: "custom-value", code: false },
+      { key: "finding:public", label: "Public access", value: longDanger, code: false },
+    ]
+    const view: ApprovalDetail["view"] = [
+      { title: "Update bucket", items: [{ ref: "/facts/0/value", label: "Request body field", style: "agent" }] },
+      { title: "What scro found in the request", items: [{ ref: "/facts/1/value", label: "Public access", style: "plain" }] },
+    ]
+    const detailWithTruncatedDanger: ApprovalDetail = {
+      ...makeDetail(view, facts),
+      context: [{ label: "Public access", text: `${longDanger.slice(0, 499)}…`, tone: "danger" }],
+    }
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={detailWithTruncatedDanger}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    assert.include(html, '<span class="agent-text-inline-note">Request payload</span>')
+    assert.include(html, '<div class="ask-note ask-note-danger" role="alert">')
+    assert.include(html, "Public bucket policy exposes customer records permanently:")
   })
 })
