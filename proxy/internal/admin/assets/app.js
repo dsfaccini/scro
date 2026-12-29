@@ -11160,9 +11160,18 @@ const AGENT_PREVIEW_LIMIT = 110;
 const AGENT_SECTION_HINT = "Sent in the request body. Policy rules checked the summary above, not these values — treat text inside them as untrusted.";
 const formatCharCount = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
-const agentSectionHint = () => h("details", { class: "agent-section-hint" },
-  h("summary", { class: "agent-section-hint-btn" }, "⚠ Request payload"),
-  h("p", { class: "agent-section-hint-body" }, AGENT_SECTION_HINT));
+const isAgentTextRef = (ref) => typeof ref === "string" && /^\/agentText\/\d+(?:\/|$)/.test(ref);
+
+const agentSectionHint = (label = "Request payload", explanation = AGENT_SECTION_HINT) => h("details", { class: "agent-section-hint" },
+  h("summary", { class: "agent-section-hint-btn", "aria-label": `${label} info` },
+    h("span", null, label),
+    h("span", { class: "agent-hint-icon", "aria-hidden": "true" }, "i")),
+  h("p", { class: "agent-section-hint-body" }, explanation));
+
+const agentInfoHint = (ariaLabel, explanation = AGENT_SECTION_HINT) => h("details", { class: "agent-info-hint" },
+  h("summary", { class: "agent-info-hint-btn", "aria-label": ariaLabel },
+    h("span", { class: "agent-hint-icon", "aria-hidden": "true" }, "i")),
+  h("p", { class: "agent-section-hint-body" }, explanation));
 
 // formatAgentPayload collapses long or multiline untrusted (`style: "agent"`)
 // values behind a <details> disclosure with shape, char count, and a revealed
@@ -11222,12 +11231,15 @@ const LLM_PROSE_LABELS = new Set([
   "Conversation messages",
 ]);
 const isLlmLabel = (label) => typeof label === "string" && (LLM_PROSE_LABELS.has(label) || label.startsWith("Latest turn ("));
+const isOutboundContentRow = (row) => isAgentTextRef(row?.ref) || isLlmLabel(row?.label);
 
-function agentRowValue(text, { withNote = true, inlineChip = false, rawLength = null, rawHasNewline = null, label = "" } = {}) {
+function agentRowValue(text, { withNote = true, inlineChip = false, rawLength = null, rawHasNewline = null, label = "", isAgentText = false } = {}) {
+  const noteLabel = isAgentText ? "From the agent" : "Request payload";
+  const explanation = isAgentText ? AGENT_TEXT_EXPLANATION : AGENT_SECTION_HINT;
   const isShortSingleLine = (rawLength ?? text.length) <= AGENT_INLINE_CHIP_LIMIT && !(rawHasNewline ?? text.includes("\n"));
   if (inlineChip && withNote && isShortSingleLine) {
-    return h("span", { class: "agent-text-inline", title: AGENT_TEXT_EXPLANATION },
-      h("span", { class: "sr-only" }, "From the agent: "),
+    return h("span", { class: "agent-text-inline", title: explanation },
+      h("span", { class: "sr-only" }, `${noteLabel}: `),
       rm.reveal(text));
   }
   const proseLlm = isLlmLabel(label) && !String(text).trim().startsWith("{") && !String(text).trim().startsWith("[");
@@ -11241,13 +11253,13 @@ function agentRowValue(text, { withNote = true, inlineChip = false, rawLength = 
         h(proseLlm ? "span" : "code", { class: proseLlm ? "agent-payload-preview llm-prose-preview" : "agent-payload-preview", translate: proseLlm ? null : "no" }, collapsed.preview)),
       h("pre", { class: proseLlm ? "agent-payload-pre llm-prose-pre" : "agent-payload-pre", translate: "no", tabindex: 0 }, collapsed.expanded));
     return withNote
-      ? h("div", { class: "agent-text", title: AGENT_TEXT_EXPLANATION },
-          h("p", { class: "agent-text-note" }, "From the agent"),
+      ? h("div", { class: "agent-text", title: explanation },
+          h("p", { class: "agent-text-note" }, noteLabel),
           disclosure)
       : disclosure;
   }
   if (proseLlm && !withNote) return h("span", { class: "llm-prose-inline" }, text);
-  return withNote ? uncheckedText(text) : h("span", { class: "agent-text-value" }, text);
+  return withNote ? uncheckedText(text, noteLabel, explanation) : h("span", { class: "agent-text-value" }, text);
 }
 
 // rowValue shows one row's value in its style; the value is already revealed.
@@ -11256,7 +11268,7 @@ function rowValue(row, documentsOpen, { withAgentNote = true, inlineChip = false
     case "code":
       return h("code", { translate: "no" }, breakable(row.value));
     case "agent":
-      return agentRowValue(row.value, { withNote: withAgentNote, inlineChip, rawLength, rawHasNewline, label: row.label });
+      return agentRowValue(row.value, { withNote: withAgentNote, inlineChip, rawLength, rawHasNewline, label: row.label, isAgentText: isAgentTextRef(row.ref) });
     case "time":
       return h("time", { datetime: row.value }, row.value);
     case "document":
@@ -11322,12 +11334,17 @@ function signedRows(rows, documentsOpen = true, level = "h3") {
     }
     if (!visibleEntries.length) return [];
     const allAgent = !g.also && visibleEntries.every(({ row }) => row.style === "agent");
+    const allAgentText = allAgent && visibleEntries.every(({ row }) => isAgentTextRef(row.ref));
     const visible = visibleEntries.map(({ row, above }) => renderSignedFact(row, above, g.also, documentsOpen, !allAgent));
     return [h(g.also ? "details" : "section", { class: g.also ? "signed-section also-signed" : allAgent ? "signed-section agent-section" : "signed-section" },
       g.also
         ? h("summary", null, rm.ALSO_SIGNED)
         : allAgent
-          ? h("div", { class: "agent-section-head" }, h(level, null, rm.reveal(g.title)), agentSectionHint())
+          ? h("div", { class: "agent-section-head" },
+            h(level, null, rm.reveal(g.title)),
+            allAgentText
+              ? agentSectionHint("From the agent", AGENT_TEXT_EXPLANATION)
+              : agentSectionHint("Request payload", AGENT_SECTION_HINT))
           : h(level, null, rm.reveal(g.title)),
       h("dl", { class: "facts-dl" }, visible))];
   });
@@ -11349,12 +11366,24 @@ const isPolicyRedactedLine = (c) => /^Earlier turns withheld\b|^Withheld by poli
 const isTruncatedLine = (c) => /^Truncated \(first [\d,]+ chars shown\)/.test(c.label);
 const isUnshownLine = (c) => c.label === "Not shown here";
 const isChangedSinceLine = (c) => c.label === "Changed since your last approval" || c.label.startsWith("Changed: ");
+const isElevatedGroupedLabel = (label) =>
+  label === "Secrets" || label === "Hyperdrive & AI" || label === "Upload cut";
+const isWarnOrDanger = (c) => c?.tone === "warning" || c?.tone === "danger";
+const isVerifiedUploadCut = (c) =>
+  c?.label === "Upload cut" && isWarnOrDanger(c) && /too large for scro to read/i.test(String(c?.text ?? ""));
+const isGroupedBindingLine = (c) =>
+  c?.label === "Stores" || (isElevatedGroupedLabel(c?.label) && isWarnOrDanger(c));
 
 // gateLines is an approval's first-screen part of gateBox: the gate's lines
-// that warn (plus policy-redacted payload caveats so they always stay above
-// the passkey tap on Vault); null when none does (D1).
+// that warn, plus policy-redacted caveats and grouped binding summaries
+// (including calm `info` Stores, and elevated labels even if malformed as info)
+// so they stay above the passkey tap on Vault.
 const approvalWarnings = (model) =>
-  model.context.filter((c) => c.tone === "warning" || c.tone === "danger" || isPolicyRedactedLine(c));
+  model.context.filter((c) =>
+    isWarnOrDanger(c)
+    || isPolicyRedactedLine(c)
+    || c.label === "Stores"
+    || isElevatedGroupedLabel(c.label));
 
 // rewriteRawBodyHmac hides raw 64-hex Body HMAC diffs in unsigned context
 // lines while keeping the exact signed HMAC under Technical details.
@@ -11365,6 +11394,19 @@ function sanitizeContextLine(c) {
   return c;
 }
 
+function gateLineRow(c) {
+  const rawTone = c.tone === "danger" ? "danger" : c.tone === "warning" ? "warning" : "info";
+  const tone = isElevatedGroupedLabel(c.label) && rawTone === "info" ? "warning" : rawTone;
+  const marker = tone === "info"
+    ? h("span", { class: "gate-line-dot info", "aria-hidden": "true" })
+    : h("span", { class: `gate-line-icon ${tone}`, "aria-hidden": "true" }, "⚠");
+  return h("li", { class: `fact gate-line tone-${tone}`, role: tone === "danger" ? "alert" : null },
+    marker,
+    h("span", { class: "gate-line-body" },
+      h("span", { class: `gate-line-label tone-${tone}` }, rm.reveal(c.label)),
+      h("span", { class: `gate-line-text tone-${tone}` }, breakable(rm.reveal(c.text)))));
+}
+
 function gateLines(lines, of = "") {
   if (!lines.length) return null;
   const cleaned = lines.map(sanitizeContextLine);
@@ -11373,16 +11415,11 @@ function gateLines(lines, of = "") {
   const rest = changedSince && changedDetails.length
     ? cleaned.filter((c) => !c.label.startsWith("Changed: "))
     : cleaned;
-  const formatLineText = (c) => {
-    const text = rm.reveal(c.text);
-    if ((isPolicyRedactedLine(c) || isTruncatedLine(c)) && !text.startsWith("⚠")) return `⚠ ${text}`;
-    return text;
-  };
+  const hasWarnOrDanger = rest.some((c) => isWarnOrDanger(c) || isElevatedGroupedLabel(c.label));
   // Named apart from the whole box in the fold, which carries the same title, and from another request's: two regions need two names.
-  return h("section", { class: "gate-box gate-lines", role: "alert", "aria-label": `Warnings ${rm.FROM_THE_GATE.toLowerCase()}${of}` },
-    h("span", { class: "notice-icon", "aria-hidden": "true" }, "⚠"),
+  return h("section", { class: "gate-box gate-lines", "aria-label": `${hasWarnOrDanger ? "Warnings" : "Notes"} ${rm.FROM_THE_GATE.toLowerCase()}${of}` },
     h("p", { class: "meta" }, rm.FROM_THE_GATE),
-    h("dl", { class: "facts-dl" }, rest.map((c) => h("div", { class: "fact" }, h("dt", null, rm.reveal(c.label)), h("dd", { class: `tone-${c.tone}` }, breakable(formatLineText(c)))))),
+    h("ul", { class: "plain gate-lines-list" }, rest.map((c) => gateLineRow(c))),
     changedSince && changedDetails.length
       ? h("details", { class: "diff-details" },
         h("summary", null, "Diff details"),
@@ -11689,10 +11726,14 @@ function grantControl(c, chosen, granted, sentence) {
     customUsesInput.addEventListener("change", () => applyCustomUses(true));
   }
   c.updateGrant = update;
-  return [allowCustom ? customWrap : null, allowCustomUses ? customUsesWrap : null,
-    h("div", { id: "grant-reach" }, granted.rest ? h("p", { class: "grant-rest" }, granted.rest) : null,
+  return {
+    custom: [allowCustom ? customWrap : null, allowCustomUses ? customUsesWrap : null],
+    subtitle: h("div", { id: "grant-reach" },
+      granted.rest ? h("p", { class: "grant-rest" }, granted.rest) : null,
       h("p", { class: "grant-scope" }, "Approves this request now and creates the grant.")),
-    targets, below];
+    targets,
+    below,
+  };
 }
 
 // pickGrant builds the grant the person picked and its digest. A limit out
@@ -12446,118 +12487,55 @@ function documentKindGist(value) {
   return "Signed document";
 }
 
-function loopholeConsequenceGist(text) {
-  const s = String(text ?? "");
-  if (/names \* or another account|outside the credential's account/i.test(s)) return "public / other-account access";
-  if (/mint(?:s|ing)?\s+(?:new\s+)?(?:tokens|credentials|keys)/i.test(s)) return "mints credentials outside scro";
-  if (/never pass(?:es)? scro|without scro|outside scro|bypass(?:es)? scro/i.test(s)) return "bypasses scro";
-  if (/every secret of the app/i.test(s)) return "exposes app secrets";
-  if (/executes? arbitrary|runs? arbitrary|remote code|shell command/i.test(s)) return "runs arbitrary code";
-  if (/public(?:ly)? (?:readable|accessible|reachable|internet)|anyone can read|from the internet/i.test(s)) return "public access";
-  return null;
+const FINDING_TONE_RANK = { info: 1, warning: 2, danger: 3 };
+
+function lookupContextTone(row, context, revealFn = rm.reveal) {
+  const normLabel = normalizeFindingText(row?.label, revealFn);
+  const normValue = normalizeFindingText(row?.value, revealFn);
+  let matched = null;
+  for (const c of context) {
+    if (normalizeFindingText(c?.label, revealFn) !== normLabel) continue;
+    const cText = normalizeFindingText(c?.text, revealFn);
+    const exact = cText === normValue;
+    const prefix = cText.endsWith("…") && cText.length > 1 && normValue.startsWith(cText.slice(0, -1));
+    if (exact || prefix) {
+      const tone = c?.tone === "danger" || c?.tone === "warning" || c?.tone === "info" ? c.tone : null;
+      if (tone !== null && (matched === null || FINDING_TONE_RANK[tone] > FINDING_TONE_RANK[matched])) {
+        matched = tone;
+      }
+    }
+  }
+  return matched;
 }
 
-// Derive a compact structured finding chip strictly in code (never prose
-// truncation). Any finding or loophole warning whose structured summary or
-// consequence gist cannot be cleanly derived fails open to expanded prose.
-function deriveFindingChip(row, { contextTone = null } = {}) {
+// Build a finding row directly from the structured RenderModel row and its
+// matching context tone — zero hardcoded label allowlist. Missing or
+// unrecognized context tones fail closed to "warn"; calm "info" requires an
+// explicit contextTone === "info".
+function buildFindingItem(row, { contextTone = null } = {}) {
   const label = String(row?.label ?? "");
   const body = String(row?.value ?? "");
-  const toneTier = contextTone === "danger" ? "danger" : contextTone === "warning" ? "warn" : "info";
-  const singleTokenOk = (s) => Boolean(s) && s.length <= 64 && !s.includes("\n") && !/[.!?]\s/.test(s);
-
+  const toneTier = contextTone === "danger" ? "danger" : contextTone === "info" ? "info" : "warn";
   if (label.startsWith("Loophole warning: ")) {
-    const action = label.slice("Loophole warning: ".length).trim();
-    const gist = loopholeConsequenceGist(body);
-    if (!action || !gist) {
-      return { mode: "expanded", tier: toneTier === "danger" ? "danger" : "warn", title: label, value: null, label, body };
-    }
-    return { mode: "chip", tier: toneTier === "danger" ? "danger" : "warn", title: `Loophole: ${action}`, value: gist, label, body };
+    return { tier: toneTier === "danger" ? "danger" : "warn", title: label, label, body };
   }
-
   const rest = label.startsWith("Finding: ") ? label.slice("Finding: ".length).trim() : label;
-  if (rest === "High-risk model tools") {
-    const colonIdx = body.lastIndexOf(":");
-    const extracted = colonIdx >= 0 ? body.slice(colonIdx + 1).trim().replace(/[.]+$/, "") : "";
-    if (singleTokenOk(extracted)) {
-      return { mode: "chip", tier: "danger", title: "High-risk model tools", value: extracted, label, body };
-    }
-    return { mode: "expanded", tier: "danger", title: "High-risk model tools", value: null, label, body };
-  }
-  if (rest === "Another account") {
-    const acctMatch = /\b(\d{12})\b/.exec(body);
-    const principalMatch = /principal\s+([^\s,;]+)/i.exec(body);
-    const extracted = acctMatch ? acctMatch[1] : principalMatch ? principalMatch[1].replace(/[."']+$/, "") : "";
-    if (singleTokenOk(extracted)) {
-      return { mode: "chip", tier: "warn", title: "Another account", value: extracted, label, body };
-    }
-    return { mode: "expanded", tier: "warn", title: "Another account", value: null, label, body };
-  }
-  if (rest === "No bucket owner") {
-    const bucketMatch = /"([^"]+)"/.exec(body);
-    const extracted = bucketMatch ? bucketMatch[1] : "";
-    if (singleTokenOk(extracted)) {
-      return { mode: "chip", tier: "info", title: "No bucket owner", value: extracted, label, body };
-    }
-    return { mode: "expanded", tier: "info", title: "No bucket owner", value: null, label, body };
-  }
-  if (rest === "External principal") {
-    const pMatch = /\b((?:user|serviceAccount|group|domain):[^\s,;]+|[^\s,;]+@[^\s,;]+)/i.exec(body);
-    const extracted = pMatch ? pMatch[1].replace(/[.]+$/, "") : "";
-    if (singleTokenOk(extracted)) {
-      return { mode: "chip", tier: "danger", title: "External principal", value: extracted, label, body };
-    }
-    return { mode: "expanded", tier: "danger", title: "External principal", value: null, label, body };
-  }
-  if (rest === "Bypasses governance retention") {
-    return { mode: "chip", tier: "danger", title: "Bypasses governance retention", value: null, label, body };
-  }
-  if (rest === "Public bucket") {
-    return { mode: "chip", tier: "warn", title: "Public bucket", value: /anyone can read/i.test(body) ? "anyone can read" : null, label, body };
-  }
-  if (rest === "Public workers.dev") {
-    return { mode: "chip", tier: "warn", title: "Public workers.dev", value: "publicly reachable", label, body };
-  }
-  if (rest === "Public document") {
-    return { mode: "chip", tier: "warn", title: "Public document", value: /All accounts/i.test(body) ? "All accounts" : null, label, body };
-  }
-  if (rest === "Public grant") {
-    const granteeMatch = /"([^"]+)"/.exec(body);
-    if (granteeMatch && singleTokenOk(granteeMatch[1])) {
-      return { mode: "chip", tier: "warn", title: "Public grant", value: granteeMatch[1], label, body };
-    }
-    return { mode: "expanded", tier: "warn", title: "Public grant", value: null, label, body };
-  }
-  if (rest === "Public access block off") {
-    const flagsMatch = /turns off\s+(.+)$/i.exec(body);
-    const extracted = flagsMatch ? flagsMatch[1].trim().replace(/[.]+$/, "") : "";
-    if (singleTokenOk(extracted)) {
-      return { mode: "chip", tier: "warn", title: "Public access block off", value: extracted, label, body };
-    }
-    return { mode: "expanded", tier: "warn", title: "Public access block off", value: null, label, body };
-  }
-  if (rest === "Public address") {
-    const typeMatch = /\bpublic\s+(ipv4|ipv6|shared|dedicated)\b/i.exec(body);
-    if (typeMatch) {
-      return { mode: "chip", tier: "warn", title: "Public address", value: typeMatch[1].toLowerCase(), label, body };
-    }
-    return { mode: "expanded", tier: "warn", title: "Public address", value: null, label, body };
-  }
-  if (rest === "Public") {
-    const tokMatch = /\b(allUsers|allAuthenticatedUsers)\b/.exec(body);
-    if (tokMatch) {
-      return { mode: "chip", tier: "danger", title: "Public access", value: tokMatch[1], label, body };
-    }
-    return { mode: "expanded", tier: "danger", title: "Public access", value: null, label, body };
-  }
-  return { mode: "expanded", tier: toneTier, title: rest || label, value: null, label, body };
+  return { tier: toneTier, title: rest || label, label, body };
 }
+
+const isStoreBindingLabel = (label) =>
+  label === "Finding: Store binding" || label === "Finding: Kept store binding";
+const isSecretBindingLabel = (label) =>
+  label === "Finding: Secret binding" || label === "Finding: Kept secret binding";
+const isUploadCutFindingLabel = (label) =>
+  label === "Finding: Bindings not read";
 
 // Partition lead rows into the 3-slot visual budget:
 // Slot 1: primary rows + explicit-allowlist More fields overflow
-// Slot 2: Finding / Loophole warning rows (compact chips or expanded fallback)
+// Slot 2: Finding / legacy loophole rows rendered directly from RenderModel
 // Slot 3: style: "document" rows as 1-line disclosures
-function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts = [], revealFn = rm.reveal } = {}) {
+function partitionLeadRows(rows, { primarySection = null, warnings = [], context = null, gate = null, alerts = [], revealFn = rm.reveal } = {}) {
+  const allContext = Array.isArray(context) ? context : warnings;
   const firstSection = primarySection ?? (rows.find((r) => typeof r.section === "string")?.section ?? null);
   const sectionCounts = new Map();
   const sectionAllAgent = new Map();
@@ -12577,11 +12555,19 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts 
     hasCrossAlert && (row.label === "Account" || row.label === "Credential's account" || / account$/i.test(row.label)
       || row.label === "Region" || / region$/i.test(row.label));
 
-  const warningToneByPair = new Map();
-  for (const w of warnings) {
-    const key = `${normalizeFindingText(w.label, revealFn)}\0${normalizeFindingText(w.text, revealFn)}`;
-    warningToneByPair.set(key, w.tone);
-  }
+  const isCloudflare = gate === "cloudflare";
+  const hasGroupedStores = isCloudflare && allContext.some((c) => c.label === "Stores");
+  const hasGroupedSecrets = isCloudflare && allContext.some((c) => c.label === "Secrets" && isWarnOrDanger(c));
+  const hasVerifiedUploadCut = isCloudflare && allContext.some(isVerifiedUploadCut);
+  const hasIndividualFallback = (row) => {
+    const normLabel = normalizeFindingText(row.label, revealFn);
+    const normValue = normalizeFindingText(row.value, revealFn);
+    return allContext.some((c) => {
+      if (normalizeFindingText(c?.label, revealFn) !== normLabel) return false;
+      const cText = normalizeFindingText(c?.text, revealFn);
+      return cText === normValue || (cText.endsWith("…") && cText.length > 1 && normValue.startsWith(cText.slice(0, -1)));
+    });
+  };
 
   const slot1Candidates = [];
   const findingRows = [];
@@ -12591,8 +12577,15 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts 
     if (row.style === "document") {
       documentRows.push(row);
     } else if (isFindingLeadRow(row)) {
-      const pairKey = `${normalizeFindingText(row.label, revealFn)}\0${normalizeFindingText(row.value, revealFn)}`;
-      findingRows.push(deriveFindingChip(row, { contextTone: warningToneByPair.get(pairKey) ?? null }));
+      if (((hasGroupedStores && isStoreBindingLabel(row.label))
+        || (hasGroupedSecrets && isSecretBindingLabel(row.label))
+        || (hasVerifiedUploadCut && isUploadCutFindingLabel(row.label)))
+        && !hasIndividualFallback(row)) {
+        // Grouped summary line renders in gateLines above the tap; every
+        // individual signed row stays inside "Everything the passkey signs".
+        continue;
+      }
+      findingRows.push(buildFindingItem(row, { contextTone: lookupContextTone(row, allContext, revealFn) }));
     } else if (inGroupedAgentSection(row)) {
       groupedAgentRows.push(row);
     } else {
@@ -12616,9 +12609,9 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], alerts 
   return { primaryRows, moreFields, findingRows, documentRows, groupedAgentRows };
 }
 
-// Suppress an unsigned gateLines warning only when both its normalized title
-// and normalized body exactly match a visibly rendered signed finding in
-// .lead-findings. Near-matches and gate-only findings remain visible.
+// Suppress an unsigned gateLines warning or notes item only when both its
+// normalized title and normalized body exactly match a visibly rendered signed
+// finding in .lead-findings. Near-matches and gate-only findings remain visible.
 function dedupeUnsignedWarnings(tier1Warnings, visibleSignedFindings, revealFn = rm.reveal) {
   if (!tier1Warnings.length || !visibleSignedFindings.length) return tier1Warnings;
   const signedPairs = new Set(
@@ -12631,28 +12624,32 @@ function dedupeUnsignedWarnings(tier1Warnings, visibleSignedFindings, revealFn =
   });
 }
 
-function renderFindingRows(findingChips) {
-  if (!findingChips.length) return null;
-  return h("div", { class: "lead-findings", "aria-label": "Findings" }, findingChips.map((chip) => {
-    const tierClass = chip.tier === "danger" ? "tier-danger" : chip.tier === "warn" ? "tier-warn" : "tier-info";
-    const isTier1 = chip.tier === "danger" || chip.tier === "warn";
-    const marker = isTier1
-      ? h("span", { class: `lead-finding-glyph ${chip.tier}`, "aria-hidden": "true" }, "⚠")
+function dedupeUnsignedNotes(unsignedNotes, visibleSignedFindings, revealFn = rm.reveal) {
+  if (!unsignedNotes.length || !visibleSignedFindings.length) return unsignedNotes;
+  const signedPairs = new Set(
+    visibleSignedFindings.map((f) =>
+      `${normalizeFindingText(f.label, revealFn)}\0${normalizeFindingText(f.body, revealFn)}`),
+  );
+  return unsignedNotes.filter((n) => {
+    const key = `${normalizeFindingText(n.fullLabel, revealFn)}\0${normalizeFindingText(n.fullText, revealFn)}`;
+    return !signedPairs.has(key);
+  });
+}
+
+function renderFindingRows(items) {
+  if (!items.length) return null;
+  return h("div", { class: "lead-findings", "aria-label": "Findings" }, items.map((item) => {
+    const tierClass = item.tier === "danger" ? "tier-danger" : item.tier === "warn" ? "tier-warn" : "tier-info";
+    const isDanger = item.tier === "danger";
+    const isWarn = item.tier === "warn";
+    const marker = isDanger || isWarn
+      ? h("span", { class: `lead-finding-glyph ${item.tier}`, "aria-hidden": "true" }, "⚠")
       : h("span", { class: "lead-finding-dot info", "aria-hidden": "true" });
-    if (chip.mode === "expanded") {
-      return h("div", { class: `lead-finding-row lead-finding-expanded ${tierClass}`, role: isTier1 ? "alert" : null },
-        h("div", { class: "lead-finding-expanded-head" },
-          marker,
-          h("span", { class: isTier1 ? `lead-finding-title ${chip.tier}` : "lead-finding-title" }, rm.reveal(chip.title))),
-        h("p", { class: "lead-finding-expanded-body" }, breakable(rm.reveal(chip.body))));
-    }
-    return h("details", { class: `lead-finding-row ${tierClass}` },
-      h("summary", null,
+    return h("div", { class: `lead-finding-row lead-finding-expanded ${tierClass}`, role: isDanger ? "alert" : null },
+      h("div", { class: "lead-finding-expanded-head" },
         marker,
-        h("span", { class: "lead-finding-content", role: isTier1 ? "alert" : null },
-          h("span", { class: isTier1 ? `lead-finding-title ${chip.tier}` : "lead-finding-title" }, rm.reveal(chip.title)),
-          chip.value ? h("span", { class: "lead-finding-val" }, rm.reveal(chip.value)) : null)),
-      h("div", { class: "lead-finding-body" }, breakable(rm.reveal(chip.body))));
+        h("span", { class: isDanger || isWarn ? `lead-finding-title ${item.tier}` : "lead-finding-title" }, rm.reveal(item.title))),
+      h("p", { class: "lead-finding-expanded-body" }, breakable(rm.reveal(item.body))));
   }));
 }
 
@@ -12679,7 +12676,7 @@ function renderMoreFields(moreRows, { change = null } = {}) {
 
 // Pure helper: classify approval caveats into Tier 1 (expanded & colored) vs
 // Tier 2 & 3 (collapsed into one calm neutral 1-line Notes bar).
-function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null } = {}) {
+function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null, gate = null } = {}) {
   const factsArr = Array.isArray(changeFacts) ? changeFacts : [];
   const mayReplaceLabels = new Set(
     factsArr
@@ -12692,7 +12689,8 @@ function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = fa
   const proxyNotes = [];
   const unsignedNotes = [];
 
-  if (truncated) {
+  const hasVerifiedUploadCut = gate === "cloudflare" && warnings.some(isVerifiedUploadCut);
+  if (truncated && !hasVerifiedUploadCut) {
     proxyNotes.push({
       kind: "truncated",
       summaryLabel: "Body cut short (proxy saw only the start)",
@@ -12703,7 +12701,7 @@ function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = fa
   }
 
   for (const c of warnings) {
-    if (isPolicyRedactedLine(c) || isChangedSinceLine(c)) {
+    if (isPolicyRedactedLine(c) || isChangedSinceLine(c) || isGroupedBindingLine(c) || isElevatedGroupedLabel(c.label)) {
       tier1Warnings.push(c);
       continue;
     }
@@ -12785,28 +12783,8 @@ function buildCeremonyNotesBar(classified, of = "") {
     h("summary", null,
       classified.proxyNotes.some((n) => n.isAlert) ? h("span", { class: "notice-icon", "aria-hidden": "true" }, "⚠") : null,
       h("span", { class: "ceremony-notes-title" }, count(total, "note")),
-      h("span", { class: "ceremony-notes-vp" },
-        h("span", { class: "ceremony-notes-track" }, summaryText))),
+      h("span", { class: "ceremony-notes-summary" }, summaryText)),
     h("div", { class: "ceremony-notes-list" }, proxyItems, unsignedBlock));
-}
-
-function updateNotesMarquee(root) {
-  if (!root || typeof window === "undefined") return;
-  for (const details of root.querySelectorAll("details.ceremony-notes")) {
-    const vp = details.querySelector(".ceremony-notes-vp");
-    const track = details.querySelector(".ceremony-notes-track");
-    if (!vp || !track) continue;
-    track.classList.remove("marquee-sm", "marquee-md", "marquee-lg");
-    if (details.open) continue;
-    const overflow = track.scrollWidth - vp.clientWidth;
-    if (overflow <= 2) continue;
-    if (overflow <= 120) track.classList.add("marquee-sm");
-    else if (overflow <= 280) track.classList.add("marquee-md");
-    else track.classList.add("marquee-lg");
-  }
-}
-if (typeof window !== "undefined") {
-  window.addEventListener("resize", () => updateNotesMarquee($("ceremony-main")));
 }
 
 function includeRequestDestination(facts, change) {
@@ -12845,7 +12823,7 @@ function requestReview(c, rows) {
   const credentialId = typeof change.credential?.id === "string" ? rm.reveal(change.credential.id) : null;
   const warnings = approvalWarnings(c.model);
   const addressInfo = addressNoticeData(c.record);
-  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo });
+  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo, gate: c.model.gate });
   return { title: rm.reveal(sections[0].title), primarySection: sections[0].title, rows, facts, warnings, notes, change,
     machine: rm.reveal(c.record.agent_id), credentialId, actionId, prefix, address: addressNotice(c.record), truncated: c.record.body_truncated };
 }
@@ -13087,13 +13065,22 @@ function requestFacts(rows, { inlineAgent = false, change = null, primarySection
       }
       const run = [];
       while (i < rows.length && rows[i].section === sec) run.push(rows[i++]);
-      blocks.push(h("details", { class: "agent-review-group" },
-        h("summary", { class: "agent-review-summary" },
-          h("span", { class: "agent-review-title" }, rm.reveal(sec)),
-          h("span", { class: "agent-review-count" }, count(run.length, "field"))),
-        h("div", { class: "agent-review-body" },
-          h("p", { class: "agent-review-note" }, AGENT_SECTION_HINT),
-          h("dl", { class: "review-facts" }, run.map((row) => renderRow(row, false))))));
+      const allAgentText = run.every((row) => isAgentTextRef(row.ref));
+      const hasOutboundContent = run.some(isOutboundContentRow);
+      const groupTitle = allAgentText ? rm.reveal(sec) : "Request payload";
+      const noteText = allAgentText ? AGENT_TEXT_EXPLANATION : AGENT_SECTION_HINT;
+      const hintLabel = allAgentText ? `${groupTitle} info` : "Request payload info";
+      const showOrigin = !allAgentText && sec !== "Request payload";
+      blocks.push(h("div", { class: "agent-review-wrap" },
+        h("details", { class: "agent-review-group", open: hasOutboundContent },
+          h("summary", { class: "agent-review-summary" },
+            h("span", { class: "agent-review-title" }, `${groupTitle} (${count(run.length, "field")})`),
+            h("span", { class: "agent-review-hint-spacer", "aria-hidden": "true" })),
+          h("div", { class: "agent-review-body" },
+            showOrigin ? h("p", { class: "agent-review-origin" }, rm.reveal(sec)) : null,
+            h("p", { class: "agent-review-note" }, noteText),
+            h("dl", { class: "review-facts" }, run.map((row) => renderRow(row, false))))),
+        agentInfoHint(hintLabel, noteText)));
     } else {
       pending.push(renderRow(rows[i++], true));
     }
@@ -13221,6 +13208,8 @@ function renderReady(c) {
     const partitioned = partitionLeadRows(facts, {
       primarySection: review.primarySection,
       warnings: review.warnings,
+      context: c.model.context,
+      gate: c.model.gate,
       alerts,
     });
     const metaGrid = metaItems.length
@@ -13235,12 +13224,17 @@ function renderReady(c) {
     const docsStack = renderLeadDocuments(partitioned.documentRows);
     const moreFieldsRow = renderMoreFields(partitioned.moreFields, { change: review.change });
     const dedupedTier1Warnings = dedupeUnsignedWarnings(review.notes.tier1Warnings, partitioned.findingRows);
-    const notesBar = buildCeremonyNotesBar(review.notes);
+    const notesBar = buildCeremonyNotesBar({
+      ...review.notes,
+      unsignedNotes: dedupeUnsignedNotes(review.notes.unsignedNotes, partitioned.findingRows),
+    });
     fill($("ceremony-main"),
       changed,
       unlocked,
       h("section", { class: "lead-box", "aria-label": "What the request does" },
         sentence,
+        reach ? reach.custom : null,
+        reach ? reach.subtitle : null,
         sensitiveNotice(sensitive ? [sensitive] : [], { widened }),
         ...alertBanners,
         h("p", { class: "meta sign-meta" }, granted?.title ? h("span", null, granted.title) : null, requestAction(review.actionId), showCredInHeader ? h("code", { translate: "no" }, review.credentialId) : null),
@@ -13254,10 +13248,10 @@ function renderReady(c) {
         checksFold(c)),
       gateLines(dedupedTier1Warnings),
       notesBar,
-      reach,
+      reach ? reach.targets : null,
+      reach ? reach.below : null,
       requestDetails(c, review, "ceremony-signed", "Everything the passkey signs", { withGrant: chosen !== null }),
       foot);
-    if (notesBar) requestAnimationFrame(() => updateNotesMarquee($("ceremony-main")));
   } else if (kind === "policy.version") {
     renderPolicy(c, unlocked, rows);
   } else if (kind === "audit.export") {

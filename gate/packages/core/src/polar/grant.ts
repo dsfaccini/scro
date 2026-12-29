@@ -4,8 +4,10 @@
  * Every grant names the credential, since each stored token reaches one
  * organization. A grant for refunds or charges also names one currency and
  * the most one request may move, the approved amount, so what the grant can
- * move is at most that amount times its uses. A grant for a subscription
- * write covers only the same change.
+ * move is at most that amount times its uses. A refund grant also binds
+ * `revoke_benefits`, and a charge grant binds an explicit `payment_method_id`
+ * (or the customer's default when absent). A grant for a subscription write
+ * covers only the same change.
  *
  * Widths:
  * - `customer`, `product`, `benefit`: the action on that one;
@@ -39,6 +41,10 @@ export const PolarGrantScope = Schema.Struct({
   maxAmount: Schema.optionalKey(Schema.Int),
   /** The one change it covers, as `PolarTargets.change`. */
   change: Schema.optionalKey(Schema.NonEmptyString),
+  /** Whether a refund grant covers revoking benefits. */
+  revokeBenefits: Schema.optionalKey(Schema.Boolean),
+  /** The explicit payment method id a charge grant covers; absent covers only the customer's default. */
+  paymentMethodId: Schema.optionalKey(Schema.NonEmptyString),
   limit: GrantLimit,
 })
 export type PolarGrantScope = typeof PolarGrantScope.Type
@@ -99,8 +105,9 @@ export interface PolarGrantOptions {
 /** The scope `width` gives `action`; `undefined` when the action is not offered it. */
 export const polarGrantScopeOf = ({ agentId, groupId, action, width, limit }: PolarGrantOptions): PolarGrantScope | undefined => {
   if (!polarGrantWidthsFor(action).includes(width)) return undefined
-  const { credential, customer, product, benefit, item, currency, amount, change } = action.targets
+  const { credential, customer, product, benefit, item, currency, amount, change, revokeBenefits, paymentMethodId } = action.targets
   if (movesMoney(action.action) && (currency === undefined || amount === undefined)) return undefined
+  if (action.action === "refund.create" && revokeBenefits === undefined) return undefined
   return {
     agentId,
     ...(groupId === undefined ? {} : { groupId }),
@@ -113,6 +120,8 @@ export const polarGrantScopeOf = ({ agentId, groupId, action, width, limit }: Po
     ...(width === "item" && item !== undefined ? { item } : {}),
     ...(movesMoney(action.action) && currency !== undefined && amount !== undefined ? { currency, maxAmount: amount } : {}),
     ...(change === undefined ? {} : { change }),
+    ...(revokeBenefits === undefined ? {} : { revokeBenefits }),
+    ...(paymentMethodId === undefined ? {} : { paymentMethodId }),
     limit,
   }
 }
@@ -163,6 +172,8 @@ export const polarGrantCovers = (
     fixed.every((key) => scope[key] === undefined || scope[key] === targets[key]) &&
     // A change scro reads and the grant does not name is not one it covers.
     scope.change === targets.change &&
+    (action.action === "refund.create" ? scope.revokeBenefits !== undefined && scope.revokeBenefits === targets.revokeBenefits : scope.revokeBenefits === targets.revokeBenefits) &&
+    scope.paymentMethodId === targets.paymentMethodId &&
     (movesMoney(action.action) ? scope.maxAmount !== undefined && scope.currency !== undefined && targets.amount !== undefined && targets.amount <= scope.maxAmount : true)
   )
 }
@@ -176,6 +187,8 @@ export const polarGrantContains = (a: PolarGrantScope, b: PolarGrantScope): bool
   namesItsWidth(a) &&
   fixed.every((key) => a[key] === undefined || a[key] === b[key]) &&
   a.change === b.change &&
+  (a.action === "refund.create" ? a.revokeBenefits !== undefined && a.revokeBenefits === b.revokeBenefits : a.revokeBenefits === b.revokeBenefits) &&
+  a.paymentMethodId === b.paymentMethodId &&
   (movesMoney(a.action)
     ? a.maxAmount !== undefined && a.currency !== undefined && b.maxAmount !== undefined && b.maxAmount <= a.maxAmount && a.currency === b.currency
     : a.maxAmount === undefined || (b.maxAmount !== undefined && b.maxAmount <= a.maxAmount))

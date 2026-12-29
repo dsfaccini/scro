@@ -19,7 +19,7 @@ import { type AuthorizeRequest, authorizeRequestBody } from "../authorize-reques
 import { parseCallUrl, parseQuery, plainPath, readPath } from "../aws/read/url"
 import type { ClassifiedCall, Unclassified } from "../gate-module"
 import { decodeUtf8 } from "../github/classify/json"
-import { hasDuplicateJsonKeys } from "../hetzner/classify"
+import { hasDuplicateJsonKeys } from "../action-v1"
 import { canonicalJson } from "../intent"
 import type { IntentFact } from "../intent-schema"
 import type { Json, JsonObject } from "../render-model"
@@ -51,7 +51,7 @@ export const polarVersionHeader = "polar-version"
 /** The first version whose webhook endpoint reads leave the signing secret out. */
 export const secretlessWebhookVersion = "2027-01"
 
-export const polarTargetKinds = ["credential", "route", "item", "customer", "product", "benefit", "order", "currency", "amount", "change", "resumes", "status", "refunded"] as const
+export const polarTargetKinds = ["credential", "route", "item", "customer", "product", "benefit", "order", "currency", "amount", "change", "resumes", "revokeBenefits", "paymentMethodId", "status", "refunded"] as const
 export type PolarTargetKind = (typeof polarTargetKinds)[number]
 
 /** What an action acts on. Ids are Polar's; no name or email address is one. */
@@ -73,6 +73,10 @@ export interface PolarTargets {
   readonly change?: string
   /** It resumes a paused subscription, which charges the customer. */
   readonly resumes?: true
+  /** Whether a refund revokes the customer's benefits (default false). */
+  readonly revokeBenefits?: boolean
+  /** The explicit payment method id charged, when the request names one. */
+  readonly paymentMethodId?: string
   /** The item's status, and what an order has refunded, when scro read them. */
   readonly status?: string
   readonly refunded?: number
@@ -172,9 +176,10 @@ const readBody = (call: AuthorizeRequest): Effect.Effect<JsonObject, Unclassifie
   const bytes = authorizeRequestBody(call)
   if (bytes.length === 0) return Effect.succeed({})
   const raw = decodeUtf8(bytes)
-  const decoded = raw === undefined ? undefined : Result.getOrUndefined(Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json))(raw))
-  if (raw === undefined || !isObject(decoded)) return refuse("bad_body", "the body must be one JSON object")
-  if (hasDuplicateJsonKeys(raw)) return refuse("bad_body", "the body names a key twice. Send each key once")
+  if (raw === undefined) return refuse("bad_body", "the body must be one JSON object")
+  if (hasDuplicateJsonKeys(raw)) return refuse("bad_body", "the body names a key twice, nests too deep, or is not one JSON object. Send one JSON object with each key once")
+  const decoded = Result.getOrUndefined(Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json))(raw))
+  if (!isObject(decoded)) return refuse("bad_body", "the body must be one JSON object")
   return Effect.succeed(decoded)
 }
 
@@ -263,7 +268,7 @@ const refund: Handler = (ctx) =>
     const shown = polarAmount(amount, o.currency)
     const already = o.refunded_amount ?? 0
     return [
-      act(ctx, "refund.create", { ...orderTargets(o), amount }, {
+      act(ctx, "refund.create", { ...orderTargets(o), amount, revokeBenefits: revokes }, {
         title: `Refund ${shown} to ${customerLabel(o.customer)}`,
         summary: `refund ${shown} on order ${orderId}`,
         facts: [
@@ -294,7 +299,7 @@ const charge: Handler = (ctx) =>
     const amount = o.due_amount ?? o.total_amount
     const shown = polarAmount(amount, o.currency)
     return [
-      act(ctx, "order.charge", { ...orderTargets(o), amount }, {
+      act(ctx, "order.charge", { ...orderTargets(o), amount, ...(methodId === undefined ? {} : { paymentMethodId: methodId }) }, {
         title: `Charge ${customerLabel(o.customer)} ${shown}`,
         summary: `charge ${shown} for order ${orderId}`,
         facts: [

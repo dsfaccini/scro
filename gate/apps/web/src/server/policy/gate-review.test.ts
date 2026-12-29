@@ -118,6 +118,7 @@ describe("a gate's review as the policy page decodes it", () => {
         [
           ["server.delete on server scro-ci: ask → allow", true],
           ["server.rename on server scro-ci: deny → ask", true],
+          ["server.rename on unresolved servers: deny → ask", true],
         ],
       )
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
@@ -137,7 +138,10 @@ describe("a gate's review as the policy page decodes it", () => {
       if (result._tag !== "Success") return
       assert.deepStrictEqual(
         result.success.review?.lines.map((l) => l.text),
-        ["server.rename on server scro-ci: ask → deny"],
+        [
+          "server.rename on server scro-ci: ask → deny",
+          "server.rename on unresolved servers: ask → deny",
+        ],
       )
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
   )

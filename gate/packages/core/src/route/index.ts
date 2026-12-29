@@ -22,7 +22,7 @@ import type { GrantOf } from "../grant"
 import { agentIdLabel, GrantCap, GrantLimit } from "../grant"
 import { type IntentFact, intentActionSchema, intentSchemas, intentVersion, parseIntentWith } from "../intent-schema"
 import { Mode } from "../mode"
-import { type ActionMeta, type DecisionOf, noMatch, type PolicyRules } from "../policy"
+import { type ActionMeta, type DecisionOf, grantCapsIssue, noMatch, type PolicyRules } from "../policy"
 import { type ContextLine, contextLine, type ViewItem, type ViewSection } from "../render-model"
 import { unshownContext, unshownFact, wholeBody } from "../unshown"
 import { resourceIn } from "./match"
@@ -72,7 +72,7 @@ export type RouteRule = typeof RouteRule.Type
 export const RoutePolicy = Schema.Struct({
   rules: Schema.Array(RouteRule),
   grantCaps: Schema.Array(Schema.Struct({ action: RouteActionName, cap: GrantCap })),
-})
+}).check(Schema.makeFilter((policy) => grantCapsIssue(() => routeActionMeta, policy.grantCaps)))
 export type RoutePolicy = typeof RoutePolicy.Type
 
 export const routeDefaultPolicy: RoutePolicy = { rules: [], grantCaps: [] }

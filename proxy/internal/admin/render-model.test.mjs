@@ -468,28 +468,36 @@ test("vault app.js shares the exact plain-English untrusted section hint with Ga
     appSource,
     /const AGENT_SECTION_HINT = "Sent in the request body\. Policy rules checked the summary above, not these values — treat text inside them as untrusted\.";/,
   );
-  assert.match(appSource, /"⚠ Request payload"/);
+  assert.match(appSource, /const agentSectionHint = \(label = "Request payload"/);
+  assert.doesNotMatch(appSource, /"⚠ Request payload"/);
 });
 
 test("vault app.js surfaces policy-redacted and truncated caveats above the passkey tap (Option V1)", () => {
   const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
   assert.match(appSource, /const isPolicyRedactedLine = \(c\) => \/\^Earlier turns withheld\\b\|\^Withheld by policy\\b\/\.test\(c\.label\);/);
   assert.match(appSource, /const isTruncatedLine = \(c\) => \/\^Truncated \\\(first \[\\d,\]\+ chars shown\\\)\/\.test\(c\.label\);/);
-  assert.match(appSource, /isPolicyRedactedLine\(c\)\)/);
-  assert.match(appSource, /role: "alert"/);
+  assert.match(appSource, /isPolicyRedactedLine\(c\)\s*\|\|\s*c\.label === "Stores"\s*\|\|\s*isElevatedGroupedLabel\(c\.label\)/);
+  assert.match(appSource, /role: tone === "danger" \? "alert" : null/);
 });
 
 function loadDeclutterHelpers() {
   const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
   const declMatch = /function declutterLeadFacts\([\s\S]*?\n\}/.exec(appSource);
   const classMatch = /function classifyApprovalNotes\([\s\S]*?\n\}/.exec(appSource);
-  assert.ok(declMatch, "declutterLeadFacts must exist in app.js");
-  assert.ok(classMatch, "classifyApprovalNotes must exist in app.js");
+  const elevMatch = /const isElevatedGroupedLabel = [\s\S]*?;/.exec(appSource);
+  const warnMatch = /const isWarnOrDanger = [\s\S]*?;/.exec(appSource);
+  const cutMatch = /const isVerifiedUploadCut = [\s\S]*?;/.exec(appSource);
+  const groupedMatch = /const isGroupedBindingLine = [\s\S]*?;/.exec(appSource);
+  assert.ok(declMatch && classMatch && elevMatch && warnMatch && cutMatch && groupedMatch, "declutter/classify helpers must exist in app.js");
   const src = `
 const isPolicyRedactedLine = (c) => /^Earlier turns withheld\\b|^Withheld by policy\\b/.test(c.label);
 const isTruncatedLine = (c) => /^Truncated \\(first [\\d,]+ chars shown\\)/.test(c.label);
 const isUnshownLine = (c) => c.label === "Not shown here";
 const isChangedSinceLine = (c) => c.label === "Changed since your last approval" || c.label.startsWith("Changed: ");
+${elevMatch[0]}
+${warnMatch[0]}
+${cutMatch[0]}
+${groupedMatch[0]}
 ${declMatch[0]}
 ${classMatch[0]}
 return { declutterLeadFacts, classifyApprovalNotes };
@@ -608,15 +616,48 @@ function loadDenseApprovalHelpers() {
   const isFindingMatch = /const isFindingLeadRow = [\s\S]*?;/.exec(appSource);
   const normMatch = /function normalizeFindingText\([\s\S]*?\n\}/.exec(appSource);
   const docGistMatch = /function documentKindGist\([\s\S]*?\n\}/.exec(appSource);
-  const loopGistMatch = /function loopholeConsequenceGist\([\s\S]*?\n\}/.exec(appSource);
-  const deriveMatch = /function deriveFindingChip\([\s\S]*?\n\}/.exec(appSource);
+  const buildFindingMatch = /function buildFindingItem\([\s\S]*?\n\}/.exec(appSource);
+  const isStoreMatch = /const isStoreBindingLabel = [\s\S]*?;/.exec(appSource);
+  const isSecretMatch = /const isSecretBindingLabel = [\s\S]*?;/.exec(appSource);
+  const isUploadCutMatch = /const isUploadCutFindingLabel = [\s\S]*?;/.exec(appSource);
+  const elevMatch = /const isElevatedGroupedLabel = [\s\S]*?;/.exec(appSource);
+  const warnMatch = /const isWarnOrDanger = [\s\S]*?;/.exec(appSource);
+  const cutMatch = /const isVerifiedUploadCut = [\s\S]*?;/.exec(appSource);
+  const isGroupedLineMatch = /const isGroupedBindingLine = [\s\S]*?;/.exec(appSource);
+  const toneRankMatch = /const FINDING_TONE_RANK = [\s\S]*?;/.exec(appSource);
+  const lookupToneMatch = /function lookupContextTone\([\s\S]*?\n\}/.exec(appSource);
+  const isPolicyRedactedMatch = /const isPolicyRedactedLine = [\s\S]*?;/.exec(appSource);
+  const isTruncatedMatch = /const isTruncatedLine = [\s\S]*?;/.exec(appSource);
+  const isUnshownMatch = /const isUnshownLine = [\s\S]*?;/.exec(appSource);
+  const isChangedSinceMatch = /const isChangedSinceLine = [\s\S]*?;/.exec(appSource);
+  const sanitizeMatch = /function sanitizeContextLine\([\s\S]*?\n\}/.exec(appSource);
+  const approvalWarningsMatch = /const approvalWarnings = [\s\S]*?;/.exec(appSource);
+  const gateLineRowMatch = /function gateLineRow\([\s\S]*?\n\}/.exec(appSource);
+  const gateLinesMatch = /function gateLines\([\s\S]*?\n\}/.exec(appSource);
+  const classifyMatch = /function classifyApprovalNotes\([\s\S]*?\n\}/.exec(appSource);
   const partMatch = /function partitionLeadRows\([\s\S]*?\n\}/.exec(appSource);
   const dedupeMatch = /function dedupeUnsignedWarnings\([\s\S]*?\n\}/.exec(appSource);
+  const dedupeNotesMatch = /function dedupeUnsignedNotes\([\s\S]*?\n\}/.exec(appSource);
   const renderFindingsMatch = /function renderFindingRows\([\s\S]*?\n\}/.exec(appSource);
   const renderDocsMatch = /function renderLeadDocuments\([\s\S]*?\n\}/.exec(appSource);
-  assert.ok(secSetMatch && isFindingMatch && normMatch && docGistMatch && loopGistMatch && deriveMatch && partMatch && dedupeMatch && renderFindingsMatch && renderDocsMatch, "dense approval helpers must exist in app.js");
+  const isAgentTextMatch = /const isAgentTextRef = [\s\S]*?;/.exec(appSource);
+  const llmLabelsMatch = /const LLM_PROSE_LABELS = new Set\(\[[\s\S]*?\]\);/.exec(appSource);
+  const isLlmLabelMatch = /const isLlmLabel = [\s\S]*?;/.exec(appSource);
+  const isOutboundMatch = /const isOutboundContentRow = [\s\S]*?;/.exec(appSource);
+  assert.ok(
+    secSetMatch && isFindingMatch && normMatch && docGistMatch && buildFindingMatch
+    && isStoreMatch && isSecretMatch && isUploadCutMatch && elevMatch && warnMatch && cutMatch
+    && isGroupedLineMatch && toneRankMatch && lookupToneMatch
+    && isPolicyRedactedMatch && isTruncatedMatch && isUnshownMatch && isChangedSinceMatch
+    && sanitizeMatch && approvalWarningsMatch && gateLineRowMatch && gateLinesMatch
+    && classifyMatch && partMatch && dedupeMatch && dedupeNotesMatch && renderFindingsMatch && renderDocsMatch
+    && isAgentTextMatch && llmLabelsMatch && isLlmLabelMatch && isOutboundMatch,
+    "dense approval helpers must exist in app.js",
+  );
+  assert.equal(/\bderiveFindingChip\b/.test(appSource), false, "deriveFindingChip allowlist must be deleted from app.js");
+  assert.equal(/ceremony-notes-pingpong-/.test(appSource), false, "marquee animation must be removed from app.js");
   const src = `
-const rm = { reveal: (s) => String(s ?? "").replace(/\\u202E/g, "⟨U+202E⟩") };
+const rm = { FROM_THE_GATE: "From the gate, not signed", reveal: (s) => String(s ?? "").replace(/\\u202E/g, "⟨U+202E⟩") };
 const breakable = (s) => s;
 function h(tag, attrs, ...children) {
   return { tag, attrs: attrs || {}, children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false) };
@@ -625,13 +666,35 @@ ${secSetMatch[0]}
 ${isFindingMatch[0]}
 ${normMatch[0]}
 ${docGistMatch[0]}
-${loopGistMatch[0]}
-${deriveMatch[0]}
+${toneRankMatch[0]}
+${lookupToneMatch[0]}
+${buildFindingMatch[0]}
+${isStoreMatch[0]}
+${isSecretMatch[0]}
+${isUploadCutMatch[0]}
+${elevMatch[0]}
+${warnMatch[0]}
+${cutMatch[0]}
+${isGroupedLineMatch[0]}
+${isPolicyRedactedMatch[0]}
+${isTruncatedMatch[0]}
+${isUnshownMatch[0]}
+${isChangedSinceMatch[0]}
+${sanitizeMatch[0]}
+${approvalWarningsMatch[0]}
+${gateLineRowMatch[0]}
+${gateLinesMatch[0]}
+${classifyMatch[0]}
 ${partMatch[0]}
 ${dedupeMatch[0]}
+${dedupeNotesMatch[0]}
 ${renderFindingsMatch[0]}
 ${renderDocsMatch[0]}
-return { SECONDARY_LEAD_LABELS, normalizeFindingText, documentKindGist, loopholeConsequenceGist, deriveFindingChip, partitionLeadRows, dedupeUnsignedWarnings, renderFindingRows, renderLeadDocuments };
+${isAgentTextMatch[0]}
+${llmLabelsMatch[0]}
+${isLlmLabelMatch[0]}
+${isOutboundMatch[0]}
+return { SECONDARY_LEAD_LABELS, normalizeFindingText, documentKindGist, lookupContextTone, buildFindingItem, approvalWarnings, gateLines, classifyApprovalNotes, partitionLeadRows, dedupeUnsignedWarnings, dedupeUnsignedNotes, renderFindingRows, renderLeadDocuments, isAgentTextRef, isOutboundContentRow };
 `;
   return new Function(src)();
 }
@@ -682,85 +745,188 @@ test("Q1 partitionLeadRows: explicit allowlist folds with exact count, excludes 
   assert.equal(grouped.groupedAgentRows.length, 2);
 });
 
-test("Q2 deriveFindingChip & renderFindingRows: structured summaries, consequence gist, fail-open expanded prose, role=alert", () => {
-  const { deriveFindingChip, renderFindingRows } = loadDenseApprovalHelpers();
+test("Q2 buildFindingItem & renderFindingRows: generic tone-driven rendering, zero hardcoded allowlist, calm info without triangle/alert", () => {
+  const { buildFindingItem, renderFindingRows } = loadDenseApprovalHelpers();
 
-  const tools = deriveFindingChip({
+  const tools = buildFindingItem({
     label: "Finding: High-risk model tools",
     value: "Request declares high-risk model tools: mcp_servers",
-  });
+  }, { contextTone: "danger" });
   assert.deepEqual(tools, {
-    mode: "chip",
     tier: "danger",
     title: "High-risk model tools",
-    value: "mcp_servers",
     label: "Finding: High-risk model tools",
     body: "Request declares high-risk model tools: mcp_servers",
   });
 
-  const acct = deriveFindingChip({
-    label: "Finding: Another account",
-    value: "Policy names account 210987654321, not the credential's",
-  });
-  assert.equal(acct.mode, "chip");
-  assert.equal(acct.tier, "warn");
-  assert.equal(acct.title, "Another account");
-  assert.equal(acct.value, "210987654321");
+  const warn = buildFindingItem({
+    label: "Finding: Brand new warning finding",
+    value: "Uses an elevated binding.",
+  }, { contextTone: "warning" });
+  assert.equal(warn.tier, "warn");
+  assert.equal(warn.title, "Brand new warning finding");
 
-  const owner = deriveFindingChip({
-    label: "Finding: No bucket owner",
-    value: 'bucket "team-reports" (Bucket) has no expected owner, so it may be any account\'s',
-  });
-  assert.equal(owner.mode, "chip");
-  assert.equal(owner.tier, "info");
-  assert.equal(owner.value, "team-reports");
+  const info = buildFindingItem({
+    label: "Finding: Store binding",
+    value: 'Code can reach "SESSION_KV" (KV)',
+  }, { contextTone: "info" });
+  assert.equal(info.tier, "info");
+  assert.equal(info.title, "Store binding");
 
-  const loophole = deriveFindingChip({
-    label: "Loophole warning: bucket.policy_write",
-    value: "A document or permission that names * or another account gives access to principals outside the credential's account, whose calls never pass scro.",
-  });
-  assert.equal(loophole.mode, "chip");
-  assert.equal(loophole.tier, "warn");
-  assert.equal(loophole.title, "Loophole: bucket.policy_write");
-  assert.equal(loophole.value, "public / other-account access");
-
-  // Unknown finding and loophole without derivable gist fail open to expanded prose (never a bare chip).
-  const unknown = deriveFindingChip({
+  const unknown = buildFindingItem({
     label: "Finding: Unusual retention policy",
     value: "This object lock rule differs from the bucket default.",
-  }, { contextTone: "danger" });
-  assert.equal(unknown.mode, "expanded");
-  assert.equal(unknown.tier, "danger");
-
-  const vagueLoophole = deriveFindingChip({
-    label: "Loophole warning: custom.action",
-    value: "Review carefully before approving.",
   });
-  assert.equal(vagueLoophole.mode, "expanded");
-  assert.equal(vagueLoophole.tier, "warn");
+  assert.equal(unknown.tier, "warn", "missing contextTone must fail closed to warn, never calm info");
+  assert.equal(unknown.title, "Unusual retention policy");
 
-  // Tier-1 chip carries role="alert" on inner content (preserving native <summary> button role/name) and visible warning glyph; info chip does not.
-  const tree = renderFindingRows([tools, owner, unknown]);
-  const [toolsNode, ownerNode, unknownNode] = tree.children;
-  assert.equal(toolsNode.tag, "details");
-  assert.equal(toolsNode.children[0].attrs.role, undefined);
+  // Legacy already-pending loophole rows keep read-compat display.
+  const loophole = buildFindingItem({
+    label: "Loophole warning: bucket.policy_write",
+    value: "A document or permission that names * or another account gives access outside the account.",
+  });
+  assert.equal(loophole.tier, "warn");
+  assert.equal(loophole.title, "Loophole warning: bucket.policy_write");
+
+  // danger carries role="alert" + warning glyph; warning carries glyph without role="alert"; info renders calmly without glyph or role="alert".
+  const tree = renderFindingRows([tools, warn, info, loophole]);
+  const [toolsNode, warnNode, infoNode, loopholeNode] = tree.children;
+  assert.equal(toolsNode.tag, "div");
+  assert.equal(toolsNode.attrs.role, "alert");
   assert.equal(toolsNode.children[0].children[0].children[0], "⚠");
-  assert.equal(toolsNode.children[0].children[1].attrs.class, "lead-finding-content");
-  assert.equal(toolsNode.children[0].children[1].attrs.role, "alert");
-  assert.equal(toolsNode.children[0].children[1].children[0].children[0], "High-risk model tools");
-  assert.equal(ownerNode.tag, "details");
-  assert.equal(ownerNode.children[0].children[1].attrs.role, null);
-  assert.equal(unknownNode.tag, "div");
-  assert.equal(unknownNode.attrs.role, "alert");
+  assert.equal(warnNode.tag, "div");
+  assert.equal(warnNode.attrs.role, null);
+  assert.equal(warnNode.children[0].children[0].children[0], "⚠");
+  assert.equal(infoNode.tag, "div");
+  assert.equal(infoNode.attrs.role, null);
+  assert.equal(infoNode.children[0].children[0].attrs.class, "lead-finding-dot info");
+  assert.equal(loopholeNode.tag, "div");
+  assert.equal(loopholeNode.attrs.role, null);
+  assert.equal(loopholeNode.children[0].children[0].children[0], "⚠");
+});
+
+test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdrive/AI & Upload cut, fail-open when ungrouped", () => {
+  const { approvalWarnings, classifyApprovalNotes, gateLines, partitionLeadRows, lookupContextTone, dedupeUnsignedNotes, isAgentTextRef, isOutboundContentRow } = loadDenseApprovalHelpers();
+  const context = [
+    { label: "Upload cut", text: "Part of this upload was too large for scro to read. The code may reach more than is listed.", tone: "warning" },
+    { label: "Secrets", text: 'The code can read 2 secrets: "STRIPE_KEY", "SESSION_SECRET"', tone: "warning" },
+    { label: "Hyperdrive & AI", text: 'The code can use 2 elevated bindings: "DB_POOL" (Hyperdrive), "AI" (AI)', tone: "warning" },
+    { label: "Stores", text: 'The code can reach 4 stores: "SESSION_KV" (KV), "CALL_ROOM" (Durable Object), "CALLS_R2" (R2), "DB" (D1)', tone: "info" },
+    { label: "No grant", text: "No grant offered.", tone: "info" },
+  ];
+  const warnings = approvalWarnings({ context });
+  assert.deepEqual(warnings.map((w) => w.label), ["Upload cut", "Secrets", "Hyperdrive & AI", "Stores"]);
+
+  const classified = classifyApprovalNotes({ warnings, truncated: true, gate: "cloudflare" });
+  assert.deepEqual(classified.tier1Warnings.map((w) => w.label), ["Upload cut", "Secrets", "Hyperdrive & AI", "Stores"]);
+  assert.equal(classified.proxyNotes.length, 0, "verified Cloudflare Upload cut supersedes duplicate proxy body_truncated note");
+  assert.equal(classified.unsignedNotes.length, 0);
+
+  const rendered = gateLines(classified.tier1Warnings);
+  assert.equal(rendered.attrs.role, undefined, "warning/info-only gateLines section must not carry role=alert");
+  const rows = rendered.children[1].children;
+  assert.equal(rows.length, 4);
+  for (const idx of [0, 1, 2]) {
+    assert.equal(rows[idx].attrs.role, null);
+    assert.equal(rows[idx].children[0].children[0], "⚠");
+  }
+  assert.equal(rows[3].attrs.role, null);
+  assert.equal(rows[3].children[0].attrs.class, "gate-line-dot info");
+
+  // Individual signed binding rows skip lead duplicate only on cloudflare with valid grouped lines; fail open otherwise.
+  const signedRows = [
+    { label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: '"SESSION_KV"', section: "What scro found" },
+    { label: "Finding: Secret binding", ref: "/facts/1/value", style: "plain", value: '"STRIPE_KEY"', section: "What scro found" },
+    { label: "Finding: Bindings not read", ref: "/facts/2/value", style: "plain", value: "Cut at 64 KiB", section: "What scro found" },
+    { label: "Finding: Body not read past 64 KiB", ref: "/facts/3/value", style: "plain", value: "Body cut", section: "What scro found" },
+    { label: "Finding: Public workers.dev", ref: "/facts/4/value", style: "plain", value: "Publicly reachable", section: "What scro found" },
+  ];
+  const grouped = partitionLeadRows(signedRows, { primarySection: "Deploy Worker", warnings, context, gate: "cloudflare" });
+  assert.deepEqual(grouped.findingRows.map((f) => f.title), ["Body not read past 64 KiB", "Public workers.dev"]);
+  const otherGate = partitionLeadRows(signedRows, { primarySection: "Deploy Worker", warnings, context, gate: "aws" });
+  assert.equal(otherGate.findingRows.length, 5, "non-cloudflare gate must never suppress signed binding findings");
+  const ungrouped = partitionLeadRows(signedRows, { primarySection: "Deploy Worker", warnings: [], context: [], gate: "cloudflare" });
+  assert.equal(ungrouped.findingRows.length, 5);
+
+  // 1. Partial fallback: signed binding stays visible when an individual fallback line exists in model.context.
+  const partialContext = [
+    ...context,
+    { label: "Finding: Store binding", text: '"SESSION_KV"', tone: "info" },
+  ];
+  const partial = partitionLeadRows(
+    [{ label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: '"SESSION_KV"', section: "What scro found" }],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: partialContext }), context: partialContext, gate: "cloudflare" },
+  );
+  assert.equal(partial.findingRows.length, 1);
+  assert.equal(partial.findingRows[0].tier, "info");
+
+  // 2. "Hyperdrive & AI" alone (without "Stores") does NOT drop signed Finding: Store binding.
+  const elevatedOnlyContext = [
+    { label: "Hyperdrive & AI", text: 'The code can use 1 elevated binding: "AI" (AI)', tone: "warning" },
+  ];
+  const elevatedOnly = partitionLeadRows(
+    [{ label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: '"SESSION_KV"', section: "What scro found" }],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: elevatedOnlyContext }), context: elevatedOnlyContext, gate: "cloudflare" },
+  );
+  assert.equal(elevatedOnly.findingRows.length, 1);
+
+  // 3. Malformed tone: "info" on Secrets or Upload cut fails closed (does not suppress signed secrets or proxy body_truncated, renders at warning floor).
+  const malformedContext = [
+    { label: "Secrets", text: 'The code can read 1 secret: "STRIPE_KEY"', tone: "info" },
+    { label: "Upload cut", text: "Part of this upload was too large for scro to read.", tone: "info" },
+  ];
+  const malformedWarnings = approvalWarnings({ context: malformedContext });
+  assert.deepEqual(malformedWarnings.map((w) => w.label), ["Secrets", "Upload cut"]);
+  const malformedNotes = classifyApprovalNotes({ warnings: malformedWarnings, truncated: true, gate: "cloudflare" });
+  assert.equal(malformedNotes.proxyNotes.length, 1, "malformed info Upload cut must not suppress proxy body_truncated");
+  const malformedRendered = gateLines(malformedNotes.tier1Warnings);
+  for (const row of malformedRendered.children[1].children) {
+    assert.equal(row.attrs.class, "fact gate-line tone-warning");
+    assert.equal(row.children[0].children[0], "⚠");
+  }
+  const malformedPart = partitionLeadRows(
+    [
+      { label: "Finding: Secret binding", ref: "/facts/1/value", style: "plain", value: '"STRIPE_KEY"', section: "What scro found" },
+      { label: "Finding: Bindings not read", ref: "/facts/2/value", style: "plain", value: "Cut at 64 KiB", section: "What scro found" },
+    ],
+    { primarySection: "Deploy Worker", warnings: malformedWarnings, context: malformedContext, gate: "cloudflare" },
+  );
+  assert.equal(malformedPart.findingRows.length, 2, "malformed info Secrets/Upload cut must not suppress signed findings");
+
+  // 4. >500-char truncated context prefix tone lookup picks highest severity; missing context fails closed to warn.
+  const longBody = "x".repeat(540);
+  const prefixContext = [
+    { label: "Finding: Huge detail", text: `${"x".repeat(499)}…`, tone: "info" },
+    { label: "Finding: Huge detail", text: `${"x".repeat(499)}…`, tone: "danger" },
+  ];
+  assert.equal(lookupContextTone({ label: "Finding: Huge detail", value: longBody }, prefixContext), "danger");
+  assert.equal(lookupContextTone({ label: "Finding: Sliced past 32", value: "unlisted" }, prefixContext), null);
+
+  // 5. Unmerged tone: "warning" finding dedupes out of unsignedNotes so it never duplicates inside ceremony-notes.
+  const warnContext = [{ label: "Finding: Custom risk", text: "Needs attention.", tone: "warning" }];
+  const warnPart = partitionLeadRows(
+    [{ label: "Finding: Custom risk", ref: "/facts/0/value", style: "plain", value: "Needs attention.", section: "What scro found" }],
+    { primarySection: "Deploy Worker", warnings: warnContext, context: warnContext, gate: "cloudflare" },
+  );
+  assert.equal(warnPart.findingRows[0].tier, "warn");
+  const warnNotes = classifyApprovalNotes({ warnings: warnContext });
+  assert.equal(dedupeUnsignedNotes(warnNotes.unsignedNotes, warnPart.findingRows).length, 0);
+
+  // WYSIWYS outbound exception: /agentText/ and LLM prose stay outbound; API payload fields collapse.
+  assert.equal(isAgentTextRef("/agentText/0/text"), true);
+  assert.equal(isAgentTextRef("/facts/0/value"), false);
+  assert.equal(isOutboundContentRow({ ref: "/agentText/0/text", label: "Comment body" }), true);
+  assert.equal(isOutboundContentRow({ ref: "/facts/4/value", label: "Latest user prompt" }), true);
+  assert.equal(isOutboundContentRow({ ref: "/facts/2/value", label: "ChecksumAlgorithm" }), false);
 });
 
 test("Q3 dedupeUnsignedWarnings: suppresses exact normalized match only, keeps near-match and gate-only warnings", () => {
-  const { deriveFindingChip, dedupeUnsignedWarnings } = loadDenseApprovalHelpers();
+  const { buildFindingItem, dedupeUnsignedWarnings } = loadDenseApprovalHelpers();
   const signed = [
-    deriveFindingChip({
+    buildFindingItem({
       label: "Finding: High-risk model tools",
       value: "Request declares high-risk model tools: mcp_servers",
-    }),
+    }, { contextTone: "danger" }),
   ];
   const warnings = [
     // Exact duplicate (whitespace + case normalized) -> suppressed.

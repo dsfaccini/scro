@@ -30,6 +30,8 @@ export const PolarTargetsSchema = Schema.Struct({
   amount: optional(Schema.Int),
   change: optional(Schema.String),
   resumes: optional(Schema.Literal(true)),
+  revokeBenefits: optional(Schema.Boolean),
+  paymentMethodId: optional(Schema.String),
   status: optional(Schema.String),
   refunded: optional(Schema.Int),
 })
@@ -56,7 +58,7 @@ export const describePolar = (action: { readonly action: PolarActionName; readon
 
 type Comparable = { readonly action: PolarActionName; readonly operation?: string; readonly targets: PolarTargets; readonly view?: PolarCallAction["view"] }
 
-const nouns: Partial<Record<PolarTargetKind, string>> = { refunded: "refunded amount", amount: "amount", change: "change", item: "item" }
+const nouns: Partial<Record<PolarTargetKind, string>> = { refunded: "refunded amount", amount: "amount", change: "change", item: "item", revokeBenefits: "revoke benefits", paymentMethodId: "payment method" }
 
 const recheckRules: RecheckRules<PolarTargetKind, Comparable> = {
   // An order's refunded amount and an item's status are among them: when either moved since the page was built, the gate asks again.

@@ -635,5 +635,98 @@ describe("mcp core", () => {
       assert.isTrue(mcpDiffLoosens(alphaDiff))
       assert.deepStrictEqual(mcpAgentProposalIssue(mcpDefaultPolicy, exhausted), { _tag: "TooLarge" })
     })
+
+    it("detects HighImpact loosening when removing an unpinned shadowing ask/deny rule above a retained schemaSha256 allow rule", () => {
+      const pin = "a".repeat(64)
+      const pinnedAllow: McpRule = {
+        action: "mcp.tool_call",
+        credential: "mcp-1",
+        tool: "run",
+        when: { schemaSha256: pin },
+        mode: "allow",
+      }
+      const shadowingAsk: McpRule = {
+        action: "mcp.tool_call",
+        credential: "mcp-1",
+        tool: "run",
+        when: { agent: "ci-*" },
+        mode: "ask",
+      }
+      const beforeAsk: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, pinnedAllow, shadowingAsk],
+      }
+      const after: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, pinnedAllow],
+      }
+      const diffAsk = mcpPolicyDiff(beforeAsk, after)
+      assert.isFalse(diffAsk.tooLargeToCompare)
+      assert.isTrue(mcpDiffLoosens(diffAsk))
+      assert.isTrue(
+        diffAsk.modes.some(
+          (m) => m.action === "mcp.tool_call" && m.target === "run" && m.before === "ask" && m.after === "allow" && m.loosens,
+        ),
+      )
+      const issueAsk = mcpAgentProposalIssue(beforeAsk, after)
+      assert.strictEqual(issueAsk?._tag, "HighImpact")
+      if (issueAsk?._tag === "HighImpact") assert.strictEqual(issueAsk.kind, "allow")
+
+      const shadowingDeny: McpRule = {
+        action: "mcp.tool_call",
+        credential: "mcp-1",
+        tool: "run",
+        when: { agent: "ci-*" },
+        mode: "deny",
+      }
+      const beforeDeny: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, pinnedAllow, shadowingDeny],
+      }
+      const diffDeny = mcpPolicyDiff(beforeDeny, after)
+      assert.isTrue(
+        diffDeny.modes.some(
+          (m) => m.action === "mcp.tool_call" && m.target === "run" && m.before === "deny" && m.after === "allow" && m.loosens,
+        ),
+      )
+      assert.strictEqual(mcpAgentProposalIssue(beforeDeny, after)?._tag, "HighImpact")
+    })
+
+    it("detects mcp.list:<op> operation-qualified rule diffs", () => {
+      const before: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [...mcpDefaultPolicy.rules, { action: "mcp.list:tools/list", mode: "deny" }],
+      }
+      const after: McpPolicy = { ...mcpDefaultPolicy }
+      const diff = mcpPolicyDiff(before, after)
+      assert.isFalse(diff.tooLargeToCompare)
+      assert.isTrue(mcpDiffLoosens(diff))
+      assert.isTrue(
+        diff.modes.some(
+          (m) => m.action === "mcp.list" && m.target === "mcp.list:tools/list" && m.before === "deny" && m.after === "allow" && m.loosens,
+        ),
+      )
+    })
+
+    it("deduplicates unpinned mode changes when multiple schemaSha256 pins exist", () => {
+      const pinA = "a".repeat(64)
+      const pinB = "b".repeat(64)
+      const base: McpPolicy = {
+        ...mcpDefaultPolicy,
+        rules: [
+          ...mcpDefaultPolicy.rules,
+          { action: "mcp.tool_call", credential: "mcp-1", tool: "pinned_a", when: { schemaSha256: pinA }, mode: "allow" },
+          { action: "mcp.tool_call", credential: "mcp-1", tool: "pinned_b", when: { schemaSha256: pinB }, mode: "allow" },
+        ],
+      }
+      const after: McpPolicy = {
+        ...base,
+        rules: [...base.rules, { action: "mcp.tool_call", credential: "mcp-1", tool: "unpinned", mode: "allow" }],
+      }
+      const diff = mcpPolicyDiff(base, after)
+      assert.isFalse(diff.tooLargeToCompare)
+      const unpinned = diff.modes.filter((m) => m.action === "mcp.tool_call" && m.target === "unpinned")
+      assert.strictEqual(unpinned.length, 1)
+    })
   })
 })
