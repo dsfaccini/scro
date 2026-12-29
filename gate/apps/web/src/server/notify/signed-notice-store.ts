@@ -261,9 +261,13 @@ export interface AlertRecipient extends SettlementRecipient {
   readonly muted: ReadonlyArray<NoticeKind>
 }
 
+export type LapseReason = "inactivity" | "relay" | "both"
+
 export interface LapseAlertRecipient extends AlertRecipient {
   readonly seenAt: number
   readonly lapseNoticedAt: number | null
+  readonly relayLapseNoticedFor: number | null
+  readonly lapseReason: LapseReason
 }
 
 export interface SignedNoticeStoreShape {
@@ -343,12 +347,15 @@ export interface SignedNoticeStoreShape {
   readonly listV1LapseRecipients: (
     namespace: string,
     nowMs: number,
-    windowMillis: number,
+    idleWindowMillis: number,
+    relayWindowMillis: number,
   ) => Effect.Effect<ReadonlyArray<LapseAlertRecipient>>
   readonly markV1LapseNoticed: (input: {
     readonly registrationId: string
     readonly sessionHash: string
     readonly seenAt: number
+    readonly relayExpiresAtS: number
+    readonly reason: LapseReason
     readonly nowMs: number
   }) => Effect.Effect<void>
   readonly hasActiveV1AlertRecipients: Effect.Effect<boolean>
@@ -621,9 +628,14 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
         readonly enforced: boolean
       }) =>
         Effect.gen(function* () {
-          // In enforced mode, require a non-null device_id match so a synced passkey
+          // In enforced mode, require a non-empty device_id match so a synced passkey
           // on another device can never silence that device's registration (C272).
-          if (input.enforced && (input.sessionDeviceId === null || input.sessionDeviceId === undefined)) {
+          if (
+            input.enforced &&
+            (input.sessionDeviceId === null ||
+              input.sessionDeviceId === undefined ||
+              input.sessionDeviceId.length === 0)
+          ) {
             return
           }
           const olderRows = yield* SqlSchema.findAll({
@@ -646,7 +658,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                     AND session_hash != ${input.ownerSessionHash}
                     AND notice_version = 1
                     AND status = 'active'
-                    AND (${input.enforced ? 1 : 0} = 0 OR device_id = ${input.sessionDeviceId ?? ""})`,
+                    AND (${input.enforced ? 1 : 0} = 0 OR (device_id IS NOT NULL AND device_id = ${input.sessionDeviceId ?? ""}))`,
           })()
           for (const old of olderRows) {
             const oldExpiresAtMs = yield* sessionAbsEndMs(old.session_hash, input.now)
@@ -1074,7 +1086,8 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                 .digest("hex")
               const updated = yield* sql`
                 UPDATE push_subscriptions
-                SET relay_token = ${req.relay_token},
+                SET subscription_id = COALESCE(subscription_id, ${derivedLegacyId}),
+                    relay_token = ${req.relay_token},
                     relay_expires_at = ${Number(req.relay_expires_at_s)},
                     seen_at = ${now},
                     destination_sha256 = ${destSha},
@@ -1966,8 +1979,10 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
         relay_token: Schema.NullOr(Schema.String),
         relay_expires_at: Schema.NullOr(Schema.Number),
         muted: Schema.String,
+        created_at: Schema.Number,
         seen_at: Schema.Number,
         lapse_noticed_at: Schema.NullOr(Schema.Number),
+        relay_lapse_noticed_for: Schema.NullOr(Schema.Number),
       })
 
       const mapSettlementRow = (row: typeof SettlementRowSchema.Type): SettlementRecipient | undefined => {
@@ -2017,7 +2032,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                        p.registration_id, p.notice_namespace, p.pairing_id,
                        p.recipient_public_key, p.recipient_fingerprint,
                        p.relay_token, p.relay_expires_at, p.muted,
-                       p.seen_at, p.lapse_noticed_at
+                       p.created_at, p.seen_at, p.lapse_noticed_at, p.relay_lapse_noticed_for
                 FROM push_subscriptions p
                 JOIN gate_meta m ON m.id = 1
                 WHERE p.notice_version = 1
@@ -2065,18 +2080,40 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
       const listV1LapseRecipients: SignedNoticeStoreShape["listV1LapseRecipients"] = (
         namespace,
         nowMs,
-        windowMillis,
+        idleWindowMillis,
+        relayWindowMillis,
       ) =>
         listV1Recipients(namespace, nowMs, false).pipe(
           Effect.map((rows) =>
             rows.flatMap((row) => {
               const mapped = mapSettlementRow(row)
               if (mapped === undefined) return []
-              if (row.lapse_noticed_at !== null && row.lapse_noticed_at >= row.seen_at) return []
-              const lapseAtMs = Math.min(row.seen_at + pushSubscriptionIdleMillis, mapped.relayExpiresAtS * 1000)
-              if (nowMs < lapseAtMs - windowMillis || nowMs >= lapseAtMs) return []
+              const inactivityDeadlineMs =
+                row.enforcement_generation >= 1
+                  ? Math.min(row.created_at + pushSubscriptionIdleMillis, row.seen_at + pushSubscriptionIdleMillis)
+                  : row.seen_at + pushSubscriptionIdleMillis
+              const relayDeadlineMs = mapped.relayExpiresAtS * 1000
+              const inactivityDue =
+                nowMs >= inactivityDeadlineMs - idleWindowMillis &&
+                nowMs < inactivityDeadlineMs &&
+                (row.lapse_noticed_at === null || row.lapse_noticed_at < row.seen_at)
+              const relayDue =
+                nowMs >= relayDeadlineMs - relayWindowMillis &&
+                nowMs < relayDeadlineMs &&
+                (row.relay_lapse_noticed_for === null || row.relay_lapse_noticed_for !== mapped.relayExpiresAtS)
+              if (!inactivityDue && !relayDue) return []
+              const lapseReason: LapseReason = inactivityDue && relayDue ? "both" : inactivityDue ? "inactivity" : "relay"
               const muted: ReadonlyArray<NoticeKind> = Option.getOrElse(decodeMutedKinds(row.muted), () => [])
-              return [{ ...mapped, muted, seenAt: row.seen_at, lapseNoticedAt: row.lapse_noticed_at }]
+              return [
+                {
+                  ...mapped,
+                  muted,
+                  seenAt: row.seen_at,
+                  lapseNoticedAt: row.lapse_noticed_at,
+                  relayLapseNoticedFor: row.relay_lapse_noticed_for,
+                  lapseReason,
+                },
+              ]
             }),
           ),
         )
@@ -2085,20 +2122,34 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
         registrationId,
         sessionHash,
         seenAt,
+        relayExpiresAtS,
+        reason,
         nowMs,
       }) =>
-        sql`UPDATE push_subscriptions
-            SET lapse_noticed_at = ${nowMs}
-            WHERE registration_id = ${registrationId}
-              AND session_hash = ${sessionHash}
-              AND notice_version = 1
-              AND status = 'active'
-              AND seen_at = ${seenAt}
-              AND passkey_gone_at IS NULL
-              AND (lapse_noticed_at IS NULL OR lapse_noticed_at < seen_at)`.pipe(
-          Effect.asVoid,
-          Effect.orDie,
-        )
+        Effect.gen(function* () {
+          if (reason === "inactivity" || reason === "both") {
+            yield* sql`UPDATE push_subscriptions
+                       SET lapse_noticed_at = ${nowMs}
+                       WHERE registration_id = ${registrationId}
+                         AND session_hash = ${sessionHash}
+                         AND notice_version = 1
+                         AND status = 'active'
+                         AND seen_at = ${seenAt}
+                         AND passkey_gone_at IS NULL
+                         AND (lapse_noticed_at IS NULL OR lapse_noticed_at < seen_at)`
+          }
+          if (reason === "relay" || reason === "both") {
+            yield* sql`UPDATE push_subscriptions
+                       SET relay_lapse_noticed_for = ${relayExpiresAtS}
+                       WHERE registration_id = ${registrationId}
+                         AND session_hash = ${sessionHash}
+                         AND notice_version = 1
+                         AND status = 'active'
+                         AND relay_expires_at = ${relayExpiresAtS}
+                         AND passkey_gone_at IS NULL
+                         AND (relay_lapse_noticed_for IS NULL OR relay_lapse_noticed_for != ${relayExpiresAtS})`
+          }
+        }).pipe(sql.withTransaction, Effect.asVoid, Effect.orDie)
 
       const hasActiveV1AlertRecipients: SignedNoticeStoreShape["hasActiveV1AlertRecipients"] = sql`
         SELECT 1 FROM push_subscriptions
@@ -2138,7 +2189,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                          p.registration_id, p.notice_namespace, p.pairing_id,
                          p.recipient_public_key, p.recipient_fingerprint,
                          p.relay_token, p.relay_expires_at, p.muted,
-                         p.seen_at, p.lapse_noticed_at
+                         p.created_at, p.seen_at, p.lapse_noticed_at, p.relay_lapse_noticed_for
                   FROM push_subscriptions p
                   JOIN gate_meta m ON m.id = 1
                   WHERE p.registration_id = ${recipient.registrationId}

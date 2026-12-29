@@ -7,7 +7,7 @@ import { appLayer } from "../app-layer"
 import { sessionMaxMillis, WebConfig } from "../config"
 import { Sessions } from "../sessions"
 import { openBaseP384 } from "./hpke-p384"
-import { lapseNoticeMillis, lapseNotices, signedV1LapseBody, signedV1LapseTitle } from "./lapse-notices"
+import { lapseNoticeMillis, lapseNotices, relayLapseNoticeMillis, signedV1LapseBody, signedV1LapseTitle } from "./lapse-notices"
 import {
   Notifier,
   OrdinaryNotifyPolicy,
@@ -18,6 +18,7 @@ import {
 import { pushSubscriptionIdleMillis } from "./push-subscriptions"
 import {
   decodeSignedNoticeFrame,
+  legacyDeviceIdOf,
   noticeHpkeInfo,
   p384PointFingerprintB32,
   parseSignedAlertPlaintext,
@@ -438,6 +439,13 @@ describe("signed iOS v1 lifetime decoupling", () => {
       yield* sql`UPDATE gate_meta SET global_signout_epoch = 1 WHERE id = 1`
       assert.strictEqual((yield* store.listAlertRecipients(ns, t0)).length, 1)
 
+      // 5b. enforcement_generation bump kills immediately even without deleting rows
+      yield* sql`UPDATE gate_meta SET enforcement_generation = 2 WHERE id = 1`
+      assert.strictEqual((yield* store.listAlertRecipients(ns, t0)).length, 0)
+      assert.strictEqual(yield* store.recheckAlertRecipientBeforeTransmit(survivor, t0), "ineligible")
+      yield* sql`UPDATE gate_meta SET enforcement_generation = 1 WHERE id = 1`
+      assert.strictEqual((yield* store.listAlertRecipients(ns, t0)).length, 1)
+
       // 6. Sessions.endAll kills immediately
       yield* sessions.endAll
       assert.strictEqual((yield* store.listAlertRecipients(ns, t0)).length, 0)
@@ -643,7 +651,7 @@ describe("transactional same-phone deduplication on v1 registration", () => {
       })()
       assert.deepStrictEqual(retiredRows, [{ owner_session_hash: s1.tokenHash, registration_id: reg1 }])
 
-      // Verify legacy upgrade in non-enforced mode also retires older same-phone v1 row.
+      // Verify legacy upgrade in non-enforced mode rejects bad registration_id before retiring anything.
       yield* sql`UPDATE gate_meta SET enforcement_mode = 'staged', enforcement_generation = 0, global_signout_epoch = 0 WHERE id = 1`
       const legacyKey = makeP256PublicKeyB65()
       const s3 = yield* seedSession(b32(0xa6), "pk-sync", t2)
@@ -657,7 +665,7 @@ describe("transactional same-phone deduplication on v1 registration", () => {
         )
       `
       const upRec = makeP384Recipient()
-      const upRes = yield* store.register(
+      const badUpRes = yield* store.register(
         {
           operation: "upgrade",
           operation_id: b16(0xb7),
@@ -674,16 +682,49 @@ describe("transactional same-phone deduplication on v1 registration", () => {
         s3,
         "scro-ios",
       )
-      // registration_id mismatch is rejected before retiring anything (reg2 still active).
-      assert.isTrue(Result.isFailure(upRes))
+      assert.isTrue(Result.isFailure(badUpRes))
       const reg2Still = yield* sql`SELECT 1 FROM push_subscriptions WHERE registration_id = ${reg2} AND status = 'active'`
       assert.strictEqual(reg2Still.length, 1)
+
+      // Direct succeeding upgrade retires the older same-phone v1 row (reg2) and keeps only the upgraded row active.
+      const legacyId = legacyDeviceIdOf(legacyKey)
+      const okUpRes = yield* store.register(
+        {
+          operation: "upgrade",
+          operation_id: b16(0xb8),
+          registration_id: legacyId,
+          namespace: ns,
+          pairing_id: pairingSame,
+          previous_device_key: legacyKey,
+          expected_registration_revision: "0",
+          recipient_public_key: upRec.publicKeyB97,
+          relay_token: relayTok("upok"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        s3,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(okUpRes))
+      const afterUpIds = (yield* store.listAlertRecipients(ns, t2)).map((r) => r.registrationId)
+      assert.isTrue(afterUpIds.includes(legacyId))
+      assert.isFalse(afterUpIds.includes(reg2))
+      const retiredAfterUp = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({
+          owner_session_hash: Schema.String,
+          registration_id: Schema.NullOr(Schema.String),
+        }),
+        execute: () =>
+          sql`SELECT owner_session_hash, registration_id FROM notice_retired_bindings WHERE registration_id = ${reg2}`,
+      })()
+      assert.deepStrictEqual(retiredAfterUp, [{ owner_session_hash: s2.tokenHash, registration_id: reg2 }])
     }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured, seamSecret, enforced: true })))
   })
 })
 
 describe("signed P-384 HPKE v1 lapse notices", () => {
-  it.effect("sends once at 7d before min(seen_at + 30d, relay_expires_at), survives expired sessions, never bumps seen_at, retries after failure, and re-arms on refresh", () => {
+  it.effect("separates 7d inactivity and 24h relay-expiry windows, prevents visit spam on relay expiry, re-arms on refresh, retries after failure, and never falls back to v0", () => {
     const ns = b32(0xc1)
     const lg = b16(0xc2)
     const fenceRef: { current: ExternalNoticeFenceState } = {
@@ -728,7 +769,8 @@ describe("signed P-384 HPKE v1 lapse notices", () => {
       // Device B: relay_expires_at (10d) is sooner than seen_at + 30d.
       const sB = yield* seedSession(b32(0xd2), "pk-l2", t0)
       const rB = makeP384Recipient()
-      const bRelayExpMs = t0 + 10 * dayMs
+      const bRelayExpS = Math.floor((t0 + 10 * dayMs) / 1000)
+      const bRelayExpMs = bRelayExpS * 1000
       const regB = yield* store.register(
         {
           operation: "create",
@@ -737,7 +779,7 @@ describe("signed P-384 HPKE v1 lapse notices", () => {
           pairing_id: b16(0xe2),
           recipient_public_key: rB.publicKeyB97,
           relay_token: relayTok("lapseB"),
-          relay_expires_at_s: String(Math.floor(bRelayExpMs / 1000)),
+          relay_expires_at_s: String(bRelayExpS),
           capabilities: { settlement: false },
         },
         sB,
@@ -747,26 +789,40 @@ describe("signed P-384 HPKE v1 lapse notices", () => {
       if (Result.isFailure(regB)) return
       const regBId = regB.success.registration.registration_id
 
-      // Just before B's 7d window (t0 + 3d - 1ms): nothing due.
-      yield* TestClock.setTime(bRelayExpMs - lapseNoticeMillis - 1)
+      // Active phone with 5 days left on relay_expires_at (fresh seen_at): 0 lapse alerts!
+      yield* TestClock.setTime(bRelayExpMs - 5 * dayMs)
+      yield* sql`UPDATE push_subscriptions SET seen_at = ${bRelayExpMs - 5 * dayMs} WHERE registration_id = ${regBId}`
       yield* sessions.start("pk-prune")
       yield* lapseNotices
       assert.strictEqual(captured.length, 0)
 
-      // At B's 7d window (t0 + 3d), even with sB expired and pruned:
-      // 1) Failure does NOT set lapse_noticed_at.
+      // Just before B's 24h relay window (t0 + 9d - 1ms): still 0 lapse alerts.
+      const bSeenBeforeWindow = bRelayExpMs - relayLapseNoticeMillis - 1
+      yield* TestClock.setTime(bSeenBeforeWindow)
+      yield* sql`UPDATE push_subscriptions SET seen_at = ${bSeenBeforeWindow} WHERE registration_id = ${regBId}`
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 0)
+
+      // At B's 24h relay window:
+      // 1) Failure does NOT set relay_lapse_noticed_for.
       failNext = true
-      yield* TestClock.setTime(bRelayExpMs - lapseNoticeMillis)
+      const bWindowStart = bRelayExpMs - relayLapseNoticeMillis
+      yield* TestClock.setTime(bWindowStart)
       yield* lapseNotices
       assert.strictEqual(captured.length, 1)
       const failedRow = yield* SqlSchema.findAll({
         Request: Schema.Void,
-        Result: Schema.Struct({ lapse_noticed_at: Schema.NullOr(Schema.Number) }),
-        execute: () => sql`SELECT lapse_noticed_at FROM push_subscriptions WHERE registration_id = ${regBId}`,
+        Result: Schema.Struct({
+          lapse_noticed_at: Schema.NullOr(Schema.Number),
+          relay_lapse_noticed_for: Schema.NullOr(Schema.Number),
+        }),
+        execute: () =>
+          sql`SELECT lapse_noticed_at, relay_lapse_noticed_for FROM push_subscriptions WHERE registration_id = ${regBId}`,
       })()
       assert.strictEqual(failedRow[0]?.lapse_noticed_at, null)
+      assert.strictEqual(failedRow[0]?.relay_lapse_noticed_for, null)
 
-      // 2) Next run succeeds, sends exact iOS 1.0 5-key payload, sets lapse_noticed_at without touching seen_at.
+      // 2) Next run succeeds, sends exact iOS 1.0 5-key payload, sets relay_lapse_noticed_for without touching seen_at.
       failNext = false
       yield* lapseNotices
       assert.strictEqual(captured.length, 2)
@@ -784,22 +840,67 @@ describe("signed P-384 HPKE v1 lapse notices", () => {
       })
       const bRow = yield* SqlSchema.findAll({
         Request: Schema.Void,
-        Result: Schema.Struct({ lapse_noticed_at: Schema.NullOr(Schema.Number), seen_at: Schema.Number }),
-        execute: () => sql`SELECT lapse_noticed_at, seen_at FROM push_subscriptions WHERE registration_id = ${regBId}`,
+        Result: Schema.Struct({
+          lapse_noticed_at: Schema.NullOr(Schema.Number),
+          relay_lapse_noticed_for: Schema.NullOr(Schema.Number),
+          seen_at: Schema.Number,
+        }),
+        execute: () =>
+          sql`SELECT lapse_noticed_at, relay_lapse_noticed_for, seen_at FROM push_subscriptions WHERE registration_id = ${regBId}`,
       })()
-      assert.strictEqual(bRow[0]?.lapse_noticed_at, bRelayExpMs - lapseNoticeMillis)
-      assert.strictEqual(bRow[0]?.seen_at, t0)
+      assert.strictEqual(bRow[0]?.lapse_noticed_at, null)
+      assert.strictEqual(bRow[0]?.relay_lapse_noticed_for, bRelayExpS)
+      assert.strictEqual(bRow[0]?.seen_at, bSeenBeforeWindow)
 
-      // Repeated poll in same seen_at window sends nothing more.
+      // Active phone in the last 24h of relay_expires_at gets strictly 1 alert across multiple visits bumping seen_at!
+      yield* TestClock.setTime(bWindowStart + 2 * hourMs)
+      yield* sql`UPDATE push_subscriptions SET seen_at = ${bWindowStart + 2 * hourMs} WHERE registration_id = ${regBId}`
+      yield* lapseNotices
+      yield* TestClock.setTime(bWindowStart + 6 * hourMs)
+      yield* sql`UPDATE push_subscriptions SET seen_at = ${bWindowStart + 6 * hourMs} WHERE registration_id = ${regBId}`
       yield* lapseNotices
       assert.strictEqual(captured.length, 2)
 
-      // Advance to A's 7d window (t0 + 23d); B is already expired so only A sends.
+      // Refreshing B's relay_expires_at to a newer value arms the relay lapse alert cleanly again!
+      const bNewRelayExpS = Math.floor((t0 + 14 * dayMs) / 1000)
+      const bNewRelayExpMs = bNewRelayExpS * 1000
+      const sBRefresh = yield* seedSession(b32(0xd3), "pk-l2", bWindowStart + 6 * hourMs)
+      yield* sql`UPDATE push_subscriptions SET session_hash = ${sBRefresh.tokenHash} WHERE registration_id = ${regBId}`
+      const refreshedB = yield* store.register(
+        {
+          operation: "refresh",
+          operation_id: b16(0xd4),
+          registration_id: regBId,
+          namespace: ns,
+          pairing_id: b16(0xe2),
+          recipient_fingerprint: rB.fingerprint,
+          expected_registration_revision: "1",
+          relay_token: relayTok("lapseB2"),
+          relay_expires_at_s: String(bNewRelayExpS),
+        },
+        sBRefresh,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(refreshedB))
+      // Before new 24h window: still 0 extra alerts.
+      yield* TestClock.setTime(bNewRelayExpMs - 2 * dayMs)
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 2)
+      // Inside new 24h window: sends 1 new alert for the renewed relay_expires_at!
+      yield* TestClock.setTime(bNewRelayExpMs - relayLapseNoticeMillis)
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 3)
+      const b2Body = Schema.decodeUnknownSync(SendBodySchema)(JSON.parse(captured[2]?.body ?? "{}"))
+      assert.strictEqual(b2Body.relay_token, relayTok("lapseB2"))
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 3)
+
+      // Advance to A's 7d inactivity window (t0 + 23d); B is already expired so only A sends.
       const tAWindow = t0 + pushSubscriptionIdleMillis - lapseNoticeMillis
       yield* TestClock.setTime(tAWindow)
       yield* lapseNotices
-      assert.strictEqual(captured.length, 3)
-      const aBody = Schema.decodeUnknownSync(SendBodySchema)(JSON.parse(captured[2]?.body ?? "{}"))
+      assert.strictEqual(captured.length, 4)
+      const aBody = Schema.decodeUnknownSync(SendBodySchema)(JSON.parse(captured[3]?.body ?? "{}"))
       assert.strictEqual(aBody.relay_token, relayTok("lapseA"))
       const openedA = yield* Effect.promise(() => openAlert(aBody.notice, activeKey.publicKeyB97, rA))
       assert.strictEqual(openedA.parsed?.title, signedV1LapseTitle)
@@ -811,14 +912,14 @@ describe("signed P-384 HPKE v1 lapse notices", () => {
       yield* sql`UPDATE push_subscriptions SET seen_at = ${tARenew}, lapse_noticed_at = ${tAWindow} WHERE registration_id = ${regAId}`
       yield* TestClock.setTime(tARenew + pushSubscriptionIdleMillis - lapseNoticeMillis)
       yield* lapseNotices
-      assert.strictEqual(captured.length, 3)
+      assert.strictEqual(captured.length, 4)
 
       // Once Ready again, the renewed seen_at window gets its own single lapse alert.
       fenceRef.current = { _tag: "Ready", namespace: ns, launchGeneration: lg }
       yield* lapseNotices
-      assert.strictEqual(captured.length, 4)
+      assert.strictEqual(captured.length, 5)
       yield* lapseNotices
-      assert.strictEqual(captured.length, 4)
+      assert.strictEqual(captured.length, 5)
 
       // Verify a mock Notifier lacking sendSignedAlert never falls back to unsigned v0 notifyDevice.
       let v0Called = false
@@ -841,5 +942,88 @@ describe("signed P-384 HPKE v1 lapse notices", () => {
         }),
       ),
     )
+  })
+
+  it.effect("in enforced mode, caps inactivity lapse deadline at created_at + 30d and enforces revocation and epoch guards", () => {
+    const ns = b32(0xc5)
+    const lg = b16(0xc6)
+    const vaultId = "e".repeat(64)
+    const seamSecret = "test-seam-secret-enforced-lapse-01"
+    const fenceRef: { current: ExternalNoticeFenceState } = {
+      current: { _tag: "Ready", namespace: ns, launchGeneration: lg },
+    }
+    const captured: Array<CapturedRequest> = []
+    return Effect.gen(function* () {
+      const t0 = 1_800_000_000_000
+      yield* TestClock.setTime(t0)
+      const sql = yield* SqlClient.SqlClient
+      const store = yield* SignedNoticeStore
+
+      yield* sql`
+        UPDATE gate_meta
+        SET enforcement_mode = 'enforced', enforcement_generation = 1, global_signout_epoch = 1, vault_id = ${vaultId}
+        WHERE id = 1
+      `
+      yield* store.ensureSigningKey
+      const keyOpt = yield* store.loadActiveKey
+      assert.isTrue(Option.isSome(keyOpt))
+      if (Option.isNone(keyOpt)) return
+      const activeKey = keyOpt.value
+
+      const sess = yield* seedSession(b32(0xf1), "pk-enf-l", t0, {
+        enforced: true,
+        deviceId: b32(0xf2),
+        bindingByte: 0xf1,
+      })
+      const rec = makeP384Recipient()
+      const res = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0xf3),
+          namespace: ns,
+          pairing_id: b16(0xf4),
+          recipient_public_key: rec.publicKeyB97,
+          relay_token: relayTok("enflapse"),
+          relay_expires_at_s: String(Math.floor((t0 + 60 * dayMs) / 1000)),
+          capabilities: { settlement: false },
+        },
+        sess,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(res))
+      if (Result.isFailure(res)) return
+      const regId = res.success.registration.registration_id
+
+      // Move seen_at forward to t0 + 10d while created_at stays t0.
+      // At t0 + 23d, seen_at + 30d is 17d away, but created_at + 30d is 7d away!
+      yield* sql`UPDATE push_subscriptions SET seen_at = ${t0 + 10 * dayMs} WHERE registration_id = ${regId}`
+      yield* TestClock.setTime(t0 + pushSubscriptionIdleMillis - lapseNoticeMillis)
+
+      // Revoked device receives zero lapse alerts.
+      yield* sql`INSERT INTO revoked_devices (device_id, revoked_at_rev_seq, revoked_at_fence_seq)
+                 VALUES (${sess.deviceId}, 1, 1)`
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 0)
+      yield* sql`DELETE FROM revoked_devices WHERE device_id = ${sess.deviceId}`
+
+      // Epoch mismatch receives zero lapse alerts.
+      yield* sql`UPDATE gate_meta SET global_signout_epoch = 2 WHERE id = 1`
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 0)
+      yield* sql`UPDATE gate_meta SET global_signout_epoch = 1 WHERE id = 1`
+
+      // Live enforced registration receives 1 signed v1 lapse alert via OrdinaryNotifyProxySeam.
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 1)
+      const body = Schema.decodeUnknownSync(SendBodySchema)(JSON.parse(captured[0]?.body ?? "{}"))
+      assert.strictEqual(body.relay_token, relayTok("enflapse"))
+      const opened = yield* Effect.promise(() => openAlert(body.notice, activeKey.publicKeyB97, rec))
+      assert.strictEqual(opened.parsed?.title, signedV1LapseTitle)
+      assert.deepStrictEqual(opened.parsed?.waits, [])
+
+      // Second run in the same seen_at window does not re-send.
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 1)
+    }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured, seamSecret, enforced: true })))
   })
 })

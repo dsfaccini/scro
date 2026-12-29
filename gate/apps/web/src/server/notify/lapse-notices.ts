@@ -2,15 +2,18 @@
  * Lapse notices (C272). A push subscription or an APNs device ends
  * `pushSubscriptionIdleMillis` after its device's last signed-in visit, and a
  * laptop kept only for alerts would go quiet with no word.
- * `lapseNoticeMillis` before that (or before `relay_expires_at` for signed v1
- * iOS registrations, whichever is sooner), the device gets one notice, and a
- * visit puts the end out again. A device whose passkey left the list gets
- * none: it is ending anyway.
+ * `lapseNoticeMillis` before that, the device gets one notice, and a visit puts
+ * the end out again. A device whose passkey left the list gets none: it is
+ * ending anyway.
  *
  * Legacy (`notice_version = 0`) devices use `notifier.notifyDevice`; signed
  * iOS v1 (`notice_version = 1`) registrations strictly use the signed P-384
  * HPKE v1 alert path (`notifier.sendSignedAlert`) with `purpose: "alert"` and
- * `waits: []`, never unsigned v0 delivery.
+ * `waits: []`, never unsigned v0 delivery. Signed v1 registrations treat the
+ * two deadlines separately: 7 days before inactivity lapse (gated once per
+ * `seen_at`, and bounded by `created_at + pushSubscriptionIdleMillis` when
+ * enforced) and 24 hours before `relay_expires_at` (gated once per
+ * `relay_expires_at` value regardless of `seen_at`).
  */
 import { Clock, Duration, Effect, Layer, Option, Schedule, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
@@ -20,8 +23,11 @@ import { Notifier } from "./notifier"
 import { DeviceColumns, deviceOf, pushSubscriptionIdleMillis } from "./push-subscriptions"
 import { NoticeFence, SignedNoticeStore } from "./signed-notice-store"
 
-/** How long before its end a subscription gets its lapse notice. */
+/** How long before its inactivity lapse a subscription gets its lapse notice. */
 export const lapseNoticeMillis = 7 * 24 * 60 * 60 * 1000
+
+/** How long before `relay_expires_at` a signed v1 iOS registration gets its relay-expiry lapse notice. */
+export const relayLapseNoticeMillis = 24 * 60 * 60 * 1000
 
 /** How often the gate looks for subscriptions that are due one. */
 export const lapseNoticeEvery = Duration.hours(1)
@@ -79,7 +85,12 @@ export const lapseNotices = Effect.gen(function* () {
   ) {
     return
   }
-  const dueV1 = yield* store.listV1LapseRecipients(activeOpt.value.namespace, now, lapseNoticeMillis)
+  const dueV1 = yield* store.listV1LapseRecipients(
+    activeOpt.value.namespace,
+    now,
+    lapseNoticeMillis,
+    relayLapseNoticeMillis,
+  )
   for (const recipient of dueV1) {
     const outcome = yield* notifier.sendSignedAlert(recipient, {
       title: signedV1LapseTitle,
@@ -92,6 +103,8 @@ export const lapseNotices = Effect.gen(function* () {
         registrationId: recipient.registrationId,
         sessionHash: recipient.sessionHash,
         seenAt: recipient.seenAt,
+        relayExpiresAtS: recipient.relayExpiresAtS,
+        reason: recipient.lapseReason,
         nowMs: now,
       })
     }

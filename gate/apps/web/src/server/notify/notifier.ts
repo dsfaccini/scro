@@ -1594,6 +1594,7 @@ export class Notifier extends Context.Service<
           const fence = noticeFence.value
           const ctx = yield* loadReadySignedAlertContext(store, fence)
           if (!ctx.ready) return undefined
+          if (recipient.namespace !== ctx.active.namespace) return undefined
           const plaintextJson = buildAlertPlaintextJson({
             purpose: "alert",
             title: notice.title,
