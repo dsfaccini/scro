@@ -572,10 +572,10 @@ describe("transactional same-phone deduplication on v1 registration", () => {
       if (Result.isFailure(resOtherPk)) return
       const regOtherPk = resOtherPk.success.registration.registration_id
 
-      // Different pairing_id on same device and passkey under a new session: untouched!
+      // Different device with a different pairing_id and synced passkey: untouched!
       const sOtherPair = yield* seedSession(b32(0xa4), "pk-sync", t0, {
         enforced: true,
-        deviceId: devPhone,
+        deviceId: b32(0x92),
         bindingByte: 0xa4,
       })
       const rOtherPair = makeP384Recipient()
@@ -1025,5 +1025,814 @@ describe("signed P-384 HPKE v1 lapse notices", () => {
       yield* lapseNotices
       assert.strictEqual(captured.length, 1)
     }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured, seamSecret, enforced: true })))
+  })
+})
+
+describe("same-pairing mute carry-over and enforced cross-pairing superseding", () => {
+  it.effect("carries over muted kinds on same-pairing create (!stagedMode) and skips muted alerts while delivering security and lapse notices", () => {
+    const ns = b32(0x11)
+    const lg = b16(0x12)
+    const fenceRef: { current: ExternalNoticeFenceState } = {
+      current: { _tag: "Ready", namespace: ns, launchGeneration: lg },
+    }
+    const captured: Array<CapturedRequest> = []
+    return Effect.gen(function* () {
+      const t0 = 1_800_000_000_000
+      yield* TestClock.setTime(t0)
+      const sql = yield* SqlClient.SqlClient
+      const store = yield* SignedNoticeStore
+      const notifier = yield* Notifier
+
+      yield* store.ensureSigningKey
+      const keyOpt = yield* store.loadActiveKey
+      assert.isTrue(Option.isSome(keyOpt))
+      if (Option.isNone(keyOpt)) return
+      const activeKey = keyOpt.value
+
+      const pairing = b16(0x15)
+      const relayExpS = String(Math.floor((t0 + 40 * dayMs) / 1000))
+      const s1 = yield* seedSession(b32(0x16), "pk-mute", t0)
+      const r1 = makeP384Recipient()
+      const res1 = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x17),
+          namespace: ns,
+          pairing_id: pairing,
+          recipient_public_key: r1.publicKeyB97,
+          relay_token: relayTok("m1old"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        s1,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(res1))
+      if (Result.isFailure(res1)) return
+      const reg1 = res1.success.registration.registration_id
+
+      // Mute "approval" on the first registration.
+      const muteRes = yield* store.setMuted(
+        {
+          operation_id: b16(0x18),
+          namespace: ns,
+          pairing_id: pairing,
+          registration_id: reg1,
+          recipient_fingerprint: r1.fingerprint,
+          expected_registration_revision: "1",
+          muted: ["approval"],
+        },
+        s1,
+      )
+      assert.isTrue(Result.isSuccess(muteRes))
+
+      // Re-register same pairing_id under a new session (!stagedMode).
+      const t1 = t0 + hourMs
+      yield* TestClock.setTime(t1)
+      const s2 = yield* seedSession(b32(0x19), "pk-mute", t1)
+      const r2 = makeP384Recipient()
+      const res2 = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x1a),
+          namespace: ns,
+          pairing_id: pairing,
+          recipient_public_key: r2.publicKeyB97,
+          relay_token: relayTok("m1new"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        s2,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(res2))
+      if (Result.isFailure(res2)) return
+      assert.deepStrictEqual(res2.success.registration.muted, ["approval"])
+      const reg2 = res2.success.registration.registration_id
+
+      const dbRows = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ muted: Schema.String }),
+        execute: () => sql`SELECT muted FROM push_subscriptions WHERE registration_id = ${reg2}`,
+      })()
+      assert.strictEqual(dbRows[0]?.muted, '["approval"]')
+
+      // Ordinary muted approval alert is skipped.
+      yield* notifier.notify({
+        kind: "approval",
+        title: "scro: approval needed",
+        body: "Should be muted",
+        url: `https://gate.example.test/approvals/${aprId(0x21)}`,
+        waits: [`approval:${aprId(0x21)}`],
+      })
+      assert.strictEqual(captured.length, 0)
+
+      // Legacy everyDevice security notice still bypasses muted.
+      const legacyKey = makeP256PublicKeyB65()
+      const sLegacy = yield* seedSession(b32(0x1b), "pk-leg", t1)
+      yield* sql`
+        INSERT INTO push_subscriptions (
+          device_key, relay_token, relay_expires_at,
+          session_hash, passkey_id, created_at, seen_at, status, notice_version, muted
+        ) VALUES (
+          ${legacyKey}, ${relayTok("legsec")}, ${Number(relayExpS)},
+          ${sLegacy.tokenHash}, ${sLegacy.passkeyId}, ${t1}, ${t1}, 'active', 0, '["approval","lock"]'
+        )
+      `
+      yield* notifier.notify({
+        kind: "lock",
+        title: "Passkey change pending",
+        body: "Security notice",
+        url: "https://gate.example.test/passkeys",
+        everyDevice: true,
+      })
+      assert.strictEqual(captured.length, 1)
+
+      // Signed v1 lapse notice still bypasses muted (keep legacy row fresh so only v1 fires).
+      const tLapse = t1 + pushSubscriptionIdleMillis - lapseNoticeMillis
+      yield* TestClock.setTime(tLapse)
+      yield* sql`UPDATE push_subscriptions SET seen_at = ${tLapse} WHERE device_key = ${legacyKey}`
+      yield* sql`UPDATE push_subscriptions SET relay_expires_at = ${Math.floor((tLapse + 10 * dayMs) / 1000)} WHERE registration_id = ${reg2}`
+      yield* lapseNotices
+      assert.strictEqual(captured.length, 2)
+      const lapseBody = Schema.decodeUnknownSync(SendBodySchema)(JSON.parse(captured[1]?.body ?? "{}"))
+      assert.strictEqual(lapseBody.relay_token, relayTok("m1new"))
+      const opened = yield* Effect.promise(() => openAlert(lapseBody.notice, activeKey.publicKeyB97, r2))
+      assert.strictEqual(opened.parsed?.title, signedV1LapseTitle)
+    }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured })))
+  })
+
+  it.effect("carries over muted kinds in enforced staged mode (Tx #2 receipt and row) and preserves them after activation (Tx #3a)", () => {
+    const ns = b32(0x23)
+    const lg = b16(0x24)
+    const vaultId = "f".repeat(64)
+    const seamSecret = "test-seam-secret-staged-mute-01234"
+    const fenceRef: { current: ExternalNoticeFenceState } = {
+      current: { _tag: "Ready", namespace: ns, launchGeneration: lg },
+    }
+    const captured: Array<CapturedRequest> = []
+    return Effect.gen(function* () {
+      const t0 = 1_800_000_000_000
+      yield* TestClock.setTime(t0)
+      const sql = yield* SqlClient.SqlClient
+      const store = yield* SignedNoticeStore
+
+      yield* sql`
+        UPDATE gate_meta
+        SET enforcement_mode = 'enforced', enforcement_generation = 1, global_signout_epoch = 1, vault_id = ${vaultId}
+        WHERE id = 1
+      `
+      yield* store.ensureSigningKey
+      const pairing = b16(0x25)
+      const devPhone = b32(0x26)
+      const relayExpS = String(Math.floor((t0 + 40 * dayMs) / 1000))
+
+      const s1 = yield* seedSession(b32(0x27), "pk-sm", t0, { enforced: true, deviceId: devPhone, bindingByte: 0x27 })
+      const r1 = makeP384Recipient()
+      const res1 = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x28),
+          namespace: ns,
+          pairing_id: pairing,
+          recipient_public_key: r1.publicKeyB97,
+          relay_token: relayTok("sm1"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        s1,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(res1))
+      if (Result.isFailure(res1)) return
+      const reg1 = res1.success.registration.registration_id
+      const muteRes = yield* store.setMuted(
+        {
+          operation_id: b16(0x29),
+          namespace: ns,
+          pairing_id: pairing,
+          registration_id: reg1,
+          recipient_fingerprint: r1.fingerprint,
+          expected_registration_revision: "1",
+          muted: ["approval"],
+        },
+        s1,
+      )
+      assert.isTrue(Result.isSuccess(muteRes))
+
+      // Staged create (Tx #2) on same device + same pairing_id under new session.
+      const s2 = yield* seedSession(b32(0x2a), "pk-sm", t0 + hourMs, {
+        enforced: true,
+        deviceId: devPhone,
+        bindingByte: 0x2a,
+      })
+      const r2 = makeP384Recipient()
+      const stagedRes = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x2b),
+          namespace: ns,
+          pairing_id: pairing,
+          recipient_public_key: r2.publicKeyB97,
+          relay_token: relayTok("sm2"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        s2,
+        "scro-ios",
+        { stagedMode: true },
+      )
+      assert.isTrue(Result.isSuccess(stagedRes))
+      if (Result.isFailure(stagedRes)) return
+      assert.deepStrictEqual(stagedRes.success.registration.muted, ["approval"])
+      const reg2 = stagedRes.success.registration.registration_id
+
+      // Staged row already stores carried muted list before activation.
+      const stagedRow = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ muted: Schema.String, ordinary_eligible: Schema.Number }),
+        execute: () => sql`SELECT muted, ordinary_eligible FROM push_subscriptions WHERE registration_id = ${reg2}`,
+      })()
+      assert.deepStrictEqual(stagedRow, [{ muted: '["approval"]', ordinary_eligible: 0 }])
+
+      // Activation (Tx #3a) retires reg1 and keeps muted on reg2.
+      assert.isTrue(yield* store.setOrdinaryEligible(reg2, s2.tokenHash, true))
+      const afterRow = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ muted: Schema.String, ordinary_eligible: Schema.Number, status: Schema.String }),
+        execute: () => sql`SELECT muted, ordinary_eligible, status FROM push_subscriptions WHERE registration_id = ${reg2}`,
+      })()
+      assert.deepStrictEqual(afterRow, [{ muted: '["approval"]', ordinary_eligible: 1, status: "active" }])
+      const oldRow = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ status: Schema.String, ordinary_eligible: Schema.Number }),
+        execute: () => sql`SELECT status, ordinary_eligible FROM push_subscriptions WHERE registration_id = ${reg1}`,
+      })()
+      assert.deepStrictEqual(oldRow, [{ status: "ended", ordinary_eligible: 0 }])
+    }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured, seamSecret, enforced: true })))
+  })
+
+  it.effect("falls back to empty muted on corrupt JSON or unknown notice kind without throwing", () => {
+    const ns = b32(0x35)
+    const lg = b16(0x36)
+    const fenceRef: { current: ExternalNoticeFenceState } = {
+      current: { _tag: "Ready", namespace: ns, launchGeneration: lg },
+    }
+    const captured: Array<CapturedRequest> = []
+    return Effect.gen(function* () {
+      const t0 = 1_800_000_000_000
+      yield* TestClock.setTime(t0)
+      const sql = yield* SqlClient.SqlClient
+      const store = yield* SignedNoticeStore
+      yield* store.ensureSigningKey
+      const relayExpS = String(Math.floor((t0 + 40 * dayMs) / 1000))
+
+      const checkFallback = (rawMuted: string, pairingByte: number, sessBase: number) =>
+        Effect.gen(function* () {
+          const pairing = b16(pairingByte)
+          const s1 = yield* seedSession(b32(sessBase), "pk-bad", t0)
+          const res1 = yield* store.register(
+            {
+              operation: "create",
+              operation_id: b16(sessBase),
+              namespace: ns,
+              pairing_id: pairing,
+              recipient_public_key: makeP384Recipient().publicKeyB97,
+              relay_token: relayTok(`bad${sessBase}`),
+              relay_expires_at_s: relayExpS,
+              capabilities: { settlement: false },
+            },
+            s1,
+            "scro-ios",
+          )
+          assert.isTrue(Result.isSuccess(res1))
+          if (Result.isFailure(res1)) return
+          yield* sql`UPDATE push_subscriptions SET muted = ${rawMuted} WHERE registration_id = ${res1.success.registration.registration_id}`
+
+          const s2 = yield* seedSession(b32(sessBase + 1), "pk-bad", t0 + hourMs)
+          const res2 = yield* store.register(
+            {
+              operation: "create",
+              operation_id: b16(sessBase + 1),
+              namespace: ns,
+              pairing_id: pairing,
+              recipient_public_key: makeP384Recipient().publicKeyB97,
+              relay_token: relayTok(`new${sessBase}`),
+              relay_expires_at_s: relayExpS,
+              capabilities: { settlement: false },
+            },
+            s2,
+            "scro-ios",
+          )
+          assert.isTrue(Result.isSuccess(res2))
+          if (Result.isFailure(res2)) return
+          assert.deepStrictEqual(res2.success.registration.muted, [])
+          const rows = yield* SqlSchema.findAll({
+            Request: Schema.Void,
+            Result: Schema.Struct({ muted: Schema.String }),
+            execute: () => sql`SELECT muted FROM push_subscriptions WHERE registration_id = ${res2.success.registration.registration_id}`,
+          })()
+          assert.strictEqual(rows[0]?.muted, "[]")
+        })
+
+      yield* checkFallback("{not-json", 0x37, 0x38)
+      yield* checkFallback('["approvals"]', 0x3a, 0x3b)
+    }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured })))
+  })
+
+  it.effect("carries over muted from the newest active same-pairing row ordered by seen_at DESC, created_at DESC", () => {
+    const ns = b32(0x43)
+    const lg = b16(0x44)
+    const fenceRef: { current: ExternalNoticeFenceState } = {
+      current: { _tag: "Ready", namespace: ns, launchGeneration: lg },
+    }
+    const captured: Array<CapturedRequest> = []
+    return Effect.gen(function* () {
+      const t0 = 1_800_000_000_000
+      yield* TestClock.setTime(t0)
+      const sql = yield* SqlClient.SqlClient
+      const store = yield* SignedNoticeStore
+      yield* store.ensureSigningKey
+      const pairing = b16(0x45)
+      const relayExpS = String(Math.floor((t0 + 40 * dayMs) / 1000))
+
+      // Insert two active same-pairing rows directly so we control seen_at and created_at independently.
+      const sOlder = yield* seedSession(b32(0x46), "pk-ord", t0)
+      const sNewer = yield* seedSession(b32(0x47), "pk-ord", t0)
+      const sNext = yield* seedSession(b32(0x48), "pk-ord", t0 + 3 * hourMs)
+      const insertRow = (regId: string, sessHash: string, createdAt: number, seenAt: number, muted: string) =>
+        sql`INSERT INTO push_subscriptions (
+              subscription_id, device_key, relay_token, relay_expires_at,
+              session_hash, passkey_id, created_at, seen_at, muted,
+              ordinary_eligible, subscription_revision, destination_sha256, status,
+              registration_id, notice_namespace, pairing_id, recipient_public_key, recipient_fingerprint,
+              registration_revision, send_sequence, settlement_capable, notice_version
+            ) VALUES (
+              ${regId}, ${`v1:${regId}`}, ${relayTok(regId.slice(0, 6))}, ${Number(relayExpS)},
+              ${sessHash}, 'pk-ord', ${createdAt}, ${seenAt}, ${muted},
+              0, 1, ${"a".repeat(64)}, 'active',
+              ${regId}, ${ns}, ${pairing}, ${makeP384Recipient().publicKeyB97}, ${b32(0x49)},
+              1, 0, 0, 1
+            )`
+      // Higher seen_at wins over higher created_at.
+      yield* insertRow(b32(0x4a), sOlder.tokenHash, t0, t0 + 2 * hourMs, '["proposal"]')
+      yield* insertRow(b32(0x4b), sNewer.tokenHash, t0 + hourMs, t0 + hourMs, '["approval"]')
+
+      // Retired newer row must be ignored in favor of the active unretired row.
+      const sRetired = yield* seedSession(b32(0x4c), "pk-ord", t0)
+      const retiredReg = b32(0x4d)
+      yield* insertRow(retiredReg, sRetired.tokenHash, t0 + 3 * hourMs, t0 + 3 * hourMs, '["scan"]')
+      yield* sql`INSERT INTO notice_retired_bindings (
+                   registration_id, namespace, pairing_id, recipient_fingerprint,
+                   owner_session_hash, passkey_id, enrollment_operation_id, retired_by_operation_id,
+                   legacy_device_key_digest, retired_at_ms, expires_at_ms
+                 ) VALUES (
+                   ${retiredReg}, ${ns}, ${pairing}, ${b32(0x49)},
+                   ${sRetired.tokenHash}, 'pk-ord', NULL, NULL,
+                   NULL, ${t0}, ${t0 + sessionMaxMillis}
+                 )`
+
+      const res = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x4e),
+          namespace: ns,
+          pairing_id: pairing,
+          recipient_public_key: makeP384Recipient().publicKeyB97,
+          relay_token: relayTok("ordnew"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        sNext,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(res))
+      if (Result.isFailure(res)) return
+      assert.deepStrictEqual(res.success.registration.muted, ["proposal"])
+
+      // Tie on seen_at breaks deterministically by created_at DESC.
+      const pairingTie = b16(0x4f)
+      const sTie1 = yield* seedSession(b32(0x61), "pk-tie", t0)
+      const sTie2 = yield* seedSession(b32(0x62), "pk-tie", t0)
+      const sTie3 = yield* seedSession(b32(0x63), "pk-tie", t0 + 2 * hourMs)
+      const insertTie = (regId: string, sessHash: string, createdAt: number, seenAt: number, muted: string) =>
+        sql`INSERT INTO push_subscriptions (
+              subscription_id, device_key, relay_token, relay_expires_at,
+              session_hash, passkey_id, created_at, seen_at, muted,
+              ordinary_eligible, subscription_revision, destination_sha256, status,
+              registration_id, notice_namespace, pairing_id, recipient_public_key, recipient_fingerprint,
+              registration_revision, send_sequence, settlement_capable, notice_version
+            ) VALUES (
+              ${regId}, ${`v1:${regId}`}, ${relayTok(regId.slice(0, 6))}, ${Number(relayExpS)},
+              ${sessHash}, 'pk-tie', ${createdAt}, ${seenAt}, ${muted},
+              0, 1, ${"b".repeat(64)}, 'active',
+              ${regId}, ${ns}, ${pairingTie}, ${makeP384Recipient().publicKeyB97}, ${b32(0x64)},
+              1, 0, 0, 1
+            )`
+      yield* insertTie(b32(0x65), sTie1.tokenHash, t0, t0 + hourMs, '["token"]')
+      yield* insertTie(b32(0x66), sTie2.tokenHash, t0 + 1000, t0 + hourMs, '["key"]')
+      const resTie = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x67),
+          namespace: ns,
+          pairing_id: pairingTie,
+          recipient_public_key: makeP384Recipient().publicKeyB97,
+          relay_token: relayTok("tienew"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        sTie3,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(resTie))
+      if (Result.isFailure(resTie)) return
+      assert.deepStrictEqual(resTie.success.registration.muted, ["key"])
+    }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured })))
+  })
+
+  it.effect("in enforced mode, retires older active enforced rows on the same device across a different pairing_id (direct and staged) with fresh muted []", () => {
+    const ns = b32(0x73)
+    const lg = b16(0x74)
+    const vaultId = "a".repeat(64)
+    const seamSecret = "test-seam-secret-cross-pair-01234"
+    const fenceRef: { current: ExternalNoticeFenceState } = {
+      current: { _tag: "Ready", namespace: ns, launchGeneration: lg },
+    }
+    const captured: Array<CapturedRequest> = []
+    return Effect.gen(function* () {
+      const t0 = 1_800_000_000_000
+      yield* TestClock.setTime(t0)
+      const sql = yield* SqlClient.SqlClient
+      const store = yield* SignedNoticeStore
+
+      yield* sql`
+        UPDATE gate_meta
+        SET enforcement_mode = 'enforced', enforcement_generation = 1, global_signout_epoch = 1, vault_id = ${vaultId}
+        WHERE id = 1
+      `
+      yield* store.ensureSigningKey
+      const devPhone = b32(0x75)
+      const devOther = b32(0x76)
+      const pairing1 = b16(0x77)
+      const pairing2 = b16(0x78)
+      const pairing3 = b16(0x79)
+      const relayExpS = String(Math.floor((t0 + 40 * dayMs) / 1000))
+
+      const s1 = yield* seedSession(b32(0x7a), "pk-xf", t0, { enforced: true, deviceId: devPhone, bindingByte: 0x7a })
+      const r1 = makeP384Recipient()
+      const res1 = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x7b),
+          namespace: ns,
+          pairing_id: pairing1,
+          recipient_public_key: r1.publicKeyB97,
+          relay_token: relayTok("xf1"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        s1,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(res1))
+      if (Result.isFailure(res1)) return
+      const reg1 = res1.success.registration.registration_id
+      assert.isTrue(
+        Result.isSuccess(
+          yield* store.setMuted(
+            {
+              operation_id: b16(0x7c),
+              namespace: ns,
+              pairing_id: pairing1,
+              registration_id: reg1,
+              recipient_fingerprint: r1.fingerprint,
+              expected_registration_revision: "1",
+              muted: ["approval"],
+            },
+            s1,
+          ),
+        ),
+      )
+
+      // Different device with synced passkey and different pairing_id must stay untouched.
+      const sOther = yield* seedSession(b32(0x7d), "pk-xf", t0, {
+        enforced: true,
+        deviceId: devOther,
+        bindingByte: 0x7d,
+      })
+      const rOther = makeP384Recipient()
+      const resOther = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x7e),
+          namespace: ns,
+          pairing_id: b16(0x7f),
+          recipient_public_key: rOther.publicKeyB97,
+          relay_token: relayTok("xfoth"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        sOther,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(resOther))
+      if (Result.isFailure(resOther)) return
+      const regOther = resOther.success.registration.registration_id
+
+      // Missing/empty device_id in enforced mode neither retires reg1 nor copies its mutes.
+      const sNoDev = yield* seedSession(b32(0x82), "pk-xf", t0, { enforced: true, deviceId: "", bindingByte: 0x82 })
+      const resNoDev = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x83),
+          namespace: ns,
+          pairing_id: pairing1,
+          recipient_public_key: makeP384Recipient().publicKeyB97,
+          relay_token: relayTok("xfnod"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        sNoDev,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(resNoDev))
+      if (Result.isFailure(resNoDev)) return
+      assert.deepStrictEqual(resNoDev.success.registration.muted, [])
+      const regNoDev = resNoDev.success.registration.registration_id
+      assert.isTrue((yield* store.listAlertRecipients(ns, t0)).some((r) => r.registrationId === reg1))
+
+      // Different device with SAME pairing_id neither retires reg1 nor copies its mutes.
+      const sSamePairOtherDev = yield* seedSession(b32(0x84), "pk-xf", t0, {
+        enforced: true,
+        deviceId: b32(0x70),
+        bindingByte: 0x84,
+      })
+      const resSamePairOtherDev = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x85),
+          namespace: ns,
+          pairing_id: pairing1,
+          recipient_public_key: makeP384Recipient().publicKeyB97,
+          relay_token: relayTok("xfspod"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        sSamePairOtherDev,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(resSamePairOtherDev))
+      if (Result.isFailure(resSamePairOtherDev)) return
+      assert.deepStrictEqual(resSamePairOtherDev.success.registration.muted, [])
+      const regSamePairOtherDev = resSamePairOtherDev.success.registration.registration_id
+      assert.isTrue((yield* store.listAlertRecipients(ns, t0)).some((r) => r.registrationId === reg1))
+
+      // Older row on same device with enforcement_generation = 0 and different pairing_id must NOT be retired.
+      const sGen0 = yield* seedSession(b32(0x86), "pk-xf", t0, { enforced: false, deviceId: devPhone })
+      const regGen0 = b32(0x87)
+      yield* sql`
+        INSERT INTO push_subscriptions (
+          subscription_id, device_key, relay_token, relay_expires_at,
+          session_hash, passkey_id, created_at, seen_at, muted,
+          device_id, enforcement_generation, ordinary_eligible, subscription_revision,
+          destination_sha256, status, registration_id, notice_namespace, pairing_id,
+          recipient_public_key, recipient_fingerprint, registration_revision, send_sequence,
+          settlement_capable, notice_version
+        ) VALUES (
+          ${regGen0}, ${`v1:${regGen0}`}, ${relayTok("xfgen0")}, ${Number(relayExpS)},
+          ${sGen0.tokenHash}, 'pk-xf', ${t0}, ${t0}, '[]',
+          ${devPhone}, 0, 1, 1,
+          ${"c".repeat(64)}, 'active', ${regGen0}, ${ns}, ${b16(0x88)},
+          ${makeP384Recipient().publicKeyB97}, ${b32(0x89)}, 1, 0,
+          0, 1
+        )
+      `
+
+      const oldRecipientBefore = (yield* store.listAlertRecipients(ns, t0)).find((r) => r.registrationId === reg1)
+      assert.isDefined(oldRecipientBefore)
+      if (oldRecipientBefore === undefined) return
+
+      // Direct (!stagedMode) offline forget + re-pair with NEW pairing2 on same physical device.
+      const s2 = yield* seedSession(b32(0x8a), "pk-xf", t0 + hourMs, {
+        enforced: true,
+        deviceId: devPhone,
+        bindingByte: 0x8a,
+      })
+      const r2 = makeP384Recipient()
+      const res2 = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x8b),
+          namespace: ns,
+          pairing_id: pairing2,
+          recipient_public_key: r2.publicKeyB97,
+          relay_token: relayTok("xf2"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        s2,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(res2))
+      if (Result.isFailure(res2)) return
+      const reg2 = res2.success.registration.registration_id
+      assert.deepStrictEqual(res2.success.registration.muted, [])
+
+      // Verify old row retired under old.pairing_id and old.session_hash, not pairing2/s2.
+      const retired1 = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({
+          registration_id: Schema.NullOr(Schema.String),
+          pairing_id: Schema.String,
+          owner_session_hash: Schema.String,
+        }),
+        execute: () => sql`SELECT registration_id, pairing_id, owner_session_hash FROM notice_retired_bindings`,
+      })()
+      assert.deepStrictEqual(retired1, [
+        { registration_id: reg1, pairing_id: pairing1, owner_session_hash: s1.tokenHash },
+      ])
+
+      const oldState = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ status: Schema.String, ordinary_eligible: Schema.Number }),
+        execute: () => sql`SELECT status, ordinary_eligible FROM push_subscriptions WHERE registration_id = ${reg1}`,
+      })()
+      assert.deepStrictEqual(oldState, [{ status: "ended", ordinary_eligible: 0 }])
+      assert.strictEqual(yield* store.recheckAlertRecipientBeforeTransmit(oldRecipientBefore, t0 + hourMs), "retired")
+
+      const oldOps = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ state: Schema.String, receipt_json: Schema.NullOr(Schema.String) }),
+        execute: () =>
+          sql`SELECT state, receipt_json FROM notice_enrollment_operations
+              WHERE namespace = ${ns} AND owner_session_hash = ${s1.tokenHash} AND pairing_id = ${pairing1}`,
+      })()
+      assert.isTrue(oldOps.length > 0)
+      assert.isTrue(oldOps.every((op) => op.state === "retired" && op.receipt_json === null))
+
+      // New row muted is fresh []; regOther, regSamePairOtherDev, regNoDev, and regGen0 remain active.
+      const reg2Row = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ muted: Schema.String }),
+        execute: () => sql`SELECT muted FROM push_subscriptions WHERE registration_id = ${reg2}`,
+      })()
+      assert.strictEqual(reg2Row[0]?.muted, "[]")
+      const gen0Still = yield* sql`SELECT 1 FROM push_subscriptions WHERE registration_id = ${regGen0} AND status = 'active'`
+      assert.strictEqual(gen0Still.length, 1)
+      assert.sameMembers(
+        (yield* store.listAlertRecipients(ns, t0 + hourMs)).map((r) => r.registrationId),
+        [reg2, regOther, regSamePairOtherDev, regNoDev],
+      )
+
+      // Mute reg2, then perform a STAGED cross-pairing re-pair (pairing3) and activate via setOrdinaryEligible.
+      assert.isTrue(
+        Result.isSuccess(
+          yield* store.setMuted(
+            {
+              operation_id: b16(0x8c),
+              namespace: ns,
+              pairing_id: pairing2,
+              registration_id: reg2,
+              recipient_fingerprint: r2.fingerprint,
+              expected_registration_revision: "1",
+              muted: ["approval"],
+            },
+            s2,
+          ),
+        ),
+      )
+      const s3 = yield* seedSession(b32(0x8d), "pk-xf", t0 + 2 * hourMs, {
+        enforced: true,
+        deviceId: devPhone,
+        bindingByte: 0x8d,
+      })
+      const staged3 = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x8e),
+          namespace: ns,
+          pairing_id: pairing3,
+          recipient_public_key: makeP384Recipient().publicKeyB97,
+          relay_token: relayTok("xf3"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        s3,
+        "scro-ios",
+        { stagedMode: true },
+      )
+      assert.isTrue(Result.isSuccess(staged3))
+      if (Result.isFailure(staged3)) return
+      assert.deepStrictEqual(staged3.success.registration.muted, [])
+      const reg3 = staged3.success.registration.registration_id
+      // Before activation, reg2 is still active.
+      assert.isTrue((yield* store.listAlertRecipients(ns, t0 + 2 * hourMs)).some((r) => r.registrationId === reg2))
+      // Activation retires reg2 under pairing2/s2 and keeps reg3 fresh with [].
+      assert.isTrue(yield* store.setOrdinaryEligible(reg3, s3.tokenHash, true))
+      assert.sameMembers(
+        (yield* store.listAlertRecipients(ns, t0 + 2 * hourMs)).map((r) => r.registrationId),
+        [reg3, regOther, regSamePairOtherDev, regNoDev],
+      )
+      const reg3Row = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ muted: Schema.String }),
+        execute: () => sql`SELECT muted FROM push_subscriptions WHERE registration_id = ${reg3}`,
+      })()
+      assert.strictEqual(reg3Row[0]?.muted, "[]")
+      const retired2 = yield* SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({
+          registration_id: Schema.NullOr(Schema.String),
+          pairing_id: Schema.String,
+          owner_session_hash: Schema.String,
+        }),
+        execute: () =>
+          sql`SELECT registration_id, pairing_id, owner_session_hash
+              FROM notice_retired_bindings WHERE registration_id = ${reg2}`,
+      })()
+      assert.deepStrictEqual(retired2, [
+        { registration_id: reg2, pairing_id: pairing2, owner_session_hash: s2.tokenHash },
+      ])
+    }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured, seamSecret, enforced: true })))
+  })
+
+  it.effect("in non-enforced mode, different pairing_id does not retire older row and starts fresh with muted []", () => {
+    const ns = b32(0x92)
+    const lg = b16(0x93)
+    const fenceRef: { current: ExternalNoticeFenceState } = {
+      current: { _tag: "Ready", namespace: ns, launchGeneration: lg },
+    }
+    const captured: Array<CapturedRequest> = []
+    return Effect.gen(function* () {
+      const t0 = 1_800_000_000_000
+      yield* TestClock.setTime(t0)
+      const store = yield* SignedNoticeStore
+      yield* store.ensureSigningKey
+      const relayExpS = String(Math.floor((t0 + 40 * dayMs) / 1000))
+      const devPhone = b32(0x94)
+      const pairing1 = b16(0x95)
+      const pairing2 = b16(0x96)
+
+      const s1 = yield* seedSession(b32(0x97), "pk-ne", t0, { enforced: false, deviceId: devPhone })
+      const r1 = makeP384Recipient()
+      const res1 = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x98),
+          namespace: ns,
+          pairing_id: pairing1,
+          recipient_public_key: r1.publicKeyB97,
+          relay_token: relayTok("ne1"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        s1,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(res1))
+      if (Result.isFailure(res1)) return
+      const reg1 = res1.success.registration.registration_id
+      assert.isTrue(
+        Result.isSuccess(
+          yield* store.setMuted(
+            {
+              operation_id: b16(0x99),
+              namespace: ns,
+              pairing_id: pairing1,
+              registration_id: reg1,
+              recipient_fingerprint: r1.fingerprint,
+              expected_registration_revision: "1",
+              muted: ["approval"],
+            },
+            s1,
+          ),
+        ),
+      )
+
+      const s2 = yield* seedSession(b32(0x9a), "pk-ne", t0 + hourMs, { enforced: false, deviceId: devPhone })
+      const res2 = yield* store.register(
+        {
+          operation: "create",
+          operation_id: b16(0x9b),
+          namespace: ns,
+          pairing_id: pairing2,
+          recipient_public_key: makeP384Recipient().publicKeyB97,
+          relay_token: relayTok("ne2"),
+          relay_expires_at_s: relayExpS,
+          capabilities: { settlement: false },
+        },
+        s2,
+        "scro-ios",
+      )
+      assert.isTrue(Result.isSuccess(res2))
+      if (Result.isFailure(res2)) return
+      assert.deepStrictEqual(res2.success.registration.muted, [])
+      const reg2 = res2.success.registration.registration_id
+      assert.sameMembers(
+        (yield* store.listAlertRecipients(ns, t0 + hourMs)).map((r) => r.registrationId),
+        [reg1, reg2],
+      )
+    }).pipe(Effect.provide(makeAppLayer({ fenceRef, captured })))
   })
 })
