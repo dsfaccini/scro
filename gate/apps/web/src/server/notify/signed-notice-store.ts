@@ -617,6 +617,54 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
           }
         })
 
+      const decodeMutedKinds = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(NoticeKind)))
+
+      const readCarriedMutedInTx = (input: {
+        readonly namespace: string
+        readonly pairingId: string
+        readonly passkeyId: string
+        readonly ownerSessionHash: string
+        readonly sessionDeviceId: string | null | undefined
+        readonly enforced: boolean
+      }) =>
+        Effect.gen(function* () {
+          const empty: ReadonlyArray<NoticeKind> = []
+          // In enforced mode, require a non-empty device_id match so a synced passkey
+          // on another device never leaks mutes across devices (C272).
+          if (
+            input.enforced &&
+            (input.sessionDeviceId === null ||
+              input.sessionDeviceId === undefined ||
+              input.sessionDeviceId.length === 0)
+          ) {
+            return empty
+          }
+          const rows = yield* SqlSchema.findAll({
+            Request: Schema.Void,
+            Result: Schema.Struct({ muted: Schema.String }),
+            execute: () =>
+              sql`SELECT muted
+                  FROM push_subscriptions
+                  WHERE notice_namespace = ${input.namespace}
+                    AND pairing_id = ${input.pairingId}
+                    AND passkey_id = ${input.passkeyId}
+                    AND session_hash != ${input.ownerSessionHash}
+                    AND notice_version = 1
+                    AND status = 'active'
+                    AND NOT EXISTS (
+                      SELECT 1 FROM notice_retired_bindings b
+                      WHERE b.namespace = push_subscriptions.notice_namespace
+                        AND b.registration_id = push_subscriptions.registration_id
+                    )
+                    AND (${input.enforced ? 1 : 0} = 0 OR (device_id IS NOT NULL AND device_id = ${input.sessionDeviceId ?? ""}))
+                  ORDER BY seen_at DESC, created_at DESC
+                  LIMIT 1`,
+          })()
+          const row = rows[0]
+          if (row === undefined) return empty
+          return Option.getOrElse(decodeMutedKinds(row.muted), () => empty)
+        })
+
       const retireSupersededV1RowsInTx = (input: {
         readonly namespace: string
         readonly pairingId: string
@@ -638,10 +686,12 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
           ) {
             return
           }
+          const deviceId = input.sessionDeviceId ?? ""
           const olderRows = yield* SqlSchema.findAll({
             Request: Schema.Void,
             Result: Schema.Struct({
               registration_id: Schema.NullOr(Schema.String),
+              pairing_id: Schema.NullOr(Schema.String),
               recipient_fingerprint: Schema.NullOr(Schema.String),
               session_hash: Schema.String,
               passkey_id: Schema.String,
@@ -649,23 +699,32 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
               legacy_device_key_digest: Schema.NullOr(Schema.String),
             }),
             execute: () =>
-              sql`SELECT registration_id, recipient_fingerprint, session_hash, passkey_id,
+              sql`SELECT registration_id, pairing_id, recipient_fingerprint, session_hash, passkey_id,
                          enrollment_operation_id, legacy_device_key_digest
                   FROM push_subscriptions
                   WHERE notice_namespace = ${input.namespace}
-                    AND pairing_id = ${input.pairingId}
                     AND passkey_id = ${input.passkeyId}
                     AND session_hash != ${input.ownerSessionHash}
                     AND notice_version = 1
                     AND status = 'active'
-                    AND (${input.enforced ? 1 : 0} = 0 OR (device_id IS NOT NULL AND device_id = ${input.sessionDeviceId ?? ""}))`,
+                    AND pairing_id IS NOT NULL
+                    AND (
+                      (${input.enforced ? 1 : 0} = 0 AND pairing_id = ${input.pairingId})
+                      OR (
+                        ${input.enforced ? 1 : 0} = 1
+                        AND device_id IS NOT NULL
+                        AND device_id = ${deviceId}
+                        AND (pairing_id = ${input.pairingId} OR enforcement_generation >= 1)
+                      )
+                    )`,
           })()
           for (const old of olderRows) {
+            if (old.pairing_id === null) continue
             const oldExpiresAtMs = yield* sessionAbsEndMs(old.session_hash, input.now)
             yield* retireV1RowInTx({
               registrationId: old.registration_id,
               namespace: input.namespace,
-              pairingId: input.pairingId,
+              pairingId: old.pairing_id,
               recipientFingerprint: old.recipient_fingerprint,
               ownerSessionHash: old.session_hash,
               passkeyId: old.passkey_id,
@@ -955,6 +1014,14 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                 LIMIT 1
               `
               if (livePairing.length > 0) return Result.fail(conflict("Pairing already has an active registration."))
+              const carriedMuted = yield* readCarriedMutedInTx({
+                namespace: req.namespace,
+                pairingId: req.pairing_id,
+                passkeyId: session.passkeyId,
+                ownerSessionHash: session.tokenHash,
+                sessionDeviceId: session.deviceId,
+                enforced,
+              })
               if (!stagedMode) {
                 yield* retireSupersededV1RowsInTx({
                   namespace: req.namespace,
@@ -984,7 +1051,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                   notice_version, enrollment_operation_id
                 ) VALUES (
                   ${subId}, ${syntheticDeviceKey}, ${req.relay_token}, ${Number(req.relay_expires_at_s)},
-                  ${session.tokenHash}, ${session.passkeyId}, ${now}, ${now}, ${userAgent === null ? null : userAgent.slice(0, 200)}, '[]',
+                  ${session.tokenHash}, ${session.passkeyId}, ${now}, ${now}, ${userAgent === null ? null : userAgent.slice(0, 200)}, ${JSON.stringify(carriedMuted)},
                   ${session.deviceId ?? null}, ${session.bindingId ?? null},
                   ${session.enforcementGeneration ?? 0}, ${session.deviceRevocationVersion ?? 0}, ${session.globalSignoutEpoch ?? 0},
                   ${enforced && !stagedMode ? 1 : 0}, 1, ${destSha}, 'active',
@@ -1001,7 +1068,7 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                 pairingId: req.pairing_id,
                 recipientFingerprint: recipientFp,
                 settlementCapable: req.capabilities.settlement,
-                muted: [],
+                muted: carriedMuted,
               })
               yield* sql`
                 INSERT INTO notice_enrollment_operations (
@@ -1953,8 +2020,6 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
           Effect.map((rows) => (rows[0] === undefined ? Option.none<bigint>() : Option.some(BigInt(rows[0].send_sequence)))),
           Effect.orDie,
         )
-
-      const decodeMutedKinds = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(NoticeKind)))
 
       const SettlementRowSchema = Schema.Struct({
         subscription_id: Schema.String,
