@@ -5,6 +5,41 @@
     "now_s": "1800000030"
   },
   "fixture_version": 1,
+  "lapse_alert": {
+    "apns": {
+      "aps": {
+        "alert": {
+          "body": "Open scro",
+          "title": "scro"
+        },
+        "interruption-level": "active",
+        "mutable-content": 1
+      },
+      "n": "U0NOAWQ6CGdZOuXUxmCXSXKE0xNpDyNchrKU3pJHjkRoKLPrZqSS5Aio57xVPF0mmJLQhaSUBcEI46PjUjXTuw4gv6xppfv___rpMZvM_Zr-S2ChUYUqcWjOkacF6IRSWZ0KCgAgAAAAAAABACAAAAAAAAQAIAAAAAAACgAAAABrSdIAAAAAAGtJ0ngBJgTxUcnrjDGrmC_CU7M-kLi6pGgKtBM6F5ebACTeMYNLxzaLIPa6Xw3xmXOjyGKTCXlL5QYmZzR_cj-HZ3HFHGDolDco724Icom_vF2RkcMjXnaUgvYIN15Uo9gsorLvRE-5ZJorH44dH44fGb0FjuMrFlP_P5GdrUVs9fwYi4cdX3IxDUNmNgapzma5BDQG6cVEoVvmJ1y7PB5A6vtPMudC834zb_hK8TAx1lZxcFyHAZeywgwDy730DQut3MpdRc2dlGhF9PahYyKWfyWLGU7fBg9HuQTUfWzATEvbdo7cDgWXjjk4g9Pt8w2FggQ-MB31C1IZSQbxXbkpm0jKwj2mp76sjCu6-3zU1ShrMo_D4RFYZwFiG88RnQqEWOoxTUThtgpKRsMqyVxL31lpBY-b__tKFOQx4zfjcNRQJbVq9j2sd3Z-MEJVA7fAqd0pjrQiBwdPRd1VrkNsZkMqnHMWUAjP-siRui1r-gKs_tqjkQXhbyKRSxixaV0soRjoVhn2CuNDwg"
+    },
+    "expected": {
+      "alert": {
+        "body": "Open scro to keep getting approval requests on this iPhone.",
+        "purpose": "alert",
+        "title": "Notifications will stop soon",
+        "url": "https://gate.example.test/passkeys",
+        "waits": []
+      },
+      "epoch": "9007199254740993",
+      "expires_at_s": "1800000120",
+      "frame_length": 532,
+      "hpke_length": 294,
+      "issued_at_s": "1800000000",
+      "key_id": "ZqSS5Aio57xVPF0mmJLQhaSUBcEI46PjUjXTuw4gv6w",
+      "namespace": "ZDoIZ1k65dTGYJdJcoTTE2kPI1yGspTekkeORGgos-s",
+      "plaintext_utf8": "{\"body\":\"Open scro to keep getting approval requests on this iPhone.\",\"purpose\":\"alert\",\"title\":\"Notifications will stop soon\",\"url\":\"https://gate.example.test/passkeys\",\"waits\":[]}",
+      "recipient_fingerprint": "aaX7___66TGbzP2a_ktgoVGFKnFozpGnBeiEUlmdCgo",
+      "revision": "9007199254741002",
+      "sequence": "9007199254740996",
+      "version": 1
+    },
+    "notice": "U0NOAWQ6CGdZOuXUxmCXSXKE0xNpDyNchrKU3pJHjkRoKLPrZqSS5Aio57xVPF0mmJLQhaSUBcEI46PjUjXTuw4gv6xppfv___rpMZvM_Zr-S2ChUYUqcWjOkacF6IRSWZ0KCgAgAAAAAAABACAAAAAAAAQAIAAAAAAACgAAAABrSdIAAAAAAGtJ0ngBJgTxUcnrjDGrmC_CU7M-kLi6pGgKtBM6F5ebACTeMYNLxzaLIPa6Xw3xmXOjyGKTCXlL5QYmZzR_cj-HZ3HFHGDolDco724Icom_vF2RkcMjXnaUgvYIN15Uo9gsorLvRE-5ZJorH44dH44fGb0FjuMrFlP_P5GdrUVs9fwYi4cdX3IxDUNmNgapzma5BDQG6cVEoVvmJ1y7PB5A6vtPMudC834zb_hK8TAx1lZxcFyHAZeywgwDy730DQut3MpdRc2dlGhF9PahYyKWfyWLGU7fBg9HuQTUfWzATEvbdo7cDgWXjjk4g9Pt8w2FggQ-MB31C1IZSQbxXbkpm0jKwj2mp76sjCu6-3zU1ShrMo_D4RFYZwFiG88RnQqEWOoxTUThtgpKRsMqyVxL31lpBY-b__tKFOQx4zfjcNRQJbVq9j2sd3Z-MEJVA7fAqd0pjrQiBwdPRd1VrkNsZkMqnHMWUAjP-siRui1r-gKs_tqjkQXhbyKRSxixaV0soRjoVhn2CuNDwg"
+  },
   "negative": [
     {
       "name": "padded_base64url",
