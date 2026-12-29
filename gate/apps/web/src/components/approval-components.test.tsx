@@ -697,6 +697,8 @@ describe("approval page components", () => {
       ]
       assert.deepStrictEqual(order, order.toSorted((a, b) => a - b))
       assert.include(html, 'aria-label="The agent is waiting now."')
+      assert.include(html, 'class="ask-provider-line"')
+      assert.include(html, "<span>GitHub</span>")
       assert.strictEqual(html.split("PR #12 title — From GitHub").length, 2)
       assert.strictEqual(html.split("<span>Head commit</span>").length, 2)
       assert.include(html, 'target="_blank" rel="noopener noreferrer"')

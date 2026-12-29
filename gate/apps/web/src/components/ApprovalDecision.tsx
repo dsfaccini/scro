@@ -32,7 +32,7 @@ import type { ApprovalPick } from "../ui-flows/approval"
 import { DisplayHint } from "./AgentBlock"
 import { AgentWaitIndicator } from "./AgentWaitIndicator"
 import { Icon } from "./icons"
-import { ProviderBadge } from "./ProviderIcon"
+import { ProviderLabel } from "./ProviderIcon"
 import { SeveralWord } from "./SeveralWord"
 import { Ago, Button, ErrorBanner, Field, Hint } from "./ui"
 
@@ -539,7 +539,7 @@ export function ApprovalDecision({
         <div className="ask-anchor">
           <div className="ask-head">
             <span className="ask-head-meta">
-              <ProviderBadge gate={detail.gate} />
+              <ProviderLabel gate={detail.gate} providerHint={detail.targetChips} />
               <span className="ask-head-sep" aria-hidden="true">
                 ·
               </span>

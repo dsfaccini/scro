@@ -1,9 +1,19 @@
 import { useQuery } from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
+import { Link, useRouterState } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
 import { httpVaultUrl } from "../lib/client"
 import { badgeHere } from "../lib/push"
 import { reads } from "../lib/reads"
+import {
+  createOpenSwipe,
+  hasHorizontalScrollAncestor,
+  isInteractiveTarget,
+  isTouchCapable,
+  type OpenSwipeState,
+  shouldCloseSwipe,
+  shouldGuardLeftEdge,
+  updateOpenSwipe,
+} from "../lib/sidebar-swipe"
 import { onReturn, useReads } from "../ui-flows/flow"
 import { Icon, type IconName } from "./icons"
 import { Modal } from "./ui"
@@ -74,8 +84,115 @@ export function Nav() {
 export function Menu() {
   const [open, setOpen] = useState(false)
   const navigated = useRef(false)
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const onNow = pathname === "/approvals" || pathname === "/approvals/"
   const rawVaultUrl = useQuery(reads.session).data?.vaultUrl ?? null
   const vaultLink = httpVaultUrl(rawVaultUrl) === null ? null : rawVaultUrl
+
+  // On /approvals while no modal is open: block WebKit's native left-edge back-swipe
+  // and open the Menu drawer smoothly on a right horizontal swipe.
+  useEffect(() => {
+    if (!onNow || open || !isTouchCapable()) return
+    let tracker: OpenSwipeState | null = null
+    const onStart = (event: TouchEvent) => {
+      if (document.querySelector("dialog[open]") !== null) {
+        tracker = null
+        return
+      }
+      if (event.touches.length !== 1) {
+        tracker = null
+        return
+      }
+      const touch = event.touches[0]
+      if (touch === undefined) return
+      if (shouldGuardLeftEdge(touch.clientX, event.target, event.touches.length)) {
+        event.preventDefault()
+      }
+      if (isInteractiveTarget(event.target) || hasHorizontalScrollAncestor(event.target)) {
+        tracker = null
+        return
+      }
+      tracker = createOpenSwipe(touch.clientX, touch.clientY, event.timeStamp)
+    }
+    const onMove = (event: TouchEvent) => {
+      if (tracker === null || event.touches.length !== 1) return
+      const touch = event.touches[0]
+      if (touch === undefined) return
+      const next = updateOpenSwipe(tracker, touch.clientX, touch.clientY, event.timeStamp)
+      tracker = next.state
+      if (next.shouldOpen) {
+        tracker = null
+        setOpen(true)
+      }
+    }
+    const onEnd = (event: TouchEvent) => {
+      if (tracker === null) return
+      const touch = event.changedTouches[0]
+      if (touch !== undefined) {
+        const next = updateOpenSwipe(tracker, touch.clientX, touch.clientY, event.timeStamp)
+        if (next.shouldOpen) setOpen(true)
+      }
+      tracker = null
+    }
+    const onCancel = () => {
+      tracker = null
+    }
+    document.addEventListener("touchstart", onStart, { passive: false })
+    document.addEventListener("touchmove", onMove, { passive: true })
+    document.addEventListener("touchend", onEnd, { passive: true })
+    document.addEventListener("touchcancel", onCancel, { passive: true })
+    return () => {
+      document.removeEventListener("touchstart", onStart)
+      document.removeEventListener("touchmove", onMove)
+      document.removeEventListener("touchend", onEnd)
+      document.removeEventListener("touchcancel", onCancel)
+    }
+  }, [onNow, open])
+
+  // While Menu is open, swipe left closes it symmetrically through the same setOpen(false) path.
+  useEffect(() => {
+    if (!open || !isTouchCapable()) return
+    let start: { readonly x: number; readonly y: number; readonly at: number } | null = null
+    const onStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) {
+        start = null
+        return
+      }
+      const touch = event.touches[0]
+      if (touch !== undefined) start = { x: touch.clientX, y: touch.clientY, at: event.timeStamp }
+    }
+    const onMove = (event: TouchEvent) => {
+      if (start === null || event.touches.length !== 1) return
+      const touch = event.touches[0]
+      if (touch === undefined) return
+      if (shouldCloseSwipe(touch.clientX - start.x, touch.clientY - start.y, event.timeStamp - start.at)) {
+        start = null
+        setOpen(false)
+      }
+    }
+    const onEnd = (event: TouchEvent) => {
+      if (start === null) return
+      const touch = event.changedTouches[0]
+      if (touch !== undefined && shouldCloseSwipe(touch.clientX - start.x, touch.clientY - start.y, event.timeStamp - start.at)) {
+        setOpen(false)
+      }
+      start = null
+    }
+    const onCancel = () => {
+      start = null
+    }
+    document.addEventListener("touchstart", onStart, { passive: true })
+    document.addEventListener("touchmove", onMove, { passive: true })
+    document.addEventListener("touchend", onEnd, { passive: true })
+    document.addEventListener("touchcancel", onCancel, { passive: true })
+    return () => {
+      document.removeEventListener("touchstart", onStart)
+      document.removeEventListener("touchmove", onMove)
+      document.removeEventListener("touchend", onEnd)
+      document.removeEventListener("touchcancel", onCancel)
+    }
+  }, [open])
+
   const pick = () => {
     navigated.current = true
     setOpen(false)

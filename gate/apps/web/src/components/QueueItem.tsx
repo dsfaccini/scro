@@ -2,9 +2,9 @@ import { quoteSuppliedText, revealInvisible } from "@scro/core"
 import { Link } from "@tanstack/react-router"
 import type { ApprovalSummary } from "../lib/approval-api"
 import { DisplayHint } from "./AgentBlock"
-import { gateName } from "../lib/gate-name"
+import { callerSurfaceOf } from "../lib/gate-name"
 import { Icon } from "./icons"
-import { isGenericProvider, ProviderBadge } from "./ProviderIcon"
+import { ProviderBadge } from "./ProviderIcon"
 import { Ago } from "./ui"
 
 /**
@@ -30,6 +30,7 @@ const sep = "\u00a0· "
  */
 export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSummary; readonly agentId?: string | undefined }) {
   const [action, ...target] = approval.summary.split(" ")
+  const surface = callerSurfaceOf(approval.gate, approval.targetChips)
   const primaryChips = approval.targetChips?.filter((c) => c.tone !== "c" && c.tone !== "plain") ?? []
   // A warning chip names no target, so the target stays in the line above it.
   const namesTarget = primaryChips.some((c) => c.tone !== "warning")
@@ -47,7 +48,7 @@ export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSu
               </span>
             </>
           )}
-          <ProviderBadge gate={approval.gate} />
+          <ProviderBadge gate={approval.gate} providerHint={approval.targetChips} />
           <code className="queue-action">
             <strong>{action}</strong>
             {!namesTarget && target.length > 0 ? ` ${target.join(" ")}` : ""}
@@ -66,9 +67,9 @@ export function QueueItem({ approval, agentId }: { readonly approval: ApprovalSu
           </span>
         )}
         <span className="list-meta">
-          {isGenericProvider(approval.gate) && (
+          {surface.touchLabel && (
             <span className="queue-provider-touch" aria-hidden="true">
-              {gateName(approval.gate)}
+              {surface.label}
               {sep}
             </span>
           )}

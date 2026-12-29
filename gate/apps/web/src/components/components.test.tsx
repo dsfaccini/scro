@@ -16,6 +16,9 @@ import { ProposalEdits } from "./ProposalEdits"
 import { ProposalStatus } from "./ProposalStatus"
 import { RejectProposal } from "./RejectProposal"
 import { ChangesAndSign, ReviewAndSign } from "./ReviewAndSign"
+import { EndedList, HistoryList } from "./Activity"
+import { ProviderLabel } from "./ProviderIcon"
+import { gateName } from "../lib/gate-name"
 import { Hint, type HintEvent, type HintState, nextHint } from "./ui"
 import { VaultLockNotice } from "./VaultLock"
 
@@ -64,6 +67,30 @@ describe("components", () => {
     assert.include(linked, 'href="https://vault.example.com/#passkeys"')
     const unlinked = renderToStaticMarkup(<BackupPasskey vaultUrl={null} />)
     assert.include(unlinked, "Set SCRO_GATE_VAULT_URL")
+  })
+
+  it("renders unified caller surface labels across ProviderLabel and renames route to API key", () => {
+    assert.strictEqual(gateName("route"), "API key")
+    const routeHeader = renderToStaticMarkup(<ProviderLabel gate="route" />)
+    assert.include(routeHeader, "<span>API key</span>")
+    assert.notInclude(routeHeader, ">Route<")
+    const llmHeader = renderToStaticMarkup(<ProviderLabel gate="llm" providerHint={[{ label: "Provider", text: "openai" }]} />)
+    assert.include(llmHeader, "<span>OpenAI · API key</span>")
+    const llmFallback = renderToStaticMarkup(<ProviderLabel gate="llm" />)
+    assert.include(llmFallback, "<span>Direct LLM · API key</span>")
+    const mcpHeader = renderToStaticMarkup(<ProviderLabel gate="mcp" />)
+    assert.include(mcpHeader, 'class="surface-tag" aria-hidden="true">MCP</span>')
+    assert.include(mcpHeader, "<span>MCP server</span>")
+    const pgHeader = renderToStaticMarkup(<ProviderLabel gate="pg" />)
+    assert.include(pgHeader, "<span>PostgreSQL · MCP</span>")
+    const routeCompact = renderToStaticMarkup(<ProviderLabel gate="route" compact />)
+    assert.include(routeCompact, 'class="surface-tag" data-tip="API key"')
+    assert.include(routeCompact, '>KEY</span>')
+    const mcpCompact = renderToStaticMarkup(<ProviderLabel gate="mcp" compact />)
+    assert.include(mcpCompact, 'class="surface-tag" data-tip="MCP server"')
+    assert.include(mcpCompact, '>MCP</span>')
+    assert.isFunction(HistoryList)
+    assert.isFunction(EndedList)
   })
 
   it("F2: the backup passkey prompt waits for the first approval, and stops at two passkeys that unlock", () => {

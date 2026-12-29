@@ -1155,3 +1155,44 @@ test("analyzeRulesProposal shows a changed placement, and a new query placement 
   assert.deepEqual([swapped.widens, swapped.warnings.at(-1).kind], [true, "query_placement"]);
   assert.equal(rm.analyzeRulesProposal({ ...rules(query, header), fields }, rules(ident, header)).widens, false);
 });
+
+test("Vault callerSurfacePrefix labels all 3 caller channels and return redirects use location.replace", () => {
+  const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
+  const labelsMatch = /const GATE_SURFACE_LABELS = \{[\s\S]*?\};/.exec(appSource);
+  const iconsMatch = /const GATE_SURFACE_ICONS = \{[\s\S]*?\};/.exec(appSource);
+  const llmMatch = /const LLM_PROVIDER_LABELS = \{[\s\S]*?\};/.exec(appSource);
+  const surfaceOfMatch = /function callerSurfaceOf\([\s\S]*?\n\}/.exec(appSource);
+  const surfaceIconMatch = /function surfaceIcon\([\s\S]*?\n\}/.exec(appSource);
+  const prefixMatch = /function callerSurfacePrefix\([\s\S]*?\n\}/.exec(appSource);
+  assert.ok(labelsMatch && iconsMatch && llmMatch && surfaceOfMatch && surfaceIconMatch && prefixMatch, "caller surface helpers must exist in app.js");
+  const h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false) });
+  const src = `
+${labelsMatch[0]}
+${iconsMatch[0]}
+${llmMatch[0]}
+${surfaceOfMatch[0]}
+${surfaceIconMatch[0]}
+${prefixMatch[0]}
+return { callerSurfaceOf, callerSurfacePrefix };
+`;
+  const { callerSurfaceOf, callerSurfacePrefix } = new Function("h", src)(h);
+
+  assert.equal(callerSurfaceOf("github").label, "GitHub");
+  assert.equal(callerSurfaceOf("cloudflare").label, "Cloudflare");
+  assert.equal(callerSurfaceOf("route").label, "API key");
+  assert.equal(callerSurfaceOf("route").badge, "KEY");
+  assert.equal(callerSurfaceOf("llm", { actions: [{ provider: "openai" }] }).label, "OpenAI · API key");
+  assert.equal(callerSurfaceOf("llm", { actions: [{}] }).label, "Direct LLM · API key");
+  assert.equal(callerSurfaceOf("mcp").badge, "MCP");
+  assert.equal(callerSurfaceOf("pg").label, "PostgreSQL · MCP");
+  assert.equal(flattenText(callerSurfacePrefix("mcp")), "MCPMCP server");
+  assert.equal(flattenText(callerSurfacePrefix("route")), "API key");
+  assert.equal(flattenText(callerSurfacePrefix("llm", { actions: [{ provider: "anthropic" }] })), "Anthropic · API key");
+
+  // Every post-completion return redirect uses location.replace so Back never lands on a dead ceremony.
+  assert.match(appSource, /window\.location\.replace\(oauthReturn\)/);
+  assert.doesNotMatch(appSource, /window\.location\.assign\(oauthReturn\)/);
+  assert.match(appSource, /if \(back\) location\.replace\(back\)/);
+  assert.doesNotMatch(appSource, /location\.assign\(ret\)/);
+  assert.equal((appSource.match(/location\.replace\(ret\)/g) || []).length, 2);
+});

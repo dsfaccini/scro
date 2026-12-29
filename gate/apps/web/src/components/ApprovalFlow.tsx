@@ -10,7 +10,7 @@ import { Ok } from "../lib/api"
 import { StopAskingReply } from "../lib/approval-api"
 import { approveGroupOnVault, approveOnVault, errorMessage, postJson, RequestFailed, returnMember, vaultHref } from "../lib/client"
 import { desktopClassHere } from "../lib/device"
-import { cameBackToFinished, markFinished, onReturnToFinished, stepBack } from "../lib/finished-approval"
+import { cameBackToFinished, ensurePopTracking, markFinished, onReturnToFinished } from "../lib/finished-approval"
 import { decided, reads } from "../lib/reads"
 import { type ApprovalPage, type ApprovalPick, approvalFlow, approvalReads, keepPick, keptPick } from "../ui-flows/approval"
 import { readCommittedDecision, useApprovalReads, useUiFlow } from "../ui-flows/flow"
@@ -107,19 +107,16 @@ export function ApprovalFlow({ id, moveOn }: { readonly id: string; readonly mov
     if (pick !== undefined) keepPick(id, pick)
   }, [id, pick])
 
-  // Back or a swipe never lands on an approval the person already decided: the page goes one step further back.
-  const [passing] = useState(() => !openedHere.has(id) && cameBackToFinished(id))
+  // Back or a swipe never lands on an approval the person already decided: replace straight to /approvals with zero flash.
+  const [passing, setPassing] = useState(() => cameBackToFinished(id))
   useEffect(() => {
+    ensurePopTracking()
     const list = () => void navigate({ to: "/approvals", replace: true })
-    let stop = passing ? stepBack(list) : undefined
-    const unlisten = onReturnToFinished(id, () => {
-      stop?.()
-      stop = stepBack(list)
+    if (passing) list()
+    return onReturnToFinished(id, () => {
+      setPassing(true)
+      list()
     })
-    return () => {
-      stop?.()
-      unlisten()
-    }
   }, [id, passing, navigate])
 
   // After the person's decision the page goes on, as their setting says, and leaves no entry to come back to.
@@ -306,6 +303,8 @@ export function ApprovalFlow({ id, moveOn }: { readonly id: string; readonly mov
   const liftInstanceBlock = (blockedInstanceId: string) => {
     if (agentId !== undefined) lift.lift({ _tag: "Block", agentId, instanceId: blockedInstanceId })
   }
+
+  if (passing) return null
 
   return (
     <Page>

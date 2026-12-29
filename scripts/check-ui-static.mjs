@@ -534,6 +534,9 @@ if (surface === "all" || surface === "gate") {
       denyBorder: "--deny-border",
       controlBorder: "--control-border",
       scrim: "--scrim",
+      surfaceTagBg: "--surface-tag-bg",
+      surfaceTagFg: "--surface-tag-fg",
+      surfaceTagBorder: "--surface-tag-border",
     },
     dark: {
       accent: "--accent",
@@ -548,6 +551,9 @@ if (surface === "all" || surface === "gate") {
       denyBorder: "--deny-border",
       controlBorder: "--control-border",
       scrim: "--scrim",
+      surfaceTagBg: "--surface-tag-bg",
+      surfaceTagFg: "--surface-tag-fg",
+      surfaceTagBorder: "--surface-tag-border",
     },
     z: sharedZ,
   })
@@ -583,6 +589,9 @@ if (surface === "all" || surface === "proxy") {
       denyBorder: "--danger-border",
       controlBorder: "--control-border",
       scrim: "--scrim",
+      surfaceTagBg: "--surface-tag-bg",
+      surfaceTagFg: "--surface-tag-fg",
+      surfaceTagBorder: "--surface-tag-border",
     },
     dark: {
       accent: "--accent",
@@ -597,6 +606,9 @@ if (surface === "all" || surface === "proxy") {
       denyBorder: "--danger-border",
       controlBorder: "--control-border",
       scrim: "--scrim",
+      surfaceTagBg: "--surface-tag-bg",
+      surfaceTagFg: "--surface-tag-fg",
+      surfaceTagBorder: "--surface-tag-border",
     },
     z: sharedZ,
   })

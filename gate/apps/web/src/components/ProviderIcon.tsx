@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { gateName } from "../lib/gate-name"
+import { callerSurfaceOf, type ProviderHint } from "../lib/gate-name"
 
 // Provider marks for approval queue rows (Now / ApprovalView). Brand marks
 // adapt dark ink paths to currentColor so light and dark themes stay crisp;
@@ -118,14 +118,13 @@ const lineMarks: Readonly<Record<string, ReactNode>> = {
   ),
   route: (
     <>
-      <circle cx="12" cy="12" r="9" />
-      <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+      <circle cx="8" cy="15" r="4" />
+      <path d="m11 12 9-9" />
+      <path d="m17 6 3 3" />
+      <path d="m15 8 2 2" />
     </>
   ),
 }
-
-/** Whether `gate` renders a generic line icon rather than a recognizable brand mark. */
-export const isGenericProvider = (gate: string): boolean => !Object.hasOwn(brandMarks, gate)
 
 export function ProviderIcon({ gate }: { readonly gate: string }) {
   const brand = Object.hasOwn(brandMarks, gate) ? brandMarks[gate] : undefined
@@ -156,13 +155,74 @@ export function ProviderIcon({ gate }: { readonly gate: string }) {
   )
 }
 
-/** Non-interactive provider mark with hover tooltip + screen-reader name (safe inside a card Link). */
-export function ProviderBadge({ gate }: { readonly gate: string }) {
-  const name = gateName(gate)
+/** Non-interactive provider or channel mark with hover tooltip + screen-reader name (safe inside a card Link). */
+export function ProviderBadge({ gate, providerHint }: { readonly gate: string; readonly providerHint?: ProviderHint }) {
+  const surface = callerSurfaceOf(gate, providerHint)
+  if (surface.badge === "KEY") {
+    return (
+      <span className="surface-tag" data-tip={surface.tooltip}>
+        <ProviderIcon gate="route" />
+        <span aria-hidden="true">KEY</span>
+        <span className="visually-hidden">{surface.label}</span>
+      </span>
+    )
+  }
+  if (surface.badge === "MCP") {
+    return (
+      <span className="surface-tag" data-tip={surface.tooltip}>
+        <span aria-hidden="true">MCP</span>
+        <span className="visually-hidden">{surface.tooltip}</span>
+      </span>
+    )
+  }
   return (
-    <span className="gate-badge" data-tip={name}>
+    <span className="gate-badge" data-tip={surface.tooltip}>
       <ProviderIcon gate={gate} />
-      <span className="visually-hidden">{name}</span>
+      <span className="visually-hidden">{surface.label}</span>
+    </span>
+  )
+}
+
+/** Inline `[Mark] Provider [· Channel]` header/list label; `compact` uses `[KEY]`/`[MCP]` tags without duplicate text. */
+export function ProviderLabel({
+  gate,
+  providerHint,
+  compact = false,
+}: {
+  readonly gate: string
+  readonly providerHint?: ProviderHint
+  readonly compact?: boolean
+}) {
+  const surface = callerSurfaceOf(gate, providerHint)
+  if (compact && surface.badge !== undefined) {
+    return <ProviderBadge gate={gate} providerHint={providerHint} />
+  }
+  if (surface.kind === "api-key") {
+    return (
+      <span className="ask-provider-line">
+        <span className="gate-badge" aria-hidden="true">
+          <ProviderIcon gate="route" />
+        </span>
+        <span>{surface.label}</span>
+      </span>
+    )
+  }
+  if (surface.badge === "MCP") {
+    return (
+      <span className="ask-provider-line">
+        <span className="surface-tag" aria-hidden="true">
+          MCP
+        </span>
+        <span>MCP server</span>
+      </span>
+    )
+  }
+  return (
+    <span className="ask-provider-line">
+      <span className="gate-badge" aria-hidden="true">
+        <ProviderIcon gate={gate} />
+      </span>
+      <span>{surface.label}</span>
     </span>
   )
 }

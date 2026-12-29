@@ -1512,6 +1512,12 @@ describe("phone layout", () => {
     await burger.click()
     const menu = page.getByRole("dialog", { name: "Menu" })
     await menu.getByRole("link", { name: "Passkeys" }).waitFor()
+    await page.waitForFunction(() => {
+      const el = document.querySelector("dialog.modal.modal-side[open]")
+      if (!el) return false
+      const t = getComputedStyle(el).transform
+      return t === "none" || t === "matrix(1, 0, 0, 1, 0, 0)"
+    })
     // The vault page opens from the menu too (C228), at the address the session read names.
     assert.strictEqual(await menu.getByRole("link", { name: "Vault page" }).getAttribute("href"), vaultOrigin)
     const panel = await menu.boundingBox()
@@ -1563,6 +1569,95 @@ describe("phone layout", () => {
     await fitsWidth("the notifications dialog")
     await page.keyboard.press("Escape")
     assert.deepStrictEqual(errors, [])
+  })
+
+  it("touch swipe opens Menu from the left edge on Now, ignores vertical scroll, and closes on swipe left", async () => {
+    const errors: Array<string> = []
+    page.on("pageerror", (error) => errors.push(String(error)))
+    await page.setViewportSize(phone)
+    await page.goto(`${origin}/approvals`)
+    await page.getByRole("heading", { name: "Now", level: 1 }).waitFor()
+    const overscroll = await page.evaluate(() => ({
+      html: getComputedStyle(document.documentElement).overscrollBehaviorX,
+      body: getComputedStyle(document.body).overscrollBehaviorX,
+    }))
+    assert.strictEqual(overscroll.html, "none")
+    assert.strictEqual(overscroll.body, "none")
+
+    // Verify left-edge touchstart suppresses native WebKit back-swipe on non-interactive surface only.
+    const guard = await page.evaluate(() => {
+      const dispatch = (target: Element, clientX: number): boolean => {
+        const touch = new Touch({ identifier: 1, target, clientX, clientY: 320, screenX: clientX, screenY: 320, pageX: clientX, pageY: 320 })
+        const ev = new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [touch], targetTouches: [touch], changedTouches: [touch] })
+        target.dispatchEvent(ev)
+        return ev.defaultPrevented
+      }
+      const burger = document.querySelector("button.burger")
+      const main = document.getElementById("main")
+      return {
+        edgeOnMain: main !== null ? dispatch(main, 12) : false,
+        midOnMain: main !== null ? dispatch(main, 60) : true,
+        edgeOnButton: burger !== null ? dispatch(burger, 12) : true,
+      }
+    })
+    assert.isTrue(guard.edgeOnMain, "left-edge touchstart on /approvals main must call preventDefault")
+    assert.isFalse(guard.midOnMain, "touchstart outside left edge must not call preventDefault")
+    assert.isFalse(guard.edgeOnButton, "left-edge touchstart on interactive button must not call preventDefault")
+
+    const cdp = await page.context().newCDPSession(page)
+    const swipe = async (x0: number, y0: number, x1: number, y1: number, steps = 6) => {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x0, y: y0 }] })
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x: Math.round(x0 + (x1 - x0) * t), y: Math.round(y0 + (y1 - y0) * t) }],
+        })
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    }
+
+    const menu = page.getByRole("dialog", { name: "Menu" })
+    // Vertical scroll gesture near left edge must NOT open Menu.
+    await swipe(16, 300, 20, 440)
+    assert.isFalse(await menu.isVisible(), "vertical swipe must not open Menu")
+    // Horizontal right swipe from left edge opens Menu cleanly.
+    await swipe(14, 320, 120, 324)
+    await menu.waitFor({ state: "visible" })
+    await page.waitForFunction(() => {
+      const el = document.querySelector("dialog.modal.modal-side[open]")
+      if (!el) return false
+      const t = getComputedStyle(el).transform
+      return t === "none" || t === "matrix(1, 0, 0, 1, 0, 0)"
+    })
+    const box = await menu.boundingBox()
+    assert.strictEqual(box?.x, 0)
+    // Symmetrical left swipe closes Menu cleanly.
+    await swipe(220, 320, 60, 322)
+    await menu.waitFor({ state: "hidden" })
+    await cdp.detach()
+    assert.deepStrictEqual(errors, [])
+  })
+
+  it("Back navigation onto a finished approval skips straight to /approvals with zero flash", async () => {
+    const approvalId = await holdAuthorize(
+      origin,
+      authorizeCall("laptop-back-test", "POST", "https://api.github.com/repos/acme/widgets/labels", JSON.stringify({ name: "skip-me" })),
+      held.signal,
+    )
+    await page.setViewportSize(phone)
+    await page.goto(`${origin}/approvals/${approvalId}`)
+    await page.locator('[data-flow="approval"][data-read-seq="1"]').waitFor()
+    // Mark approval finished as the vault hand-off return flow does.
+    await page.evaluate((id) => sessionStorage.setItem(`scro.approval-finished.${id}`, "1"), approvalId)
+    // Navigate forward via Menu -> History (push) so the finished approval sits one step behind in SPA history.
+    await page.getByRole("button", { name: "Menu" }).click()
+    await page.getByRole("dialog", { name: "Menu" }).getByRole("link", { name: "History" }).click()
+    await page.waitForURL(/\/history/)
+    // SPA Back (popstate) must skip the finished approval and replace straight to /approvals.
+    await page.goBack()
+    await page.waitForURL(/\/approvals\/?$/)
+    assert.strictEqual(await page.getByRole("button", { name: "Review and approve", exact: true }).count(), 0)
   })
 
   it("C273: a policy change that would let a denied request through lists the deny with Ask me again, and signs only once it is lifted", async () => {

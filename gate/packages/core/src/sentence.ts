@@ -57,14 +57,14 @@ export const sentenceLabel = (parts: Sentence): string => {
 export const sentenceVerbs: ReadonlySet<string> = new Set(
   (
     "abort accept activate add advertise allocate apply approve archive assign associate attach authorize backup batch begin bulk " +
-    "bundle buy cancel change charge clear close comment commit complete configure confirm converse convert copy count create " +
-    "deactivate deallocate decode decrypt delete deploy deprovision deregister describe destroy detach disable disassociate " +
-    "dismiss download edit embed enable encrypt enroll execute expire export extend fetch finish fork generate get give import insert " +
-    "install invalidate invite invoke issue join kick label leave list lock make mark merge mint modify monitor move open pass " +
+    "bundle buy cancel change charge clear close comment commit complete configure confirm control converse convert copy count create " +
+    "deactivate deallocate decode decrypt delete deploy deprovision deregister describe destroy detach disable disassociate dispatch " +
+    "dismiss download edit embed enable encrypt enroll execute expire export extend expose fetch finish fork generate get give import insert " +
+    "install invalidate invite invoke issue join kick label leave list lock make manage mark merge mint modify monitor move open organize pass " +
     "patch pause pin post predict provision publish purchase purge push put query re-run read reboot rebuild register reject " +
     "release remove rename renew reopen replace replicate report request rerun reset resize resolve restart restore resume retry " +
     "revoke roll rotate run scale schedule search select send set share sign start stop stream submit subscribe suspend swap sync " +
-    "tag take terminate transfer trigger turn unarchive unassign undelete undeploy uninstall unlabel unlink unlock unmerge " +
+    "tag tail take terminate transfer trash trigger turn unarchive unassign undelete undeploy uninstall unlabel unlink unlock unmerge " +
     "unmonitor unpin unpublish unshare unsubscribe untag unwrap update upgrade upload use validate verify watch withdraw wrap " +
     "write"
   ).split(" "),
