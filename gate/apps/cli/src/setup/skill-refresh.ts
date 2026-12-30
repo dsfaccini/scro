@@ -1,0 +1,203 @@
+/**
+ * Keeps installed copies of the agent skill current after an upgrade of the
+ * CLI (C-skill-auto-refresh). `scro setup skill` records the digest of each
+ * file it wrote in `~/.config/scro/skill-installs.json`. `scro run` replaces
+ * a copy that an older CLI wrote while every file still has its recorded
+ * digest, and names any other stale copy once per CLI version. The record is
+ * outside the skill directory, so that directory holds the skill alone.
+ */
+import { createHash } from "node:crypto"
+import { lstat, mkdir, readdir, readFile, realpath, unlink } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { Effect, Result, Schema } from "effect"
+import packageJson from "../../package.json" with { type: "json" }
+import { CONFINEMENT_ACTIVE_ENV } from "../confinement"
+import { writeAtomically } from "../intake/rewrite"
+import { AgentMachine, displayPath } from "../intake/source"
+import { referenceFiles, skillText } from "./skill-files"
+
+/** A CLI's version, its skill's files by path from the skill directory, and the `SKILL.md` digests of releases that kept no record. */
+export interface BuiltSkill {
+  readonly version: string
+  readonly files: Readonly<Record<string, string>>
+  readonly unrecorded: ReadonlySet<string>
+}
+
+const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex")
+
+/** The SHA-256 of `SKILL.md` in v0.7.0 to v0.13.3, which wrote that one file and no record. Later releases record what they write, so this set never grows. */
+const unrecordedReleases: ReadonlySet<string> = new Set([
+  "933fc0b2bba741506e176903adf3a1e483ff14996211248dae1e26320081f1d4",
+  "0eeb1f42add0850248c53d2362b09ab58d5e3702d3bfdc26ec0c73ab116d966f",
+  "1c6b324d65fee17d69a882c040f028ef975e234ce05fa6e1d88a095c32c9943a",
+  "a4a7d362430e7592c06c5211e0bc89ed67fa4f979f5b823ef875a03e089c99ed",
+  "f604ec70ba2b8424746630c95ca1566d41b7c41ce9361802abc1126eda72d247",
+  "0391087a4b2507f664b9b26b7ded1c35b4c5509e4b30d4113710cfd8be7c86d6",
+])
+
+const builtSkill: BuiltSkill = {
+  version: packageJson.version,
+  files: { ...referenceFiles, "SKILL.md": skillText },
+  unrecorded: unrecordedReleases,
+}
+
+const Install = Schema.Struct({
+  /** The CLI version that last wrote the copy, or found it current; absent when none did. */
+  cli: Schema.optionalKey(Schema.String),
+  /** The SHA-256 of each file that CLI wrote, by path from the skill directory. */
+  files: Schema.Record(Schema.String, Schema.String),
+  /** The CLI version that last said it did not update this copy, so it says so once. */
+  notified: Schema.optionalKey(Schema.String),
+})
+type Install = typeof Install.Type
+
+/** The record: each skill directory's install, by absolute path. */
+const Installs = Schema.Record(Schema.String, Install)
+type Installs = typeof Installs.Type
+
+export const skillInstallsPath = (home: string) => join(home, ".config", "scro", "skill-installs.json")
+
+const readInstalls = async (home: string): Promise<Installs> => {
+  const text = await readFile(skillInstallsPath(home), "utf8").catch(() => "{}")
+  return Result.getOrElse(Schema.decodeUnknownResult(Schema.fromJsonString(Installs))(text), () => ({}))
+}
+
+/** Merges `changes` into the record. False when the record cannot be written. */
+const recordInstalls = async (home: string, changes: Installs): Promise<boolean> => {
+  const path = skillInstallsPath(home)
+  try {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+    const installs = { ...(await readInstalls(home)), ...changes }
+    await writeAtomically(path, new TextEncoder().encode(`${JSON.stringify(installs, null, 2)}\n`), 0o600, "skill")
+    return true
+  } catch {
+    return false
+  }
+}
+
+const installOf = (built: BuiltSkill) => ({
+  cli: built.version,
+  files: Object.fromEntries(Object.entries(built.files).map(([path, text]) => [path, sha256(text)])),
+})
+
+/** Records that each of `dirs` holds this CLI's skill. */
+export const recordSkillInstalls = (home: string, dirs: ReadonlyArray<string>) =>
+  dirs.length === 0
+    ? Effect.succeed(true)
+    : Effect.promise(() => recordInstalls(home, Object.fromEntries(dirs.map((dir) => [dir, installOf(builtSkill)]))))
+
+/** Whether version `a` comes after `b`; a prerelease comes before its release. */
+export const isNewerVersion = (a: string, b: string): boolean => {
+  const parse = (version: string) => {
+    const [core = "", ...pre] = version.split("-")
+    return { core, pre: pre.join("-") }
+  }
+  const [x, y] = [parse(a), parse(b)]
+  const byCore = x.core.localeCompare(y.core, "en", { numeric: true })
+  if (byCore !== 0) return byCore > 0
+  if (x.pre === "" || y.pre === "") return x.pre === "" && y.pre !== ""
+  return x.pre.localeCompare(y.pre, "en", { numeric: true }) > 0
+}
+
+const isLink = (path: string) => lstat(path).then((s) => s.isSymbolicLink(), () => false)
+
+/** Whether the skill directory or its parent `skills/` is a symlink. */
+const isLinkedDir = async (dir: string) => (await isLink(dir)) || (await isLink(dirname(dir)))
+
+/** What `readCopy` holds for a file or directory it cannot read, a dangling symlink included: no digest, so it counts as edited. */
+const unreadable = "unreadable"
+
+const isMissing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT"
+
+/** The digest of `SKILL.md` and of each `.md` file in `references/`, by path from `dir`; empty where no skill is installed. */
+const readCopy = async (dir: string): Promise<ReadonlyMap<string, string>> => {
+  const found = new Map<string, string>()
+  const main = await readFile(join(dir, "SKILL.md")).then(sha256, (error: unknown) => (isMissing(error) ? undefined : unreadable))
+  if (main === undefined) return found
+  found.set("SKILL.md", main)
+  const names = await readdir(join(dir, "references")).catch((error: unknown) => (isMissing(error) ? [] : undefined))
+  if (names === undefined) return found.set("references", unreadable)
+  for (const name of names.filter((n) => n.endsWith(".md"))) {
+    found.set(`references/${name}`, await readFile(join(dir, "references", name)).then(sha256, () => unreadable))
+  }
+  return found
+}
+
+/** Writes the files that differ, `SKILL.md` last so it never names a missing reference, then removes the references this version lacks. */
+const replaceCopy = async (dir: string, built: BuiltSkill, digests: Install["files"], found: ReadonlyMap<string, string>) => {
+  await mkdir(join(dir, "references"), { recursive: true })
+  const files = Object.entries(built.files).toSorted(([a], [b]) => Number(a === "SKILL.md") - Number(b === "SKILL.md"))
+  for (const [path, text] of files) {
+    if (found.get(path) !== digests[path]) await writeAtomically(join(dir, path), new TextEncoder().encode(text), 0o644, "skill")
+  }
+  for (const path of found.keys()) {
+    if (digests[path] === undefined) await unlink(join(dir, path))
+  }
+}
+
+/** Brings one copy up to `built`, and returns the line to print, if any. */
+const refreshCopy = async (home: string, dir: string, install: Install | undefined, built: BuiltSkill): Promise<string | undefined> => {
+  const found = await readCopy(dir)
+  const main = found.get("SKILL.md")
+  if (main === undefined) return undefined
+  const current = installOf(built)
+  const paths = new Set([...found.keys(), ...Object.keys(current.files)])
+  if ([...paths].every((path) => found.get(path) === current.files[path])) {
+    await recordInstalls(home, { [dir]: current })
+    return undefined
+  }
+  const written = install?.files ?? (built.unrecorded.has(main) ? { "SKILL.md": main } : {})
+  // A file with this version's text is one an interrupted refresh wrote.
+  const unmodified = [...found].every(([path, digest]) => digest === written[path] || digest === current.files[path])
+  const links = await Promise.all([join(dir, "references"), ...[...found.keys()].map((path) => join(dir, path))].map(isLink))
+  const linked = links.includes(true) || (await isLinkedDir(dir))
+  const name = displayPath(join(dir, "SKILL.md"), home)
+  const say = install?.notified !== built.version
+  if (unmodified && !linked) {
+    if (await replaceCopy(dir, built, current.files, found).then(() => true, () => false)) {
+      await recordInstalls(home, { [dir]: current })
+      return `scro: updated the agent skill ${name} to scro v${built.version}. Read it again.`
+    }
+    // The files it did write are scro's too, so the next run, of this version or a later one, tries again.
+    const now = await readCopy(dir)
+    const files = Object.fromEntries([...now].map(([path, digest]) => [path, digest === current.files[path] ? digest : (written[path] ?? digest)]))
+    const noted = await recordInstalls(home, { [dir]: { ...install, files, notified: built.version } })
+    return say && noted ? `scro: could not update the agent skill ${name} to scro v${built.version}. scro skill prints the current one; scro setup skill says what failed.` : undefined
+  }
+  // Recorded before it is said: a home that takes no writes would repeat the line on every command.
+  if (!say || !(await recordInstalls(home, { [dir]: { ...install, files: written, notified: built.version } }))) return undefined
+  return `scro: the agent skill ${name} is not the one of scro v${built.version}. scro left it, because it was edited or is a symlink. scro skill prints the current one; scro setup skill replaces an edited copy.`
+}
+
+/**
+ * Brings the copies in `dirs` up to `built`, and returns the lines to print.
+ * It installs no skill where none is, writes through no symlink, and leaves
+ * a copy a newer CLI wrote.
+ */
+export const refreshSkillDirs = async (home: string, dirs: ReadonlyArray<string>, built: BuiltSkill = builtSkill): Promise<ReadonlyArray<string>> => {
+  const installs = await readInstalls(home)
+  const due = [...new Set(dirs)].filter((dir) => {
+    const install = installs[dir]
+    return install?.cli === undefined || isNewerVersion(built.version, install.cli)
+  })
+  const lines: Array<string> = []
+  for (const dir of due) {
+    // A link to another of `dirs` follows that copy.
+    if (await isLinkedDir(dir)) {
+      const target = await realpath(dir).catch(() => undefined)
+      const others = await Promise.all(dirs.filter((other) => other !== dir).map((other) => realpath(other).catch(() => undefined)))
+      if (target !== undefined && others.includes(target)) continue
+    }
+    const line = await refreshCopy(home, dir, installs[dir], built)
+    if (line !== undefined) lines.push(line)
+  }
+  return lines
+}
+
+/** Refreshes the copies in `dirs`. An error never stops the command that asked, and a confined run writes nothing. */
+export const refreshSkills = (dirs: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const machine = yield* AgentMachine
+    if ((machine.env[CONFINEMENT_ACTIVE_ENV] ?? "") !== "") return []
+    return yield* Effect.promise(() => refreshSkillDirs(machine.home, dirs).catch((): ReadonlyArray<string> => []))
+  })

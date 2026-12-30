@@ -72,7 +72,8 @@ downloads take their own minutes.
    with `npm install -g @scro/cli` or `uv tool install scro`, and run
    `scro setup skill`: it writes the agent skill of the CLI's
    version for Claude Code and for the harnesses that read `~/.agents/skills`,
-   Codex among them. Run it again after each upgrade of the CLI. Step 6 of
+   Codex among them. After an upgrade of the CLI past v0.13.3, `scro run`
+   updates the copies nobody edited. Step 6 of
    `docs/deploy/vm.md` shows both. Then clear gh's own login with
    `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`, so no GitHub token is left
    there: without `--no-revoke`, gh 2.106.0 and later also revoke the token

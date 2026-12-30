@@ -30,7 +30,7 @@ import {
   parseCredentialRestriction,
   parseForwarderProxyUrl,
 } from "./forwarder/session-client"
-import { envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
+import { envFileOf, proxyFromEnvFile, runWithEnvFile, subcommandOf, withEnvFileLoaded } from "./run"
 import { proxyUrlOf, readEnvFile } from "./keys/env-file"
 import { AgentMachine } from "./intake/source"
 import { checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
@@ -96,7 +96,7 @@ import { setupGoogleWorkspace } from "./setup/google-workspace"
 import { cloudflarePageSteps, cloudflareTokenPage, cloudflareTokenUrl, parsePermissions } from "./setup/cloudflare-token"
 import { githubTokenUrl } from "./setup/github-token"
 import { mintRequest, mintRequestLines } from "./setup/mint-request"
-import { checkSkills, setupSkill, skillBody, skillLines } from "./setup/skill"
+import { checkSkills, refreshInstalledSkills, setupSkill, skillBody, skillLines } from "./setup/skill"
 import { skillReferences } from "./setup/skill-files"
 import {
   canAction,
@@ -1259,7 +1259,7 @@ const setupSkillCommand = Command.make("skill", {}, () =>
     [
       "Write the agent skill of this CLI's version, SKILL.md and its references, to the skill directories of the harnesses on this machine, and print each SKILL.md it wrote:",
       "Claude Code's (~/.claude/skills/scro, or under CLAUDE_CONFIG_DIR) where its directory exists, and ~/.agents/skills/scro, which Codex, opencode, Gemini CLI and pi read.",
-      "Run it after each install or upgrade of the CLI; no other command writes a skill. A second run changes nothing.",
+      "Run it after you install the CLI. After an upgrade, scro run updates the copies nobody edited. A second run changes nothing.",
     ].join(" "),
   ),
 )
@@ -2951,6 +2951,7 @@ const runCommand = Command.make(
       Effect.gen(function* () {
         const ttlMs = Option.isSome(ttl) ? yield* parseDuration(ttl.value) : undefined
         const ttlSeconds = ttlMs === undefined ? undefined : Math.max(1, Math.floor(ttlMs / 1000))
+        for (const line of yield* refreshInstalledSkills) yield* Console.error(escapeTerminal(line))
         const outcome = yield* runWithEnvFile(command, Option.getOrUndefined(agent), Option.getOrUndefined(label), {
           session,
           isolated,
@@ -2973,6 +2974,7 @@ const runCommand = Command.make(
       "With --label NAME (or SCRO_SESSION_LABEL), attaches a display-only session label to requests for approval and History screens.",
       "On a key-bound forwarded machine, --session, --isolated, --only, --no-credentials, and --ttl run the command inside a locally minted forwarder session that can only narrow — never widen — credentials or expiry.",
       "First it rewrites the env file as scro setup env does (skipped inside a scoped session), and says so on stderr only when the file changed.",
+      "After an upgrade of the CLI, it also replaces each installed copy of the agent skill that an older CLI wrote and nobody edited, and names an edited copy once.",
       "scro run exits with the command's exit code, or 128 plus the number of the signal that ended it.",
     ].join(" "),
   ),
@@ -3524,6 +3526,22 @@ export const scro = Command.make("scro").pipe(
 
 const runCommandLine = Command.runWith(scro, { version })
 
+/** A proposal id from before the `prp_` prefix that begins with `-`: 16 random bytes as base64url. */
+const dashedProposalId = /^-[A-Za-z0-9_-]{21}$/
+
+/**
+ * `args` with a proposal id that begins with `-` moved behind `--` for `scro policy withdraw`, so
+ * the parser reads it as the id and not as a cluster of short flags, such as `-v`.
+ */
+const withProposalIdOperand = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const id = args.find((arg) => dashedProposalId.test(arg))
+  if (id === undefined || args.includes("--")) return args
+  const rest = args.filter((arg) => arg !== id)
+  const start = rest.indexOf("policy")
+  if (subcommandOf(rest) !== "policy" || subcommandOf(rest.slice(start + 1)) !== "withdraw") return args
+  return [...rest, "--", id]
+}
+
 /** A run of `scro`; named, since the wizard runs `scro` again. */
 type ScroRun = Effect.Effect<void, Effect.Error<ReturnType<typeof runCommandLine>>, Effect.Services<ReturnType<typeof runCommandLine>>>
 
@@ -3535,7 +3553,7 @@ export const runScro = (args: ReadonlyArray<string>): ScroRun =>
       flag: GlobalFlag.Wizard.flag,
       run: (_, { commandPath }) => Ref.set(asked, Option.some(commandPath)),
     })
-    yield* runCommandLine(args).pipe(
+    yield* runCommandLine(withProposalIdOperand(args)).pipe(
       Effect.provideService(
         CliConfig.CliConfig,
         CliConfig.make({ builtIns: GlobalFlag.BuiltIns.map((flag) => (flag === GlobalFlag.Wizard ? wizard : flag)) }),

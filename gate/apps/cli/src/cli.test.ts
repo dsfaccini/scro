@@ -53,6 +53,7 @@ import { cloudflareDefaultPolicy, type CloudflareRule } from "@scro/core/cloudfl
 import { assert, describe, it } from "@effect/vitest"
 import { Clock, Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
 import type { Command } from "effect/cli"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { scro, version } from "./cli"
 import { formatActions, formatCan, formatProposals } from "./format"
@@ -502,6 +503,8 @@ describe("scro", () => {
       )
       assert.strictEqual(createdRes.code, 0, createdRes.err.join("\n"))
       const created = yield* json(ProposalCreated)(createdRes)
+
+      assert.match(created.id, /^prp_[A-Za-z0-9_-]{22}$/)
 
       // Withdraw via `scro policy withdraw <id>` and confirm `proposals` prints withdrawn.
       const withdrewRes = yield* run(url, "policy", "withdraw", created.id)
@@ -982,6 +985,63 @@ const opened = (browser: TestBrowser, request: typeof merge) =>
     return id
   })
 
+describe("scro policy withdraw with an id from before the prp_ prefix", () => {
+  // The second id reads as a long flag, the first as a cluster of short ones that holds -v.
+  for (const legacyId of ["-X6HfTvTIVb9nicjZ2NezA", "--6HfTvTIVb9nicjZ2NezA"]) {
+    it.effect(`withdraws ${legacyId}, with and without --, and with flags on either side`, () =>
+      Effect.gen(function* () {
+        const url = yield* serveAgentApi("laptop")
+        const sql = yield* SqlClient.SqlClient
+        const edits = tempFile("edits.json", JSON.stringify([{ _tag: "AddRule", rule: { action: "label.manage", repo: "octo/hello", mode: "allow" } }]))
+        const created = yield* json(ProposalCreated)(yield* run(url, "policy", "propose", edits, "--reason", "Manage labels", "--json"))
+        yield* sql`UPDATE proposals SET id = ${legacyId} WHERE id = ${created.id}`
+
+        const plain = yield* run(url, "policy", "withdraw", legacyId)
+        assert.strictEqual(plain.code, 0, plain.err.join("\n"))
+        assert.deepStrictEqual(plain.out, [`withdrawn proposal ${legacyId} (github)`])
+        for (const args of [
+          ["policy", "withdraw", "--", legacyId],
+          ["policy", "withdraw", legacyId, "--json"],
+          ["--json", "policy", "withdraw", legacyId],
+          ["--log-level", "error", "policy", "withdraw", "--json", legacyId],
+        ]) {
+          const again = yield* run(url, ...args)
+          assert.strictEqual(again.code, 0, args.join(" "))
+          assert.include(again.out.join("\n"), legacyId)
+        }
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    )
+  }
+
+  it.effect("still prints the version and the help for flags", () =>
+    Effect.gen(function* () {
+      const versioned = yield* run("http://127.0.0.1:1", "policy", "withdraw", "-v")
+      assert.include(versioned.out.join("\n"), version)
+      const help = yield* run("http://127.0.0.1:1", "policy", "withdraw", "--help")
+      assert.include(help.out.join("\n"), "proposal-id")
+    }),
+  )
+})
+
+describe("scro bundle propose --wait", () => {
+  it.effect("prints the id and the link before it waits, and keeps --json's stdout one document", () =>
+    Effect.gen(function* () {
+      yield* setUpPhone
+      const url = yield* serveAgentApi("laptop")
+      const member = JSON.stringify({
+        gate: "github",
+        scope: { action: "pr.merge", repo: "octo/hello", wholeRepo: false, targets: { base: "main", fork: false, sensitive: false } },
+      })
+      const waited = yield* run(url, "bundle", "propose", "demo", "--minutes", "15", "--uses", "3", "--member", member, "--wait", "--timeout", "0s", "--json")
+      assert.strictEqual(waited.code, 2)
+      assert.match(waited.err[0] ?? "", /^proposal: bdp_/)
+      assert.strictEqual(waited.err[1], "review on scro: http://localhost:3000/approvals")
+      const reply = yield* json(Schema.Struct({ proposal: Schema.Struct({ status: Schema.String }) }))(waited)
+      assert.strictEqual(reply.proposal.status, "pending")
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  )
+})
+
 describe("scro approvals and wait", () => {
 
   it.effect("approvals lists what the person must decide and wait follows the decision", () =>
@@ -1172,7 +1232,7 @@ describe("scro --json", () => {
         ["policy check", ["pr.merge", "octo/hello#12"], CanAnswer],
         ["policy propose", [edits, "--reason", "Manage labels on octo/hello"], ProposalCreated],
         ["policy proposals", [], AgentProposals],
-        ["policy withdraw", ["--", toWithdraw.id], AgentProposal],
+        ["policy withdraw", [toWithdraw.id], AgentProposal],
         ["bundle list", [], Schema.Struct({ templates: Schema.Array(Schema.Unknown), proposals: Schema.Array(Schema.Unknown), activations: Schema.Array(Schema.Unknown) })],
         ["branch list", [], Schema.Struct({ frozenBranches: Schema.Array(AgentFrozenBranch) })],
         ["branch unfreeze", ["octo/hello#12"], UnfreezeRequested],

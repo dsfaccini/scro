@@ -88,6 +88,10 @@ GitHub's policy:
   or `"word"`, which matches only where no letter, digit, `-`, `_` or `/`
   touches the command. `SetChatopsMatch` changes the match of a command the
   policy has, and keeps its action.
+- A rule on `bot.invoke` can allow one command of one bot on a repo, such as
+  `@coderabbitai review`: then a comment that is exactly that command goes
+  through, and any other text to the bot still asks. Check with
+  `scro policy check bot.invoke owner/repo#12 --bot @coderabbitai --command review`.
 - When a text asks for `bot.invoke` only because a link or a model id holds
   `/gemini`, and `scro policy show --json` shows `/gemini` without
   `"match":"word"`, propose `SetChatopsMatch` with `/gemini` and `"word"`.

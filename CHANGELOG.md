@@ -1,7 +1,7 @@
 # Changelog
 
 Each release of scro: the host (`scro-host upgrade`) and the `scro` CLI (`@scro/cli` on npm, `scro` on PyPI) share one version.
-Upgrade both. After each CLI upgrade, run `scro setup skill` on every agent machine.
+Upgrade both. After an upgrade to v0.13.3 or earlier, run `scro setup skill` on every agent machine; later versions of `scro run` update the unedited copies of the agent skill themselves.
 
 scro is at 0.x: a release may change commands, settings or behavior, and its
 notes say what changed and how to upgrade. A renamed command keeps its old name
