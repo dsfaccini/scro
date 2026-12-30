@@ -41,13 +41,27 @@ export const cloudflareWorkerPrefixCovers = (prefix: string, resource: string): 
 
 const workerNameChars = [..."_-0123456789abcdefghijklmnopqrstuvwxyz"]
 
+/** A rule resource narrowed to what can match a valid non-namespace Worker under `prefix`. */
+const narrowWorkerPattern = (prefix: string, resource: string | undefined): string | undefined => {
+  if (resource === undefined || !globMatches(prefix, resource)) return undefined
+  if (!resource.endsWith("*")) return workerPattern.test(resource) ? resource : undefined
+  if (workerPrefixPattern.test(resource)) return resource
+  const stem = resource.slice(0, -1)
+  // A 128-character prefix matches only that one valid Worker; appending a character would exceed 128 and be dropped.
+  return workerPattern.test(stem) ? stem : undefined
+}
+
 /**
  * Workers that stand for every one `prefix` covers: `policy` decides each
  * other Worker of the prefix as it decides one of these. `undefined` when no
  * sample can be told apart from the policy's rules.
  */
 export const cloudflareWorkerPrefixSamples = (policy: Pick<CloudflarePolicy, "rules">, prefix: string): ReadonlyArray<string> | undefined => {
-  const narrower = policy.rules.flatMap((rule) => (rule.resource !== undefined && globMatches(prefix, rule.resource) ? [rule.resource] : []))
+  if (!isCloudflareWorkerPrefix(prefix)) return undefined
+  const narrower = policy.rules.flatMap((rule) => {
+    const matched = narrowWorkerPattern(prefix, rule.resource)
+    return matched === undefined ? [] : [matched]
+  })
   const samples = sampleGlobCells([prefix, ...narrower], { chars: workerNameChars })
     ?.map((cell) => cell.value)
     .filter((value) => isCloudflareWorker(value) && cloudflareWorkerPrefixCovers(prefix, value))

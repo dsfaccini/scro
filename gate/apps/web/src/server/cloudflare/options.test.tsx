@@ -151,6 +151,32 @@ describe("a Cloudflare approval's options", () => {
     }).pipe(Effect.provide(layer())),
   )
 
+  it.effect("#330: keeps zone unverified on PUT /workers/domains with service + zone_name only", () =>
+    Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const domainCall = cloudflareCall({
+        method: "PUT",
+        url: `${A}/workers/domains`,
+        body: { zone_name: "example.com", hostname: "api.example.com", service: "api-worker" },
+      })
+      yield* Effect.forkChild(flow.decide(domainCall, new AbortController().signal))
+      const [domainId = ""] = yield* pendingApprovals(browser)
+      const domainDetail = yield* approvalDetail(browser, domainId)
+      assert.isFalse((domainDetail.targetChips ?? []).some((c) => c.label === "Zone"))
+      assert.isTrue((domainDetail.targetChips ?? []).some((c) => c.label === "Resource" && c.text === "worker/api-worker"))
+      assert.strictEqual(domainDetail.summary, "worker.route_write on worker/api-worker (example.com, unverified)")
+      const anyWidth = domainDetail.options?.forAWhile?.widths.find((w) => w.key === "anyOperation")
+      assert.isDefined(anyWidth)
+      assert.notInclude((anyWidth?.parts ?? []).map((p) => p.text).join(""), "example.com")
+      assert.notInclude(anyWidth?.reach ?? "", "example.com")
+      const reaches = domainDetail.options?.stopAsking?.reaches ?? []
+      assert.lengthOf(reaches, 2)
+      for (const reach of reaches) {
+        assert.include(reach.sentence, "any zone")
+      }
+    }).pipe(Effect.provide(layer())),
+  )
+
   it.effect("#223: includes recordType in DNS record_write anyOperation options and sentence parts", () =>
     Effect.gen(function* () {
       const { browser } = yield* signedIn

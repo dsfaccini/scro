@@ -489,7 +489,7 @@ const scopeTargetsCover = (scope: CloudflareGrantScope, action: CloudflareCallAc
   if (scope.resources === undefined && !isCloudflareWorkerPrefix(scope.targets.resource)) return sameTargets(scope.action, scope.targets, asked)
   const { resource, ...others } = asked
   const { resource: _, ...held } = scope.targets
-  return resource !== undefined && resourcesCover(cloudflareScopeResources(scope), resource) && sameTargets(scope.action, held, others)
+  return isCloudflareWorker(resource) && resourcesCover(cloudflareScopeResources(scope), resource) && sameTargets(scope.action, held, others)
 }
 
 /** Whether an active grant covers one action: same agent and action, the operation and targets its width keeps, within the policy's per-width cap. */

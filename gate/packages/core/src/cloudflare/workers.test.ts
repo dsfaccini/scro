@@ -274,6 +274,17 @@ describe("a Cloudflare grant of a bundle member", () => {
       samples([{ action: "worker.deploy", resource: "worker/app-_*", mode: "ask" }, { action: "worker.deploy", resource: "worker/app-prod", mode: "deny" }, { action: "worker.deploy", resource: "worker/app-ns/x", mode: "deny" }]),
       ["worker/app--", "worker/app-__", "worker/app-prod"],
     )
+    // A 128-character Worker prefix matches only that 128-character Worker; it must still be sampled rather than dropped.
+    const maxWorker = `worker/app-${"x".repeat(124)}`
+    assert.include(samples([{ action: "worker.deploy", resource: `${maxWorker}*`, mode: "deny" }]) ?? [], maxWorker)
+    // Non-Worker dispatch-namespace rules cannot match a non-namespace Worker and must not exhaust sampling.
+    const nsRules = [..."_-0123456789abcdefghijklmnopqrstuvwxyz"].map((c) => ({
+      action: "worker.deploy" as const,
+      resource: `worker/app-ns/${c}*`,
+      mode: "deny" as const,
+    }))
+    assert.deepStrictEqual(samples(nsRules), ["worker/app-_"])
+    assert.isUndefined(cloudflareWorkerPrefixSamples({ rules: [] }, "worker/*"))
   })
 
   it.effect("needs the zone id where a name may be that of an internal zone too", () =>

@@ -113,6 +113,7 @@ export {
   cloudflareCredentialChoice,
   type CloudflareDecision,
   cloudflareDefaultPolicy,
+  type CloudflareFactKey,
   type CloudflareFactsAction,
   cloudflareFactsRules,
   CloudflareGrantCapOverride,
@@ -204,6 +205,7 @@ export {
   type CloudflareSignedKey,
   cloudflareSignedKeys,
   cloudflareStandingDenyKey,
+  unknownText as cloudflareUnknownText,
 } from "./recheck"
 export { cloudflareReachChip, cloudflareReachChips, cloudflareReachPhrase, cloudflareReachWords, cloudflareTargetNames } from "./reach-words"
 export {

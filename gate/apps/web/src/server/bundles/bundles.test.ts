@@ -736,11 +736,28 @@ describe("Cloudflare members that name a target before it exists", () => {
     const scope = member("worker.deploy", { resource: "worker/app-*" }).scope
     const mode = (...rules: CloudflarePolicy["rules"]) => evaluateScopeMode("cloudflare", { ...cloudflareDefaultPolicy, rules: [...cloudflareDefaultPolicy.rules, ...rules] }, "laptop", scope)
     const allow = { action: "worker.deploy", account: cfAccount, resource: "worker/app-*", mode: "allow" } as const
+    const maxWorker = `worker/app-${"x".repeat(124)}`
     assert.strictEqual(mode(), "ask")
     assert.strictEqual(mode(allow), "allow")
     assert.strictEqual(mode(allow, { action: "worker.deploy", resource: "worker/app-admin", mode: "ask" }), "ask")
     assert.strictEqual(mode(allow, { action: "worker.deploy", resource: "worker/app-prod*", mode: "deny" }), "deny")
+    assert.strictEqual(mode(allow, { action: "worker.deploy", resource: `${maxWorker}*`, mode: "deny" }), "deny")
     assert.strictEqual(mode({ action: "worker.deploy", resource: "worker/other", mode: "deny" }), "ask")
+
+    // An unknown-zone worker.route_write member fails closed on zone-scoped deny rules and never matches zone-scoped allow rules.
+    const unknownZoneRoute = member("worker.route_write", { resource: "worker/app-*", zone: "(unknown)" }).scope
+    const routeMode = (...rules: CloudflarePolicy["rules"]) =>
+      evaluateScopeMode("cloudflare", { ...cloudflareDefaultPolicy, rules: [...cloudflareDefaultPolicy.rules, ...rules] }, "laptop", unknownZoneRoute)
+    assert.strictEqual(routeMode({ action: "worker.route_write", account: cfAccount, zone: "prod.example.com", mode: "deny" }), "deny")
+    assert.strictEqual(
+      routeMode(
+        { action: "worker.route_write", account: cfAccount, resource: "worker/app-*", mode: "allow" },
+        { action: "worker.route_write", account: cfAccount, zone: "prod.example.com", mode: "deny" },
+      ),
+      "deny",
+    )
+    assert.strictEqual(routeMode({ action: "worker.route_write", account: cfAccount, resource: "worker/app-*", zone: "example.com", mode: "allow" }), "ask")
+    assert.strictEqual(routeMode({ action: "worker.route_write", account: cfAccount, resource: "worker/app-*", mode: "allow" }), "allow")
   })
 })
 
