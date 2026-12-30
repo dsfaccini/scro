@@ -1263,6 +1263,35 @@ export const RULE_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "O
 // is none of RULE_METHODS in any case, or null.
 export const unknownMethod = (words) => words.find((m) => !RULE_METHODS.includes(m.toUpperCase())) || null;
 
+const FORBIDDEN_PATH_CHARS = new Set(["%", "\\", "?", "#", ";"]);
+
+// rulePathError says why path is not a valid path glob (allowlist.Validate),
+// or returns null: "*" may stand anywhere in a segment, "**" only as the
+// whole final segment.
+export function rulePathError(path) {
+  if (typeof path !== "string" || !path.startsWith("/")) return 'path must start with "/"';
+  if (path === "/") return null;
+  const segs = path.slice(1).split("/");
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (s === "") return "path must not contain empty segments or a trailing slash";
+    if (s === "." || s === "..") return "path must not contain dot segments";
+    if (s === "**") {
+      if (i !== segs.length - 1) return '"**" is allowed only as the final segment';
+    } else if (s.includes("**")) {
+      return '"**" must be a whole segment';
+    }
+    for (let j = 0; j < s.length; j++) {
+      const code = s.charCodeAt(j);
+      const ch = s[j];
+      if (code <= 0x20 || code >= 0x7f || FORBIDDEN_PATH_CHARS.has(ch)) {
+        return `path contains a forbidden character ${JSON.stringify(ch)}`;
+      }
+    }
+  }
+  return null;
+}
+
 const ruleHost = (host) => String(host).toLowerCase().replace(/:443$/, "");
 const segments = (path) => path.split("/").filter(Boolean);
 

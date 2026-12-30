@@ -1045,15 +1045,18 @@ const AUTH_PATH_NAMES = [
   "refresh-tokens", "service-token", "service-tokens", "signing-key", "signing-keys", "ssh-key", "ssh-keys",
 ];
 
-// isAuthBearingPath reports whether rule path names an auth-bearing word, or
-// holds a glob that takes one, such as "tok*", or takes one of
-// AUTH_PATH_NAMES, such as "api-*". A whole "*" does not count.
+// isAuthBearingPath reports whether rule path names an auth-bearing word,
+// holds a glob that takes one, such as "tok*", joins one with "*", such as
+// "oauth*token" or "tokens*create", or takes one of AUTH_PATH_NAMES, such as
+// "api-*". A whole "*" does not count.
 export function isAuthBearingPath(path) {
   if (typeof path !== "string") return false;
   const lower = path.toLowerCase();
+  const authWords = [...AUTH_PATH_SEGMENTS];
   const takes = (glob, words) => glob.includes("*") && /[^*]/.test(glob) && words.some((word) => globMatches(glob, word));
-  return lower.split(/[/._:-]+/).filter(Boolean).some((p) => AUTH_PATH_SEGMENTS.has(p) || takes(p, [...AUTH_PATH_SEGMENTS]))
-    || lower.split("/").some((seg) => takes(seg.replaceAll("_", "-"), AUTH_PATH_NAMES));
+  return lower.split(/[/._:-]+/).filter(Boolean).some((p) =>
+    AUTH_PATH_SEGMENTS.has(p) || takes(p, authWords) || (p.includes("*") && p.split("*").some((sub) => AUTH_PATH_SEGMENTS.has(sub))))
+    || lower.split("/").some((seg) => takes(seg.replace(/[._:]/g, "-"), AUTH_PATH_NAMES));
 }
 
 function canonicalRuleHost(host) {

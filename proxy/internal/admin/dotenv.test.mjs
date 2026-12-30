@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
   mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow, globMatches,
-  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
+  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulePathError, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
   unknownMethod, upgradeRules, wipe,
 } from "./assets/dotenv.js";
 
@@ -1214,6 +1214,37 @@ test("globMatches never backtracks", () => {
   const long = "a".repeat(1 << 14);
   assert.equal(globMatches(`${"a*".repeat(1000)}b`, long), false);
   assert.equal(globMatches(`${"*a".repeat(1000)}*b`, `${long}b`), true);
+});
+
+test("rulePathError matches allowlist.Validate path glob rules", () => {
+  for (const ok of ["/", "/**", "/v1/**", "/v1/*", "/wait-for-git*", "/*.tgz", "/pre*post", "/a*b*c/**"]) {
+    assert.equal(rulePathError(ok), null, ok);
+  }
+  for (const [bad, pattern] of [
+    ["", /start with "\/"/],
+    ["v1/items", /start with "\/"/],
+    ["/v1/", /empty segments or a trailing slash/],
+    ["/v1//items", /empty segments or a trailing slash/],
+    ["/v1/./items", /dot segments/],
+    ["/a*/../b", /dot segments/],
+    ["/v1/**/items", /only as the final segment/],
+    ["/a**", /"\*\*" must be a whole segment/],
+    ["/**b", /"\*\*" must be a whole segment/],
+    ["/a**b", /"\*\*" must be a whole segment/],
+    ["/***", /"\*\*" must be a whole segment/],
+    ["/a*b**", /"\*\*" must be a whole segment/],
+    ["/a*%2fb", /forbidden character/],
+    ["/a*%2Fb", /forbidden character/],
+    ["/a*\\b", /forbidden character/],
+    ["/a*\x00b", /forbidden character/],
+    ["/a*?q=1", /forbidden character/],
+    ["/a*#frag", /forbidden character/],
+    ["/a*;p", /forbidden character/],
+    ["/a* b", /forbidden character/],
+    ["/a*\u00e9", /forbidden character/],
+  ]) {
+    assert.match(rulePathError(bad) ?? "", pattern, bad);
+  }
 });
 
 test("presetSocketUpdate gives a credential stored before its preset carried WebSockets the preset's rules, and clears once applied", () => {

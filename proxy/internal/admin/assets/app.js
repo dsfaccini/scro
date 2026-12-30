@@ -11,7 +11,7 @@ import {
   gatewayKeyHost, gatewayPlaceholder, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
-  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
+  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, rulePathError, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
   STORE_CHOICE_GATES, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, unknownMethod, upgradeRules, wipe,
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
@@ -2621,7 +2621,14 @@ function parseRuleLines(field, label, text) {
     }
     const unknown = unknownMethod(words);
     if (unknown) throw new RulesError(field, `${label}, line ${n}: ${unknown} is not a method; write ${RULE_METHODS.slice(0, -1).join(", ")} or *`);
-    return { host: target.slice(0, slash).toLowerCase(), methods: words.map((m) => m.toUpperCase()), path: target.slice(slash) };
+    const methods = words.map((m) => m.toUpperCase());
+    if (methods.includes("*") && methods.length > 1) {
+      throw new RulesError(field, `${label}, line ${n}: "*" must be the only method`);
+    }
+    const path = target.slice(slash);
+    const pathProblem = rulePathError(path);
+    if (pathProblem) throw new RulesError(field, `${label}, line ${n}: ${pathProblem}`);
+    return { host: target.slice(0, slash).toLowerCase(), methods, path };
   });
 }
 

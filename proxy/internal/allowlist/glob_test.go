@@ -121,21 +121,36 @@ func TestSegmentGlobEncodedSlash(t *testing.T) {
 	glob := []Rule{r(host, "*", "/kv/app-*")}
 	inner := []Rule{r(host, "*", "/kv/app*end")}
 	for _, tt := range []struct {
-		name             string
-		path             string
-		allow, ask, deny []Rule
-		allowed, askRule bool
+		name              string
+		host              string
+		path              string
+		allow, ask, deny  []Rule
+		encodedURLSegment bool
+		allowed, askRule  bool
 	}{
-		{"allow, plain", "/kv/app-x", glob, nil, nil, true, false},
-		{"allow, encoded slash", "/kv/app-x%2Fy", glob, nil, nil, false, false},
-		{"allow inner, encoded slash", "/kv/app%2Fend", inner, nil, nil, false, false},
-		{"allow whole star, encoded slash", "/kv/app-x%2Fy", []Rule{r(host, "*", "/kv/*")}, nil, nil, true, false},
-		{"deny, encoded slash", "/kv/app-x%2Fy", all, nil, glob, false, false},
-		{"deny, encoded slash read as a separator", "/kv%2Fapp-x", all, nil, glob, false, false},
-		{"deny inner, encoded slash", "/kv/app%2Fend", all, nil, inner, false, false},
-		{"ask, encoded slash", "/kv/app-x%2Fy", all, glob, nil, true, true},
+		{"allow, plain", host, "/kv/app-x", glob, nil, nil, false, true, false},
+		{"allow, encoded slash", host, "/kv/app-x%2Fy", glob, nil, nil, false, false, false},
+		{"allow, lowercase encoded slash", host, "/kv/app-x%2fy", glob, nil, nil, false, false, false},
+		{"allow inner, encoded slash", host, "/kv/app%2Fend", inner, nil, nil, false, false, false},
+		{"allow whole star, encoded slash", host, "/kv/app-x%2Fy", []Rule{r(host, "*", "/kv/*")}, nil, nil, false, true, false},
+		{"allow npm scope prefix, plain", "registry.npmjs.org", "/@scope-pkg", []Rule{r("registry.npmjs.org", "*", "/@scope*")}, nil, nil, false, true, false},
+		{"allow npm scope prefix, encoded slash", "registry.npmjs.org", "/@scope%2fpkg", []Rule{r("registry.npmjs.org", "*", "/@scope*")}, nil, nil, false, false, false},
+		{"deny, encoded slash", host, "/kv/app-x%2Fy", all, nil, glob, false, false, false},
+		{"deny, lowercase encoded slash", host, "/kv/app-x%2fy", all, nil, glob, false, false, false},
+		{"deny, encoded slash read as a separator", host, "/kv%2Fapp-x", all, nil, glob, false, false, false},
+		{"deny, lowercase encoded slash read as a separator", host, "/kv%2fapp-x", all, nil, glob, false, false, false},
+		{"deny inner, encoded slash", host, "/kv/app%2Fend", all, nil, inner, false, false, false},
+		{"ask, encoded slash", host, "/kv/app-x%2Fy", all, glob, nil, false, true, true},
+		{"ask, lowercase encoded slash", host, "/kv/app-x%2fy", all, glob, nil, false, true, true},
+		{"refused encoded backslash with EncodedSlash", host, "/kv/app-x%5cy", all, nil, nil, false, false, false},
+		{"refused encoded null with EncodedSlash", host, "/kv/app-x%00y", all, nil, nil, false, false, false},
+		{"refused dotdot inside encoded slash", host, "/kv/app-x%2f..%2fy", all, nil, nil, false, false, false},
+		{"refused dot inside encoded slash", host, "/kv/app-x%2f.%2fy", all, nil, nil, false, false, false},
+		{"allow glob with EncodedURLSegment refuses encoded URL", "searchconsole.googleapis.com", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F", []Rule{r("searchconsole.googleapis.com", "GET", "/webmasters/v3/sites/https*")}, nil, nil, true, false, false},
+		{"deny glob with EncodedURLSegment matches encoded URL", "searchconsole.googleapis.com", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F", []Rule{r("searchconsole.googleapis.com", "GET", "/webmasters/v3/sites/*")}, nil, []Rule{r("searchconsole.googleapis.com", "GET", "/webmasters/v3/sites/https*")}, true, false, false},
+		{"ask glob with EncodedURLSegment matches encoded URL", "searchconsole.googleapis.com", "/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F", []Rule{r("searchconsole.googleapis.com", "GET", "/webmasters/v3/sites/*")}, []Rule{r("searchconsole.googleapis.com", "GET", "/webmasters/v3/sites/https*")}, nil, true, true, true},
 	} {
-		d := MatchWithAsk(Request{Method: "GET", Host: host, Path: tt.path, EncodedSlash: true}, tt.allow, tt.ask, tt.deny)
+		d := MatchWithAsk(Request{Method: "GET", Host: tt.host, Path: tt.path, EncodedSlash: true, EncodedURLSegment: tt.encodedURLSegment}, tt.allow, tt.ask, tt.deny)
 		if d.Allowed != tt.allowed || d.AskRule != tt.askRule {
 			t.Errorf("%s: %+v, want allowed %v, ask %v", tt.name, d, tt.allowed, tt.askRule)
 		}
