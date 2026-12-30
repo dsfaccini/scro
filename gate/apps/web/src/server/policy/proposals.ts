@@ -36,6 +36,9 @@ export const maxProposalsPerAgentPerHour = 10
 
 const hourMillis = 60 * 60 * 1000
 
+/** A new proposal's id. Its prefix keeps a leading `-` out, which a command line reads as a flag. */
+const newProposalId = Effect.map(randomBase64Url(16), (random) => `prp_${random}`)
+
 export class ProposalRateLimited extends Schema.TaggedError<ProposalRateLimited>()("ProposalRateLimited", {
   message: Schema.String,
 }) {}
@@ -159,7 +162,7 @@ export const createProposal = <T extends GateTypes, R>(
       const issue = comparer.agentIssue(inForce.policy, policy)
       const refused = issue === undefined ? undefined : refusalForIssue(issue, change.length)
       if (refused !== undefined) return yield* new InvalidProposal({ message: refused })
-      const id = yield* randomBase64Url(16)
+      const id = yield* newProposalId
       yield* proposals.insert({
         id,
         agentId,
@@ -245,7 +248,7 @@ export const createProposalFromPolicy = <T extends GateTypes, R>(
       const issue = comparer.agentIssue(inForce.policy, policy)
       const refused = issue === undefined ? undefined : refusalForIssue(issue, change.length)
       if (refused !== undefined) return yield* new InvalidProposal({ message: refused })
-      const id = yield* randomBase64Url(16)
+      const id = yield* newProposalId
       yield* proposals.insert({
         id,
         agentId,

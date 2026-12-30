@@ -1088,9 +1088,11 @@ test("analyzeRulesProposal computes canonical diff and warns on host widening, a
   assert.equal(rm.isAuthBearingPath("/v1/tokens/**"), true);
   assert.equal(rm.isAuthBearingPath("/oauth2/authorize"), true);
   assert.equal(rm.isAuthBearingPath("/v1/api-keys/create"), true);
+  assert.equal(rm.isAuthBearingPath("/-/package/@acme/web/trust"), true);
+  assert.equal(rm.isAuthBearingPath("/api/v1/trusted_publishing/**"), true);
   assert.equal(rm.isAuthBearingPath("/v1/projects/123/items"), false);
-  for (const path of ["/v1/tok*", "/v1/*keys/x", "/v1/s*ts", "/o*2/**", "/v1/api-*", "/v1/access_*", "/v1/client-*/x"]) assert.equal(rm.isAuthBearingPath(path), true, path);
-  for (const path of ["/v1/*/items", "/v1/**", "/wait-for-git*", "/-/package/wait-for-git*/trust"]) assert.equal(rm.isAuthBearingPath(path), false, path);
+  for (const path of ["/v1/tok*", "/v1/*keys/x", "/v1/s*ts", "/o*2/**", "/v1/api-*", "/v1/access_*", "/v1/client-*/x", "/-/package/wait-for-git*/trust"]) assert.equal(rm.isAuthBearingPath(path), true, path);
+  for (const path of ["/v1/*/items", "/v1/**", "/wait-for-git*", "/-/package/wait-for-git*/access"]) assert.equal(rm.isAuthBearingPath(path), false, path);
 
   const stored = {
     updated_at: "2026-12-26T10:00:00Z",

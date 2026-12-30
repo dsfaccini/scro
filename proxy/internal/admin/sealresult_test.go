@@ -3,6 +3,8 @@ package admin
 import (
 	"slices"
 	"testing"
+
+	"github.com/dsfaccini/scro/proxy/internal/presets"
 )
 
 // TestSealResultSkipsSetupNames: an intake entry under a name the setup lines
@@ -21,5 +23,18 @@ func TestSealResultSkipsSetupNames(t *testing.T) {
 	}
 	if _, setup := sealResult(a); !slices.Equal(setup, []string{"export OPENAI_API_KEY=scro-c"}) {
 		t.Fatalf("setup = %q", setup)
+	}
+}
+
+// TestSealResultAskOnly: a preset with ask rules alone, as pypi, still gives
+// its setup lines after the import.
+func TestSealResultAskOnly(t *testing.T) {
+	p := presets.PyPI()
+	a := &credentialPutManyAction{
+		Credentials: []putManyItem{{credentialFields: credentialFields{ID: "pypi-1", Allow: p.Allow, Ask: p.Ask, Deny: p.Deny, Inject: p.Inject, Placeholder: "scro-pypi-1"}}},
+		Intake:      &putManyIntake{Entries: []intakeSeal{{Index: 0, CredentialID: "pypi-1", EnvName: "TWINE_PASSWORD"}}},
+	}
+	if _, setup := sealResult(a); !slices.Contains(setup, "export TWINE_USERNAME=__token__") {
+		t.Errorf("setup = %q", setup)
 	}
 }

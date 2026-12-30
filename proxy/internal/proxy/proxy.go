@@ -39,6 +39,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/mcpoauth"
+	"github.com/dsfaccini/scro/proxy/internal/npm"
 	"github.com/dsfaccini/scro/proxy/internal/oauthcache"
 	"github.com/dsfaccini/scro/proxy/internal/pgbroker"
 	"github.com/dsfaccini/scro/proxy/internal/polar"
@@ -842,6 +843,9 @@ type session struct {
 	// cloudflare marks a credentialed api.cloudflare.com, where every
 	// refusal takes Cloudflare's error envelope.
 	cloudflare bool
+	// npm marks a credentialed registry.npmjs.org, where every refusal takes
+	// the registry's error shape (npm.RefusalBody).
+	npm bool
 	// railway marks a credentialed backboard.railway.com, where every
 	// refusal takes the shape the Railway CLI prints on its route.
 	railway bool
@@ -1603,6 +1607,7 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 		}
 		s.azureToken = azure.IsToken(s.urlHost)
 		s.cloudflare = s.urlHost == cloudflare.Host
+		s.npm = s.urlHost == npm.Host
 		s.railway = s.urlHost == railway.Host
 		s.fly = fly.IsHost(s.urlHost)
 		s.hetzner = hetzner.IsHost(s.urlHost)

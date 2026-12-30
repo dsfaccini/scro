@@ -2,7 +2,8 @@
  * The agent skill this CLI was built with, `gate/skills/scro/`, and the
  * skill directories harnesses read it from (C244, C-skill-references).
  * `scro setup skill` writes it and `scro doctor` compares each copy with it;
- * no other command touches a skill.
+ * `scro run` refreshes a copy an
+ * older CLI wrote (`skill-refresh.ts`).
  */
 import { lstat, mkdir, readdir, readFile, realpath, stat, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -11,6 +12,7 @@ import packageJson from "../../package.json" with { type: "json" }
 import { writeAtomically } from "../intake/rewrite"
 import { AgentMachine, displayPath } from "../intake/source"
 import { referenceFiles, skillText } from "./skill-files"
+import { recordSkillInstalls, refreshSkills } from "./skill-refresh"
 
 /** `SKILL.md` without its front matter, which `scro skill` prints (C252). */
 export const skillBody: string = skillText.replace(/^---\n[\s\S]*?\n---\n+/, "")
@@ -123,6 +125,9 @@ const writeLine = (w: SkillWrite) => {
   }
 }
 
+/** Refreshes the installed copies an older CLI wrote, and returns the lines to print (C-skill-auto-refresh). */
+export const refreshInstalledSkills = Effect.flatMap(skillPlaces, ({ places }) => refreshSkills(places.map((place) => dirname(place.path))))
+
 /** Writes one file of the skill, and says whether it did. */
 const writeFile = (path: string, text: string) =>
   mkdir(dirname(path), { recursive: true })
@@ -217,6 +222,11 @@ export const setupSkill = Effect.gen(function* () {
     if (entry === undefined) throw new Error(`missing skill write outcome for ${place.path}`)
     return entry
   })
+  const holds = places.filter((_, index) => {
+    const outcome = results.get(index)?.outcome
+    return outcome === "wrote" || outcome === "replaced" || outcome === "unchanged"
+  })
+  yield* recordSkillInstalls(machine.home, holds.map((place) => dirname(place.path)))
   const failed = writes.filter((w) => w.outcome !== "wrote" && w.outcome !== "replaced" && w.outcome !== "unchanged")
   const lines = [
     ...writes.filter((w) => !failed.includes(w)).map(writeLine),

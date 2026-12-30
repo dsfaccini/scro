@@ -112,6 +112,16 @@ const current = Effect.gen(function* () {
 })
 
 describe("proposals", () => {
+  it.effect("gives each proposal an id with a prefix, so none begins with a dash a command line reads as a flag", () =>
+    Effect.gen(function* () {
+      yield* firstVersion
+      const policy: Policy = { ...acme, rules: [...acme.rules, { action: "label.manage", repo: "acme/web", mode: "deny" }] }
+      const fromEdits = yield* createProposal(githubGate, "laptop-claude", labelsWeb, "Manage labels without asking")
+      const fromPolicy = yield* createProposalFromPolicy(githubGate, "laptop-claude", 1, policy, "Deny label changes")
+      for (const { id } of [fromEdits, fromPolicy]) assert.match(id, /^prp_[A-Za-z0-9_-]{22}$/)
+    }).pipe(Effect.provide(testLayer)),
+  )
+
   it.effect("a proposal changes nothing until a passkey signs it", () =>
     Effect.gen(function* () {
       const { browser, phone } = yield* firstVersion

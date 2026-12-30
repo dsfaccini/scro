@@ -83,7 +83,11 @@
 
 `scro key import` moves the credentials on this machine into the vault. It
 uploads them encrypted to a key the vault page made. The person reviews the
-names and seals what they keep with their passkey.
+names and seals what they keep with their passkey. It reads `.env` files, AWS
+profiles, and the npm, PyPI, TestPyPI and crates.io tokens in `~/.npmrc`,
+`~/.pypirc` and `~/.cargo/credentials.toml` (or `~/.cargo/credentials`), and
+lists `gh`'s login as left behind; `--source` limits it to one of
+them: `env`, `aws`, `npm`, `pypi`, `cargo` or `gh`.
 
 - Run `scro key import --code CODE --yes` when the person wants this machine's
   keys moved. Ask them to open an intake on the vault page (**Credentials**,

@@ -72,7 +72,8 @@ downloads take their own minutes.
    with `npm install -g @scro/cli` or `uv tool install scro`, and run
    `scro setup skill`: it writes the agent skill of the CLI's
    version for Claude Code and for the harnesses that read `~/.agents/skills`,
-   Codex among them. Run it again after each upgrade of the CLI. Step 6 of
+   Codex among them. After an upgrade of the CLI past v0.13.3, `scro run`
+   updates the copies nobody edited. Step 6 of
    `docs/deploy/vm.md` shows both. Then clear gh's own login with
    `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`, so no GitHub token is left
    there: without `--no-revoke`, gh 2.106.0 and later also revoke the token
@@ -315,8 +316,9 @@ Four routes, and what each exposes:
 2. **Make it on a laptop and paste it on the phone over a shared clipboard.**
    The value also sits in the laptop's clipboard, where any process,
    agents included, can read it.
-3. **`scro key import` on the laptop.** It reads `.env` files and `~/.aws`
-   profiles, and encrypts each value to a one-time key the vault page made;
+3. **`scro key import` on the laptop.** It reads `.env` files, `~/.aws`
+   profiles and the npm, PyPI and crates.io tokens in `~/.npmrc`, `~/.pypirc`
+   and `~/.cargo`, and encrypts each value to a one-time key the vault page made;
    the page shows only names, sources and lengths, and you seal what you
    keep. It needs a machine token: add the laptop as a machine with no
    credentials.
@@ -340,8 +342,8 @@ Four routes, and what each exposes:
 1. Enroll the machine with `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com` (default, one passkey tap on the vault page). Without admin access, add the machine on the vault page and connect it with `scro setup env --connect` (pasting the setup line at the hidden prompt).
 2. Make a new fine-grained token for each owner and store it on the vault
    page. Never store gh's own login token: it reaches every owner the
-   account can reach. `scro key import`, the migration command for `.env` files
-   and `~/.aws`, moves the machine's other keys.
+   account can reach. `scro key import`, the migration command for `.env` files,
+   `~/.aws` and package registries' tokens, moves the machine's other keys.
 3. Run `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`, then revoke the old
    token at GitHub. `--no-revoke` clears gh's login on this machine and
    makes no network call. Without it, gh 2.106.0 and later also revoke the

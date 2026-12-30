@@ -336,6 +336,9 @@ export const makeBundleCommand = <E, R = never>(deps: {
           if (!json) yield* Console.error(`skipped: ${e(s.gate)} ${e(s.action)} — ${e(s.reason)}`)
         }
         if (flags.wait && bundleProposalIdPattern.test(propId)) {
+          // The person needs the link while this waits; stderr keeps --json's stdout one document.
+          yield* Console.error(`proposal: ${e(propId)}`)
+          yield* Console.error(`review on scro: ${e(propUrl)}`)
           const timeoutMs = yield* parseDuration(flags.timeout)
           const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
           while (true) {
@@ -484,6 +487,8 @@ export const makeBundleCommand = <E, R = never>(deps: {
         const actId = typeof created === "object" && created !== null ? String(Reflect.get(created, "id") ?? "") : ""
         const actUrl = typeof created === "object" && created !== null ? String(Reflect.get(created, "url") ?? "") : ""
         if (flags.wait && bundleActivationIdPattern.test(actId)) {
+          yield* Console.error(`activation request: ${e(actId)}`)
+          yield* Console.error(`approve on scro: ${e(actUrl)}`)
           const timeoutMs = yield* parseDuration(flags.timeout)
           const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
           while (true) {

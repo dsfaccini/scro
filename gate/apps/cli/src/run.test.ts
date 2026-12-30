@@ -387,8 +387,11 @@ describe("scro run", () => {
         for (const args of [
           ["approval", "withdraw", "apr_test"],
           ["audit", "export"],
-          ["bundle", "list"],
           ["bundle", "propose", "demo"],
+          ["bundle", "list"],
+          ["bundle", "show", "demo"],
+          ["bundle", "request", "demo"],
+          ["bundle", "revoke", "demo"],
           ["vault", "wait"],
           ["key", "list"],
           ["branch", "unfreeze", "o/r#1"],
@@ -397,6 +400,7 @@ describe("scro run", () => {
           const groupResult = yield* proxyFromEnvFile(args).pipe(Effect.provide(Layer.merge(layer, self)))
           assert.isTrue(Option.isSome(groupResult), args.join(" "))
           assert.strictEqual(Option.getOrUndefined(groupResult), 0)
+          assert.strictEqual(readFileSync(out, "utf8"), `https://laptop-claude:${token}@vault.example.com:8080|${args.join(" ")}`)
         }
         // Non-proxy commands stay in-process.
         const local = yield* proxyFromEnvFile(["doctor"]).pipe(Effect.provide(Layer.merge(layer, self)))

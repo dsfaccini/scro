@@ -261,7 +261,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if !p.cfg.Vault.Unlocked() {
 		return p.reject(bw, req, s, p.lockedRefusal(), "", &l)
 	}
-	fwd, err := forwarded(req.Header, extraHeaders("", false))
+	fwd, err := forwarded(req.Header, extraHeaders("", false, s.npm))
 	if err != nil {
 		return p.reject(bw, req, s, headerRefusal(err), "", &l)
 	}

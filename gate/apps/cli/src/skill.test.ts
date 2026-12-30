@@ -2,6 +2,9 @@ import { readdirSync, readFileSync } from "node:fs"
 import { editGuide } from "@scro/core/github"
 import { pendingApprovalsCap } from "@scro/web/src/server/authorize/flow"
 import { assert, describe, it } from "@effect/vitest"
+import type { Command } from "effect/cli"
+import { scro } from "./cli"
+import { ScroToolkit } from "./mcp"
 
 const skillDir = new URL("../../../skills/scro/", import.meta.url)
 const skill = readFileSync(new URL("SKILL.md", skillDir), "utf8")
@@ -83,5 +86,67 @@ describe("the agent skill", () => {
       return !sources.some((text) => inOrder(text, parts))
     })
     assert.deepStrictEqual(missing, [])
+  })
+})
+
+/** Every command path a text documents: each `scro …` code span, with `<a|b>` and a table's `<a\|b>` expanded, up to its first argument or flag. */
+const documentedPaths = (text: string): ReadonlySet<string> => {
+  const paths = new Set<string>()
+  for (const [, span = ""] of text.matchAll(/`(?:sudo )?scro ([^`]+)`/g)) {
+    const group = /^((?:[a-z0-9-]+ )*)<([a-z0-9 -]+(?:\|[a-z0-9 -]+)+)>/.exec(span.replaceAll("\\|", "|"))
+    const spans = group === null ? [span] : (group[2] ?? "").split("|").map((name) => `${group[1] ?? ""}${name}`)
+    for (const words of spans) {
+      const path: Array<string> = []
+      for (const word of words.split(/\s+/)) {
+        if (!/^[a-z][a-z0-9-]*$/.test(word)) break
+        path.push(word)
+        paths.add(path.join(" "))
+      }
+    }
+  }
+  return paths
+}
+
+/** Every command path under `scro` that `--help` lists: groups and commands alike. */
+const listedCommands = (command: Command.Command.Any, path: ReadonlyArray<string> = []): ReadonlyArray<string> =>
+  command.subcommands
+    .flatMap((group) => group.commands)
+    .filter((child) => !child.unlisted)
+    .flatMap((child) => [[...path, child.name].join(" "), ...listedCommands(child, [...path, child.name])])
+
+// `scro forwarder` alone, the service `scro setup forwarder` starts, needs no entry: its group's subcommands name it.
+describe("the agent skill names every command and tool (C-skill-cli-parity)", () => {
+  const commands = listedCommands(scro)
+  const index = skill.split("\n## ").find((s) => s.startsWith("Every command and MCP tool\n")) ?? ""
+  const commandColumn = reference("commands.md")
+    .split("\n")
+    .filter((line) => line.startsWith("| `"))
+    .map((line) => line.split(/(?<!\\)\|/)[1] ?? "")
+    .join("\n")
+
+  for (const [file, text] of [["SKILL.md", index], ["references/commands.md", commandColumn]] as const) {
+    it(`${file} documents every command scro --help lists, and no removed command`, () => {
+      const documented = documentedPaths(text)
+      assert.isAbove(commands.length, 50)
+      assert.deepStrictEqual(commands.filter((path) => !documented.has(path)), [], `add these commands to gate/skills/scro/${file}`)
+      assert.deepStrictEqual([...documented].filter((path) => !commands.includes(path)), [], `remove stale commands from gate/skills/scro/${file}`)
+    })
+  }
+
+  it("lists exactly the tools scro mcp serves, in SKILL.md and references/commands.md", () => {
+    const tools = Object.keys(ScroToolkit.tools).sort()
+    const listed = (text: string) => [...text.matchAll(/`([a-z_]+)`/g)].map((m) => m[1] ?? "").sort()
+    const between = (text: string, from: string, to: string) => text.slice(text.indexOf(from), text.indexOf(to, text.indexOf(from)))
+    assert.isNotEmpty(tools)
+    assert.deepStrictEqual(listed(between(index, "`scro mcp` serves these tools:", "`scro mcp <")), tools)
+    assert.deepStrictEqual(listed(between(reference("commands.md"), "`scro mcp` serves the same operations", "Use the tools when")), tools)
+  })
+
+  it("reads a command from a code span, an alternation and an escaped table cell, and no argument or flag", () => {
+    const read = (text: string) => [...documentedPaths(text)].sort()
+    assert.deepStrictEqual(read("`scro key list --json`, `scro policy withdraw <proposal-id>`"), ["key", "key list", "policy", "policy withdraw"])
+    assert.deepStrictEqual(read("`scro a <b|c d>`"), ["a", "a b", "a c", "a c d"])
+    assert.deepStrictEqual(read("| `sudo scro setup <x\\|y> [--dir DIR]` |"), ["setup", "setup x", "setup y"])
+    assert.deepStrictEqual(read("scro bundle is prose"), [])
   })
 })
