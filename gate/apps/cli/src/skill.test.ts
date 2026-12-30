@@ -118,18 +118,20 @@ const listedCommands = (command: Command.Command.Any, path: ReadonlyArray<string
 describe("the agent skill names every command and tool (C-skill-cli-parity)", () => {
   const commands = listedCommands(scro)
   const index = skill.split("\n## ").find((s) => s.startsWith("Every command and MCP tool\n")) ?? ""
+  const commandColumn = reference("commands.md")
+    .split("\n")
+    .filter((line) => line.startsWith("| `"))
+    .map((line) => line.split(/(?<!\\)\|/)[1] ?? "")
+    .join("\n")
 
-  for (const [file, text] of [["SKILL.md", index], ["references/commands.md", reference("commands.md")]] as const) {
-    it(`${file} documents every command scro --help lists`, () => {
+  for (const [file, text] of [["SKILL.md", index], ["references/commands.md", commandColumn]] as const) {
+    it(`${file} documents every command scro --help lists, and no removed command`, () => {
       const documented = documentedPaths(text)
       assert.isAbove(commands.length, 50)
       assert.deepStrictEqual(commands.filter((path) => !documented.has(path)), [], `add these commands to gate/skills/scro/${file}`)
+      assert.deepStrictEqual([...documented].filter((path) => !commands.includes(path)), [], `remove stale commands from gate/skills/scro/${file}`)
     })
   }
-
-  it("lists no command that scro lacks", () => {
-    assert.deepStrictEqual([...documentedPaths(index)].filter((path) => !commands.includes(path)), [])
-  })
 
   it("lists exactly the tools scro mcp serves, in SKILL.md and references/commands.md", () => {
     const tools = Object.keys(ScroToolkit.tools).sort()

@@ -30,7 +30,7 @@ import {
   parseCredentialRestriction,
   parseForwarderProxyUrl,
 } from "./forwarder/session-client"
-import { envFileOf, proxyFromEnvFile, runWithEnvFile, subcommandOf, withEnvFileLoaded } from "./run"
+import { envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
 import { proxyUrlOf, readEnvFile } from "./keys/env-file"
 import { AgentMachine } from "./intake/source"
 import { checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
@@ -3529,17 +3529,47 @@ const runCommandLine = Command.runWith(scro, { version })
 /** A proposal id from before the `prp_` prefix that begins with `-`: 16 random bytes as base64url. */
 const dashedProposalId = /^-[A-Za-z0-9_-]{21}$/
 
+/** Global flags whose next token is a value, not a subcommand or proposal id. */
+const valuedGlobalFlags = new Set(["--log-level", "--completions"])
+
 /**
- * `args` with a proposal id that begins with `-` moved behind `--` for `scro policy withdraw`, so
- * the parser reads it as the id and not as a cluster of short flags, such as `-v`.
+ * `args` with any proposal id operand that begins with `-` moved behind `--` for
+ * `scro policy withdraw`, so the parser reads it as a positional operand and not
+ * as a cluster of short flags, such as `-v`, while still rejecting duplicate ids.
  */
 const withProposalIdOperand = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
-  const id = args.find((arg) => dashedProposalId.test(arg))
-  if (id === undefined || args.includes("--")) return args
-  const rest = args.filter((arg) => arg !== id)
-  const start = rest.indexOf("policy")
-  if (subcommandOf(rest) !== "policy" || subcommandOf(rest.slice(start + 1)) !== "withdraw") return args
-  return [...rest, "--", id]
+  if (args.includes("--")) return args
+  const rest: Array<string> = []
+  const ids: Array<string> = []
+  let stage: "root" | "policy" | "withdraw" = "root"
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ""
+    if (valuedGlobalFlags.has(arg)) {
+      rest.push(arg)
+      const value = args[i + 1]
+      if (value !== undefined) {
+        rest.push(value)
+        i++
+      }
+      continue
+    }
+    if (dashedProposalId.test(arg)) {
+      ids.push(arg)
+      continue
+    }
+    if (!arg.startsWith("-")) {
+      if (stage === "root") {
+        if (arg !== "policy") return args
+        stage = "policy"
+      } else if (stage === "policy") {
+        if (arg !== "withdraw") return args
+        stage = "withdraw"
+      }
+    }
+    rest.push(arg)
+  }
+  if (stage !== "withdraw" || ids.length === 0) return args
+  return [...rest, "--", ...ids]
 }
 
 /** A run of `scro`; named, since the wizard runs `scro` again. */

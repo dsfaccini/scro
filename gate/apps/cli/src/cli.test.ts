@@ -1013,12 +1013,15 @@ describe("scro policy withdraw with an id from before the prp_ prefix", () => {
     )
   }
 
-  it.effect("still prints the version and the help for flags", () =>
+  it.effect("still prints the version and the help for flags, and rejects duplicate leading-dash ids", () =>
     Effect.gen(function* () {
       const versioned = yield* run("http://127.0.0.1:1", "policy", "withdraw", "-v")
       assert.include(versioned.out.join("\n"), version)
       const help = yield* run("http://127.0.0.1:1", "policy", "withdraw", "--help")
       assert.include(help.out.join("\n"), "proposal-id")
+      const dup = yield* run("http://127.0.0.1:1", "policy", "withdraw", "-X6HfTvTIVb9nicjZ2NezA", "-X6HfTvTIVb9nicjZ2NezA")
+      assert.notStrictEqual(dup.code, 0)
+      assert.notInclude(dup.out.join("\n"), version)
     }),
   )
 })

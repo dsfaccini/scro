@@ -7,7 +7,7 @@ import { version } from "../cli"
 import { type Fixture, fixture } from "../intake/fixtures"
 import { runCli } from "../run-cli"
 import { referenceFiles, skillText } from "./skill-files"
-import { type BuiltSkill, isNewerVersion, refreshSkillDirs, skillInstallsPath } from "./skill-refresh"
+import { type BuiltSkill, isNewerVersion, mergeWrittenAfterFailure, refreshSkillDirs, skillInstallsPath } from "./skill-refresh"
 
 const fixtures: Array<Fixture> = []
 const machine = () => {
@@ -191,9 +191,30 @@ describe("the refresh of installed skills after a CLI upgrade (C-skill-auto-refr
     assert.deepStrictEqual(read(dir), newFiles)
   })
 
-  it("orders versions, a prerelease before its release", () => {
+  it("never records user-added files, user edits, or unreadable sentinels after a partial write failure", () => {
+    const written = digests(oldFiles)
+    const currentFiles = digests(newFiles)
+    const now = new Map<string, string>([
+      ["SKILL.md", digest(oldFiles["SKILL.md"])],
+      ["references/aws.md", digest(newFiles["references/aws.md"])],
+      ["references/mine.md", digest("user notes\n")],
+      ["references/gone.md", digest("user edited gone\n")],
+      ["references", "unreadable"],
+    ])
+    const merged = mergeWrittenAfterFailure(written, currentFiles, now)
+    assert.deepStrictEqual(merged, {
+      ...written,
+      "references/aws.md": digest(newFiles["references/aws.md"]),
+    })
+    assert.isUndefined(merged["references/mine.md"])
+    assert.isUndefined(merged["references"])
+  })
+
+  it("orders versions, a prerelease before its release, ignoring build metadata", () => {
     const ordered = ["0.9.0", "0.13.3-rc.1", "0.13.3-rc.2", "0.13.3-rc.10", "0.13.3", "0.14.0"]
     ordered.forEach((a, i) => ordered.forEach((b, j) => assert.strictEqual(isNewerVersion(a, b), i > j, `${a} after ${b}`)))
+    assert.isFalse(isNewerVersion("0.14.0+build.1", "0.14.0"))
+    assert.isFalse(isNewerVersion("0.14.0", "0.14.0+build.1"))
   })
 
   it.effect("scro run refreshes what scro setup skill wrote, before the command, and a confined run does not", () =>
@@ -212,6 +233,13 @@ describe("the refresh of installed skills after a CLI upgrade (C-skill-auto-refr
       record(f, dir, `${version}-rc.1`, oldFiles)
       const line = `scro: updated the agent skill ~/.agents/skills/scro/SKILL.md to scro v${version}. Read it again.`
       assert.notInclude((yield* run({ SCRO_CONFINEMENT_ACTIVE: "1" }, "run", "--", "true")).err, line)
+      assert.deepStrictEqual(read(dir), oldFiles)
+      // Confined child that unset SCRO_CONFINEMENT_ACTIVE (hidden env + readable ca.pem + forwarder session URL) still skips refresh.
+      f.write("home/.config/scro/ca.pem", "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n", 0o644)
+      assert.notInclude(
+        (yield* run({ HTTPS_PROXY: "http://laptop:scrofw_s_confined123@127.0.0.1:18080" }, "run", "--", "true")).err,
+        line,
+      )
       assert.deepStrictEqual(read(dir), oldFiles)
       assert.strictEqual((yield* run({}, "run", "--", "true")).err[0], line)
       assert.deepStrictEqual(read(dir), { ...referenceFiles, "SKILL.md": skillText })

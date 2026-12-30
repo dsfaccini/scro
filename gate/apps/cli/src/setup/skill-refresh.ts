@@ -14,6 +14,7 @@ import packageJson from "../../package.json" with { type: "json" }
 import { CONFINEMENT_ACTIVE_ENV } from "../confinement"
 import { writeAtomically } from "../intake/rewrite"
 import { AgentMachine, displayPath } from "../intake/source"
+import { detectActiveConfinedSession } from "../run"
 import { referenceFiles, skillText } from "./skill-files"
 
 /** A CLI's version, its skill's files by path from the skill directory, and the `SKILL.md` digests of releases that kept no record. */
@@ -89,7 +90,7 @@ export const recordSkillInstalls = (home: string, dirs: ReadonlyArray<string>) =
 /** Whether version `a` comes after `b`; a prerelease comes before its release. */
 export const isNewerVersion = (a: string, b: string): boolean => {
   const parse = (version: string) => {
-    const [core = "", ...pre] = version.split("-")
+    const [core = "", ...pre] = (version.split("+")[0] ?? "").split("-")
     return { core, pre: pre.join("-") }
   }
   const [x, y] = [parse(a), parse(b)]
@@ -135,6 +136,24 @@ const replaceCopy = async (dir: string, built: BuiltSkill, digests: Install["fil
   }
 }
 
+/**
+ * Computes the recorded scro-written digests after a partial write failure:
+ * preserves previously written digests and adopts any file that now holds
+ * `currentFiles`'s exact digest, while never recording unknown user files,
+ * user edits, or `unreadable` sentinels.
+ */
+export const mergeWrittenAfterFailure = (
+  written: Readonly<Record<string, string>>,
+  currentFiles: Readonly<Record<string, string>>,
+  now: ReadonlyMap<string, string>,
+): Readonly<Record<string, string>> => {
+  const files: Record<string, string> = { ...written }
+  for (const [path, digest] of now) {
+    if (digest === currentFiles[path]) files[path] = digest
+  }
+  return files
+}
+
 /** Brings one copy up to `built`, and returns the line to print, if any. */
 const refreshCopy = async (home: string, dir: string, install: Install | undefined, built: BuiltSkill): Promise<string | undefined> => {
   const found = await readCopy(dir)
@@ -160,7 +179,7 @@ const refreshCopy = async (home: string, dir: string, install: Install | undefin
     }
     // The files it did write are scro's too, so the next run, of this version or a later one, tries again.
     const now = await readCopy(dir)
-    const files = Object.fromEntries([...now].map(([path, digest]) => [path, digest === current.files[path] ? digest : (written[path] ?? digest)]))
+    const files = mergeWrittenAfterFailure(written, current.files, now)
     const noted = await recordInstalls(home, { [dir]: { ...install, files, notified: built.version } })
     return say && noted ? `scro: could not update the agent skill ${name} to scro v${built.version}. scro skill prints the current one; scro setup skill says what failed.` : undefined
   }
@@ -199,5 +218,6 @@ export const refreshSkills = (dirs: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const machine = yield* AgentMachine
     if ((machine.env[CONFINEMENT_ACTIVE_ENV] ?? "") !== "") return []
+    if (yield* Effect.promise(() => detectActiveConfinedSession(machine).catch(() => true))) return []
     return yield* Effect.promise(() => refreshSkillDirs(machine.home, dirs).catch((): ReadonlyArray<string> => []))
   })
