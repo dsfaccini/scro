@@ -4,7 +4,8 @@
  *
  * Covers every gate in `servedGates` across capability subsets (`[]`, legacy
  * `supports_choice_cap: true` mapped strictly to `choice_cap_v1`,
- * `["choice_cap_v1", "teardown_v1"]`, and forward-compat unknown capabilities),
+ * `["choice_cap_v1", "teardown_v1"]`, the current vault page's list with
+ * `grant_durations_v1`, and forward-compat unknown capabilities),
  * asserting that every kept choice's grant built at the shaped `offer.cap`
  * (or `choice.cap`) passes `checkedGrant` / `approval.finish`.
  */
@@ -81,12 +82,13 @@ import { pgGate } from "../pg/gate"
 import { createPolicyDraft } from "../policy/handlers"
 import { routeGate } from "../route/gate"
 import { ssbrokerGate } from "../ssbroker/gate"
-import { resolveClientCapabilities, shapeOfferForLegacyClient } from "./approval"
+import { resolveClientCapabilities, shapeOfferForLegacyClient, withGrantDurations } from "./approval"
 
 const capSubsets = [
   { name: "legacy_empty", caps: resolveClientCapabilities({}) },
   { name: "ios_1_0_0_supports_choice_cap_only", caps: resolveClientCapabilities({ supports_choice_cap: true }) },
-  { name: "full_current", caps: resolveClientCapabilities({ supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1"] }) },
+  { name: "before_grant_durations", caps: resolveClientCapabilities({ supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1"] }) },
+  { name: "full_current", caps: resolveClientCapabilities({ supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"] }) },
   { name: "future_unknown_ignored", caps: resolveClientCapabilities({ client_capabilities: ["choice_cap_v1", "teardown_v1", "future_cap_v99"] }) },
 ] as const
 
@@ -116,6 +118,11 @@ const assertMatrixForOffer = <T extends GateTypes, R>(input: {
       assert.isTrue(droppedWidth, `${label}: shaped null without dropping a width`)
       continue
     }
+
+    const withPolicyList = withGrantDurations(shaped, [30, 120], subset.caps)
+    if (subset.caps.has("grant_durations_v1")) assert.deepStrictEqual(withPolicyList, { ...shaped, durations: [30, 120] }, label)
+    else assert.deepStrictEqual(withPolicyList, shaped, `${label}: durations leaked to client without grant_durations_v1`)
+    assert.deepStrictEqual(withGrantDurations(shaped, undefined, subset.caps), shaped, `${label}: durations sent for a policy that sets none`)
 
     if (!hasChoiceCap) {
       assert.isTrue(

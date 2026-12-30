@@ -450,6 +450,7 @@ const Begun = Schema.Struct({
             }),
           ),
           chosen: Schema.NullOr(Schema.Struct({ width: Schema.String, minutes: Schema.Number })),
+          durations: Schema.optionalKey(Schema.Array(Schema.Number)),
         }),
       ),
     ),

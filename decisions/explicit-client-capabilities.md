@@ -16,11 +16,15 @@ legacy `supports_choice_cap?: boolean`.
   never receive `teardown` offers. When a stored `teardown` pick is omitted,
   `chosen` drops to `null` with an unsigned `info` context line explaining the
   approve-once fallback.
-- `GET /api/health` advertises `capabilities: ["choice_cap_v1", "teardown_v1"]`
-  while keeping `choice_cap_v1: true`. The vault page sends both
-  `supports_choice_cap: true` and `client_capabilities: ["choice_cap_v1",
-  "teardown_v1"]`, falling back on `400 bad_request` to `supports_choice_cap:
-  true` alone and then to the bare body.
+- `grant_durations_v1` gates `grant.durations`, the policy's own grant
+  durations. When absent, the member is left out and the page offers the
+  default durations (C-policy-grant-durations).
+- `GET /api/health` advertises `capabilities: ["choice_cap_v1", "teardown_v1",
+  "grant_durations_v1"]` while keeping `choice_cap_v1: true`. The vault page
+  sends both `supports_choice_cap: true` and `client_capabilities:
+  ["choice_cap_v1", "teardown_v1", "grant_durations_v1"]`, falling back on
+  `400 bad_request` to `supports_choice_cap: true` alone and then to the bare
+  body.
 - `gate/apps/web/src/server/vault/legacy-compat.test.ts` checks every gate in
   `servedGates` across capability subsets to ensure every kept choice's grant
   at its shaped cap passes `checkedGrant`.

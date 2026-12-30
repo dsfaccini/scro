@@ -36,6 +36,8 @@ export const BOUNDS = {
   loosening: 200,
   choices: 8,
   choiceItems: 64,
+  durations: 8,
+  durationMinutes: 1440,
 };
 
 export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export", "bundle.template", "bundle.activate"];
@@ -340,7 +342,7 @@ export function validateModel(raw, { skipSize = false } = {}) {
     const actions = resolve(change, "/actions");
     if (!isArray(actions)) fail("binding", "the intent has no actions");
     if (m.grant !== null) {
-      const grantKeys = ["action", "cap", "choices", "chosen", ...(has(m.grant, "group") ? ["group"] : [])];
+      const grantKeys = ["action", "cap", "choices", "chosen", ...(has(m.grant, "group") ? ["group"] : []), ...(has(m.grant, "durations") ? ["durations"] : [])];
       const g = obj(m.grant, "/grant", grantKeys);
       let grantGroup = null;
       if (has(g, "group")) {
@@ -356,6 +358,15 @@ export function validateModel(raw, { skipSize = false } = {}) {
       const cap = obj(g.cap, "/grant/cap", ["minutes", "uses"]);
       int(cap.minutes, "/grant/cap/minutes", 1);
       int(cap.uses, "/grant/cap/uses", 1);
+      if (has(g, "durations")) {
+        let last = 0;
+        arr(g.durations, "/grant/durations", 1, BOUNDS.durations).forEach((d, i) => {
+          const minutes = int(d, `/grant/durations/${i}`, 1);
+          if (minutes > BOUNDS.durationMinutes) fail("bound", `/grant/durations/${i} is over 24 h`);
+          if (minutes <= last) fail("grant", "/grant/durations is not in ascending order, each once");
+          last = minutes;
+        });
+      }
       const asked = actions.filter((a) => isObject(a) && a.mode === "ask");
       if (asked.length !== 1 || asked[0].action !== action) fail("grant", "/grant/action is not the intent's one ask action");
       const widthCaps = new Map();

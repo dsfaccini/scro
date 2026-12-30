@@ -33,6 +33,7 @@ import { checkedGrant, grantOffer } from "../github/grant-offer"
 import { githubPresenter } from "../github/present"
 import { renderModelVectors } from "../../../scripts/render-model-vectors"
 import { policySummary } from "../policy/sign"
+import { resolveClientCapabilities, withGrantDurations } from "./approval"
 import { withChosen } from "./grant-offer"
 
 const vectors = new URL("../../../../../../proxy/docs/testdata/render-model.json", import.meta.url)
@@ -121,7 +122,12 @@ describe("render-model vectors", () => {
             const intent = Result.getOrThrow(parseIntent(model.signed.change))
             assert.deepStrictEqual(model.view, githubPresenter.approval(intent))
             // The person's choice on the approval page, which only the gate's store holds, preselected.
-            assert.deepStrictEqual(model.grant, withChosen(grantOffer(policy0, intent), model.grant?.chosen ?? null))
+            // The policy's own durations go out only to a page that sent grant_durations_v1.
+            const chosenOffer = withChosen(grantOffer(policy0, intent), model.grant?.chosen ?? null)
+            assert.deepStrictEqual(
+              model.grant,
+              withGrantDurations(chosenOffer, model.grant?.durations, resolveClientCapabilities({ client_capabilities: ["grant_durations_v1"] })),
+            )
             break
           }
           case "policy.version": {
