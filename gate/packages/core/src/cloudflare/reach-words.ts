@@ -477,6 +477,7 @@ export const cloudflareTargetNames: Readonly<Record<string, string>> = {
   registry: "the container registry",
   setting: "the setting",
   app: "the Access app",
+  access: "the Access app named",
   "access-policy": "the Access policy",
   "access-bookmark": "the Access bookmark",
   "access-tag": "the Access tag",
@@ -532,14 +533,17 @@ export const cloudflareTargetNames: Readonly<Record<string, string>> = {
 /**
  * The words of `action` on `resource`. The deploy action also hands out a
  * container registry's credentials, and a secrets store can itself be deleted:
- * no word about a Worker's code or secrets would say so.
+ * no word about a Worker's code or secrets would say so. An Access app named
+ * by its name is one a request creates: an update names it by its id.
  */
 export const cloudflareReachPhrase = (action: CloudflareActionName, resource: string | undefined): ReachPhrase | undefined =>
   action === "worker.deploy" && resource?.startsWith("registry/") === true
     ? "get push and pull credentials for"
     : action === "secret.write" && resource?.startsWith("store/") === true
       ? "put or delete any secret of, or delete,"
-      : cloudflareReachWords[action]
+      : action === "access.app_write" && resource?.startsWith("access/") === true
+        ? "create"
+        : cloudflareReachWords[action]
 
 /**
  * The short inline chip and scope subtitle for `action` on `resource`,
@@ -559,4 +563,6 @@ export const cloudflareReachChip = (action: CloudflareActionName, resource: stri
           joins: "",
           scopeDetail: "Covers putting or deleting any secret of, or deleting, the secrets store.",
         }
-      : cloudflareReachChips[action]
+      : action === "access.app_write" && resource?.startsWith("access/") === true
+        ? { chip: "create", joins: "", scopeDetail: "Covers creating Access apps with this name, on any domain, and no later change to them." }
+        : cloudflareReachChips[action]

@@ -29,7 +29,16 @@ import {
   teardownWidth,
 } from "@scro/core"
 import { AwsGrantScope, AwsPolicy, awsFactsRules } from "@scro/core/aws"
-import { CloudflareGrantScope, CloudflarePolicy, cloudflareFactsRules } from "@scro/core/cloudflare"
+import {
+  type CloudflareConditionKey,
+  type CloudflareFactKey,
+  CloudflareGrantScope,
+  CloudflarePolicy,
+  cloudflareFactsRules,
+  cloudflareUnknownText,
+  cloudflareWorkerPrefixSamples,
+  isCloudflareWorkerPrefix,
+} from "@scro/core/cloudflare"
 import { FlyGrantScope, FlyPolicy, flyFactsRules } from "@scro/core/fly"
 import { AzureGrantScope, AzurePolicy, azureFactsRules } from "@scro/core/azure"
 import { GcpGrantScope, GcpPolicy, gcpFactsRules } from "@scro/core/gcp"
@@ -197,23 +206,37 @@ export const evaluateScopeMode = (
       if (Option.isNone(p) || Option.isNone(s)) return null
       const scope = s.value
       const targets = scope.targets
-      const modeOf = (resource: string | undefined): Mode =>
-        evaluateActionWorkWith(cloudflareFactsRules, p.value, agentId, {
+      const knownTarget = (value: string | undefined): ReadonlyArray<string> =>
+        value === undefined || value === cloudflareUnknownText || value === "(none)" ? [] : [value]
+      const modeOf = (resource: string | undefined): Mode => {
+        const unknown: Array<CloudflareFactKey> = []
+        if (targets.account === cloudflareUnknownText) unknown.push("account")
+        if (targets.zone === cloudflareUnknownText) unknown.push("zone")
+        if (resource === cloudflareUnknownText) unknown.push("resource")
+        if (targets.recordType === cloudflareUnknownText) unknown.push("recordType")
+        if (targets.secretBindings === cloudflareUnknownText) unknown.push("secretBindings")
+        const names: Array<CloudflareConditionKey> = []
+        if (targets.recordType !== undefined) names.push("recordType")
+        if (targets.secretBindings !== undefined) names.push("secretBindings")
+        return evaluateActionWorkWith(cloudflareFactsRules, p.value, agentId, {
           action: scope.action,
           ...(scope.operationId === undefined ? {} : { operation: scope.operationId }),
           unresolved: [],
           facts: {
-            account: targets.account === undefined ? [] : [targets.account],
-            zone: targets.zone === undefined ? [] : [targets.zone],
-            resources: resource === undefined ? [] : [resource],
-            recordTypes: targets.recordType === undefined ? [] : [targets.recordType],
+            account: knownTarget(targets.account),
+            zone: knownTarget(targets.zone),
+            resources: knownTarget(resource),
+            recordTypes: knownTarget(targets.recordType),
             secretBindings: targets.secretBindings === "false" ? false : targets.secretBindings === "true" ? true : undefined,
-            unknown: [],
-            names: targets.recordType === undefined ? [] : ["recordType"],
+            unknown,
+            names,
           },
         }).decision.mode
-      // Of several Workers, the strictest answer counts: one the policy denies denies the scope.
-      const modes = scope.resources === undefined ? [modeOf(targets.resource)] : scope.resources.map(modeOf)
+      }
+      // Of several Workers or a name prefix, the strictest answer counts: one the policy denies denies the scope.
+      const workers = isCloudflareWorkerPrefix(targets.resource) ? cloudflareWorkerPrefixSamples(p.value, targets.resource) : (scope.resources ?? [targets.resource])
+      if (workers === undefined) return null
+      const modes = workers.map(modeOf)
       return modes.includes("deny") ? "deny" : modes.includes("ask") ? "ask" : "allow"
     }
     case "fly": {

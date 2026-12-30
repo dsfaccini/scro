@@ -20,7 +20,8 @@ export interface CloudflareSignedAction {
   readonly targets: Readonly<Partial<Record<CloudflareSignedKey, string>>>
 }
 
-const unknownText = "(unknown)"
+/** The text of a target scro could not read. */
+export const unknownText = "(unknown)"
 
 /** A resource as one text: unknown, none, or the name. */
 export const cloudflareResourceText = (resource: string | undefined): string => (resource === undefined ? unknownText : resource === "" ? "(none)" : resource)

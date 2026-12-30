@@ -768,7 +768,8 @@ A rule is `{action, account, zone, resource, when, mode}`:
 - `resource`: `{kind}/{name}`: `record/api.example.com`, `worker/api`,
   `bucket/default/assets`, `kv/{namespace id}`, `d1/{database id}`,
   `project/{Pages project}`, `queue/{queue id}`, `tunnel/{tunnel id}`,
-  `app/{Access app id}`; also `worker/{dispatch namespace}/{script}` for a
+  `app/{Access app id}`, or `access/{name}` for the create of an Access app on
+  an account, which has no id yet; also `worker/{dispatch namespace}/{script}` for a
   Workers for Platforms script, `store/{Secrets Store id}`, `model/{Workers
   AI model}`, `container/{container application id}`, `registry/{image
   registry domain}`, `setting/{zone setting id}`, and path-parameterized
@@ -794,7 +795,10 @@ any operation of the same action on the same targets (including
 `recordType` on `dns.record_write` and `dns.record_delete`, where
 type-changing or renaming writes offer `exact` only), or on several Workers
 the person picks (§8.7, C-observed-values), offered only where
-the action names a resource; `anyResource`, on the four v1 data-plane
+the action names a resource. A bundle member of the same Worker actions may
+name `worker/<prefix>*` instead, every Worker of the pinned account whose name
+starts with the prefix, and a `worker.route_write` member may name its zone without the zone id
+(C-cloudflare-worker-prefix-grants). `anyResource` is offered on the four v1 data-plane
 actions (`d1.query`, `d1.write`, `kv.write`, `r2.object_write`) with a
 pinned account and a kind- and jurisdiction-pinned wildcard resource
 (`d1/*`, `kv/*`, or `bucket/<jurisdiction>/*`), capped at 15 min and 25
@@ -879,7 +883,7 @@ the floor denies says so.
 | `email.routing_write` | ask, H | 15 min, 5 | Zone email routing (`enable`, `disable`, `dns`, `rules`, `catch_all`), account destination addresses: a forward receives the domain's password resets | zone |
 | `logs.export_write` | ask, H | 15 min, 5 | Logpush jobs create and update, `logpush/ownership`: request logs, with visitor addresses and headers, go to a destination outside | zone, account |
 | `tunnel.write` | ask, H | 15 min, 5 | Tunnel create and update without `tunnel_secret`, delete, `configurations` `PUT` (each ingress hostname and the internal service it reaches), `connections` `DELETE`, private network routes, WARP connectors | tunnel |
-| `access.app_write` | ask, H | 15 min, 5 | Self-hosted Access app create and update, app and reusable policies, bookmarks, MCP server portals (`access/ai-controls`). Findings: an include of `everyone`, an email domain, an IP range or `any_valid_service_token` (R§11 a) | app, account |
+| `access.app_write` | ask, H | 15 min, 5 | Self-hosted Access app create and update, app and reusable policies, bookmarks, MCP server portals (`access/ai-controls`). Findings: an include of `everyone`, an email domain, an IP range or `any_valid_service_token` (R§11 a) | app (by name on an account create), account |
 | `access.app_delete` | deny, H | none | Access app `DELETE`: the hostname it protected opens to anyone | app |
 | `access.revoke` | ask | 1 h, 20 | Access `revoke_tokens`, `revoke_user`, seat removal, Access user, MFA authenticator and passkey deletes, IdP federation grant deletes, removing a user from a population, member removal: they take access away (§7.2) | app, account |
 | `access.grant` | **locked** | none | Identity providers and IdP federation grants, SCIM, Access users and user populations, SAML certificate rotation, Access groups and organizations, short-lived certificate CAs (`apps/{app_id}/ca`), the Gateway SSH CA (`access/gateway_ca`), mTLS roots (`access/certificates`), members and roles create and update, invites (`/user/invites/**`), account organizations (`/organizations/**`), IAM user groups, resource groups and permission policies: each decides who the account trusts | account |
@@ -1005,8 +1009,10 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   deploy's script-settings, workers.dev and schedules steps share one
   settings grant, and its route and custom-domain steps share one route
   grant; the account-level Worker route and custom-domain routes (`PUT
-  …/routes`, `POST …/domains/changeset`, `PUT …/domains/records`) scope their
-  grants to `{account, resource}` even though they carry no zone id (C519).
+  …/routes`, `POST …/domains/changeset`, `PUT …/domains/records`, and `PUT
+  …/workers/domains` by its body's `service`) scope their grants to
+  `{account, resource}` when they carry no zone id (C519). The scope then also
+  holds `zone: "(unknown)"`, and a bundle member for such a call must too.
   A `worker.tail` approval preselects the same width at its
   row's cap (1 h, 20 uses), so `wrangler tail`'s `DELETE` of its session on
   exit passes under it (C379).

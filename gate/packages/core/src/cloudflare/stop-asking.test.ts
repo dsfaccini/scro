@@ -109,12 +109,25 @@ describe("from now on on Cloudflare", () => {
       const unverifiedDomain = authorize({
         method: "PUT",
         url: `${A}/workers/domains`,
-        body: { zone_name: "example.com", hostname: "api.example.com", service: "api-worker" },
+        body: { zone_name: "example.com", hostname: "api.example.com" },
       })
       const intent = yield* intentOf(cloudflareDefaultPolicy, unverifiedDomain)
       assert.isNull(cloudflareGrantOffer(cloudflareDefaultPolicy, intent))
       assert.deepStrictEqual(cloudflareStopAskingDrafts(cloudflareDefaultPolicy, intent), [])
       assert.strictEqual(cloudflareIntentSummary(intent), "worker.route_write on unverified zone example.com")
+
+      // With the Worker it attaches to, it is an account-level Worker route like the ones below (C519).
+      const namedDomain = authorize({ method: "PUT", url: `${A}/workers/domains`, body: { zone_name: "example.com", hostname: "api.example.com", service: "api-worker" } })
+      const namedIntent = yield* intentOf(cloudflareDefaultPolicy, namedDomain)
+      assert.strictEqual(cloudflareIntentSummary(namedIntent), "worker.route_write on worker/api-worker (example.com, unverified)")
+      assert.deepStrictEqual(cloudflareGrantOffer(cloudflareDefaultPolicy, namedIntent)?.choices.map((c) => c.width), ["exact", "anyOperation"])
+      assert.deepStrictEqual(
+        cloudflareStopAskingDrafts(cloudflareDefaultPolicy, namedIntent).map((d) => [d.reach, d.rule.resource, d.anyOf]),
+        [
+          ["resource", "worker/api-worker", ["zone"]],
+          ["account", undefined, ["zone"]],
+        ],
+      )
 
       const unverifiedScriptRoute = authorize({
         method: "PUT",

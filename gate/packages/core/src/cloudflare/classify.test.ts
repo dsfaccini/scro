@@ -332,6 +332,40 @@ describe("targets", () => {
     assert.strictEqual(refused({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "api.example.com/*", zone_name: 123 }] }), "bad-value")
   })
 
+  it("#330: names a new Access app by the body's name, and leaves a name it cannot use unknown", () => {
+    const create = (body: object, base = A, method = "POST", path = "") => {
+      const a = only({ method, url: `${base}/access/apps${path}`, body: { type: "self_hosted", domain: "admin.example.com", ...body } })
+      return [a.action, a.resource, a.unknown]
+    }
+    for (const name of ["app-admin", "Admin (staging)", "Büro", "a".repeat(255)]) {
+      assert.deepStrictEqual(create({ name }), ["access.app_write", `access/${name}`, []], name)
+    }
+    for (const name of ["a/b", "a\\b", "app-*", "*", " app", "app ", " ", "a\nb", "a\u202eb", "a".repeat(256)]) {
+      assert.deepStrictEqual(create({ name }), ["access.app_write", undefined, ["resource"]], JSON.stringify(name))
+    }
+    for (const body of [{}, { name: "" }]) assert.deepStrictEqual(create(body), ["access.app_write", "", []], JSON.stringify(body))
+    assert.strictEqual(refused({ method: "POST", url: `${A}/access/apps`, body: { name: 7 } }), "bad-value")
+    // An update names the app by its id, whatever name the body gives it.
+    assert.deepStrictEqual(create({ name: "app-admin" }, A, "PUT", "/a1"), ["access.app_write", "app/a1", []])
+  })
+
+  it("#330: names the Worker a custom domain attaches to by the body's service", () => {
+    const attach = (body: object) => {
+      const a = only({ method: "PUT", url: `${A}/workers/domains`, body: { hostname: "admin.example.com", ...body } })
+      return [a.action, a.resource, a.zoneId, a.unknown, a.unresolved]
+    }
+    assert.deepStrictEqual(attach({ zone_id: zone, service: "app-admin" }), ["worker.route_write", "worker/app-admin", zone, [], ["zone"]])
+    assert.deepStrictEqual(attach({ zone_name: "example.com", service: "app-admin" }), ["worker.route_write", "worker/app-admin", undefined, ["zone"], []])
+    for (const service of ["ns/app-admin", "app-*", "../app", "App", " app", "a".repeat(129)]) {
+      assert.deepStrictEqual(attach({ zone_id: zone, service }), ["worker.route_write", undefined, zone, ["resource"], ["zone"]], service)
+      assert.deepStrictEqual(attach({ service }), ["worker.route_write", undefined, undefined, ["zone", "resource"], []], service)
+    }
+    for (const body of [{}, { service: "" }]) assert.deepStrictEqual(attach({ zone_id: zone, ...body }), ["worker.route_write", "", zone, [], ["zone"]], JSON.stringify(body))
+    assert.strictEqual(refused({ method: "PUT", url: `${A}/workers/domains`, body: { service: 7, zone_id: zone } }), "bad-value")
+    const cut = only({ method: "PUT", url: `${A}/workers/domains`, body: '{"service":"app-admin","hostname":"', headers: { "content-type": "application/json" }, truncated: true })
+    assert.deepStrictEqual([cut.resource, cut.unknown], [undefined, ["zone", "resource"]])
+  })
+
   it("extracts a single accountTag or zoneTag from a GraphQL query and fails closed otherwise", () => {
     const gql = (body: object) => only({ method: "POST", url: `${api}/graphql`, body })
     const otherAccount = "9a7806061c88ada191ed06f989cc3dac"
