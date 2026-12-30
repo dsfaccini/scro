@@ -708,7 +708,7 @@ func TestNoCredentialHeaderForwarded(t *testing.T) {
 	for _, name := range []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Goog-Api-Key", "Api-Key"} {
 		h.Set(name, "secret")
 	}
-	fwd, err := forwarded(h, extraHeaders("", false))
+	fwd, err := forwarded(h, extraHeaders("", false, false))
 	if err != nil || len(fwd) != 1 || fwd["typesafe-danger-zone-images"] != "true" {
 		t.Fatalf("forwarded = %v, %v", fwd, err)
 	}

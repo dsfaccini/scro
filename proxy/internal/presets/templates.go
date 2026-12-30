@@ -20,13 +20,15 @@ import (
 
 // The host params of the preset aws, a region and a bucket name; of the
 // preset gcp, a Google Cloud location; of the preset azure, a Key Vault's
-// name; and of the preset ss-broker, the whole host a person names.
+// name; of the preset ss-broker, the whole host a person names; and of the
+// preset cloudflare-r2, a Cloudflare account id.
 const (
 	RegionParam   = "r"
 	BucketParam   = "b"
 	LocationParam = "l"
 	VaultParam    = "v"
 	HostParam     = "h"
+	AccountParam  = "a"
 )
 
 // hostTemplate is the template that is a whole host, dots and all: every

@@ -181,8 +181,8 @@ cited as R§) shaped this revision; each section names the findings it takes.
   `/accounts/…` twin, 133 also a `/zones/…` one: 271 twins (R§13, verified).
   The generator drops the 138.
 - **Out of scope:**
-  - The R2 S3 API (`{account}.r2.cloudflarestorage.com`, SigV4 with R2
-    keys). It can join later as a row of the sigv4 host table.
+  - Every operation of the R2 S3 API but the five that upload one object
+    (§7.8).
   - AI Gateway (`gateway.ai.cloudflare.com`).
   - Tail, live-tail and DevTools WebSockets: the proxy process carries no
     WebSocket for a credential with a gate, nor on `api.cloudflare.com`
@@ -475,6 +475,72 @@ two operations are not available through scro.
   it, and the gate takes the header on `r2-put-object` alone. The proxy
   matches the escaped path, with no percent-encoding in the account or the
   bucket.
+
+### 7.8 The R2 S3 host
+
+`api.cloudflare.com` takes an R2 object only as one request, and the proxy
+process holds at most 64 MiB of a body. A larger object goes through R2's S3
+API, `{account}.r2.cloudflarestorage.com`, or its `eu` or `fedramp`
+jurisdiction's host (C-r2-s3-uploads, issue #156).
+
+**Custody.** The preset `cloudflare-r2` holds the S3 key pair of an R2 API
+token, for one account, as `{access key id}:{secret access key}`, 32 and 64
+lowercase hex digits. It carries the gate `cloudflare` and signs with `sigv4`,
+the region `auto` and the service `s3` (`internal/sigv4` `LookupR2`). The hosts
+are not on the sigv4 host table, so the AWS gate, the mint guard and the
+read-through fetch never apply to them. The agent holds a placeholder in
+`R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`; whatever key signed the agent's
+request, the proxy process drops that signature and signs with the vaulted
+pair. It refuses the R2 key headers of §7.6 here too, query authentication,
+`aws-chunked` framing, and any `x-amz-*` header outside
+`proxy/docs/testdata/r2_headers.json`, which the gate's list must equal.
+
+**Operations.** The gate classifies five requests, path style, by method and
+query, and refuses every other one, object reads, lists, copies and deletes
+among them:
+
+| S3 operation | Request | Action |
+|---|---|---|
+| `PutObject` | `PUT /{bucket}/{key}` | `r2.object_create` |
+| `CreateMultipartUpload` | `POST …?uploads` | `r2.upload_start` |
+| `UploadPart` | `PUT …?partNumber=N&uploadId=…` | `r2.upload_part` |
+| `CompleteMultipartUpload` | `POST …?uploadId=…` | `r2.object_create` |
+| `AbortMultipartUpload` | `DELETE …?uploadId=…` | `r2.upload_abort` |
+
+- **Create-only.** `PutObject` and `CompleteMultipartUpload` need
+  `If-None-Match: *`, so R2 answers `412` where the key holds an object. No
+  request on this host replaces or deletes one.
+- **Bound to one upload.** The signed intent names the account, the bucket
+  with its jurisdiction, the object key and the upload id. A grant exists only
+  for `r2.upload_part`, at the width `exact`: any part of that upload id,
+  1 h and 1,000 uses. No grant reaches another upload, object or bucket.
+- **Streamed bodies.** A `PutObject` or `UploadPart` with a `Content-Length`
+  and its body's SHA-256, in `x-amz-content-sha256` or
+  `x-amz-checksum-sha256`, streams: the proxy process asks the gate before it
+  reads the body and holds none of it, so the 64 MiB limit and the body budget
+  do not apply. It signs the declared digest, hashes the bytes as they pass,
+  and withholds the last of them unless they match, so R2 gets a request
+  shorter than its `Content-Length` and stores nothing. The agent gets `400`.
+- **Buffered bodies.** With no digest (`UNSIGNED-PAYLOAD`) the body is held and hashed as any other, up to 64 MiB; a larger one
+  gets `413`, which says how to send the digest. The preset's setup lines set
+  `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`: without it the AWS clients
+  frame the body as `aws-chunked`.
+- **What the approval shows.** The object, the upload id, the part's number,
+  and the digest of a streamed body. A digest is public information about a
+  body, which elsewhere the gate keeps only as an HMAC; here the request
+  record's HMAC covers no body, so the signed intent names the digest the
+  proxy process enforces.
+- **What scro does not check.** The parts list a completion names, and the
+  whole object's size and digest: each part's bytes are checked, and the
+  completion has its own approval.
+- **Refusals** on this host, the gate's and the proxy process's, are S3's
+  error XML in the AWS shape, with the codes `AccessDenied`,
+  `ScroApprovalPending` and, for the proxy process's own `5xx`,
+  `ServiceUnavailable` (`proxy/docs/formats.md` "Deny shapes").
+
+Tests, not a TLA+ model, cover this: the digest check reads one request's
+bytes in order, and which upload a request may act on is a field comparison.
+No property depends on the order of several requests.
 
 ## 8. The gate
 
@@ -854,6 +920,10 @@ the floor denies says so.
 | `kv.write` | ask | 1 h, 100 (`anyResource`: 15 min, 25; excludes create) | `values/{key_name}` `PUT`, `bulk` `PUT`; namespace create and rename | namespace |
 | `kv.delete` | ask | 1 h, 20 | `values/{key_name}` `DELETE`, `bulk` `DELETE`, `bulk/delete` | namespace |
 | `r2.object_write` | ask | 1 h, 100 (`anyResource`: 15 min, 25) | `objects/{object_key+}` `PUT` | bucket, object |
+| `r2.object_create` | ask | none | On the R2 S3 host (§7.8): `PutObject` and `CompleteMultipartUpload`, each with `If-None-Match: *` | bucket, object, upload |
+| `r2.upload_start` | ask | none | On the R2 S3 host: `CreateMultipartUpload` | bucket, object |
+| `r2.upload_part` | ask | `exact` only: 1 h, 1,000 | On the R2 S3 host: `UploadPart` | bucket, object, upload |
+| `r2.upload_abort` | ask | none | On the R2 S3 host: `AbortMultipartUpload` | bucket, object, upload |
 | `r2.object_delete` | ask | 1 h, 20 | `objects` `DELETE`, `objects/{object_key+}` `DELETE` | bucket, object |
 | `r2.bucket_write` | ask | 1 h, 20 | Bucket create and `PATCH`, CORS, lock, local uploads, event notifications, Sippy, migration jobs | bucket |
 | `r2.bucket_delete` | ask | 1 h, 5 | Bucket `DELETE`: "the bucket must have no objects" (verified) | bucket |
@@ -1031,6 +1101,11 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   approval preselects a grant at the row's cap and the width `exact`, since
   Cloudflare cancels an export that is not polled continuously (verified,
   R§9).
+- **R2 upload parts** (§7.8): the approval of an `r2.upload_part` opens with
+  the `exact` grant picked at the row's cap. It holds the upload id, so the
+  upload's other parts pass whatever their bytes, and no other upload does.
+  The start, the completion and the abort offer no grant, and none of the
+  four offers "from now on". A signed policy rule may still name them.
 - **Per-width cap negotiation:** `GET /api/health` advertises
   `capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"]` alongside legacy
   `choice_cap_v1: true`, and `approval.begin` accepts optional
@@ -1094,6 +1169,9 @@ report.
 - **The preset `cloudflare`** names the gate `cloudflare`, and its floor
   narrows as §7.2 says. Built (step 3, C355). The secret page is built
   (C311).
+- **The preset `cloudflare-r2`** (§7.8) is the R2 S3 key pair of one account,
+  under the same gate. The vault page and `scro key add cloudflare-r2
+  --account ACCOUNT_ID` ask for the account id and the pair's two parts.
 - **The proxy's host table** gains the pass routes (§7.3), the declared and
   refused headers (§7.6) and `EncodedSlash` (§7.7).
 - **The vault page:** before showing the store choice for a new Cloudflare
@@ -1144,7 +1222,9 @@ each scenario.
   and a jurisdiction, a D1 query and an export with polls, whose signed URL
   it serves on loopback outside scro, as R2's presigned host is, GraphQL, an
   Access policy create, a token create, and a Turnstile widget read that
-  answers a secret. It takes only the vaulted API token on the API and only
+  answers a secret. Its R2 S3 host (`fake-r2.ts`) computes each request's
+  SigV4 signature with the vaulted key pair, and keeps parts, uploads and
+  objects. It takes only the vaulted API token on the API and only
   an upload token it minted on the upload routes, so an upload with the API
   token fails there.
 - **The joint run,** `gate/e2e/src/cloudflare.test.ts`, drives `cf`
@@ -1263,6 +1343,9 @@ is `…/workers/scripts/{name}` and `{p}` is `…/pages/projects/{name}`.
 - `decisions`, `approvals` and `deny_reasons` key by gate id and action
   name, and `grants_created` and `grants_active` by grant width, so they count
   the gate `cloudflare` with no new counter.
+- `credentials_by_preset` gains `cloudflare-r2`, and `proxy_refusals` gains
+  `cloudflare_r2_credential`, `cloudflare_r2_digest` and
+  `cloudflare_r2_body_too_large` (§7.8).
 - `credentials_skipping_gate` counts the Cloudflare credentials stored
   before the gate that still skip it (C358).
 - `store_choices` counts the versions signed from "Let agents do what this

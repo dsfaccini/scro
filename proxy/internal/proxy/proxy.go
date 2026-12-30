@@ -842,6 +842,9 @@ type session struct {
 	// cloudflare marks a credentialed api.cloudflare.com, where every
 	// refusal takes Cloudflare's error envelope.
 	cloudflare bool
+	// r2 is the signing row of a credentialed R2 S3 host, nil for any other
+	// host. Every refusal on such a connection takes S3's error shape.
+	r2 *sigv4.Row
 	// railway marks a credentialed backboard.railway.com, where every
 	// refusal takes the shape the Railway CLI prints on its route.
 	railway bool
@@ -1603,6 +1606,9 @@ func (p *Proxy) newSessionWithScope(authority string, tok store.Token, ephemeral
 		}
 		s.azureToken = azure.IsToken(s.urlHost)
 		s.cloudflare = s.urlHost == cloudflare.Host
+		if row, ok := sigv4.LookupR2(s.urlHost); ok {
+			s.r2 = &row
+		}
 		s.railway = s.urlHost == railway.Host
 		s.fly = fly.IsHost(s.urlHost)
 		s.hetzner = hetzner.IsHost(s.urlHost)

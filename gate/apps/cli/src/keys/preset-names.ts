@@ -11,6 +11,7 @@ export const presetNames = [
   "cerebras",
   "claude-code",
   "cloudflare",
+  "cloudflare-r2",
   "cohere",
   "deepinfra",
   "deepseek",

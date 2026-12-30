@@ -311,7 +311,7 @@ func All() []Preset {
 	return []Preset{
 		GitHub(), AWS(), GCP(), GoogleWorkspace(), GoogleSearchConsole(), Azure(), OpenAI(), Anthropic(), ClaudeCode(), Gemini(), Groq(), Mistral(), Cohere(), OpenRouter(), HuggingFace(), DeepSeek(),
 		Cerebras(), Fireworks(), Together(), DeepInfra(), MoonshotAI(), XAI(), ZAI(), ZAICodingPlan(), MiniMax(), TypeSafe(), PydanticAIGateway(), Refuseless(), OrcaRouter(), Meta(),
-		Logfire(), LogfireRead(), Tavily(), Tinify(), Pinecone(), ElevenLabs(), FishAudio(), Cloudflare(), HetznerCloud(), Scaleway(), Tailscale(), Railway(), RailwayProject(), Fly(), Slack(), SlackUser(), Vultr(), E2B(), Polar(), PolarSandbox(), Fal(), Vercel(), PlanetScale(), ScrapeCreators(), Agent37(), MCP(), SSBroker(),
+		Logfire(), LogfireRead(), Tavily(), Tinify(), Pinecone(), ElevenLabs(), FishAudio(), Cloudflare(), CloudflareR2(), HetznerCloud(), Scaleway(), Tailscale(), Railway(), RailwayProject(), Fly(), Slack(), SlackUser(), Vultr(), E2B(), Polar(), PolarSandbox(), Fal(), Vercel(), PlanetScale(), ScrapeCreators(), Agent37(), MCP(), SSBroker(),
 	}
 }
 

@@ -10,7 +10,7 @@ import type { CloudflareActionName } from "./actions"
 import type { CloudflareCallAction } from "./lookup"
 
 /** What the re-check compares in each action. */
-export const cloudflareSignedKeys = ["account", "zoneId", "zone", "resource", "object", "key", "recordType", "before", "beforeType", "secretBindings"] as const
+export const cloudflareSignedKeys = ["account", "zoneId", "zone", "resource", "object", "upload", "key", "recordType", "before", "beforeType", "secretBindings"] as const
 export type CloudflareSignedKey = (typeof cloudflareSignedKeys)[number]
 
 /** A Cloudflare action as the person signed it. */
@@ -39,6 +39,7 @@ export const cloudflareSignedAction = (action: CloudflareCallAction): Cloudflare
   set("zone", text(action.zone, "zone"))
   targets.resource = cloudflareResourceText(action.resource)
   set("object", action.object)
+  set("upload", action.upload)
   set("key", action.key)
   set("recordType", text(action.record?.type, "record"))
   set("before", action.before?.name === undefined ? undefined : `record/${action.before.name}`)
@@ -58,7 +59,7 @@ const describe = (action: CloudflareSignedAction): string => {
 
 export const cloudflareRecheckRules: RecheckRules<CloudflareSignedKey, CloudflareSignedAction> = {
   recheckedTargets: cloudflareSignedKeys,
-  targetNouns: { zoneId: "zone id", recordType: "record type", before: "record before the write", beforeType: "record type before the write", secretBindings: "secret bindings" },
+  targetNouns: { zoneId: "zone id", upload: "upload id", recordType: "record type", before: "record before the write", beforeType: "record type before the write", secretBindings: "secret bindings" },
   describe,
   cannotRecheck: (described, keys) => `scro cannot re-check ${described}: it could not read its ${keys.join(", ")}`,
   standingDenyForm: (action) => action,

@@ -43,6 +43,58 @@
   zone's name or a DNS record before a change by id. A request whose lookup
   failed is denied, or matches only rules for any target.
 
+## Upload an R2 object over 64 MiB
+
+`wrangler r2 object put` goes through scro up to 64 MiB. For a larger object,
+use R2's S3 host with the placeholders in `R2_ACCESS_KEY_ID` and
+`R2_SECRET_ACCESS_KEY`. When they are not set, run
+`scro key request cloudflare-r2`. The setup lines also set `R2_ACCOUNT_ID` and
+`AWS_REQUEST_CHECKSUM_CALCULATION=when_required`. Keep the second: without it
+the clients frame the body in a way scro refuses.
+
+With the AWS CLI v2, write this to a file such as `r2.config`:
+
+```ini
+[default]
+s3 =
+  max_concurrent_requests = 1
+  multipart_chunksize = 64MB
+  payload_signing_enabled = true
+  addressing_style = path
+```
+
+Then upload with it:
+
+```sh
+AWS_CONFIG_FILE=r2.config \
+  AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY" \
+  aws s3 cp big.iso s3://BUCKET/big.iso --no-overwrite --region auto \
+  --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+```
+
+- Send the parts one at a time (`max_concurrent_requests = 1`). Each part
+  asks until the person signs a grant, and scro holds at most five requests
+  of a machine, so parallel parts fail.
+- The start, the first part and the completion each ask the person. The first
+  part's approval opens with a one-hour grant for that upload's other parts,
+  up to 1,000.
+- scro never replaces an object here. When the key holds one, `aws s3 cp`
+  exits 0 without an `upload:` line, and a multipart upload finds out only at
+  its completion, then asks to abort. Read the output: with no `upload:` line,
+  nothing was stored. Pick another key.
+- With boto3, call `create_multipart_upload`, `upload_part` and
+  `complete_multipart_upload` yourself, one part at a time: `upload_file`
+  cannot send `If-None-Match`. Pass `IfNoneMatch="*"` to
+  `complete_multipart_upload` and `put_object`, and
+  `Config(s3={"payload_signing_enabled": True, "addressing_style": "path"})` to
+  the client. A key that holds an object fails with `PreconditionFailed`.
+- To drop an upload you started, abort it by its upload id.
+- This host takes no read, list, copy or object delete. Read and delete with
+  `wrangler r2 object get` and `wrangler r2 object delete`. List with
+  `GET https://api.cloudflare.com/client/v4/accounts/{account_id}/r2/buckets/{bucket}/objects`.
+- `ScroApprovalPending`: the person did not approve within 50 seconds. Run
+  `scro approval wait` with the approval id, then send the request again.
+
 ## Ask for a Cloudflare token
 
 Ask for a token with only the permission groups your task needs. Each

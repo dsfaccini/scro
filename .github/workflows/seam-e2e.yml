@@ -173,6 +173,7 @@ on:
       - proxy/internal/admin/jwt_trust.go
       - proxy/internal/admin/assets/**
       - proxy/internal/presets/aws.go
+      - proxy/internal/presets/cloudflarer2.go
       - proxy/internal/presets/gcp.go
       - proxy/internal/presets/googleworkspace.go
       - proxy/internal/presets/services.go

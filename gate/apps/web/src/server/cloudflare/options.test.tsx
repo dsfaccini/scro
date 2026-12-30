@@ -9,7 +9,7 @@ import { CloudflareGrantScope } from "@scro/core/cloudflare"
 import { Effect, Fiber, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { renderToStaticMarkup } from "react-dom/server"
-import { A, form, formHeaders, metadata, module, Z, zone } from "../../../../../packages/core/src/cloudflare/requests.fixture"
+import { A, digest, form, formHeaders, metadata, module, R2, uploadId, Z, zone } from "../../../../../packages/core/src/cloudflare/requests.fixture"
 import { cloudflareCall, testCloudflare, testCloudflareGate, withCloudflareGate } from "../../../test/cloudflare-gate"
 import { approvalDetail, approve, newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
 import { GateApprovalDeciding } from "../../components/GateApprovalView"
@@ -78,6 +78,29 @@ describe("a Cloudflare approval's options", () => {
       assert.match(html, /<option value="0" selected="">just once<\/option>/)
       assert.include(html, ">from now on (")
       assert.notInclude(html, "allow later")
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("offers an R2 part this request or the parts of its upload, and no rule; the grant covers the next part of that upload alone", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* signedIn
+      const part = (n: number, upload = uploadId) => {
+        const call = cloudflareCall({ method: "PUT", url: `${R2}/assets/big.iso?partNumber=${n}&uploadId=${upload}`, streamed: true, headers: { "x-amz-content-sha256": digest } })
+        return Effect.flatMap(flow.decide(call, new AbortController().signal), ({ outcome }) => flow.answer(call, outcome))
+      }
+      const held = yield* Effect.forkChild(part(1))
+      const [id = ""] = yield* pendingApprovals(browser)
+      const { options } = yield* approvalDetail(browser, id)
+      assert.deepStrictEqual(
+        options?.forAWhile?.widths.map((w) => [w.key, w.chip, w.parts === undefined ? undefined : sentenceText(w.parts), w.scopeDetail]),
+        [["exact", "This upload", "upload parts to the R2 bucket default/assets (object big.iso)", "Covers every part of this one upload, whatever its bytes."]],
+      )
+      assert.deepStrictEqual([options?.forAWhile?.preselected?.key, options?.forAWhile?.uses, options?.stopAsking?.reaches ?? []], ["exact", 1000, []])
+      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 60, uses: 1000, width: "exact" })).status, 200)
+      assert.strictEqual((yield* Fiber.join(held)).decision, "allow")
+      assert.strictEqual((yield* part(2)).decision, "allow")
+      yield* Effect.forkChild(part(2, "another-upload"))
+      assert.strictEqual((yield* pendingApprovals(browser)).length, 1)
     }).pipe(Effect.provide(layer())),
   )
 

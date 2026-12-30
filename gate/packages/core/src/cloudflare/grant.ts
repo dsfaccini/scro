@@ -7,6 +7,8 @@
  *
  * - `exact`: the same operation on the same targets, every target the
  *   re-check compares (`cloudflareSignedKeys`);
+ *   A grant of `r2.upload_part` has this width only, and pins the object and
+ *   the upload id (§7.8): it covers the parts of one started upload.
  * - `anyOperation`: any operation of the same action on the same account,
  *   zone and resource (plus `recordType` on `dns.record_write` and
  *   `dns.record_delete`, where type-changing or renaming writes offer `exact`
@@ -50,6 +52,7 @@ import { teardownCap, type TeardownCreate, teardownScopeIssue, type TeardownTarg
 import { cloudflareModelFamily } from "./ai-model"
 import type { CloudflareCallAction } from "./lookup"
 import { CloudflareActionNameSchema, type CloudflareDecision, evaluateCloudflare, cloudflareGrantCapFor, type CloudflarePolicy } from "./policy"
+import { r2S3Actions } from "./r2-s3"
 import { type CloudflareSignedKey, cloudflareSignedAction, cloudflareSignedKeys, unknownText } from "./recheck"
 import {
   cloudflareWorkerPattern,
@@ -72,6 +75,7 @@ export const CloudflareTargetsSchema = Schema.Struct({
   zone: target,
   resource: target,
   object: target,
+  upload: target,
   key: target,
   recordType: target,
   before: target,
@@ -187,6 +191,14 @@ export const CloudflareGrantScope = Schema.Struct({
     if (scope.width === "anyOperation" && (scope.action === "dns.record_write" || scope.action === "dns.record_delete") && scope.targets.recordType === undefined) {
       return `a ${scope.action} anyOperation grant must pin targets.recordType`
     }
+    if (r2S3Actions.has(scope.action)) {
+      if (scope.action !== "r2.upload_part") return `${scope.action} gets no grant`
+      if (scope.width !== "exact") return "an r2.upload_part grant covers one upload, at width exact"
+      const { account, resource, object, upload } = scope.targets
+      if (account === undefined || resource === undefined || object === undefined || upload === undefined) {
+        return "an r2.upload_part grant must pin targets.account, resource, object and upload"
+      }
+    }
     if (scope.width === "anyResource") {
       if (!isCloudflareAnyResourceAction(scope.action)) return `${scope.action} gets no anyResource grant`
       if (scope.targets.account === undefined) return "an anyResource grant must pin targets.account"
@@ -197,6 +209,7 @@ export const CloudflareGrantScope = Schema.Struct({
         scope.targets.zoneId !== undefined ||
         scope.targets.zone !== undefined ||
         scope.targets.object !== undefined ||
+        scope.targets.upload !== undefined ||
         scope.targets.key !== undefined ||
         scope.targets.recordType !== undefined ||
         scope.targets.before !== undefined ||
@@ -305,6 +318,7 @@ export const cloudflareWidthCapFor = (policy: Pick<CloudflarePolicy, "grantCaps"
 export const cloudflareGrantWidthsFor = (action: CloudflareCallAction): ReadonlyArray<CloudflareGrantWidth> => {
   if (cloudflareGrantIssue(action) !== undefined) return []
   const teardown: ReadonlyArray<CloudflareGrantWidth> = cloudflareTeardownCreate(action) === undefined ? [] : [teardownWidth]
+  if (r2S3Actions.has(action.action)) return action.action === "r2.upload_part" ? ["exact"] : []
   if (action.resource === "") return ["exact", ...teardown]
   if (isDnsRecordAction(action) && (singleDnsRecordType(action) === undefined || renamesDnsRecord(action))) return ["exact"]
   if (isCloudflareModelAction(action) && hasPinnedAccount(action)) {

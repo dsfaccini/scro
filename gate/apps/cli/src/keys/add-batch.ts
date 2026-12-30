@@ -302,7 +302,7 @@ const readKeys = (groups: ReadonlyArray<ReadonlyArray<BatchEntry>>, stdin: boole
     for (const [i, group] of groups.entries()) {
       const what = `Key ${i + 1} of ${groups.length}: ${unique(group.map(serviceOf)).map(e).join(", ")} for ${listed(group.map((entry) => e(entry.label)))}`
       const parts =
-        group[0]?.preset === "aws"
+        group[0]?.preset === "aws" || group[0]?.preset === "cloudflare-r2"
           ? [yield* keys.hidden(`${what}, access key ID (hidden, then Enter)`), yield* keys.hidden(`${what}, secret access key (hidden, then Enter)`)]
           : [yield* keys.hidden(`${what} (hidden, then Enter)`)]
       const read = parts.map((part) => Redacted.value(part).trim())

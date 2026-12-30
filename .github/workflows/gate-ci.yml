@@ -42,6 +42,7 @@ on:
       - proxy/docs/testdata/googleworkspace_headers.json
       - proxy/docs/testdata/googleworkspace_mail.json
       - proxy/docs/testdata/cloudflare_headers.json
+      - proxy/docs/testdata/r2_headers.json
       - proxy/docs/testdata/cloudflare_denies.json
       - proxy/docs/testdata/provider_responses.json
       - proxy/docs/testdata/preset_names.json

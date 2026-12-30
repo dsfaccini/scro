@@ -4,6 +4,8 @@
   through the proxy. The proxy signs each allowed request with the key in the
   vault.
 - The AWS keys on this machine are placeholders. Do not replace them.
+- For Cloudflare R2, follow `cloudflare.md`, "Upload an R2 object over 64
+  MiB": it takes its own key.
 - Ask for a second AWS key with `scro key request aws --env DEPLOY_AWS_ACCESS_KEY_ID --env DEPLOY_AWS_SECRET_ACCESS_KEY`.
   scro uses the access key ID to select among keys with distinct placeholder
   names. Set both AWS variables inside `scro run` so it loads the new names

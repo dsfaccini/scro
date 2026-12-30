@@ -174,6 +174,7 @@ const isWidth = Schema.is(CloudflareGrantWidth)
 const opensOn = (action: CloudflareCallAction) => {
   const width = cloudflarePreselectedWidth(action)
   if (width === undefined) return undefined
+  if (action.action === "r2.upload_part") return { width, why: "An upload sends many parts like this, so this covers them." }
   if (width === "exact") return { width, why: "It asks for its progress with more requests like this, so this covers them." }
   return { width, why: action.action === "worker.tail" ? "Closing the log stream is a request too, so this covers it." : "A deploy sends several requests like this, so this covers those." }
 }
@@ -212,7 +213,9 @@ const widthWords = (policy: CloudflarePolicy, intent: CloudflareIntent, action: 
               : r2Jurisdiction !== undefined && r2Jurisdiction !== "default"
                 ? `Any ${r2Jurisdiction} R2 bucket`
                 : "Any R2 bucket"
-          : hasObject
+          : action.action === "r2.upload_part"
+            ? "This upload"
+            : hasObject
             ? width === "anyOperation"
               ? "Any object"
               : "This object"
@@ -247,7 +250,7 @@ const widthWords = (policy: CloudflarePolicy, intent: CloudflareIntent, action: 
       : isAnyResource
         ? shortAnySentence(action.action, widePhrase, chipOverride, anyResourceLabel(action.action, scope.targets.resource))
         : shortOperationSentence(operation, chipOverride, {
-            any: width === "anyOperation",
+            any: width === "anyOperation" || action.action === "r2.upload_part",
             ...(baseTarget === undefined ? {} : { target: baseTarget }),
           })
   const scopeDetail = modelWide?.scopeDetail ?? wideSentence?.scopeDetail

@@ -589,7 +589,13 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 			return deny, nil
 		}
 		if r.Gate == cloudflare.Gate {
-			if err := checkCloudflareDeny(deny); err != nil {
+			check := checkCloudflareDeny
+			if u, err := url.Parse(r.URL); err == nil {
+				if row, ok := sigv4.LookupR2(u.Host); ok {
+					check = func(d Decision) error { return checkAWSDeny(row, r.RequestID, d) }
+				}
+			}
+			if err := check(deny); err != nil {
 				return Decision{}, fmt.Errorf("authorize call: %w", err)
 			}
 			return deny, nil

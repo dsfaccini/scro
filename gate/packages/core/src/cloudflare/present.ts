@@ -88,6 +88,7 @@ const actionItems = (i: number, a: CloudflareIntentAction, prefix: string, d1Nam
     ...(a.resource === undefined || a.resource === "" ? [] : [code(`${at}/resource`, `${prefix}Resource`)]),
     ...(d1NameFactIndex === undefined || d1NameFactIndex < 0 ? [] : [code(`/facts/${d1NameFactIndex}/value`, `${prefix}Name from Cloudflare`)]),
     ...(a.object === undefined ? [] : [supplied(`${at}/object`, `${prefix}Object key`)]),
+    ...(a.upload === undefined ? [] : [supplied(`${at}/upload`, `${prefix}Upload id`)]),
     ...(a.key === undefined ? [] : [supplied(`${at}/key`, `${prefix}KV key`)]),
     ...(a.keys === undefined ? [] : [{ ref: `${at}/keys`, label: label(`${prefix}KV keys: how many, and the first ten`), style: "document" } satisfies ViewItem]),
     ...(a.record === undefined ? [] : recordItems(`${at}/record`, a.record, `${prefix}Record after: `, supplied)),
@@ -159,6 +160,11 @@ const cloudflareExactTitles: Readonly<Record<string, string>> = {
   "d1-import-database": "Import D1 database",
   "r2-put-object": "Put R2 object",
   "r2-delete-object": "Delete R2 object",
+  "r2-s3-put-object": "Create R2 object",
+  "r2-s3-create-multipart-upload": "Start R2 upload",
+  "r2-s3-upload-part": "Upload R2 part",
+  "r2-s3-complete-multipart-upload": "Complete R2 upload",
+  "r2-s3-abort-multipart-upload": "Abort R2 upload",
   "r2-create-bucket": "Create R2 bucket",
   "r2-create-bucket-by-name": "Create R2 bucket",
   "r2-patch-bucket": "Update R2 bucket",
@@ -451,6 +457,7 @@ const widthLabel = (scope: CloudflareGrantScope): string => {
   const { action, width, targets } = scope
   const resource = targets.resource ?? ""
   const phrase = cloudflareReachPhrase(action, targets.resource ?? scope.resources?.[0])
+  if (action === "r2.upload_part") return "Any part of this upload"
   if (width === "exact") return "This operation on these targets only"
   if (width === "anyResource") {
     // Wide d1.write excludes d1-create-database and d1-time-travel-restore.
@@ -515,7 +522,7 @@ export const cloudflarePreselectedWidth = (action: CloudflareCallAction): Cloudf
     if (action.action === "worker.route_write" && action.resource?.startsWith("worker/") !== true) return undefined
     return "anyOperation"
   }
-  if (d1Steps.has(action.operationId) && widths.includes("exact")) return "exact"
+  if ((action.action === "r2.upload_part" || d1Steps.has(action.operationId)) && widths.includes("exact")) return "exact"
   return undefined
 }
 

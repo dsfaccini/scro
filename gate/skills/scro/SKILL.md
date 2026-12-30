@@ -40,7 +40,7 @@ Read a file when its row matches, before you run the command:
 | You run `gcloud`, a Google Cloud SDK or Vertex AI | `references/google-cloud.md` |
 | You use Gmail, Google Drive or Google Calendar (`gws`, `gog`) | `references/google-workspace.md` |
 | You run `az` or an Azure SDK | `references/azure.md` |
-| You run `cf` or Wrangler, call Cloudflare's API, or need a Cloudflare token | `references/cloudflare.md` |
+| You run `cf` or Wrangler, call Cloudflare's API, upload to R2 with `aws` or an S3 SDK, or need a Cloudflare token | `references/cloudflare.md` |
 | You run `railway` or call Railway's API | `references/railway.md` |
 | You run `fly` or `flyctl`, or call Fly.io's API | `references/fly.md` |
 | You run `hcloud` or call Hetzner Cloud's API | `references/hetzner.md` |
@@ -210,7 +210,8 @@ When the same kind of request keeps asking on a service other than GitHub,
 tell the person they can pick "from now on" on its approval page. It stops
 asking for that resource, zone or target, or for the whole account, project,
 app or org, with no proposal. A Polar refund, charge, subscription change or
-resume never offers it (`references/polar.md`).
+resume never offers it (`references/polar.md`), nor does an upload to R2's S3 host
+(`references/cloudflare.md`).
 
 When a policy blocks work the person wants done, propose the narrowest change
 that unblocks it:

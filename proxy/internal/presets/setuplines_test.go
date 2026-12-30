@@ -111,6 +111,7 @@ func buildSetupLinesFile() setupLinesFile {
 	}
 	awsTwo := AWS().Fill(map[string][]string{RegionParam: {"us-east-1", "eu-west-1"}}, nil)
 	awsOne := AWS().Fill(map[string][]string{RegionParam: {"eu-west-1"}}, []string{"bedrock-runtime", "sts"})
+	r2 := CloudflareR2().ForRegions([]string{"023e105f4ecef8ad9ca31a8372d0c353"})
 	custom := store.Credential{ID: "nas", Allow: []allowlist.Rule{rule("10.1.2.3:8443", anyMethod, "/**")}, Deny: []allowlist.Rule{},
 		Inject: []store.Injection{{Host: "10.1.2.3:8443", Scheme: store.SchemeBearer}}}
 	gatewayEU := store.Credential{ID: "pydantic-ai-gateway", Allow: []allowlist.Rule{rule(gatewayEU, anyMethod, "/proxy/**")}, Deny: []allowlist.Rule{},
@@ -146,6 +147,9 @@ func buildSetupLinesFile() setupLinesFile {
 		}},
 		{Name: "AWS in one region", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
 			cred("aws-x8k2m4pq", awsOne, []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}, "scro-aws-x8k2m4pq"),
+		}},
+		{Name: "Cloudflare R2", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
+			cred("cloudflare-r2-k3n9x2ab", r2, []string{"R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"}, "scro-cloudflare-r2-k3n9x2ab"),
 		}},
 		{Name: "an IPv4 host, no placeholder names, placeholders stored before placeholders", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
 			custom,

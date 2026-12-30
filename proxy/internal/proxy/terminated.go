@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"hash"
 	"io"
 	"net"
 	"net/http"
@@ -678,6 +681,11 @@ func byPlaceholder(hits []store.Credential, host string, req *http.Request) (sto
 			continue
 		}
 		v, ok := carried(req.Header, inj)
+		// An R2 client sends its placeholder as SigV4's access key ID.
+		if inj.Scheme == store.SchemeSigV4 && c.Gate == cloudflare.Gate {
+			v = sigV4Placeholder(req.Header)
+			ok = v != ""
+		}
 		if !ok {
 			continue
 		}
@@ -1100,6 +1108,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if !FitsHost(c, s.aws != nil) {
 			return p.reject(bw, req, s, refNotAWSCredential, c.ID, &l)
 		}
+		if s.r2 != nil && !fitsR2(c) {
+			return p.reject(bw, req, s, refR2Credential, c.ID, &l)
+		}
 		if !onWorkspace && !fitsGoogle(c, s.gcp != nil) {
 			return p.reject(bw, req, s, refNotGoogleCredential, c.ID, &l)
 		}
@@ -1153,11 +1164,19 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.reject(bw, req, s, cloudflareRefusal[r], name, &l)
 		}
 	}
-	fwd, err := forwarded(req.Header, extraHeaders(cred.Gate, s.cloudflare))
+	if s.r2 != nil {
+		if r, name := cloudflare.CheckR2(req.Header); r != cloudflare.RefNone {
+			return p.reject(bw, req, s, cloudflareRefusal[r], name, &l)
+		}
+		if r, name := sigv4.CheckR2(u, req.Header); r != 0 {
+			return p.reject(bw, req, s, awsRefusal[r], name, &l)
+		}
+	}
+	fwd, err := forwarded(req.Header, extraHeaders(cred.Gate, s.cloudflare, s.r2 != nil))
 	if err != nil {
 		return p.reject(bw, req, s, headerRefusal(err), "", &l)
 	}
-	if s.aws != nil && !sigv4.CheckHeaderValues(fwd) {
+	if (s.aws != nil || s.r2 != nil) && !sigv4.CheckHeaderValues(fwd) {
 		return p.reject(bw, req, s, refNoCanonicalForm, "a header value outside printable ASCII", &l)
 	}
 	urlStr := "https://" + s.urlHost + req.RequestURI
@@ -1166,6 +1185,22 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	// credential on its host carries the gate fly.
 	_, streamed := streamroute.Lookup(req.Method, u)
 	streamed = streamed && cred.Gate != ""
+	// An R2 object put that declares its body's SHA-256 streams too: the gate
+	// and the request hash take the declared digest, and the body never ends
+	// upstream unless its bytes hash to it (docs/design/cloudflare.md §7.8).
+	var digest string
+	if s.r2 != nil {
+		delete(fwd, "x-amz-content-sha256")
+		if sigv4.R2ObjectPut(req.Method, u) && req.ContentLength > 0 {
+			if digest, err = sigv4.DeclaredSHA256(req.Header); err != nil {
+				return p.reject(bw, req, s, refR2Digest, err.Error(), &l)
+			}
+		}
+		if digest != "" {
+			fwd["x-amz-content-sha256"] = digest
+			streamed = true
+		}
+	}
 	var body []byte
 	if !streamed {
 		var held int64
@@ -1173,6 +1208,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		if err != nil {
 			if onWorkspace && kind == refBodyTooLarge {
 				kind = refWorkspaceBodyTooLarge
+			}
+			if s.r2 != nil && kind == refBodyTooLarge {
+				kind = refR2BodyTooLarge
 			}
 			return p.reject(bw, req, s, kind, "", &l)
 		}
@@ -1374,6 +1412,9 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if streamed && req.ContentLength != 0 {
 		stream = newStreamedBody(req.Body)
 		stream.check, stream.every, stream.ended = check, p.streamRecheck, ended
+		if digest != "" {
+			stream.digest = &bodyDigest{sum: digest, left: req.ContentLength, hash: sha256.New(), fault: fault{kind: refR2Digest, msg: refR2Digest.message(req)}}
+		}
 		upBody = stream
 	}
 	out, err := http.NewRequestWithContext(outCtx, req.Method, urlStr, upBody)
@@ -1426,7 +1467,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	forms = longestFirst(append(forms, rootSecrets...))
 	defer clearAll(forms)
 	client := p.upstream
-	if s.aws != nil && s.aws.IsS3() {
+	if s.aws != nil && s.aws.IsS3() || s.r2 != nil {
 		client = p.s3Upstream
 	}
 	resp, err := client.Do(out)
@@ -1588,10 +1629,30 @@ type streamedBody struct {
 	every   time.Duration
 	checked time.Time
 	ended   *atomic.Pointer[fault]
+	// digest, when set, is checked before the body's last bytes go on.
+	digest *bodyDigest
 
 	eof    atomic.Bool
 	closed chan struct{}
 	once   sync.Once
+}
+
+// bodyDigest is the SHA-256 a streamed body of a known length must have.
+// While the bytes do not hash to sum, the last read of them returns an error
+// in place of its bytes, so upstream gets a body shorter than its
+// Content-Length and stores nothing.
+type bodyDigest struct {
+	sum   string
+	left  int64
+	hash  hash.Hash
+	fault fault
+}
+
+// take adds b, the next bytes of the body, and reports whether they may go on.
+func (d *bodyDigest) take(b []byte) bool {
+	d.hash.Write(b)
+	d.left -= int64(len(b))
+	return d.left > 0 || d.left == 0 && hex.EncodeToString(d.hash.Sum(nil)) == d.sum
 }
 
 func newStreamedBody(r io.Reader) *streamedBody {
@@ -1603,7 +1664,15 @@ func (b *streamedBody) Read(p []byte) (int, error) {
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		b.ended.Store(&fault{kind: refBodyStalled, msg: refBodyStalled.message(nil)})
 	}
-	if b.check != nil && (time.Since(b.checked) >= b.every || errors.Is(err, io.EOF)) {
+	last := errors.Is(err, io.EOF)
+	if b.digest != nil && n > 0 {
+		if !b.digest.take(p[:n]) {
+			b.ended.Store(&b.digest.fault)
+			return 0, errEnded
+		}
+		last = last || b.digest.left == 0
+	}
+	if b.check != nil && (time.Since(b.checked) >= b.every || last) {
 		if f := b.check(); f != nil {
 			b.ended.Store(f)
 			return 0, errEnded
@@ -1658,6 +1727,13 @@ func FitsHost(c store.Credential, onTable bool) bool {
 		return c.Gate != sigv4.Gate
 	}
 	return c.Gate == sigv4.Gate && len(c.Inject) > 0 &&
+		!slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeSigV4 })
+}
+
+// fitsR2 reports whether c fits an R2 S3 host: it carries the gate cloudflare
+// and every injection of c is sigv4.
+func fitsR2(c store.Credential) bool {
+	return c.Gate == cloudflare.Gate && len(c.Inject) > 0 &&
 		!slices.ContainsFunc(c.Inject, func(i store.Injection) bool { return i.Scheme != store.SchemeSigV4 })
 }
 

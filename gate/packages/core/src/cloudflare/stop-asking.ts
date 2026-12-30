@@ -45,6 +45,7 @@ import {
   cloudflareGrantCapFor,
 } from "./policy"
 import { cloudflareAskedAction } from "./present"
+import { r2S3Actions } from "./r2-s3"
 import { cloudflareWorkerPattern } from "./workers"
 
 /** Where a Cloudflare "from now on" rule reaches. */
@@ -67,7 +68,8 @@ export const cloudflareStopAskingDrafts = (
   machine?: StopAskingMachineReach,
 ): ReadonlyArray<CloudflareStopAskingDraft> => {
   const action = cloudflareAskedAction(intent)
-  if (action === undefined) return []
+  // A rule names a bucket at the narrowest, and an R2 upload is approved object by object (§7.8).
+  if (action === undefined || r2S3Actions.has(action.action)) return []
   const facts = ruleFacts(action)
   const doubt = (key: CloudflareFactKey) => facts.unknown.includes(key)
   const account = doubt("account") ? undefined : one(facts.account)

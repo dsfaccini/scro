@@ -7,7 +7,7 @@ import { qrMatrix, qrPath } from "./qr.js";
 import * as rm from "./render-model.js";
 import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
-  anyHost, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup,
+  ACCOUNT, anyHost, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup,
   gatewayKeyHost, gatewayPlaceholder, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
@@ -3361,13 +3361,24 @@ const SERVICE_TITLES = {
 const serviceTitle = (svc) => SERVICE_TITLES[svc] ?? svc;
 
 // keyPairPreset reports whether p's secret is a key pair, {access key
-// id}:{secret access key}, which the form takes as two fields: the preset aws
-// (proxy docs/design/aws-proxy.md §6).
-const keyPairPreset = (p) => Boolean(p) && p.name === "aws";
-// LONG_TERM_KEY_ID is a long-term AWS access key id (C31), as the proxy
-// process checks it once the secret opens (sigv4.ParseSecret).
-const LONG_TERM_KEY_ID = /^AKIA[A-Za-z0-9_]{12,124}$/;
-const SECRET_ACCESS_KEY = /^[!-~]{1,128}$/;
+// id}:{secret access key}, which the form takes as two fields: the presets aws
+// (proxy docs/design/aws-proxy.md §6) and cloudflare-r2.
+const keyPairPreset = (p) => Boolean(p) && Object.hasOwn(KEY_PAIRS, p.name);
+// KEY_PAIRS are the shapes of each key pair preset's two parts, as the proxy
+// process checks them once the secret opens (sigv4.ParseSecretOn): for aws a
+// long-term access key id (C31).
+const KEY_PAIRS = {
+  aws: {
+    id: /^AKIA[A-Za-z0-9_]{12,124}$/, idHint: ["A long-term access key ID, which starts ", h("code", null, "AKIA"), "."],
+    idProblem: "A long-term access key ID is AKIA and 12 to 124 more letters, digits or '_'.",
+    key: /^[!-~]{1,128}$/, keyProblem: "the secret access key is 1 to 128 printable characters with no space",
+  },
+  "cloudflare-r2": {
+    id: /^[0-9a-f]{32}$/, idHint: ["From the R2 API token's page, under S3 clients."],
+    idProblem: "An R2 access key ID is 32 letters a-f and digits.",
+    key: /^[0-9a-f]{64}$/, keyProblem: "an R2 secret access key is 64 letters a-f and digits",
+  },
+};
 
 // GOOGLE_ROOT are the members of ROOT_PRESETS the presets gcp and
 // google-workspace share: one field of the form.
@@ -3397,7 +3408,17 @@ const PARAM_REFUSALS = {
   [LOCATION]: "not a Vertex AI location, such as us-central1, us or eu",
   [VAULT]: "not a Key Vault name: 3 to 24 of a-z, 0-9 and '-', starting with a letter",
   [HOST]: "not a host name in lowercase with no port, such as broker-admin.example.com",
+  [ACCOUNT]: "not a Cloudflare account ID: 32 letters a-f and digits",
 };
+
+// ONE_VALUE are the host params whose preset takes exactly one value, in a form
+// field of its own, in place of regions and services.
+const ONE_VALUE = {
+  [HOST]: { field: "host", el: "cred-host", fields: "host-fields", need: "name one host, such as broker-admin.example.com", refusal: "name one admin host" },
+  [ACCOUNT]: { field: "account", el: "cred-account", fields: "account-fields", need: "enter one account ID", refusal: "enter one Cloudflare account ID" },
+};
+const oneValueParam = (p) => Object.keys(ONE_VALUE).find((param) => p && p.host_params && p.host_params[param]) || null;
+const oneValue = (p) => ONE_VALUE[oneValueParam(p)] || null;
 
 // ownFields reports whether the credential form shows fields of p's own.
 const ownFields = (p) => hasTemplates(p) || Boolean(rootPreset(p));
@@ -3422,12 +3443,17 @@ function showTemplateFields(p, values = {}, services = null) {
   credentialTemplate = ownFields(p) ? p : null;
   const pair = keyPairPreset(credentialTemplate);
   const root = rootPreset(credentialTemplate);
-  const byHost = anyHost(credentialTemplate);
-  $("template-fields").hidden = !credentialTemplate || Boolean(root) || byHost;
-  $("host-fields").hidden = !byHost;
-  form.host.required = byHost;
-  form.host.value = (values[HOST] || []).join(" ");
+  const one = oneValue(credentialTemplate);
+  $("template-fields").hidden = !credentialTemplate || Boolean(root) || Boolean(one);
+  for (const [param, f] of Object.entries(ONE_VALUE)) {
+    $(f.fields).hidden = f !== one;
+    form[f.field].required = f === one;
+    form[f.field].value = (values[param] || []).join(" ");
+    form[f.field].removeAttribute("aria-invalid");
+    $(`${f.el}-error`).textContent = "";
+  }
   $("key-pair-fields").hidden = !pair;
+  if (pair) fill($("cred-key-id-hint"), ...KEY_PAIRS[credentialTemplate.name].idHint);
   $("cred-secret-field").hidden = pair || Boolean(root);
   form.secret.required = !pair && !root;
   form.key_id.required = pair;
@@ -3446,10 +3472,10 @@ function showTemplateFields(p, values = {}, services = null) {
     }
     $(`${r.el}-kind`).textContent = "";
   }
-  fill($("cred-services-list"), ...(credentialTemplate && !root && !byHost ? presetServices(p).map((svc) => h("label", { class: "check" },
+  fill($("cred-services-list"), ...(credentialTemplate && !root && !one ? presetServices(p).map((svc) => h("label", { class: "check" },
     h("input", { type: "checkbox", name: "service", value: svc, checked: services === null || services.includes(svc) }),
     h("span", null, serviceTitle(svc)))) : []));
-  for (const [field, error] of [[form.regions, "cred-regions-error"], [form.buckets, "cred-buckets-error"], [form.host, "cred-host-error"], [form.key_id, "cred-key-id-error"],
+  for (const [field, error] of [[form.regions, "cred-regions-error"], [form.buckets, "cred-buckets-error"], [form.key_id, "cred-key-id-error"],
     [form.secret_key, "cred-secret-key-error"], [form.secret, "cred-secret-error"],
     ...Object.values(ROOT_PRESETS).flatMap((r) => [...(r.names ? [[form[r.names], `${r.namesEl}-error`]] : []), [form[r.field], `${r.el}-error`]])]) {
     field.removeAttribute("aria-invalid");
@@ -3469,8 +3495,9 @@ function readTemplateFields() {
   const values = {};
   let bad = null;
   const root = rootPreset(credentialTemplate);
+  const one = oneValue(credentialTemplate);
   const fields = root ? (root.names ? [[root.param, form[root.names], `${root.namesEl}-error`]] : [])
-    : anyHost(credentialTemplate) ? [[HOST, form.host, "cred-host-error"]]
+    : one ? [[oneValueParam(credentialTemplate), form[one.field], `${one.el}-error`]]
       : [[REGION, form.regions, "cred-regions-error"], [BUCKET, form.buckets, "cred-buckets-error"]];
   for (const [param, field, error] of fields) {
     values[param] = words(field.value);
@@ -3480,7 +3507,7 @@ function readTemplateFields() {
     $(error).textContent = message;
     if (refused && !bad) bad = { field, error, message };
   }
-  return { values, services: root || anyHost(credentialTemplate) ? null : pickedServices(), bad };
+  return { values, services: root || one ? null : pickedServices(), bad };
 }
 
 // fillTemplateRules writes the rules the template fields give into the rule
@@ -3505,10 +3532,11 @@ function checkTemplateFields() {
   }
   // A root preset has hosts that are always on, so it needs no name.
   if (rootPreset(credentialTemplate)) return;
-  if (anyHost(credentialTemplate)) {
-    if (t.values[HOST].length === 1) return;
-    markField(form.host, "cred-host-error", "name one host, such as broker-admin.example.com", true);
-    throw new PageError("bad_request", "name one admin host");
+  const one = oneValue(credentialTemplate);
+  if (one) {
+    if (t.values[oneValueParam(credentialTemplate)].length === 1) return;
+    markField(form[one.field], `${one.el}-error`, one.need, true);
+    throw new PageError("bad_request", one.refusal);
   }
   if (!t.values[REGION].length) {
     markField(form.regions, "cred-regions-error", "name at least one region, such as us-east-1", true);
@@ -3523,15 +3551,16 @@ function checkTemplateFields() {
 }
 
 // checkKeyID says next to the access key ID field why the vault would refuse
-// it, before any tap: at once for a temporary ASIA key, and, when complete,
-// for anything but a long-term AKIA key. It returns the message, "" for none.
+// it, before any tap: at once for a temporary AWS key, and, when complete,
+// for anything but the shape KEY_PAIRS gives. It returns the message, "" for none.
 function checkKeyID(complete) {
   const field = $("credential-form").key_id;
   const id = field.value.trim();
+  const shape = KEY_PAIRS[credentialTemplate?.name] || KEY_PAIRS.aws;
   let message = "";
-  if (id.startsWith("ASIA")) message = "This is a temporary access key ID (ASIA…), which expires with its session. The vault stores only long-term keys: create an access key for an IAM user; its ID starts AKIA.";
+  if (shape === KEY_PAIRS.aws && id.startsWith("ASIA")) message = "This is a temporary access key ID (ASIA…), which expires with its session. The vault stores only long-term keys: create an access key for an IAM user; its ID starts AKIA.";
   else if (complete && !id) message = "Paste the access key ID.";
-  else if (complete && !LONG_TERM_KEY_ID.test(id)) message = "A long-term access key ID is AKIA and 12 to 124 more letters, digits or '_'.";
+  else if (complete && !shape.id.test(id)) message = shape.idProblem;
   field.setAttribute("aria-invalid", String(Boolean(message)));
   $("cred-key-id-error").textContent = message;
   return message;
@@ -3547,8 +3576,9 @@ function readKeyPair() {
     throw new PageError("bad_request", problem.replace(/\.$/, "").replace(/^./, (c) => c.toLowerCase()));
   }
   const key = form.secret_key.value.trim();
-  if (!SECRET_ACCESS_KEY.test(key)) {
-    const msg = key ? "the secret access key is 1 to 128 printable characters with no space" : "paste the secret access key";
+  const shape = KEY_PAIRS[credentialTemplate.name];
+  if (!shape.key.test(key)) {
+    const msg = key ? shape.keyProblem : "paste the secret access key";
     markField(form.secret_key, "cred-secret-key-error", msg, true);
     throw new PageError("bad_request", msg);
   }
@@ -3635,7 +3665,7 @@ function renderChoices() {
   const presets = presetMatches(query);
   const sub = (text, mono) => h("span", { class: mono ? "combo-option-sub mono" : "combo-option-sub", translate: mono ? "no" : null }, text);
   const rows = [
-    ...presets.map((p) => [p.name, presetTitle(p), anyHost(p) ? sub("On the admin host you name.") : hasTemplates(p)
+    ...presets.map((p) => [p.name, presetTitle(p), anyHost(p) ? sub("On the admin host you name.") : oneValue(p) ? sub("Uploads over 64 MiB, on one account.") : hasTemplates(p)
       ? sub(`${andList(presetServices(p).map(serviceTitle).filter(Boolean))}${rootPreset(p) ? "." : ", in the regions you pick."}`)
       : sub([...new Set(p.allow.map((r) => r.host))].join(", "), true),
       null, () => chooseCredential(p)]),
@@ -3907,6 +3937,10 @@ const SECRET_PAGE_COPY = {
     label: "Create an account API token on Cloudflare",
     how: "Cloudflare's page opens with the name filled in. Pick the permissions and zones, set Client IP Address Filtering to the scro VM's egress address, create the token, and paste it above.",
   },
+  "cloudflare-r2": {
+    label: "Create an R2 API token on Cloudflare",
+    how: "Give it Object Read & Write on only the buckets the agent uploads to. Copy the access key ID and the secret access key shown for S3 clients.",
+  },
   railway: {
     label: "Create a workspace token on Railway",
     how: "Pick the workspace the agent works in, create the token, and paste it above. If the agent runs railway whoami, init, link, list or delete, which fail with a workspace token, pick No workspace instead. That account token reaches all your workspaces.",
@@ -4041,7 +4075,10 @@ function focusCredentialDialog(c) {
   const form = $("credential-form");
   if (form.hidden) {
     if (matchMedia("(pointer: fine)").matches) focusChooser();
-  } else if (anyHost(credentialTemplate)) focusOnFine(form.host.value ? form.secret : form.host);
+  } else if (oneValue(credentialTemplate)) {
+    const first = form[oneValue(credentialTemplate).field];
+    focusOnFine(first.value ? secretInput(form) : first);
+  }
   else if (credentialTemplate && !rootPreset(credentialTemplate) && !c && !form.regions.value) focusOnFine(form.regions);
   else focusOnFine(secretInput(form));
 }
@@ -4105,7 +4142,7 @@ function chooseCredential(p) {
   $("rules-details").open = !p;
   showCredentialStep("form");
   saveCredentialDraft();
-  (!p ? form.label : anyHost(p) ? form.host : hasTemplates(p) && !rootPreset(p) ? form.regions : secretInput(form)).focus();
+  (!p ? form.label : oneValue(p) ? form[oneValue(p).field] : hasTemplates(p) && !rootPreset(p) ? form.regions : secretInput(form)).focus();
 }
 
 // ---- the .env import ----
@@ -10108,6 +10145,7 @@ function renderKeyReady(k) {
     rootPreset(k.preset)?.field === "google_root" ? factList(googleOfferFacts(o)) : null,
     k.preset.name === "azure" ? [factList(azureOfferFacts(o)), h("p", { class: "hint" }, AZURE_ROLE_ADVICE)] : null,
     anyHost(k.preset) ? factList([["Admin host", mono(o.regions[0] || "")]]) : null,
+    oneValueParam(k.preset) === ACCOUNT ? factList([["Account ID", mono(o.regions[0] || "")]]) : null,
     o.mcp_oauth && o.mcp_oauth.cross_site_token_endpoint
       ? h("p", { class: "banner warn", id: "key-oauth-cross-site", role: "alert" },
           h("strong", null, "Cross-site token endpoint. "),
@@ -10835,7 +10873,7 @@ const shellWord = (s) => (/^[A-Za-z0-9_.,:/@%+=-]+$/.test(s) ? s : `'${s.replace
 // label the person typed; LABEL until they type one, since add-key needs a
 // label.
 const addKeyCommand = (p, r, label) =>
-  [`scro key add ${p.name}`, ...(anyHost(p) ? ["--host HOST"] : []), `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
+  [`scro key add ${p.name}`, ...(anyHost(p) ? ["--host HOST"] : oneValueParam(p) === ACCOUNT ? ["--account ACCOUNT_ID"] : []), `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
 
 function renderKeyWaiting(k) {
   const r = k.request;

@@ -360,7 +360,7 @@ and only its deny rules guard it (C99, C316, C317, C315).
 | Mac | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_EMAIL` in `~/.zshrc`: the global API key | yes, by name | refused (C105) |
 | Mac | `~/.cloudflared/cert.pem` from `cloudflared tunnel login`, which holds an API token | yes (C318) | no |
 | buildbox | a wide `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in `~/app/.env` | only when run in `~/app` | the token; the account id stays a local setting |
-| buildbox | R2 S3 keys in `.env` or an `[r2]` profile in `~/.aws` | yes, with the fix "scro import moves it", which no preset does: G10 | the `[r2]` profile as an `aws` key pair (inference) |
+| buildbox | R2 S3 keys in `.env` or an `[r2]` profile in `~/.aws` | yes, with the fix "scro import moves it", which the import does not map: G10 | the `[r2]` profile as an `aws` key pair (inference) |
 | GitHub Actions | `CLOUDFLARE_API_TOKEN` as a repo secret | no; the workflow scan lists a job that reads it unguarded | no |
 
 Wrangler sends the global key and email before `CLOUDFLARE_API_TOKEN`.
@@ -376,7 +376,7 @@ token prefixes `cfk_`, `cfut_`, `cfat_` and `cfoat_`
 | a `cf` or Wrangler login | Replace: scro stores a token in its place |
 | a real `CLOUDFLARE_API_TOKEN` | Replace with a narrow token from `scro cloudflare token-url --permission …` (C312) |
 | the global key | Remove it, then Change it on Cloudflare, which offers no delete ([keys](https://developers.cloudflare.com/fundamentals/api/get-started/keys/)) |
-| R2 keys | not through scro yet (CF§6) |
+| R2 keys | uploads alone, with the preset `cloudflare-r2` (CF§7.8) |
 
 A new narrow token's IP filter, set to the scro VM's egress addresses, is the
 one bound that holds when a copy leaks (CF§2). `api.cloudflare.com` answers
@@ -570,7 +570,7 @@ attaching. Its release notes name such credentials.
 | G7 | `scro request-key github --owner`, not refused while the token uses another owner's credential | `keyrequests.go` |
 | G8 | Doctor misses `AWS_BEARER_TOKEN_BEDROCK` in its environment | `fromEnvironment`, `intake/sources/aws.ts` |
 | G9 | Doctor says `scro import` moves a `.env` `ASIA` pair, which `pairAws` refuses | `fromImportSources` |
-| G10 | Doctor says `scro import` moves R2 keys, which no preset takes | `fromImportSources` |
+| G10 | Doctor says `scro import` moves R2 keys, which the import does not map; `scro key add cloudflare-r2` takes them | `fromImportSources` |
 | G11 | Doctor lacks Cloudflare's token prefixes | `prefixes`, `doctor.ts` |
 | G12 | No screen shows the scro VM's egress addresses for a token's IP filter | the `cloudflare` secret page hint (`how`, `app.js`) |
 | G13 | ~~The import sends only GitHub keys to the single-key flow, so a Cloudflare token fails the seal once the gate ships~~ Fixed (C357): a Cloudflare token goes to the Cloudflare flow | `SINGLE_ONLY` (`dotenv.js`), `PUT_MANY_GATES`, `importRefuses` (`app.js`) |
@@ -686,7 +686,7 @@ Each deliberate:
 - No screens: §3's lines say what service onboarding says, not how it lays them out.
 - CI credentials are named, not designed: `docs/design/github-actions-setup.md`
   owns them.
-- GitHub Enterprise hosts, R2 S3 keys and AWS services outside the sigv4 host
+- GitHub Enterprise hosts, an import of R2 S3 keys and AWS services outside the sigv4 host
   table are named, not designed.
 - The counters of P6 join the counter list when their source is built:
   `credentials_skipping_gate` with C358, `store_choices` with P9; unmapped

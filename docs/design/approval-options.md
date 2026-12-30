@@ -667,9 +667,9 @@ or Storage object's resource is its bucket. A target the gate could not read
 stays out of the rule and the sentence says the rule reaches any. A grant or
 a version settles the waiting approvals it lets through, ends the yeses it
 makes pointless, and cannot be signed over a deny that stands, as on GitHub.
-A Cloudflare deploy's, Worker settings', Worker route's, tail's and D1
-export's approval opens with its width
-picked at the cap (C351, C379, C519), the one exception to §6.3's narrowest pick.
+A Cloudflare deploy's, Worker settings', Worker route's, tail's, D1
+export's and R2 upload part's approval opens with its width
+picked at the cap (C351, C379, C519, C-r2-s3-uploads), the one exception to §6.3's narrowest pick.
 The AWS gate's asks do not hold: its settled approval lets the agent's retry
 through.
 

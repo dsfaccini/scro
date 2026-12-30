@@ -24,6 +24,10 @@ export type CloudflareActionName =
   | "kv.delete"
   | "r2.object_write"
   | "r2.object_delete"
+  | "r2.object_create"
+  | "r2.upload_start"
+  | "r2.upload_part"
+  | "r2.upload_abort"
   | "r2.bucket_write"
   | "r2.bucket_delete"
   | "r2.lifecycle_write"
@@ -82,6 +86,7 @@ const quarter25 = limit(15, 25)
 const hour5 = limit(60, 5)
 const hour20 = limit(60, 20)
 const hour100 = limit(60, 100)
+const hour1k = limit(60, 1_000)
 const hours4_10k = limit(240, 10_000)
 const hours8_50k = limit(480, 50_000)
 
@@ -111,6 +116,16 @@ export const cloudflareAnyResourceWidthCaps = {
   "kv.write": { anyResource: quarter25 },
   "r2.object_write": { anyResource: quarter25 },
 } as const satisfies Partial<Readonly<Record<CloudflareActionName, Readonly<Record<string, GrantLimit>>>>>
+
+/** An `r2.upload_part` grant covers one upload id: no width reaches past it (§7.8). */
+export const r2UploadPartWidthCaps = {
+  exact: hour1k,
+  anyOperation: "none",
+  anyResource: "none",
+  modelFamily: "none",
+  anyModel: "none",
+  teardown: "none",
+} as const satisfies Readonly<Record<string, GrantCap>>
 
 const meta = (description: string, defaultMode: Mode, grantCap: GrantCap = "none", conditions: ReadonlyArray<CloudflareConditionKey> = []): CloudflareActionMeta => ({
   description,
@@ -201,6 +216,14 @@ export const cloudflareActions: Readonly<Record<CloudflareActionName, Cloudflare
     widthCaps: cloudflareAnyResourceWidthCaps["r2.object_write"],
   },
   "r2.object_delete": withCapReason(ask("Delete R2 objects", hour20), "Deleting R2 objects can permanently remove data, so grants stay capped at 1 h and 20 uses."),
+  // The requests of an R2 S3 host (§7.8): each approval adds one object or acts on one upload.
+  "r2.object_create": ask("Create one R2 object at a key that holds none"),
+  "r2.upload_start": ask("Start a multipart upload of one R2 object, which stores nothing until it completes"),
+  "r2.upload_part": {
+    ...withCapReason(ask("Upload a part of one started R2 upload", hour1k), "Parts store nothing until the upload completes with its own approval, so grants cover one upload, capped at 1 h and 1,000 uses."),
+    widthCaps: r2UploadPartWidthCaps,
+  },
+  "r2.upload_abort": ask("Abort one started R2 upload, which drops its parts"),
   "r2.bucket_write": withCapReason(ask("Create or change an R2 bucket's settings, CORS, lock, notifications or migrations", hour20), "Bucket setting changes affect access and retention across objects, so grants stay capped at 1 h and 20 uses."),
   "r2.bucket_delete": withCapReason(ask("Delete an empty R2 bucket", hour5), "Deleting a bucket removes its namespace and configuration, so grants stay capped at 1 h and 5 uses."),
   "r2.lifecycle_write": withCapReason(ask("Put an R2 bucket's lifecycle rules, which can delete its objects", hour5), "Lifecycle rules can expire objects automatically, so grants stay capped at 1 h and 5 uses."),

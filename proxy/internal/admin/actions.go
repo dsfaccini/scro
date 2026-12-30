@@ -17,6 +17,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
+	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
@@ -1011,6 +1012,9 @@ func (g gateRules) gateOf(h string) (gate, where string) {
 	if _, ok := sigv4.Lookup(h); ok {
 		return sigv4.Gate, "a host of the sigv4 host table, whose credentials carry gate " + sigv4.Gate
 	}
+	if _, ok := sigv4.LookupR2(h); ok {
+		return cloudflare.Gate, "an R2 S3 host, whose credentials carry gate " + cloudflare.Gate
+	}
 	if _, ok := gcp.Lookup(h); ok || gcp.IsToken(h) {
 		return gcp.Gate, "a host of the Google host table or its token host, whose credentials carry gate " + gcp.Gate
 	}
@@ -1100,11 +1104,16 @@ func checkSigV4(inject []store.Injection, gate string) error {
 			return fmt.Errorf("inject %d: %w", i, err)
 		}
 		_, table := sigv4.Lookup(h)
+		_, r2 := sigv4.LookupR2(h)
 		switch sig := inj.Scheme == store.SchemeSigV4; {
 		case table && !sig:
 			return fmt.Errorf("inject %d: %s is a host of the sigv4 host table, so its injection must be sigv4", i, h)
-		case sig && !table:
-			return fmt.Errorf("inject %d: sigv4 signs only on a host of the sigv4 host table", i)
+		case r2 && !sig:
+			return fmt.Errorf("inject %d: %s is an R2 S3 host, so its injection must be sigv4", i, h)
+		case r2 && gate != cloudflare.Gate, table && gate == cloudflare.Gate:
+			return fmt.Errorf("inject %d: an R2 S3 host takes gate %s, and a host of the sigv4 host table gate %s", i, cloudflare.Gate, sigv4.Gate)
+		case sig && !table && !r2:
+			return fmt.Errorf("inject %d: sigv4 signs only on a host of the sigv4 host table or an R2 S3 host", i)
 		case sig:
 			n++
 		}
@@ -1263,7 +1272,11 @@ func secretCheck(c store.Credential, failed *error) (func([]byte) error, string)
 	}
 	switch inject[0].Scheme {
 	case store.SchemeSigV4:
-		return func(s []byte) error { _, *failed = sigv4.ParseSecret(s); return *failed }, "an AWS key pair sigv4 can sign with"
+		what := "an AWS key pair sigv4 can sign with"
+		if _, ok := sigv4.LookupR2(inject[0].Host); ok {
+			what = "an R2 key pair sigv4 can sign with"
+		}
+		return func(s []byte) error { _, *failed = sigv4.ParseSecretOn(inject[0].Host, s); return *failed }, what
 	case store.SchemeGoogleOAuth:
 		return func(s []byte) error { _, *failed = gcp.ParseRoot(s); return *failed }, "a Google root, an authorized_user or service_account file"
 	case store.SchemeAzureOAuth:

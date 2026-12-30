@@ -412,6 +412,13 @@
         <p class="field-error" id="cred-host-error" aria-live="polite"></p>
       </div>
 
+      <!-- Cloudflare R2: the account whose S3 hosts the key signs for. -->
+      <div class="field" id="account-fields" hidden>
+        <label for="cred-account">Account ID</label>
+        <input id="cred-account" name="account" class="mono" spellcheck="false" autocapitalize="none" autocorrect="off" autocomplete="off" placeholder="32 letters a-f and digits" aria-describedby="cred-account-error">
+        <p class="field-error" id="cred-account-error" aria-live="polite"></p>
+      </div>
+
       <div class="field" id="cred-secret-field">
         <label for="cred-secret">Secret</label>
         <div class="secret-wrap">
@@ -463,7 +470,7 @@
         <p class="field-error" id="cred-vaults-error" aria-live="polite"></p>
       </div>
 
-      <!-- AWS: the key pair's two parts, joined with ":" before sealing. -->
+      <!-- AWS and Cloudflare R2: the key pair's two parts, joined with ":" before sealing. -->
       <div id="key-pair-fields" hidden>
         <div class="field">
           <label for="cred-key-id">Access key ID</label>

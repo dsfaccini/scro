@@ -12,6 +12,7 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/azure"
+	"github.com/dsfaccini/scro/proxy/internal/cloudflare"
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/intake"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
@@ -213,6 +214,9 @@ func secretKindOf(c store.Credential, preset string) string {
 	}
 	for _, in := range c.Inject {
 		if in.Scheme == "sigv4" {
+			if c.Gate == cloudflare.Gate {
+				return "r2"
+			}
 			return "aws"
 		}
 	}
@@ -341,6 +345,8 @@ func checkOffer(in offerBody, p presets.Preset) ([]string, []string, string) {
 				return nil, nil, "regions holds a value that is not a Google Cloud location, such as us-central1"
 			case presets.VaultParam:
 				return nil, nil, "regions holds a value that is not a Key Vault name in lowercase, such as my-vault"
+			case presets.AccountParam:
+				return nil, nil, "regions holds a value that is not a Cloudflare account id, 32 lowercase hex digits"
 			case presets.HostParam:
 				return nil, nil, "regions holds a value that is not a host name in lowercase with no port, such as broker-admin.example.com"
 			}
@@ -354,8 +360,10 @@ func checkOffer(in offerBody, p presets.Preset) ([]string, []string, string) {
 		return nil, nil, "the preset " + p.Name + " needs at least one region: pass --region"
 	case param == presets.HostParam && len(in.Regions) != 1:
 		return nil, nil, "the preset " + p.Name + " needs exactly one host: pass --host"
+	case param == presets.AccountParam && len(in.Regions) != 1:
+		return nil, nil, "the preset " + p.Name + " needs exactly one account id: pass --account"
 	case !templated && len(in.Regions) > 0:
-		return nil, nil, "only the presets aws, gcp, azure and ss-broker take regions"
+		return nil, nil, "only the presets aws, gcp, azure, ss-broker and cloudflare-r2 take regions"
 	}
 	filled := p.ForRegions(in.Regions)
 	hosts := filled.Hosts()

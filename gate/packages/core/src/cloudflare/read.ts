@@ -72,6 +72,8 @@ export type CloudflareCode =
   | "multipart"
   /** A GraphQL document that does not parse, has no operation, or holds a mutation or subscription. */
   | "graphql"
+  /** A streamed body where the gate takes none, or without its SHA-256 (§7.8). */
+  | "streamed"
   /** More records by id than the gate looks up for one call (§8.4). */
   | "too-many-lookups"
 
@@ -102,7 +104,7 @@ export const caught = <A>(f: () => A): Result.Result<A, Unclassified> => {
 /** What the classifier reads of an authorize call. */
 export type CloudflareCall = Pick<
   AuthorizeRequest,
-  "method" | "url" | "headers" | "body_b64" | "body_truncated" | "body_preview_limit"
+  "method" | "url" | "headers" | "body_b64" | "body_truncated" | "body_streamed" | "body_preview_limit"
 >
 
 // ---------------------------------------------------------------- headers
@@ -451,6 +453,7 @@ export interface CloudflareRequest {
 export const readRequest = (call: CloudflareCall): CloudflareRequest => {
   const { host, path, query } = parseCallUrl(call.url)
   if (host !== cloudflareHost) refuse("host", `${host} is not api.cloudflare.com`)
+  if (call.body_streamed === true) refuse("streamed", "a streamed body on api.cloudflare.com")
   const matched = matchCloudflarePath(call.method, path)
   if (Result.isFailure(matched)) throw new CloudflareRefusal(matched.failure.code, matched.failure.message)
   const match = matched.success

@@ -814,6 +814,8 @@ export const VAULT = "v";
 // HOST is the whole host a person names, dots and all, of the preset
 // ss-broker, which runs on a host of its own.
 export const HOST = "h";
+// ACCOUNT is the Cloudflare account id of the preset cloudflare-r2.
+export const ACCOUNT = "a";
 const GLOBAL_REGION = "us-east-1";
 
 // The bucket name suffixes S3 reserves for another kind of resource, which
@@ -822,9 +824,9 @@ export const RESERVED_BUCKET_SUFFIXES = ["-s3alias", "--ol-s3", ".mrap", "--x-s3
 
 // offerParam is the host param a credential offer's regions fill, as the
 // proxy process's presets.Preset.OfferParam: the preset gcp's location {l},
-// the preset azure's vault name {v}, the preset ss-broker's host {h}, else the
-// preset aws's region {r}.
-export const offerParam = (p) => [LOCATION, VAULT, HOST].find((param) => p && p.host_params && p.host_params[param]) || REGION;
+// the preset azure's vault name {v}, the preset ss-broker's host {h}, the
+// preset cloudflare-r2's account id {a}, else the preset aws's region {r}.
+export const offerParam = (p) => [LOCATION, VAULT, HOST, ACCOUNT].find((param) => p && p.host_params && p.host_params[param]) || REGION;
 
 // paramOf returns the host param a template label names and the literal
 // suffix after it, "" or one that starts with "-"; ["", ""] for a literal label.

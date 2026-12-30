@@ -59,6 +59,8 @@ func secretShape(preset string) string {
 	switch {
 	case ok && p.Gate == sigv4.Gate:
 		return "aws"
+	case preset == "cloudflare-r2":
+		return "r2"
 	case preset == "fly":
 		return "fly"
 	}

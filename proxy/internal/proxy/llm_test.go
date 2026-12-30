@@ -41,7 +41,7 @@ func TestLlmPresetsStayUngatedAndExcludedFromGatedHosts(t *testing.T) {
 
 func TestLlmExtraHeaders(t *testing.T) {
 	t.Parallel()
-	extra := extraHeaders(llm.Gate, false)
+	extra := extraHeaders(llm.Gate, false, false)
 	for _, want := range []string{"anthropic-version", "anthropic-beta", "openai-organization", "x-goog-upload-protocol", "x-openrouter-title"} {
 		if !slices.Contains(extra.names, want) {
 			t.Errorf("extraHeaders(llm) missing %q", want)

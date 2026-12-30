@@ -54,6 +54,8 @@ export const cloudflareModule: GateModule<CloudflareGateTypes> = {
   // §7.5: `cf` aborts an API call after 60 s, so an ask holds 50 s; past it the agent gets the ask refusal,
   // runs scro wait, and sends the request again.
   holdMillis: 50_000,
+  // Only an R2 object put or part on an S3 host streams (§7.8); the classifier refuses any other streamed call.
+  streamedBodies: true,
   retryRequest: cloudflareRetryRequest,
   classify: (call) => classifyCloudflareWithLookups(call),
   unclassified: (call, failure) => ({ status: 403, message: cloudflareUnclassifiedMessage(call, failure) }),

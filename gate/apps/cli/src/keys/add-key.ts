@@ -181,7 +181,7 @@ const readFields = (names: ReadonlyArray<string>, stdin: boolean) =>
     return yield* new Stopped({ code: 1 })
   })
 
-/** The key's parts: for the preset aws the access key ID and the secret access key, else the key. */
+/** The key's parts: for the presets aws and cloudflare-r2 the access key ID and the secret access key, else the key. */
 const readKey = (input: AddKeyInput) =>
   Effect.gen(function* () {
     const names = secretNames(input.custom?.fields)
@@ -191,7 +191,9 @@ const readKey = (input: AddKeyInput) =>
       ? [yield* keys.line]
       : input.preset === "aws"
         ? [yield* keys.hidden("AWS access key ID (hidden, then Enter)"), yield* keys.hidden("AWS secret access key (hidden, then Enter)")]
-        : [yield* keys.hidden(`${input.custom === undefined ? `${e(input.preset)} key` : `Key for ${e(input.custom.hosts[0] ?? "")}`} (hidden, then Enter)`)]
+        : input.preset === "cloudflare-r2"
+          ? [yield* keys.hidden("R2 access key ID (hidden, then Enter)"), yield* keys.hidden("R2 secret access key (hidden, then Enter)")]
+          : [yield* keys.hidden(`${input.custom === undefined ? `${e(input.preset)} key` : `Key for ${e(input.custom.hosts[0] ?? "")}`} (hidden, then Enter)`)]
     return parts.map((part) => Redacted.value(part).trim())
   })
 
@@ -1248,7 +1250,9 @@ export const replaceKey = (input: { readonly credentialId: string; readonly stdi
             ? [yield* keys.line]
             : info.secret_kind === "aws"
               ? [yield* keys.hidden("AWS access key ID (hidden, then Enter)"), yield* keys.hidden("AWS secret access key (hidden, then Enter)")]
-              : [yield* keys.hidden(`New key for ${e(info.id)} (hidden, then Enter)`)]
+              : info.secret_kind === "r2"
+                ? [yield* keys.hidden("R2 access key ID (hidden, then Enter)"), yield* keys.hidden("R2 secret access key (hidden, then Enter)")]
+                : [yield* keys.hidden(`New key for ${e(info.id)} (hidden, then Enter)`)]
           return parts.map((part) => Redacted.value(part).trim())
         }),
       )
