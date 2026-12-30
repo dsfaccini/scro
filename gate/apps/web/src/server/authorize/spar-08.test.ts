@@ -191,6 +191,24 @@ describe("spar-08 §2: a bot merge freezes the head branch", () => {
     }).pipe(Effect.provide(worldLayer(world)))
   })
 
+  it.effect("Agent Merge freezes the branch until the PR closes, though GitHub shows no auto-merge and it is turned off", () => {
+    const world = worldFor(botMergeAllowed)
+    return Effect.gen(function* () {
+      setAutoMerge(world, "open", false)
+      const url = "https://api.github.com/agents/repos/octo/hello/pulls/12/agent-merge"
+      const enable = { method: "PUT", url, body: JSON.stringify({ allowed_actions: ["fix_ci"] }) }
+      assert.strictEqual((yield* brokerCall(enable)).decision, "allow")
+      yield* TestClock.adjust(freezeSettleMillis + 1)
+      assert.include(messageOf(yield* brokerCall(contentsPush("feature-12"))), "the bot command agent merge was allowed for octo/hello#12")
+      assert.strictEqual((yield* brokerCall(retarget(12, "release"))).decision, "deny")
+
+      assert.strictEqual((yield* brokerCall({ method: "DELETE", url })).decision, "allow")
+      assert.strictEqual((yield* brokerCall(contentsPush("feature-12"))).decision, "deny")
+      setAutoMerge(world, "closed", false)
+      assert.strictEqual((yield* brokerCall(contentsPush("feature-12"))).decision, "allow")
+    }).pipe(Effect.provide(worldLayer(world)))
+  })
+
   it.effect("a bot command in a new PR is denied, and in a new issue asks as bot.invoke when only pr.merge is allowed", () =>
     Effect.gen(function* () {
       const pr = yield* brokerCall({

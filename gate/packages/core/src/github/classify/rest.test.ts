@@ -713,13 +713,13 @@ const actionCases: ReadonlyArray<Case> = [
     expect: [other("actions/delete-artifact", { repo })],
   },
   {
-    name: "C184: reading a private advisory's comments, a route GitHub serves unpublished",
+    name: "C223: reading a private advisory's comments",
     method: "GET",
     url: `${r}/security-advisories/GHSA-abcd-1234-wxyz/comments`,
     expect: [a("read", { repo })],
   },
   {
-    name: "C223: a comment on a private advisory, a route GitHub serves unpublished, is advisory.write, with no chatops",
+    name: "C223: a comment on a private advisory is advisory.write, with no chatops",
     method: "POST",
     url: `${r}/security-advisories/GHSA-abcd-1234-wxyz/comments`,
     body: { body: "Thanks, we confirmed it. /deploy is not affected; @claude please check the fix." },
@@ -1417,7 +1417,193 @@ const resolverCases: ReadonlyArray<Case> = [
   },
 ]
 
+const agentMergeUrl = `${api}/agents/repos/acme/web/pulls/12/agent-merge`
+const automations = `${api}/agents/repos/acme/web/automations`
+
+const artifactAndAgentCases: ReadonlyArray<Case> = [
+  // Pull request and issue artifacts: reads pass, each write asks by its own operation id.
+  ...[`${r}/pulls/12/artifacts`, `${r}/pulls/12/artifacts/report`].map(
+    (url): Case => ({ name: `GET ${url.slice(r.length)} is a read`, method: "GET", url, expect: [a("read", { repo, pr: 12 })] }),
+  ),
+  ...[`${r}/issues/3/artifacts`, `${r}/issues/3/artifacts/7`].map(
+    (url): Case => ({ name: `GET ${url.slice(r.length)} is a read`, method: "GET", url, expect: [a("read", { repo, pr: 3 })] }),
+  ),
+  {
+    name: "a pull request artifact created or replaced by name",
+    method: "PUT",
+    url: `${r}/pulls/12/artifacts/report`,
+    body: { type: "embedded_html", body: "<h1>Report</h1>", commit_oid: headSha },
+    expect: [other("pulls/create-or-update-pull-request-artifact", { repo, pr: 12 })],
+  },
+  {
+    name: "a pull request artifact updated by number",
+    method: "PATCH",
+    url: `${r}/pulls/12/artifacts/7`,
+    body: { body: "Report" },
+    expect: [other("pulls/update-pull-request-artifact", { repo, pr: 12 })],
+  },
+  {
+    name: "a pull request artifact deleted",
+    method: "DELETE",
+    url: `${r}/pulls/12/artifacts/7`,
+    expect: [other("pulls/delete-pull-request-artifact", { repo, pr: 12 })],
+  },
+  {
+    name: "an issue artifact created",
+    method: "POST",
+    url: `${r}/issues/3/artifacts`,
+    body: { name: "Plan", type: "plan", body: "1. Fix it" },
+    expect: [other("issues/create-issue-artifact", { repo, pr: 3 })],
+  },
+  {
+    name: "an issue artifact updated",
+    method: "PATCH",
+    url: `${r}/issues/3/artifacts/7`,
+    body: { name: "Plan" },
+    expect: [other("issues/update-issue-artifact", { repo, pr: 3 })],
+  },
+  {
+    name: "an issue artifact deleted",
+    method: "DELETE",
+    url: `${r}/issues/3/artifacts/7`,
+    expect: [other("issues/delete-issue-artifact", { repo, pr: 3 })],
+  },
+
+  // Agent Merge.
+  { name: "reading Agent Merge", method: "GET", url: agentMergeUrl, expect: [a("read", { repo, pr: 12 })] },
+  {
+    name: "enabling Agent Merge is a bot's auto-merge at the PR's head, and Copilot acting",
+    method: "PUT",
+    url: agentMergeUrl,
+    body: { allowed_actions: ["fix_ci"] },
+    expect: [
+      a("pr.auto_merge", { repo, pr: 12, command: "agent merge", base: "dev", headSha }),
+      a("bot.invoke", { repo, pr: 12, bot: "@copilot", command: "agent merge" }),
+    ],
+  },
+  {
+    name: "enabling Agent Merge on a PR scro cannot look up leaves the base unresolved, which denies",
+    method: "PUT",
+    url: `${api}/agents/repos/acme/web/pulls/404/agent-merge`,
+    body: { allowed_actions: ["fix_ci"] },
+    expect: [
+      a("pr.auto_merge", { repo, pr: 404, command: "agent merge" }, ["base"]),
+      a("bot.invoke", { repo, pr: 404, bot: "@copilot", command: "agent merge" }),
+    ],
+  },
+  { name: "disabling Agent Merge edits the PR", method: "DELETE", url: agentMergeUrl, expect: [a("pr.edit", { repo, pr: 12 })] },
+
+  // Bots a route of their own starts.
+  ...[undefined, { review_effort: "high" }, null].map(
+    (body): Case => ({
+      name: `asking Copilot for a review by its own route, body ${JSON.stringify(body)}`,
+      method: "POST",
+      url: `${r}/pulls/12/copilot-code-review`,
+      ...(body === undefined ? {} : { body }),
+      expect: [a("pr.edit", { repo, pr: 12 }), a("bot.invoke", { repo, pr: 12, bot: "@copilot", command: "review request" })],
+    }),
+  ),
+  {
+    name: "running an automation, whose added context the bot reads",
+    method: "POST",
+    url: `${automations}/au_7/tasks`,
+    body: { event: "manual", context: "Look at the flaky test" },
+    expect: [reads(a("bot.invoke", { repo, bot: "@copilot", command: "run automation au_7" }), "automation context", "Look at the flaky test")],
+  },
+  {
+    name: "running an automation without context",
+    method: "POST",
+    url: `${automations}/au_7/tasks`,
+    body: { event: "manual" },
+    expect: [a("bot.invoke", { repo, bot: "@copilot", command: "run automation au_7" })],
+  },
+  {
+    name: "sending code scanning alerts to agentic autofix",
+    method: "POST",
+    url: `${r}/code-scanning/agentic-autofixes`,
+    body: { alert_numbers: [4, 5] },
+    expect: [a("bot.invoke", { repo, bot: "@copilot", command: "agentic autofix" })],
+  },
+  {
+    name: "triggering a Dependabot version update",
+    method: "POST",
+    url: `${r}/dependabot/updates`,
+    body: { package_ecosystem: "npm", directory: "/" },
+    expect: [a("bot.invoke", { repo, bot: "@dependabot", command: "version update" })],
+  },
+  {
+    name: "triggering a Dependabot multi-ecosystem group update",
+    method: "POST",
+    url: `${r}/dependabot/updates/multi-ecosystem-groups/infra`,
+    expect: [a("bot.invoke", { repo, bot: "@dependabot", command: "version update" })],
+  },
+  {
+    name: "editing an automation asks by its operation id",
+    method: "PATCH",
+    url: `${automations}/au_7`,
+    body: { enabled: true },
+    expect: [other("agent-automations/edit-repo-automation", { repo })],
+  },
+  {
+    name: "editing a comment on a private advisory asks by its operation id",
+    method: "PATCH",
+    url: `${r}/security-advisories/GHSA-abcd-1234-wxyz/comments/9`,
+    body: { body: "Fixed." },
+    expect: [other("security-advisories/update-repository-advisory-comment", { repo })],
+  },
+
+  // Admin categories.
+  ...(
+    [
+      ["PATCH", "/repos/acme/web/copilot/code-review/settings", { mcp_enabled: true }, a("repo.admin", { repo })],
+      ["PUT", "/repos/acme/web/dependabot/runner-settings", { runner_type: "standard" }, a("repo.admin", { repo })],
+      ["PUT", "/orgs/acme/copilot/code-review/runner", { runner_type: "standard" }, a("org.admin", { owner: "acme" })],
+      ["PATCH", "/orgs/acme/copilot/code-review/settings", { mcp_enabled: true }, a("org.admin", { owner: "acme" })],
+      ["PUT", "/orgs/acme/copilot/policies/code-review", { policy: "enabled" }, a("org.admin", { owner: "acme" })],
+      ["PUT", "/enterprises/acme/copilot/policies/code-review", { policy: "enabled" }, a("org.admin", {})],
+      ["PUT", "/enterprises/acme/copilot/policies/copilot_in_the_cloud", { policy: "enabled" }, a("org.admin", {})],
+      ["PUT", "/orgs/acme/teams/core/copilot/customizations", {}, a("org.admin", { owner: "acme" })],
+      ["DELETE", "/orgs/acme/teams/core/copilot/customizations", undefined, a("org.admin", { owner: "acme" })],
+      ["POST", "/repos/acme/web/secret-scanning/custom-patterns/dry-runs", { patterns: [] }, a("repo.settings", { repo })],
+      ["POST", "/orgs/acme/secret-scanning/custom-patterns/dry-runs", { patterns: [] }, a("org.admin", { owner: "acme" })],
+      ["POST", "/user/issue-fields", { name: "Size" }, a("account.write", {})],
+      ["DELETE", "/user/issue-fields/4", undefined, a("account.write", {})],
+      ["POST", "/user/issue-types", { name: "Bug" }, a("account.write", {})],
+      ["PUT", "/user/issue-types/4", { name: "Bug" }, a("account.write", {})],
+    ] as const
+  ).map(
+    ([method, path, body, expected]): Case => ({
+      name: `${method} ${path} is ${expected.action}`,
+      method,
+      url: `${api}${path}`,
+      ...(body === undefined ? {} : { body }),
+      expect: [expected],
+    }),
+  ),
+]
+
 describe("classify: gh REST requests", () => check(ghCases))
+describe("classify: artifacts, agent routes and Copilot settings", () => {
+  check(artifactAndAgentCases)
+
+  it.effect("no write among them passes under the default policy, but turning Agent Merge off", () =>
+    Effect.gen(function* () {
+      for (const c of artifactAndAgentCases.filter((c) => c.method !== "GET")) {
+        const { mode } = evaluate(defaultPolicy(["acme"]), { agentId: "laptop", actions: yield* run(c) })
+        assert.strictEqual(mode === "allow", c.method === "DELETE" && c.url === agentMergeUrl, c.name)
+      }
+    }),
+  )
+
+  it.effect("a rule that allows auto-merge alone does not let Agent Merge through", () =>
+    Effect.gen(function* () {
+      const base = defaultPolicy(["acme"])
+      const policy: Policy = { ...base, rules: [...base.rules, { action: "pr.auto_merge", repo, mode: "allow" }] }
+      const actions = yield* classify(yield* request("PUT", agentMergeUrl, { body: { allowed_actions: ["fix_ci"] } })).pipe(Effect.provide(resolverLayer))
+      assert.strictEqual(evaluate(policy, { agentId: "laptop", actions }).mode, "ask")
+    }),
+  )
+})
 describe("classify: one request per action", () => check(actionCases))
 describe("classify: spar-01 routes", () => check(sparCases))
 describe("classify: chatops", () => check(chatopsCases))

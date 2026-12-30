@@ -134,6 +134,52 @@ describe("rest-actions tables", () => {
     )
   })
 
+  it("reads a write as read only where it was decided to compute a response", () => {
+    const asRead = routeOperations
+      .filter((o) => o.method !== "GET" && operationActions[o.operationId] === "read")
+      .map((o) => o.operationId)
+      .sort()
+    assert.deepStrictEqual(asRead, [
+      "markdown/render",
+      "markdown/render-raw",
+      "orgs/list-attestations-bulk",
+      "repos/generate-release-notes",
+      "users/list-attestations-bulk",
+    ])
+  })
+
+  it("leaves to write.other only the reviewed writes of routes that make an agent or a bot act", () => {
+    const undecided = routeOperations
+      .filter((o) => o.method !== "GET" && /^\/agents\/|\/(copilot[^/]*|agents|agentic-autofixes|dependabot)(\/|$)/.test(o.path))
+      .filter((o) => !isLockedCategory(o.category) && !(o.operationId in operationActions) && !(o.category in categoryActions))
+      .map((o) => o.operationId)
+      .sort()
+    assert.deepStrictEqual(undecided, [
+      "agent-automations/attach-automation-tag",
+      "agent-automations/create-repo-automation",
+      "agent-automations/create-repo-automation-tag",
+      "agent-automations/delete-repo-automation",
+      "agent-automations/delete-repo-automation-tag",
+      "agent-automations/detach-automation-tag",
+      "agent-automations/edit-repo-automation",
+      "agent-automations/update-repo-automation-tag",
+      "agent-tasks/create-task-in-repo",
+      "copilot-spaces/create-for-org",
+      "copilot-spaces/create-for-user",
+      "copilot-spaces/create-resource-for-org",
+      "copilot-spaces/create-resource-for-user",
+      "copilot-spaces/delete-for-org",
+      "copilot-spaces/delete-for-user",
+      "copilot-spaces/delete-resource-for-org",
+      "copilot-spaces/delete-resource-for-user",
+      "copilot-spaces/update-for-org",
+      "copilot-spaces/update-for-user",
+      "copilot-spaces/update-resource-for-org",
+      "copilot-spaces/update-resource-for-user",
+      "dependabot/update-alert",
+    ])
+  })
+
   it("maps categories only to deny-by-default actions that are not locked", () => {
     const loose = Object.entries(categoryActions).filter(
       ([, action]: [string, ActionName]) => actions[action].defaultMode !== "deny" || actions[action].locked,

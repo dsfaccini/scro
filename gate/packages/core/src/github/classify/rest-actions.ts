@@ -508,6 +508,51 @@ const requestReviewers: Handler = (ctx) =>
     return [act("pr.edit", ctx.targets), ...(yield* accountActions("review request", logins.map((login) => ({ login })), ctx.targets))]
   })
 
+/** Asking Copilot for a review by its own route: what `requestReviewers` gives for its account. */
+const requestCopilotReview: Handler = (ctx) =>
+  Effect.succeed([
+    act("pr.edit", ctx.targets),
+    act("bot.invoke", botTargets(ctx.targets, "@copilot", { how: "review request" })),
+  ])
+
+/**
+ * Agent Merge has Copilot push to the PR's branch until it can merge. It is
+ * a bot's auto-merge (`pr.auto_merge` with a `command`): GitHub's `auto_merge`
+ * field does not show it, so the freeze of the head branch must last until the
+ * PR closes, and the request pins no head, so the action carries the head the
+ * PR has now. Copilot also acts with its own token, so it is `bot.invoke` too:
+ * a rule that allows auto-merge alone does not let it through.
+ */
+const enableAgentMerge: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const repo = yield* needRepo(ctx)
+    const body = yield* fromResult(objectBody(ctx.body, ["allowed_actions"]))
+    const allowed = body["allowed_actions"]
+    if (!Array.isArray(allowed) || allowed.length === 0 || !allowed.every((name) => typeof name === "string")) {
+      return yield* denied("bad-field", "body field allowed_actions must be a list of action names")
+    }
+    const how = "agent merge"
+    return [
+      yield* withPullBase("pr.auto_merge", { ...ctx.targets, repo, command: how }, true),
+      act("bot.invoke", botTargets(ctx.targets, "@copilot", { how })),
+    ]
+  })
+
+/** Running an automation: Copilot follows its stored prompt, plus the `context` the request adds. */
+const runAutomation: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, ["event", "context"]))
+    const context = posted("automation context", yield* fromResult(optionalString(body, "context")))
+    const run = act("bot.invoke", botTargets(ctx.targets, "@copilot", { how: `run automation ${ctx.params.get("automation_id") ?? ""}` }))
+    return one(context === undefined ? run : { ...run, botTexts: [context] })
+  })
+
+/** A route that starts `bot` on work of its own in the repo, with no text in the request. */
+const startBot =
+  (bot: string, how: string): Handler =>
+  (ctx) =>
+    Effect.succeed([act("bot.invoke", botTargets(ctx.targets, bot, { how }))])
+
 /**
  * `label.manage` for each label name the request touches. A rename also adds the
  * new name to every issue and PR carrying the old one: `label.add` with
@@ -996,6 +1041,13 @@ const handlers: { readonly [operationId: string]: Handler } = {
   "pulls/request-reviewers": requestReviewers,
   "pulls/dismiss-review": dismissReview,
   "pulls/rerequest-reviewers": requestReviewers,
+  "pulls/request-copilot-code-review": requestCopilotReview,
+  "agent-merge/put-agent-merge-enrollment": enableAgentMerge,
+
+  "agent-automations/create-repo-automation-task": runAutomation,
+  "code-scanning/create-agentic-autofix": startBot("@copilot", "agentic autofix"),
+  "dependabot/trigger-version-update": startBot("@dependabot", "version update"),
+  "dependabot/trigger-multi-ecosystem-group-update": startBot("@dependabot", "version update"),
 
   "issues/create": createIssue,
   "issues/update": updateIssue,
@@ -1217,7 +1269,8 @@ const fixedActions: ReadonlyArray<[string, ActionName]> = [
   ]),
 
   // Contents, merges and releases are handlers above; these are the rest.
-  ...fixed("pr.edit", ["pulls/remove-requested-reviewers"]),
+  // Turning Agent Merge off is what GraphQL's `disablePullRequestAutoMerge` is; it lifts no freeze.
+  ...fixed("pr.edit", ["pulls/remove-requested-reviewers", "agent-merge/delete-agent-merge-enrollment"]),
   ...fixed("pr.update_branch", ["pulls/update-branch"]),
   // Objects in the git database. Only a ref move (`git/create-ref`, `git/update-ref`) makes one part of a branch.
   ...fixed("git.create_object", ["git/create-blob", "git/create-tree", "git/create-commit", "git/create-tag"]),
@@ -1537,17 +1590,22 @@ export const categoryActions: { readonly [category: string]: ActionName } = {
   "orgs/security-managers": "org.admin",
   "teams/teams": "org.admin",
   "teams/members": "org.admin",
+  "copilot/copilot-code-review": "repo.admin",
   "copilot/copilot-coding-agent-management": "org.admin",
   "copilot/copilot-content-exclusion-management": "org.admin",
+  "copilot/copilot-team-customizations": "org.admin",
   "copilot/copilot-user-management": "org.admin",
   "billing/budgets": "org.admin",
   "campaigns/campaigns": "org.admin",
   "dependabot/repository-access": "org.admin",
+  "dependabot/runner-settings": "repo.admin",
   "users/users": "account.write",
   "users/emails": "account.write",
   "users/followers": "account.write",
   "users/blocking": "account.write",
   "users/social-accounts": "account.write",
+  "users/issue-fields": "account.write",
+  "users/issue-types": "account.write",
 }
 
 /** A category action at the level of the route: repo, org or account. */
