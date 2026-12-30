@@ -313,7 +313,7 @@ func TestDenyNotes(t *testing.T) {
 		"npm": {
 			"* registry.npmjs.org/-/npm/v1/tokens/**",
 			"* registry.npmjs.org/-/npm/v1/oidc/**",
-			"POST registry.npmjs.org/-/npm/v1/user",
+			"POST,PUT,PATCH,DELETE registry.npmjs.org/-/npm/v1/user/**",
 			"* registry.npmjs.org/-/org/**",
 			"* registry.npmjs.org/-/team/**",
 			"* registry.npmjs.org/-/user/**",

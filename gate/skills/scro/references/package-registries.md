@@ -5,7 +5,7 @@
   never its value.
 - Reading packages runs alone. A read that carries no token needs neither a
   key nor an unlocked vault. A release asks the person: publish, deprecate, unpublish,
-  dist-tag, visibility and trusted publisher changes on npm, each file upload on PyPI, and publish, yank and unyank on crates.io.
+  dist-tag, visibility, collaborator and trusted publisher changes on npm, each file upload on PyPI, and publish, yank and unyank on crates.io.
   Uploads to TestPyPI run alone.
 - Run every command that asks with a timeout of at least 100 seconds. On
   `scro: … is waiting for approval`, follow "When the person must approve".

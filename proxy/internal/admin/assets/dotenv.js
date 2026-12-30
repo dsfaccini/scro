@@ -891,7 +891,7 @@ export function templateService(host) {
   return "";
 }
 
-const templates = (p) => [...new Set([...p.allow, ...p.deny, ...p.inject].map((r) => r.host))];
+const templates = (p) => [...new Set([...p.allow, ...(p.ask || []), ...p.deny, ...p.inject].map((r) => r.host))];
 
 // presetServices lists the services of p's host templates, in allow order.
 export const presetServices = (p) => [...new Set(p.allow.map((r) => templateService(r.host)))];

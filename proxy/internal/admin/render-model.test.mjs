@@ -1065,6 +1065,8 @@ test("analyzeRulesProposal computes canonical diff and warns on host widening, a
   assert.equal(rm.isAuthBearingPath("/v1/tokens/**"), true);
   assert.equal(rm.isAuthBearingPath("/oauth2/authorize"), true);
   assert.equal(rm.isAuthBearingPath("/v1/api-keys/create"), true);
+  assert.equal(rm.isAuthBearingPath("/-/package/@acme/web/trust"), true);
+  assert.equal(rm.isAuthBearingPath("/api/v1/trusted_publishing/**"), true);
   assert.equal(rm.isAuthBearingPath("/v1/projects/123/items"), false);
 
   const stored = {

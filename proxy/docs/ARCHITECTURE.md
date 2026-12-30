@@ -72,7 +72,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/hetzner` | What the proxy process knows of `api.hetzner.cloud`: its gate id (`hetzner`), default read-through fetch path (`/v1/servers/*`), and Hetzner Cloud's v1 error envelope (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/slack` | What the proxy process knows of Slack's hosts, `slack.com` and `files.slack.com`: the Web API's error shape (`ErrorBody`, `RefusalBody`), the form of a stored token and the placeholders that tell a bot token's credential from a user token's (`CheckToken`, `KindOfPlaceholder`), and the gate `slack`'s closed list of lookups (`IsLookup`). Pure. |
 | `internal/ssbroker` | What the proxy process knows of the admin API of session-syncer's message broker: its gate id (`ssbroker`), the shape of the admin host a person names (`HostPattern`), the routes the preset allows (`Routes`), and the broker's error shape (`ErrorBody`, `RefusalBody`). Pure. |
-| `internal/npm` | What the proxy process knows of `registry.npmjs.org`: the audit routes, the declared headers `npm-otp` and `npm-auth-type`, which of them a request record redacts, and the refusal shape npm prints |
+| `internal/npm` | What the proxy process knows of `registry.npmjs.org`: the audit routes, the declared headers `npm-otp` and `npm-auth-type`, which of them a request record redacts, and the refusal shape npm prints. Pure. |
 | `internal/polar` | What the proxy process knows of `api.polar.sh`: its gate id (`polar`), the declared header `polar-version`, the default read-through fetch paths of single items (`DefaultFetchPaths`), and Polar's error shape (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/e2b` | The E2B sandbox-create check on `api.e2b.app` (`POST /sandboxes`, `POST /v2/sandboxes`): refuses `iam`, `network.rules`, `network.egressProxy`, alternate spellings, duplicate keys, encodings and malformed bodies fail-closed while allowing ordinary sandbox creation (`LookupCreate`, `Check`, C-e2b-preset). Pure. |
 | `internal/streamroute` | The stream route table: the methods and paths on a gated host whose body the proxy listener streams upstream after the gate decides them without it (`Lookup`), `docs/design/fly.md` §7. Pure. |
@@ -107,8 +107,8 @@ For each `CONNECT host:port` on the proxy listener:
    A JWT sign-in that reaches no exchange gets a text that says why. The
    first `407` on a connection keeps it open for the retry with credentials;
    a second closes it (D128).
-2. **Route the connection.** A host that appears in any credential's allow rules
-   is a **credentialed host**. The proxy terminates TLS for it with a leaf
+2. **Route the connection.** A host that appears in any credential's allow or
+   ask rules is a **credentialed host**. The proxy terminates TLS for it with a leaf
    certificate from the proxy CA when the token may use a credential naming
    it, and for every token when a credential with a gate or ask rules names
    it (C556). A host of the Google host table, a Google Workspace host and
@@ -444,7 +444,7 @@ client may resend after a 5xx by itself, and `detail` says what to read before
 sending it again. On a host that a
 credential of the gate `ssbroker` names, every refusal is the broker's error
 shape, `{"error": "scro_denied", "message": "scro: …"}`, with the refusal's
-own status. A gate's own
+own status. Every other gate
 deny passes through verbatim, and the `407` on the proxy listener stays plain
 text.
 
@@ -757,7 +757,7 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `agent37` | `api.agent37.com`, `sandbox.agent37.app` | `bearer` on `api.agent37.com`; `header` `X-Agent37-Key` on `sandbox.agent37.app` | `api.agent37.com` instance lifecycle and template reads (ask on `DELETE` `/v1/instances/*`); `POST` `sandbox.agent37.app/v1/instances/*/exec` (workspace-wide key scope) | `api.agent37.com/v1/` + `keys/**`, `api-keys/**`, `workspace/**`, `billing/**`; `POST` `api.agent37.com/v1/instances/*/public-ports/**`, `api.agent37.com/v1/instances/*/signed-urls/**` |
 | `fishaudio` | `api.fish.audio` | `bearer` | `GET` `POST` `PATCH` `DELETE` `/v1/agent/**`, `/model/**`; `POST` `/v1/tts/**`, `/v1/asr`, `/v1/audio/**`, `/v1/voice-design`; `GET` `/apikey/self` | `/v1/auth/tokens/**`, `/v1/api-keys/**`, `/wallet/**`, `/v1/audit-logs/**` |
 | `scaleway` | `api.scaleway.com` | `header` `X-Auth-Token` | `GET` `/**`; ask on `POST` `PUT` `PATCH` `DELETE` `/**` | `POST` `PUT` `PATCH` `DELETE` `/iam/*/` + `api-keys/**`, `jwts/**`, `policies/**`, `rules/**`, `groups/**`, `users/**`, `ssh-keys/**`; `/secret-manager/**`, `/k8s/*/regions/*/clusters/*/kubeconfig` |
-| `npm` | `registry.npmjs.org` | `bearer` | `GET` `/**`; `POST` `/-/npm/v1/security/advisories/bulk`, `/-/npm/v1/security/audits/quick`, `/-/stage/package/**`; ask, with a package as one segment or two, on `PUT` a package (publish, deprecate), `PUT` `DELETE` its `-rev/*` and `DELETE` its tarball's `-rev/*` (unpublish, maintainers), and under `/-/package/*/` on `PUT` `DELETE` `dist-tags/*`, `POST` `access`, `POST` `trust`, `DELETE` `trust/*` and writes to `collaborators/**` | `/-/npm/v1/tokens/**`, `/-/npm/v1/oidc/**`, `/-/org/**`, `/-/team/**`, `/-/user/**`; `POST` `/-/npm/v1/user`; `POST` `PUT` `/-/v1/login` |
+| `npm` | `registry.npmjs.org` | `bearer` | `GET` `/**`; `POST` `/-/npm/v1/security/advisories/bulk`, `/-/npm/v1/security/audits/quick`, `/-/stage/package/*`, `/-/stage/package/*/*`; ask, with a package as one segment or two, on `PUT` a package (publish, deprecate), `PUT` `DELETE` its `-rev/*` and `DELETE` its tarball's `-rev/*` (unpublish, maintainers), and under `/-/package/*/` on `PUT` `DELETE` `dist-tags/*`, `POST` `access`, `POST` `trust`, `DELETE` `trust/*` and writes to `collaborators/**` | `/-/npm/v1/tokens/**`, `/-/npm/v1/oidc/**`, `/-/org/**`, `/-/team/**`, `/-/user/**`; `POST` `PUT` `PATCH` `DELETE` `/-/npm/v1/user/**`; `POST` `PUT` `/-/v1/login` |
 | `pypi` | `upload.pypi.org` | `basic` `__token__` | ask on `POST` `/legacy` | none |
 | `testpypi` | `test.pypi.org` | `basic` `__token__` | `POST` `/legacy` | `/_/oidc/**` |
 | `crates-io` | `crates.io` | `header` `Authorization` | `/api/v1/` + `GET` `crates/**`, `users/**`, `summary`; ask on `PUT` `crates/new`, `DELETE` `crates/*/*/yank`, `PUT` `crates/*/*/unyank` | `/api/v1/` + `PUT` `DELETE` `crates/*/owners`; `me/tokens/**`, `trusted_publishing/**` |

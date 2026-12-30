@@ -434,3 +434,87 @@ describe("Polar lookups", () => {
     }),
   )
 })
+
+describe("npm trusted publisher routes", () => {
+  const noFetchResolver = RouteResolver.of({
+    fetch: () => Effect.die("npm trusted publisher route must not fetch"),
+    selfAddresses: Effect.succeed([]),
+  })
+
+  it.effect("warns with danger context on POST /-/package/*/trust for unscoped, encoded scoped, split scoped and suffixed paths", () =>
+    Effect.gen(function* () {
+      for (const [path, wantPkg] of [
+        ["/-/package/left-pad/trust", "left-pad"],
+        ["/-/package/@acme%2fweb/trust", "@acme/web"],
+        ["/-/package/@acme/web/trust", "@acme/web"],
+        ["/-/package/@acme%2fweb/trust.json", "@acme/web"],
+      ] as const) {
+        const call: AuthorizeRequest = {
+          ...callOf("POST", `https://registry.npmjs.org${path}`, "POST registry.npmjs.org/-/package/*/trust"),
+          credential_ids: ["npm-k3n9x2ab"],
+          body_b64: Base64Url.encode(utf8('{"type":"github"}')),
+        }
+        const classified = yield* classifyRoute(call)
+        const decision = evaluateWith(routePolicyRules, routeDefaultPolicy, { agentId: call.agent_id, actions: classified.actions })
+        const gathered = yield* gatherRouteIntent(call, decision).pipe(Effect.provideService(RouteResolver, noFetchResolver))
+        assert.deepStrictEqual(gathered.unreviewable, [])
+        const intent = buildRouteIntent({
+          call,
+          url: classified.url,
+          decision,
+          gathered,
+          credential: { id: "npm-k3n9x2ab" },
+          bodyHmac: "1".repeat(64),
+        })
+        assert.strictEqual(routeIntentSummary(intent), `add an npm trusted publisher for ${wantPkg}`)
+        const sections = routePresenter.approval(intent)
+        assert.strictEqual(sections[0]?.title, "Add an npm trusted publisher")
+        const ctx = routeApprovalContext(intent)
+        assert.isTrue(
+          ctx.some((c) => c.tone === "danger" && c.label === "Trusted publisher bypasses scro" && c.text.includes("OIDC token")),
+          path,
+        )
+        const model = decodeRenderModel({
+          v: 1,
+          gate: "route",
+          ceremony: "approval",
+          request_id: `req_${"b".repeat(22)}`,
+          signed: { change: Result.getOrThrow(canonicalJson(intent)), nonce: "A".repeat(43) },
+          view: sections,
+          context: ctx,
+          grant: null,
+        })
+        assert.isTrue(Result.isSuccess(model), Result.isFailure(model) ? model.failure : "")
+      }
+    }),
+  )
+
+  it.effect("names package and publisher id on DELETE /-/package/*/trust/*", () =>
+    Effect.gen(function* () {
+      for (const [path, wantPkg, wantId] of [
+        ["/-/package/@acme%2fweb/trust/t1", "@acme/web", "t1"],
+        ["/-/package/@acme/web/trust/t2", "@acme/web", "t2"],
+      ] as const) {
+        const call: AuthorizeRequest = {
+          ...callOf("DELETE", `https://registry.npmjs.org${path}`, "DELETE registry.npmjs.org/-/package/*/trust/*"),
+          credential_ids: ["npm-k3n9x2ab"],
+        }
+        const classified = yield* classifyRoute(call)
+        const decision = evaluateWith(routePolicyRules, routeDefaultPolicy, { agentId: call.agent_id, actions: classified.actions })
+        const gathered = yield* gatherRouteIntent(call, decision).pipe(Effect.provideService(RouteResolver, noFetchResolver))
+        const intent = buildRouteIntent({
+          call,
+          url: classified.url,
+          decision,
+          gathered,
+          credential: { id: "npm-k3n9x2ab" },
+          bodyHmac: "1".repeat(64),
+        })
+        assert.strictEqual(routeIntentSummary(intent), `remove an npm trusted publisher for ${wantPkg}`)
+        assert.strictEqual(routePresenter.approval(intent)[0]?.title, "Remove an npm trusted publisher")
+        assert.strictEqual(gathered.facts.find((f) => f.key === "npm:trust_id")?.value, wantId)
+        assert.deepStrictEqual(routeApprovalContext(intent), [])
+      }
+    }),
+  )
+})

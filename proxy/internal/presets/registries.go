@@ -37,7 +37,7 @@ func NPM() Preset {
 	denyNotes := []DenyNote{
 		{at(anyMethod, "/-/npm/v1/tokens/**"), "it creates, lists or revokes npm access tokens, which work without scro", onNPM},
 		{at(anyMethod, "/-/npm/v1/oidc/**"), "it exchanges an identity token for an npm token that works without scro", ""},
-		{at(post, "/-/npm/v1/user"), "it changes the npm account's profile, password or second factor", onNPM},
+		{at(writes, "/-/npm/v1/user/**"), "it changes the npm account's profile, password or second factor", onNPM},
 		{at(anyMethod, "/-/org/**"), "it reads or changes who belongs to an npm organization", onNPM},
 		{at(anyMethod, "/-/team/**"), "it reads or changes an npm team, its members or its packages", onNPM},
 		{at(anyMethod, "/-/user/**"), "it reads an npm account, logs in to it or revokes its token", onNPM},
@@ -58,7 +58,7 @@ func NPM() Preset {
 			at(post, npm.AuditPaths[1]),
 			at(get, "/**"),
 			// A staged version is public only once a maintainer approves it.
-			at(post, "/-/stage/package/**"),
+			at(post, "/-/stage/package/*"), at(post, "/-/stage/package/*/*"),
 		},
 		Ask: []allowlist.Rule{
 			// Publish and deprecate send the same request.

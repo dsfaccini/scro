@@ -3229,6 +3229,9 @@ const skippedGate = (c) => skippedGateOf(presetCache, c);
 function askUpgradeWhat(preset) {
   if (preset.name === "tailscale") return "deleting a device";
   if (preset.name === "hetzner-cloud") return "deleting a server";
+  if (preset.name === "npm") return "publishing or changing dist-tags, visibility, collaborators or trusted publishers";
+  if (preset.name === "pypi") return "uploading a package file";
+  if (preset.name === "crates-io") return "publishing, yanking or unyanking a crate";
   return "destructive routes";
 }
 
@@ -3898,6 +3901,22 @@ const SECRET_PAGE_COPY = {
   meta: {
     label: "Open Meta Model API docs",
     how: "Paste your Meta Model API key, or the key minted by Muse Code sign-in, into the vault so clients send the placeholder and do not keep a real key on the machine.",
+  },
+  npm: {
+    label: "Create a granular access token on npm",
+    how: "Scope the token to the packages the agent publishes, and paste it above. Approvals of staged publishes on npmjs.com are outside scro's audit log, and a trusted publisher lets CI publish without scro.",
+  },
+  pypi: {
+    label: "Create an API token on PyPI",
+    how: "Scope the token to one project where possible, and paste it above. Each uploaded file asks for approval.",
+  },
+  testpypi: {
+    label: "Create an API token on TestPyPI",
+    how: "Scope the token to the test project and paste it above. Uploads to TestPyPI run without asking; keep production PyPI on the PyPI preset.",
+  },
+  "crates-io": {
+    label: "Create an API token on crates.io",
+    how: "Scope the token to the crates and actions the agent needs, and paste it above. Publish, yank and unyank ask for approval.",
   },
   azure: {
     label: "Create a client secret in the Entra admin center",
@@ -5065,7 +5084,7 @@ async function storeImport() {
   } catch (err) {
     throw placeholderTaken(itemError(err, action, keyOf));
   }
-  const stored = action.credentials.map((c) => ({ id: c.id, replaces: c.replaces, preset: imp.rows.get(keyOf.get(c.id)).preset, env: c.env, allow: c.allow, placeholder: c.placeholder, from: notes.get(c.id) }));
+  const stored = action.credentials.map((c) => ({ id: c.id, replaces: c.replaces, preset: imp.rows.get(keyOf.get(c.id)).preset, env: c.env, allow: c.allow, ...(c.ask && c.ask.length ? { ask: c.ask } : {}), inject: c.inject, placeholder: c.placeholder, from: notes.get(c.id) }));
   const leftovers = { single: imp.review.single, refused: imp.review.refused, unmapped: imp.review.unmapped };
   setImportFile(null);
   $("import-text").value = "";

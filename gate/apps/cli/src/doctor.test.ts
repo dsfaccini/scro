@@ -220,15 +220,17 @@ describe("scro doctor (A2)", () => {
     }),
   )
 
-  it.effect("leaves an npm line whose quoted value the import replaced, and names the registry flag for another Cargo registry", () =>
+  it.effect("leaves an npm line whose quoted value the import replaced, catches single-quoted Cargo tokens, and names the registry flag for another Cargo registry", () =>
     Effect.gen(function* () {
       const f = fixture()
       f.write("home/.npmrc", '//registry.npmjs.org/:_authToken = "scro-npm-000000000000000000001" ; mine\n')
-      f.write("home/.cargo/credentials.toml", '[registries.work]\ntoken = "w-secret"\n')
+      f.write("home/.cargo/credentials.toml", "[registry]\ntoken = 'cio-single'\n[registries.work]\ntoken = \"w-secret\"\n")
       const result = yield* run({}, f)
       const printed = result.out.join("\n")
-      assert.include(printed, "1 bypass on this machine")
+      assert.include(printed, "2 bypasses on this machine")
+      assert.include(printed, "scro key import --source cargo moves it into the vault and leaves a placeholder.")
       assert.include(printed, "Run cargo logout, with --registry NAME for a registry other than crates.io.")
+      assert.notInclude(printed, "cio-single")
       assert.notInclude(printed, "w-secret")
     }),
   )
