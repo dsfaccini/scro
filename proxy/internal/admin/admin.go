@@ -277,6 +277,13 @@ type Handler struct {
 	pgTargetOffers *PGTargetOfferBox
 	// hints sends the key hint's provider reads; nil without a HintClient.
 	hints *hintReader
+	// genesisRefresh coalesces concurrent proxy->gate first-setup witness
+	// refreshes into at most one in-flight call and one queued follow-up call.
+	genesisRefreshMu        sync.Mutex
+	genesisRefreshStarted   uint64
+	genesisRefreshCompleted uint64
+	genesisRefreshInFlight  *genesisRefreshRun
+	genesisRefreshQueued    *genesisRefreshRun
 	// demo is the review demo's switch: an empty struct in every build but
 	// the scrodemo one (reviewdemo_off.go, reviewdemo_on.go).
 	demo reviewDemoSwitch

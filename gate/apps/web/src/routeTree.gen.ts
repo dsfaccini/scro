@@ -96,6 +96,7 @@ import { Route as ApiPushDevicesIndexRouteImport } from './routes/api/push/devic
 import { Route as ApiPushDevicesStopRouteImport } from './routes/api/push/devices/stop'
 import { Route as V1InternalCanaryEventsWakeRouteImport } from './routes/v1/internal/canary-events/wake'
 import { Route as V1InternalCloudflareStoreChoiceRouteImport } from './routes/v1/internal/cloudflare/store-choice'
+import { Route as V1InternalFenceWitnessRefreshRouteImport } from './routes/v1/internal/fence-witness/refresh'
 import { Route as V1InternalSecurityEventsDestinationsRouteImport } from './routes/v1/internal/security-events/destinations'
 import { Route as V1InternalSecurityEventsWakeRouteImport } from './routes/v1/internal/security-events/wake'
 import { Route as ApiPushApnsV1KeysRouteImport } from './routes/api/push/apns/v1/keys'
@@ -551,6 +552,12 @@ const V1InternalCloudflareStoreChoiceRoute =
     path: '/v1/internal/cloudflare/store-choice',
     getParentRoute: () => rootRouteImport,
   } as any)
+const V1InternalFenceWitnessRefreshRoute =
+  V1InternalFenceWitnessRefreshRouteImport.update({
+    id: '/v1/internal/fence-witness/refresh',
+    path: '/v1/internal/fence-witness/refresh',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const V1InternalSecurityEventsDestinationsRoute =
   V1InternalSecurityEventsDestinationsRouteImport.update({
     id: '/v1/internal/security-events/destinations',
@@ -693,6 +700,7 @@ export interface FileRoutesByFullPath {
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
   '/v1/internal/canary-events/wake': typeof V1InternalCanaryEventsWakeRoute
   '/v1/internal/cloudflare/store-choice': typeof V1InternalCloudflareStoreChoiceRoute
+  '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
@@ -792,6 +800,7 @@ export interface FileRoutesByTo {
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
   '/v1/internal/canary-events/wake': typeof V1InternalCanaryEventsWakeRoute
   '/v1/internal/cloudflare/store-choice': typeof V1InternalCloudflareStoreChoiceRoute
+  '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/bundles/templates': typeof ApiBundlesTemplatesIndexRoute
@@ -892,6 +901,7 @@ export interface FileRoutesById {
   '/api/push/devices/stop': typeof ApiPushDevicesStopRoute
   '/v1/internal/canary-events/wake': typeof V1InternalCanaryEventsWakeRoute
   '/v1/internal/cloudflare/store-choice': typeof V1InternalCloudflareStoreChoiceRoute
+  '/v1/internal/fence-witness/refresh': typeof V1InternalFenceWitnessRefreshRoute
   '/v1/internal/security-events/destinations': typeof V1InternalSecurityEventsDestinationsRoute
   '/v1/internal/security-events/wake': typeof V1InternalSecurityEventsWakeRoute
   '/api/bundles/templates/': typeof ApiBundlesTemplatesIndexRoute
@@ -993,6 +1003,7 @@ export interface FileRouteTypes {
     | '/api/push/devices/stop'
     | '/v1/internal/canary-events/wake'
     | '/v1/internal/cloudflare/store-choice'
+    | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
     | '/api/bundles/templates/'
@@ -1092,6 +1103,7 @@ export interface FileRouteTypes {
     | '/api/push/devices/stop'
     | '/v1/internal/canary-events/wake'
     | '/v1/internal/cloudflare/store-choice'
+    | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
     | '/api/bundles/templates'
@@ -1191,6 +1203,7 @@ export interface FileRouteTypes {
     | '/api/push/devices/stop'
     | '/v1/internal/canary-events/wake'
     | '/v1/internal/cloudflare/store-choice'
+    | '/v1/internal/fence-witness/refresh'
     | '/v1/internal/security-events/destinations'
     | '/v1/internal/security-events/wake'
     | '/api/bundles/templates/'
@@ -1291,6 +1304,7 @@ export interface RootRouteChildren {
   ApiPushDevicesStopRoute: typeof ApiPushDevicesStopRoute
   V1InternalCanaryEventsWakeRoute: typeof V1InternalCanaryEventsWakeRoute
   V1InternalCloudflareStoreChoiceRoute: typeof V1InternalCloudflareStoreChoiceRoute
+  V1InternalFenceWitnessRefreshRoute: typeof V1InternalFenceWitnessRefreshRoute
   V1InternalSecurityEventsDestinationsRoute: typeof V1InternalSecurityEventsDestinationsRoute
   V1InternalSecurityEventsWakeRoute: typeof V1InternalSecurityEventsWakeRoute
   ApiBundlesTemplatesIndexRoute: typeof ApiBundlesTemplatesIndexRoute
@@ -1917,6 +1931,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof V1InternalCloudflareStoreChoiceRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/v1/internal/fence-witness/refresh': {
+      id: '/v1/internal/fence-witness/refresh'
+      path: '/v1/internal/fence-witness/refresh'
+      fullPath: '/v1/internal/fence-witness/refresh'
+      preLoaderRoute: typeof V1InternalFenceWitnessRefreshRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/v1/internal/security-events/destinations': {
       id: '/v1/internal/security-events/destinations'
       path: '/v1/internal/security-events/destinations'
@@ -2075,6 +2096,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPushDevicesStopRoute: ApiPushDevicesStopRoute,
   V1InternalCanaryEventsWakeRoute: V1InternalCanaryEventsWakeRoute,
   V1InternalCloudflareStoreChoiceRoute: V1InternalCloudflareStoreChoiceRoute,
+  V1InternalFenceWitnessRefreshRoute: V1InternalFenceWitnessRefreshRoute,
   V1InternalSecurityEventsDestinationsRoute:
     V1InternalSecurityEventsDestinationsRoute,
   V1InternalSecurityEventsWakeRoute: V1InternalSecurityEventsWakeRoute,
