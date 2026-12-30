@@ -22,8 +22,7 @@ Or run it once with `npx ${npm}` or `uvx ${pypi}`.
 
 `${command} setup skill` writes the skill to `~/.claude/skills/scro/` for Claude
 Code, where `~/.claude` exists, and to `~/.agents/skills/scro/` for Codex,
-opencode, Gemini CLI and pi, and prints each `SKILL.md` it wrote. No other command
-writes a skill.
+opencode, Gemini CLI and pi, and prints each `SKILL.md` it wrote.
 
 `${command} run` and `${command} doctor` need 0.2.0 or later, `${command} setup skill`
 0.5.0 or later, and the noun-verb commands (`token request` — alias `mint-request`
@@ -40,12 +39,14 @@ glibc 2.17 or later on x64 and arm64.
 
 ## Upgrade
 
-Upgrade the CLI, then write the skill of the new version:
-
 ```sh
-npm install -g ${npm}@latest && ${command} setup skill
-uv tool upgrade ${pypi} && ${command} setup skill
+npm install -g ${npm}@latest     # or: uv tool upgrade ${pypi}
 ```
+
+After the upgrade, `${command} run` updates each copy of the skill that an older
+version wrote and nobody edited. It leaves an edited copy and names it once;
+`${command} setup skill` replaces it. When you upgrade to 0.13.3 or earlier, run
+`${command} setup skill` yourself.
 
 `${command} doctor` says when a skill differs from the CLI's, when a loopback
 gateway service names a binary that moved, or when the local token forwarder

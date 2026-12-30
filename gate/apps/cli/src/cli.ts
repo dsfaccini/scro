@@ -96,7 +96,7 @@ import { setupGoogleWorkspace } from "./setup/google-workspace"
 import { cloudflarePageSteps, cloudflareTokenPage, cloudflareTokenUrl, parsePermissions } from "./setup/cloudflare-token"
 import { githubTokenUrl } from "./setup/github-token"
 import { mintRequest, mintRequestLines } from "./setup/mint-request"
-import { checkSkills, setupSkill, skillBody, skillLines } from "./setup/skill"
+import { checkSkills, refreshInstalledSkills, setupSkill, skillBody, skillLines } from "./setup/skill"
 import { skillReferences } from "./setup/skill-files"
 import {
   canAction,
@@ -1259,7 +1259,7 @@ const setupSkillCommand = Command.make("skill", {}, () =>
     [
       "Write the agent skill of this CLI's version, SKILL.md and its references, to the skill directories of the harnesses on this machine, and print each SKILL.md it wrote:",
       "Claude Code's (~/.claude/skills/scro, or under CLAUDE_CONFIG_DIR) where its directory exists, and ~/.agents/skills/scro, which Codex, opencode, Gemini CLI and pi read.",
-      "Run it after each install or upgrade of the CLI; no other command writes a skill. A second run changes nothing.",
+      "Run it after you install the CLI. After an upgrade, scro run updates the copies nobody edited. A second run changes nothing.",
     ].join(" "),
   ),
 )
@@ -2951,6 +2951,7 @@ const runCommand = Command.make(
       Effect.gen(function* () {
         const ttlMs = Option.isSome(ttl) ? yield* parseDuration(ttl.value) : undefined
         const ttlSeconds = ttlMs === undefined ? undefined : Math.max(1, Math.floor(ttlMs / 1000))
+        for (const line of yield* refreshInstalledSkills) yield* Console.error(escapeTerminal(line))
         const outcome = yield* runWithEnvFile(command, Option.getOrUndefined(agent), Option.getOrUndefined(label), {
           session,
           isolated,
@@ -2973,6 +2974,7 @@ const runCommand = Command.make(
       "With --label NAME (or SCRO_SESSION_LABEL), attaches a display-only session label to requests for approval and History screens.",
       "On a key-bound forwarded machine, --session, --isolated, --only, --no-credentials, and --ttl run the command inside a locally minted forwarder session that can only narrow — never widen — credentials or expiry.",
       "First it rewrites the env file as scro setup env does (skipped inside a scoped session), and says so on stderr only when the file changed.",
+      "After an upgrade of the CLI, it also replaces each installed copy of the agent skill that an older CLI wrote and nobody edited, and names an edited copy once.",
       "scro run exits with the command's exit code, or 128 plus the number of the signal that ended it.",
     ].join(" "),
   ),
@@ -3524,6 +3526,52 @@ export const scro = Command.make("scro").pipe(
 
 const runCommandLine = Command.runWith(scro, { version })
 
+/** A proposal id from before the `prp_` prefix that begins with `-`: 16 random bytes as base64url. */
+const dashedProposalId = /^-[A-Za-z0-9_-]{21}$/
+
+/** Global flags whose next token is a value, not a subcommand or proposal id. */
+const valuedGlobalFlags = new Set(["--log-level", "--completions"])
+
+/**
+ * `args` with any proposal id operand that begins with `-` moved behind `--` for
+ * `scro policy withdraw`, so the parser reads it as a positional operand and not
+ * as a cluster of short flags, such as `-v`, while still rejecting duplicate ids.
+ */
+const withProposalIdOperand = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
+  if (args.includes("--")) return args
+  const rest: Array<string> = []
+  const ids: Array<string> = []
+  let stage: "root" | "policy" | "withdraw" = "root"
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ""
+    if (valuedGlobalFlags.has(arg)) {
+      rest.push(arg)
+      const value = args[i + 1]
+      if (value !== undefined) {
+        rest.push(value)
+        i++
+      }
+      continue
+    }
+    if (dashedProposalId.test(arg)) {
+      ids.push(arg)
+      continue
+    }
+    if (!arg.startsWith("-")) {
+      if (stage === "root") {
+        if (arg !== "policy") return args
+        stage = "policy"
+      } else if (stage === "policy") {
+        if (arg !== "withdraw") return args
+        stage = "withdraw"
+      }
+    }
+    rest.push(arg)
+  }
+  if (stage !== "withdraw" || ids.length === 0) return args
+  return [...rest, "--", ...ids]
+}
+
 /** A run of `scro`; named, since the wizard runs `scro` again. */
 type ScroRun = Effect.Effect<void, Effect.Error<ReturnType<typeof runCommandLine>>, Effect.Services<ReturnType<typeof runCommandLine>>>
 
@@ -3535,7 +3583,7 @@ export const runScro = (args: ReadonlyArray<string>): ScroRun =>
       flag: GlobalFlag.Wizard.flag,
       run: (_, { commandPath }) => Ref.set(asked, Option.some(commandPath)),
     })
-    yield* runCommandLine(args).pipe(
+    yield* runCommandLine(withProposalIdOperand(args)).pipe(
       Effect.provideService(
         CliConfig.CliConfig,
         CliConfig.make({ builtIns: GlobalFlag.BuiltIns.map((flag) => (flag === GlobalFlag.Wizard ? wizard : flag)) }),
