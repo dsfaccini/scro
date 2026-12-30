@@ -847,9 +847,10 @@ const variableWrite: Gatherer = ({ action }) => {
  * bot a chatops command tells to merge, queue or approve it (spar-08 §2,
  * spar-10 §1c), a merge label (spar-10 §1b). Approving it freezes the PR's
  * head branch, so the page says so and names the branch. A merge label on an
- * issue freezes nothing.
+ * issue freezes nothing. Agent Merge has Copilot push to the branch itself,
+ * around scro, so the page does not promise the head shown.
  */
-const mergeFreeze: Gatherer = ({ action }, _json, policy) => {
+const mergeFreeze: Gatherer = ({ action }, _json, policy, context) => {
   const { repo, pr } = action.targets
   const trigger = freezeTrigger(policy, action)
   if (trigger === undefined || repo === undefined || pr === undefined) return Effect.succeed(none)
@@ -862,6 +863,10 @@ const mergeFreeze: Gatherer = ({ action }, _json, policy) => {
         : `merges or closes, ${lift}, since GitHub does not show the bot's queue`
   const shown =
     trigger._tag === "BotCommand" && trigger.approves ? "the head the bot approves" : "the head that merges"
+  const outcome =
+    context.rest?.operationId === "agent-merge/put-agent-merge-enrollment"
+      ? "but Copilot can push to it, so another head than the one shown here can merge"
+      : `so ${shown} is the one shown here`
   const fact = (value: string): GatheredFacts => ({
     ...none,
     facts: [{ key: `pr:${repo}#${pr}:freeze`, label: "When you approve", value, code: false }],
@@ -872,7 +877,7 @@ const mergeFreeze: Gatherer = ({ action }, _json, policy) => {
     Effect.map(({ headRepo, headBranch }) => {
       const where = headRepo === undefined || headRepo === repo ? headBranch : `${headBranch} in ${headRepo}`
       return fact(
-        `scro freezes branch ${where}: every push to it is denied until PR #${pr} ${ends}, so ${shown} is the one shown here`,
+        `scro freezes branch ${where}: every push to it is denied until PR #${pr} ${ends}, ${outcome}`,
       )
     }),
     Effect.catch((error) =>
@@ -962,6 +967,119 @@ const longerWordFact = ({ action, command, freezesPr }: LongerWordCommand): Inte
   code: false,
 })
 
+/** What a bot started by a route of its own works from, and the request's fields the page shows for it. */
+interface BotRun {
+  readonly reads: string
+  readonly facts: ReadonlyArray<IntentFact>
+  /** Body fields the facts and the bot text account for. */
+  readonly shown: ReadonlyArray<string>
+}
+
+/**
+ * The bot a request starts by a route of its own: what it works from on
+ * GitHub, which the page names instead of showing. The request's own text to
+ * the bot is a bot text. None for any other request.
+ */
+const botRun = ({ rest, body }: RequestFactsContext): BotRun | undefined => {
+  const fields = isJsonObject(body) ? body : {}
+  const fact = (key: string, label: string, value: string | undefined): ReadonlyArray<IntentFact> =>
+    value === undefined ? [] : [{ key: `bot-run:${key}`, label, value, code: true }]
+  switch (rest?.operationId) {
+    case "agent-automations/create-repo-automation-task":
+      return {
+        reads: "the instructions GitHub stores for the automation, which scro does not show",
+        facts: fact("automation", "Automation", rest.params.get("automation_id")),
+        shown: ["context", ...(fields["event"] === "manual" ? ["event"] : [])],
+      }
+    case "agent-tasks/create-task-in-repo": {
+      const named = [
+        ["base_ref", "Base branch"],
+        ["head_ref", "Branch Copilot commits to"],
+        ["model", "Model"],
+        ["custom_agent", "Custom agent"],
+      ] as const
+      const opens = fields["create_pull_request"]
+      return {
+        reads: "the repo",
+        facts: [
+          ...named.flatMap(([name, label]) => fact(name, label, stringField(fields, name))),
+          ...fact("create_pull_request", "Opens a pull request", typeof opens === "boolean" ? (opens ? "yes" : "no") : undefined),
+        ],
+        shown: [
+          "prompt",
+          ...named.map(([name]) => name).filter((name) => stringField(fields, name) !== undefined),
+          ...(typeof opens === "boolean" ? ["create_pull_request"] : []),
+        ],
+      }
+    }
+    case "code-scanning/update-alert":
+    case "dependabot/update-alert": {
+      const assignees = stringListField(fields, "assignees") ?? []
+      const agent = fields["agent_assignment"]
+      const onlyInstructions = isJsonObject(agent) && Object.keys(agent).every((name) => name === "custom_instructions")
+      return {
+        reads: "the alert, as GitHub has it when it runs",
+        facts: [
+          ...fact("alert", "Alert", `#${rest.params.get("alert_number") ?? ""}`),
+          ...fact("assignees", "Assignees", assignees.length === 0 ? undefined : assignees.join(", ")),
+        ],
+        shown: [...(assignees.length === 0 ? [] : ["assignees"]), ...(onlyInstructions ? ["agent_assignment"] : [])],
+      }
+    }
+    case "agent-merge/put-agent-merge-enrollment":
+      return {
+        reads: `PR #${rest.params.get("pull_number") ?? ""}, as GitHub has it when it runs, to do what Agent Merge lets it do`,
+        facts: [],
+        shown: [],
+      }
+    case "code-scanning/create-agentic-autofix": {
+      const alerts = numberListField(fields, "alert_numbers") ?? []
+      return {
+        reads: "the code scanning alerts named here, as GitHub has them when it runs",
+        facts: fact("alerts", "Code scanning alerts", alerts.length === 0 ? undefined : alerts.map((n) => `#${n}`).join(", ")),
+        shown: alerts.length > 0 && Array.isArray(fields["alert_numbers"]) && alerts.length === fields["alert_numbers"].length ? ["alert_numbers"] : [],
+      }
+    }
+    case "dependabot/trigger-version-update": {
+      const facts = [
+        ...fact("ecosystem", "Package ecosystem", stringField(fields, "package_ecosystem")),
+        ...fact("directory", "Directory", stringField(fields, "directory")),
+        ...fact("branch", "Target branch", stringField(fields, "target_branch")),
+      ]
+      return {
+        reads: "the repo's dependabot.yml, as GitHub has it when it runs",
+        facts,
+        shown: ["package_ecosystem", "directory", "target_branch"].filter((name) => stringField(fields, name) !== undefined),
+      }
+    }
+    case "dependabot/trigger-multi-ecosystem-group-update":
+      return {
+        reads: "the repo's dependabot.yml, as GitHub has it when it runs",
+        facts: fact("group", "Update group", rest.params.get("group_name")),
+        shown: [],
+      }
+    default:
+      return undefined
+  }
+}
+
+/** The actions Copilot may take on a PR under Agent Merge, when the request lists only names. */
+const agentMergeAllowed = ({ rest, body }: RequestFactsContext): ReadonlyArray<string> | undefined => {
+  if (rest?.operationId !== "agent-merge/put-agent-merge-enrollment" || !isJsonObject(body)) return undefined
+  const names = stringListField(body, "allowed_actions")
+  return names === undefined || names.length === 0 ? undefined : names
+}
+
+/** What a bot's enrollment on a PR lets it do. */
+const agentMerge: Gatherer = ({ action }, _json, _policy, context) => {
+  const names = agentMergeAllowed(context)
+  if (action.action !== "pr.auto_merge" || names === undefined) return Effect.succeed(none)
+  return Effect.succeed({
+    ...none,
+    facts: [{ key: "agent-merge:allowed", label: "Copilot may", value: names.join(", "), code: true }],
+  })
+}
+
 /**
  * An action a bot performs for a chatops command, a mention, an assignment or
  * a review request (spar-03 §6, spar-07 H5): what the bot can do, and the
@@ -970,32 +1088,35 @@ const longerWordFact = ({ action, command, freezesPr }: LongerWordCommand): Inte
  * request sends no text: the bot reads the issue or PR, which scro looks
  * up, and an `ask` scro cannot show it for is unreviewable. The bot acts
  * when it reads the text, on whatever it finds then; a merge takes the PR's
- * head at that time, which nothing pins.
+ * head at that time, which nothing pins. A bot a route of its own starts
+ * (`botRun`) works from what GitHub holds, which the page names.
  */
-const chatopsFacts: Gatherer = ({ action, mode }) => {
+const chatopsFacts: Gatherer = ({ action, mode }, _json, _policy, context) => {
   const { command, pr, repo } = action.targets
   const named = chatopsNamed(action)
   if (named === undefined) return Effect.succeed(none)
   const key = chatopsFactKey(action.action, named)
   const merges = action.action === "pr.merge" || action.action === "pr.auto_merge"
+  const run = action.action === "bot.invoke" ? botRun(context) : undefined
+  const texts = action.botTexts ?? []
   const value = merges
-    ? `the bot merges whatever head ${pr === undefined ? "the PR" : `PR #${pr}`} has when it runs, not the head shown here`
+    ? `the bot ${agentMergeAllowed(context) === undefined ? "merges" : "may merge"} whatever head ${pr === undefined ? "the PR" : `PR #${pr}`} has when it runs, not the head shown here`
     : action.action === "bot.invoke"
-      ? "the bot acts with its own token and the repo's secrets when it reads the text below: it can comment, push, review and run workflows as far as its token lets it; scro does not see what it does"
+      ? `the bot acts with its own token and the repo's secrets ${run === undefined ? "when it reads the text below" : `on ${run.reads}${texts.length === 0 ? "" : ", and on the text below"}`}: it can comment, push, review and run workflows as far as its token lets it; scro does not see what it does`
       : `the bot performs ${action.action} when it runs, on whatever it finds then`
   const label =
     action.action !== "bot.invoke"
       ? `Bot command ${named}`
       : command === undefined
-        ? `Bot ${named}, told what the text below says`
+        ? `Bot ${named}, told what the ${run !== undefined && texts.length === 0 ? "request" : "text below"} says`
         : `Bot ${named}, told ${command}`
   const commandFact: IntentFact = { key, label, value, code: false }
-  const texts = action.botTexts ?? []
   const shown = (subject: string, text: string): GatheredFacts => {
     const hidden = invisibleCount(text)
     return {
       facts: [
         commandFact,
+        ...(run?.facts ?? []),
         ...(hidden === 0
           ? []
           : [{ key: `${subject}:invisible`, label: "Invisible characters in the text a bot reads", value: String(hidden), code: false }]),
@@ -1024,6 +1145,7 @@ const chatopsFacts: Gatherer = ({ action, mode }) => {
           ],
         }
       : { ...none, facts: [commandFact] }
+  if (run !== undefined) return Effect.succeed({ ...none, facts: [commandFact, ...run.facts] })
   if (repo === undefined || pr === undefined) return Effect.succeed(notShown("the request names no issue or PR"))
   const subject = `issue:${repo}#${pr}`
   return Effect.gen(function* () {
@@ -1533,6 +1655,7 @@ const gatherers: ReadonlyArray<Gatherer> = [
   pullRequestFacts,
   pullRequestChanges,
   mergeFreeze,
+  agentMerge,
   defaultBranchPush,
   workflowDispatch,
   tagPush,
@@ -1598,6 +1721,10 @@ const shownRestFields = (actions: ReadonlyArray<GatherInput>, body: Readonly<Rec
         return ["head", "title", ...(action.targets.base === body["base"] ? ["base"] : []), ...(body["draft"] === true ? ["draft"] : [])]
       case "pr.merge":
         return body["sha"] !== undefined && body["sha"] === action.targets.headSha ? ["sha"] : []
+      case "pr.auto_merge":
+        return agentMergeAllowed(context) === undefined ? [] : ["allowed_actions"]
+      case "bot.invoke":
+        return botRun(context)?.shown ?? []
       case "issue.create":
         return ["title"]
       case "review.dismiss":

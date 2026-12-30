@@ -418,7 +418,7 @@ export const actions: { readonly [A in ActionName]: ActionMeta } = {
   "status.set": ask("Create a commit status or check run", "none", ["repo", "context"]),
   "bot.invoke": loophole(
     ask(
-      "Make a bot or AI agent act: mention it in a comment, issue, PR or review, assign it an issue or PR, or request its review; it acts with its own token and the repo's secrets",
+      "Make a bot or AI agent act: mention it in a comment, issue, PR or review, assign it an issue or PR, request its review, or start it by a route of its own; it acts with its own token and the repo's secrets",
       "none",
       ["repo", "bot", "command"],
     ),

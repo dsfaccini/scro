@@ -22,7 +22,7 @@ declare const Bun: {
 }
 declare const console: { log(message: string): void }
 
-export const pinnedCommit = "755ee33b4a81d51f6f07a902cce26cbec3b822f2"
+export const pinnedCommit = "f95a79452bdf3101fda195f9f088f469158c705a"
 const outPath = "src/github/classify/rest-routes.gen.ts"
 
 const httpMethods = ["get", "put", "post", "patch", "delete"] as const
