@@ -26,6 +26,7 @@ import {
 } from "./grant-bundle"
 import { gateIdPattern } from "./gate-module"
 import { GrantAudience, groupOf, isCloudJobInstance } from "./grant"
+import { GrantDurations } from "./grant-durations"
 import { utf8 } from "./digest"
 import { parseCanonicalJson } from "./intent"
 import type { Loophole } from "./policy"
@@ -238,6 +239,12 @@ export const GrantOffer = Schema.Struct({
    * duplicated past `renderBounds.choices`.
    */
   group: Schema.optionalKey(Schema.Struct({ id: text(renderBounds.label), label: text(renderBounds.label) })),
+  /**
+   * The `grantDurations` the signed policy sets, whole: the page offers those
+   * under the active choice's cap, and the cap. Absent when the policy sets
+   * none, or when the client did not send `grant_durations_v1`.
+   */
+  durations: Schema.optionalKey(GrantDurations),
   /**
    * The choice the person picked on the approval page and its minutes (and
    * optional uses), which the vault page preselects when the offer holds it

@@ -7,6 +7,8 @@ import { Effect, Fiber, Result, Schema } from "effect"
 import { TestAgent } from "../../../test/agent"
 import {
   approvalDetail,
+  approve,
+  begin,
   brokerCall,
   decode,
   newAuthenticator,
@@ -85,6 +87,24 @@ describe("a policy's grant durations", () => {
     }).pipe(Effect.provide(worldLayer(new TestWorld()))),
   )
 
+  it.effect("a policy that sets none sends the vault page none, so it offers the defaults", () => {
+    const world = new TestWorld("signed")
+    world.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: shaA, title: "Fix typo", labels: [] })
+    world.github.defaultBranches.push({ repo: "octo/hello", branch: "main" })
+    return Effect.gen(function* () {
+      const browser = new TestBrowser()
+      yield* setUp(browser, newAuthenticator())
+      const held = yield* Effect.forkChild(
+        brokerCall({ method: "PUT", url: "https://api.github.com/repos/octo/hello/pulls/12/merge", body: JSON.stringify({ sha: shaA, merge_method: "squash" }) }),
+      )
+      const [id = ""] = yield* pendingApprovals(browser)
+      const { model } = Result.getOrThrow(yield* begin("approval.begin", { approval_id: id, client_capabilities: ["choice_cap_v1", "grant_durations_v1"] }))
+      assert.isNotNull(model.grant)
+      assert.notProperty(model.grant, "durations")
+      yield* Fiber.interrupt(held)
+    }).pipe(Effect.provide(worldLayer(world)))
+  })
+
   it.effect("a signed policy's durations are what the approval offers, bounded by the cap, and an agent cannot propose others", () => {
     const world = new TestWorld("signed")
     world.setPullRequest({ repo: "octo/hello", number: 12, base: "main", headSha: shaA, title: "Fix typo", labels: [] })
@@ -118,6 +138,26 @@ describe("a policy's grant durations", () => {
       assert.strictEqual((yield* choose(600)).status, 409)
       const chosen = yield* choose(180)
       assert.strictEqual(chosen.status, 200, JSON.stringify(chosen.body))
+
+      // The vault page gets the same list, whole, once it says it reads it; an older page gets a model without the member.
+      const grantFor = (capabilities: object) =>
+        begin("approval.begin", { approval_id: id, ...capabilities }).pipe(Effect.map((begun) => Result.getOrThrow(begun).model.grant))
+      const current = { supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"] }
+      const offered = yield* grantFor(current)
+      assert.deepStrictEqual(offered?.durations, [30, 120, 600])
+      assert.strictEqual(offered?.chosen?.minutes, 180)
+      for (const older of [{}, { supports_choice_cap: true }, { client_capabilities: ["choice_cap_v1", "teardown_v1"] }]) {
+        const grant = yield* grantFor(older)
+        assert.isNotNull(grant)
+        assert.notProperty(grant, "durations", JSON.stringify(older))
+      }
+      // The list bounds nothing: a listed time over the cap is refused at the finish, and one under it is taken.
+      const tapFor = (minutes: number) =>
+        approve(browser, phone, id, { minutes, uses: 1, width: width?.key ?? "" }, { supportsChoiceCap: true, clientCapabilities: current.client_capabilities })
+      const overCap = yield* tapFor(600)
+      assert.strictEqual(overCap.status, 409, JSON.stringify(overCap.body))
+      const finished = yield* tapFor(120)
+      assert.strictEqual(finished.status, 200, JSON.stringify(finished.body))
       yield* Fiber.interrupt(held)
     }).pipe(Effect.provide(worldLayer(world)))
   })

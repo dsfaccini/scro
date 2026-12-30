@@ -130,6 +130,8 @@ const bounds = {
   loosening: 200,
   choices: 8,
   choiceItems: 64,
+  durations: 8,
+  durationMinutes: 1440,
 } as const
 
 const ceremonies = [
@@ -420,7 +422,7 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     if (actions === undefined || !isArray(actions)) return fail("binding", "the intent has no actions")
     if (m.grant !== null) {
       if (m.grant === undefined || !isObject(m.grant)) return fail("shape", "/grant is not an object")
-      const grantKeys = ["action", "cap", "choices", "chosen", ...(Object.hasOwn(m.grant, "group") ? ["group"] : [])]
+      const grantKeys = ["action", "cap", "choices", "chosen", ...(Object.hasOwn(m.grant, "group") ? ["group"] : []), ...(Object.hasOwn(m.grant, "durations") ? ["durations"] : [])]
       const g = obj(m.grant, "/grant", grantKeys)
       let grantGroup: { readonly id: string; readonly label: string } | undefined
       if (Object.hasOwn(g, "group")) {
@@ -436,6 +438,15 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
       const cap = obj(g.cap, "/grant/cap", ["minutes", "uses"])
       int(cap.minutes, "/grant/cap/minutes", 1)
       int(cap.uses, "/grant/cap/uses", 1)
+      if (Object.hasOwn(g, "durations")) {
+        let last = 0
+        arr(g.durations, "/grant/durations", 1, bounds.durations).forEach((d, i) => {
+          const minutes = int(d, `/grant/durations/${i}`, 1)
+          if (minutes > bounds.durationMinutes) fail("bound", `/grant/durations/${i} is over 24 h`)
+          if (minutes <= last) fail("grant", "/grant/durations is not in ascending order, each once")
+          last = minutes
+        })
+      }
       const asked = actions.filter((a) => isObject(a) && a.mode === "ask")
       const only = asked[0]
       if (asked.length !== 1 || only === undefined || !isObject(only) || only.action !== action) {
@@ -1010,6 +1021,8 @@ const mergeModel = {
 }
 // The person chose the any-PR grant for 4 h on the approval page; the page preselects it.
 const mergeChosenModel = { ...mergeModel, grant: { ...mergeOffer, chosen: { width: "anyPr", minutes: 240 } } }
+/** The merge's offer under a policy that sets `grantDurations`. */
+const mergeDurationsModel = { ...mergeModel, grant: { ...mergeOffer, durations: [30, 120, 600], chosen: { width: "anyPr", minutes: 120 } } }
 const mixedTextIntent = {
   ...mergeIntent,
   agentText: [
@@ -1530,6 +1543,10 @@ const cases = [
     width: "exact",
     limit: { minutes: 60, uses: 5 },
   }),
+  await valid("approval-grant-policy-durations", "A merge under a policy that sets its own grant durations, for a page that sent grant_durations_v1: the page offers those under the cap, and the cap.", mergeDurationsModel, {
+    width: "anyPr",
+    limit: { minutes: 120, uses: 100 },
+  }),
   await valid("approval-grant-declined", "A model that offers a grant; the person approves once, so the page signs null.", reviewModel),
   await valid("approval-sparse-view", "The view names only the hero; every other leaf of the intent shows under Also signed.", sparseModel),
   await valid("policy-first", "The first policy version: no base, so the page shows the whole policy open and requires the confirm.", policyFirst),
@@ -1618,6 +1635,9 @@ const cases = [
     ...rerunPrModel,
     grant: { ...rerunPrOffer, chosen: { width: "exact", minutes: 60, uses: 21 } },
   }),
+  invalid("grant-durations-empty", "bound", "An offer with an empty list of grant durations.", { ...mergeModel, grant: { ...mergeOffer, durations: [] } }),
+  invalid("grant-durations-over-day", "bound", "An offered grant duration of over 24 h.", { ...mergeModel, grant: { ...mergeOffer, durations: [30, 1441] } }),
+  invalid("grant-durations-unsorted", "grant", "The offered grant durations are not in ascending order.", { ...mergeModel, grant: { ...mergeOffer, durations: [120, 30] } }),
   invalid("grant-group-mismatch", "grant", "grant.group.id does not match the intent's instanceId group.", {
     ...sessionMergeModel,
     grant: { ...sessionMergeOffer, group: { id: "fw:AAECAwQFBgc:g_other99", label: "This group" }, chosen: null },

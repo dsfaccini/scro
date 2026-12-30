@@ -1105,6 +1105,15 @@ checks.included = { sentence: await sentenceText(), reach: (await text("#grant-r
 expect("chosen: a grant that lets sensitive paths through says so in the sentence, and says nothing of them still asks",
   checks.included.sentence.includes("PRs that change CI, build or dependency files included") && /^Pull requests from forks still ask\./.test(checks.included.reach)
   && !checks.included.notice.includes("still ask"), checks.included);
+// C-policy-grant-durations: a policy's own list, bounded by the cap, with the picked time selected and a typed time beside it.
+await open("#approval=apr_durations0000000");
+checks.policyDurations = await page.locator("#grant-minutes option").evaluateAll((els) => els.map((e) => [e.value, e.textContent, e.selected]));
+expect("chosen: the policy's own durations are the picker's, with the cap and a typed time", JSON.stringify(checks.policyDurations) === JSON.stringify([
+  ["30", "30 min", false], ["120", "2 h", true], ["600", "10 h", false], ["1440", "24 h (maximum)", false], ["custom", "another time…", false],
+]), checks.policyDurations);
+const sentenceAtPolicyPick = await sentenceText();
+await page.selectOption("#grant-minutes", "30");
+expect("chosen: another of the policy's durations rewrites the sentence", await sentenceText() !== sentenceAtPolicyPick, await sentenceText());
 await open("#approval=apr_chosen0000000000");
 checks.chosen = await page.evaluate(() => ({
   widths: document.querySelectorAll("input[name=grant]").length,

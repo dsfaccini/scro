@@ -466,3 +466,40 @@ test("startup retry controller is bounded and resets cleanly", () => {
   const html = readFileSync(new URL("./assets/index.html", import.meta.url), "utf8");
   assert.match(html, /<div id="startup-wait" class="banner" role="status" hidden><\/div>/);
 });
+
+test("approval.begin tells the gate the page reads grant durations, and an older gate still answers", async () => {
+  const source = /async function beginHandoff\(flow\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(source, "beginHandoff is in app.js");
+  class Refusal extends Error {
+    constructor(code) {
+      super(code);
+      this.code = code;
+    }
+  }
+  // begins runs beginHandoff against a gate that answers a body `takes` accepts, and returns the bodies it got.
+  const begins = async (takes, code = "bad_request") => {
+    const bodies = [];
+    const flow = { data: { handoff: { ceremony: "approval", kind: "approval", begin: "approval.begin", body: { approval_id: "apr_AbCdEfGhIjKlMnOp" } }, refusals: [] } };
+    const relayCall = async (name, body) => {
+      assert.equal(name, "approval.begin");
+      bodies.push(body);
+      if (!takes(body)) throw new Refusal(code);
+      return {};
+    };
+    const read = new Error("the gate answered");
+    const run = new Function(
+      "ho", "relayCall", "Refusal", "sendHandoff", "readVaultStatus", "status", "passkeyIds", "rm", "IllegalTransition",
+      `${source[0]}; return beginHandoff;`,
+    )(flow, relayCall, Refusal, () => {}, async () => true, { vault: "unlocked", passkeys_verified: true }, () => ["pk"],
+      { Invalid: class extends Error {}, beginAnswer: () => { throw read; } }, IllegalTransition);
+    await run(flow);
+    return bodies;
+  };
+  const id = { approval_id: "apr_AbCdEfGhIjKlMnOp" };
+  const current = { ...id, supports_choice_cap: true, client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"] };
+
+  assert.deepEqual(await begins(() => true), [current]);
+  assert.deepEqual(await begins((b) => !("client_capabilities" in b)), [current, { ...id, supports_choice_cap: true }]);
+  assert.deepEqual(await begins((b) => !("supports_choice_cap" in b)), [current, { ...id, supports_choice_cap: true }, id]);
+  assert.deepEqual(await begins(() => false, "not_pending"), [current], "only bad_request falls back");
+});
