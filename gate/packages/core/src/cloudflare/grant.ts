@@ -247,7 +247,7 @@ const singleDnsRecordType = (action: CloudflareCallAction): string | undefined =
 const renamesDnsRecord = (action: CloudflareCallAction): boolean =>
   action.before?.name !== undefined && `record/${action.before.name}` !== action.resource
 
-/** Account-level Worker routes and custom domains (`PUT …/routes`, `POST …/domains/changeset`, `PUT …/domains/records`, `PUT …/workers/domains`) name the Worker on an account path with no zone in the URL, so a grant scoped to `{account, resource}` is still valid. */
+/** Account-level Worker routes and custom domains (`PUT …/routes`, `POST …/domains/changeset`, `PUT …/domains/records`, `PUT …/workers/domains`) name the Worker on an account path with no zone in the URL, so a grant pinned to the account and the Worker is still valid. Its scope also holds `zone: "(unknown)"`. */
 export const isAccountWorkerRoute = (action: CloudflareCallAction): boolean =>
   action.action === "worker.route_write" &&
   action.zoneId === undefined &&
