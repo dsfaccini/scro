@@ -4051,6 +4051,212 @@ func TestR21DirectProxyRelayPostHealthLinearizationAndHeldProbeCut(t *testing.T)
 	}
 }
 
+// Pairing a device commits to the fence three times. Gate pins a first-setup
+// witness and otherwise refreshes it on a poll, which never runs here.
+func TestR21SignInRightAfterPairingOnFreshVault(t *testing.T) {
+	t.Parallel()
+	e := newR21Env(t, nil)
+	sr := e.doAtomicR21Setup()
+
+	readWitness := func() string {
+		t.Helper()
+		f, err := e.fence.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.CommitLedgerHead.NextCommitSeq != "1" {
+			t.Fatalf("next_commit_seq = %s, want 1", f.CommitLedgerHead.NextCommitSeq)
+		}
+		return f.WitnessHash
+	}
+
+	var gMu sync.Mutex
+	pinned := readWitness()
+	refreshes := true // whether Gate answers a refresh by reading the fence
+	pinnedWitness := func() string {
+		gMu.Lock()
+		defer gMu.Unlock()
+		return pinned
+	}
+	setRefreshes := func(on bool) {
+		gMu.Lock()
+		defer gMu.Unlock()
+		refreshes = on
+	}
+	refreshed := make(chan struct{}, 64)
+	var signins atomic.Int32
+	boot := devices.RandomB16()
+	gateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			wit := pinnedWitness()
+			w.Header().Set("X-Scro-Admission-Ack", devices.ComputeAdmissionAck(e.admissionKey, "gate", boot, r.Header.Get("X-Scro-Admission-Nonce"), "1", devices.ModeEnforced, wit))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "r21_device_auth_v1": true, "boot_id": boot, "vault_id": sr.vaultID,
+				"mode": devices.ModeEnforced, "enforcement_generation": "1", "fence_witness_hash": wit,
+			})
+			return
+		case "/v1/internal/fence-witness/refresh":
+			if r.Header.Get("Authorization") != "Bearer "+e.seamSecret {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			gMu.Lock()
+			if f, err := e.fence.Read(); err == nil && refreshes {
+				pinned = f.WitnessHash
+			}
+			gMu.Unlock()
+			refreshed <- struct{}{}
+		case "/v1/vault/signin.begin":
+			signins.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer gateSrv.Close()
+
+	cfg, err := config.Parse([]string{
+		"SCRO_PROXY_VAULT_ORIGIN=" + e.vaultOrigin,
+		"SCRO_PROXY_GATE_URL=" + gateSrv.URL,
+		"SCRO_PROXY_SEAM_SECRET=" + e.seamSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caObj, err := loadAdminTestCA(t, e.dataDir, e.clock.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h, err = admin.New(admin.Options{
+		Store:         e.st,
+		Vault:         e.v,
+		Audit:         e.auditLog,
+		RelyingParty:  webauthn.RelyingParty{ID: e.rpID, Origin: e.vaultOrigin},
+		UIOrigin:      e.uiOrigin,
+		CA:            caObj,
+		ReadCookieKey: e.readCookieK,
+		Relay:         gate.NewRelay(*cfg.GateProcess, e.vaultOrigin, 0, nil),
+		RelayNames:    admin.RelayNames,
+		Now:           e.clock.Now,
+		Logger:        slog.New(slog.NewJSONHandler(e.logs, nil)),
+		DataDir:       e.dataDir,
+		Fence:         e.fence,
+		DeviceMetaKey: e.metaKey,
+		SeamSecret:    e.seamSecret,
+		AdmissionKey:  e.admissionKey,
+		VaultOrigin:   e.vaultOrigin,
+		VaultRPID:     e.rpID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	awaitRefresh := func(why string) {
+		t.Helper()
+		select {
+		case <-refreshed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no witness refresh reached Gate after %s", why)
+		}
+	}
+	// pair runs one full enrollment and returns after Gate answered the refresh
+	// each of its three commits asked for.
+	pair := func(label string) {
+		t.Helper()
+		e.clock.Advance(10 * time.Second)
+		dev := newTestInstallKey(t, devices.DeviceKindBrowser)
+		commit := func(step string, run func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+			t.Helper()
+			before := readWitness()
+			rec := run()
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s: %d %s", step, rec.Code, rec.Body.String())
+			}
+			if readWitness() == before {
+				t.Fatalf("%s did not advance the witness", step)
+			}
+			awaitRefresh(step)
+			return rec
+		}
+		rec := commit("enroll start", func() *httptest.ResponseRecorder {
+			canon, nonce, ch := e.issueChallenge(map[string]any{
+				"kind": admin.KindDeviceEnrollStart, "vault_id": sr.vaultID,
+				"device_id": dev.deviceID, "device_key_alg": dev.alg,
+				"device_public_key": dev.pubB64, "device_kind": dev.kind, "label": label,
+			})
+			return e.doJSON(http.MethodPost, "/v1/actions", map[string]any{
+				"action": json.RawMessage(canon), "nonce": webauthn.Base64URL(nonce),
+				"assertion":    e.mustAssert(sr.passkey, ch),
+				"device_proof": dev.signActionProof(t, e, admin.KindDeviceEnrollStart, sr.vaultID, canon, nonce, e.clock.Now()),
+			}, nil)
+		})
+		var start struct {
+			AttemptID       string `json:"attempt_id"`
+			MatchGeneration string `json:"match_generation"`
+			MatchNumber     string `json:"match_number"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &start); err != nil {
+			t.Fatal(err)
+		}
+		commit("enroll confirm", func() *httptest.ResponseRecorder {
+			canon, nonce, ch := e.issueChallenge(map[string]any{
+				"kind": admin.KindDeviceEnrollConfirm, "vault_id": sr.vaultID,
+				"attempt_id": start.AttemptID, "operation_id": devices.RandomB16(),
+				"target_device_id": dev.deviceID, "target_device_public_key": dev.pubB64,
+				"confirmer_device_id": sr.deviceKey.deviceID, "match_generation": start.MatchGeneration,
+			})
+			return e.doJSON(http.MethodPost, "/v1/actions", map[string]any{
+				"action": json.RawMessage(canon), "nonce": webauthn.Base64URL(nonce),
+				"assertion":    e.mustAssert(sr.passkey, ch),
+				"device_proof": sr.deviceKey.signActionProof(t, e, admin.KindDeviceEnrollConfirm, sr.vaultID, canon, nonce, e.clock.Now()),
+				"match_number": start.MatchNumber,
+			}, nil)
+		})
+		commit("claim", func() *httptest.ResponseRecorder {
+			op := devices.RandomB16()
+			body, err := json.Marshal(map[string]string{"attempt_id": start.AttemptID, "device_id": dev.deviceID, "operation_id": op})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hdr := dev.signCeremonyHeader(t, e, "device.attempt.claim", sr.vaultID, devices.ScopeDigestAttemptClaim(sr.vaultID, start.AttemptID, op), body, e.clock.Now())
+			return e.doJSON(http.MethodPost, "/v1/devices/attempts/"+start.AttemptID+"/claim", json.RawMessage(body), map[string]string{"X-Scro-Device-Proof": hdr})
+		})
+	}
+	signIn := func() *httptest.ResponseRecorder {
+		return e.doJSON(http.MethodPost, "/v1/relay/signin.begin", json.RawMessage(`{}`), nil)
+	}
+
+	// 1. The commits alone bring Gate's pinned witness up to date.
+	pair("Woken laptop")
+	if got, want := pinnedWitness(), readWitness(); got != want {
+		t.Fatalf("Gate pins %s after pairing, want the live witness %s", got, want)
+	}
+	if rec := signIn(); rec.Code != http.StatusOK || signins.Load() != 1 {
+		t.Fatalf("sign-in after pairing = %d %s, forwarded %d", rec.Code, rec.Body.String(), signins.Load())
+	}
+	if n := len(refreshed); n != 0 {
+		t.Fatalf("sign-in with a current witness asked for %d refreshes", n)
+	}
+
+	// 2. While Gate stays three commits behind, sign-in asks once and is refused.
+	setRefreshes(false)
+	pair("Missed laptop")
+	rec := signIn()
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "gate first-setup witness does not match live Fence") || signins.Load() != 1 {
+		t.Fatalf("sign-in with a stale witness = %d %s, forwarded %d", rec.Code, rec.Body.String(), signins.Load())
+	}
+	if n := len(refreshed); n != 1 {
+		t.Fatalf("refused sign-in asked for %d refreshes, want 1", n)
+	}
+	<-refreshed
+
+	// 3. Every wake was lost, but Gate can refresh again: the first sign-in works.
+	setRefreshes(true)
+	if rec := signIn(); rec.Code != http.StatusOK || signins.Load() != 2 {
+		t.Fatalf("sign-in after lost wakes = %d %s, forwarded %d", rec.Code, rec.Body.String(), signins.Load())
+	}
+}
+
 // TestR21DirectProxyRelayStagedPostHealthAndEnforcedEpoch2 proves v12 §1.1 & §1.2
 // on direct Proxy /v1/relay/* forwarding:
 // (1) ModeStaged (gen="0") requires live post-health witness match under h.mu,

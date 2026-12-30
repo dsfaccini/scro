@@ -69,8 +69,27 @@ type RelayHealthInspector interface {
 	InspectGateHealth(ctx context.Context, expectedGen string, admissionKey []byte) (vaultID, fenceWitnessHash string, err error)
 }
 
+// GenesisWitnessRefresher is optionally implemented by Relay to make Gate read
+// the live first-setup witness again. The call returns after Gate answers, and
+// it grants nothing: the caller inspects Gate's health again.
+type GenesisWitnessRefresher interface {
+	RefreshGenesisWitness(ctx context.Context)
+}
+
+// fenceAtGenesisLedgerHead reports whether the vault is enforced at generation
+// 1 with no commit allocated, the only state in which Gate pins a first-setup
+// witness.
+func fenceAtGenesisLedgerHead(f *devices.FenceRecord) bool {
+	return f != nil &&
+		f.EnforcementMode == devices.ModeEnforced &&
+		f.EnforcementGeneration == "1" &&
+		f.CommitLedgerHead.NextCommitSeq == "1" &&
+		f.CommitLedgerHead.GCFloorCommitSeq == "0" &&
+		f.CommitLedgerHead.ContiguousAckedCommitSeq == "0"
+}
+
 func gateGenesisAdmissionMatchesFence(liveFence *devices.FenceRecord, gateVaultID, gateWitnessHash string) bool {
-	if liveFence == nil || liveFence.EnforcementMode != devices.ModeEnforced {
+	if !fenceAtGenesisLedgerHead(liveFence) {
 		return false
 	}
 	if liveFence.VaultID == nil || devices.ValidateHex64(*liveFence.VaultID) != nil {
@@ -94,13 +113,41 @@ func gateGenesisAdmissionMatchesFence(liveFence *devices.FenceRecord, gateVaultI
 			return false
 		}
 	}
-	if _, err := devices.ValidateDPlus(liveFence.GlobalSignoutEpoch); err != nil {
-		return false
+	_, err := devices.ValidateDPlus(liveFence.GlobalSignoutEpoch)
+	return err == nil
+}
+
+// checkEnforcedGate probes Gate's health, then checks the answer against the
+// live Fence under h.mu. witnessLags marks the one refusal that a witness
+// refresh may cure: Gate's first-setup witness was refused while the vault is
+// still in the state that has one.
+func (h *Handler) checkEnforcedGate(ctx context.Context, hi RelayHealthInspector) (witnessLags bool, err error) {
+	h.mu.Lock()
+	gen := ""
+	if h.dev.state != nil {
+		gen = h.dev.state.Projection.EnforcementGeneration
 	}
-	return liveFence.EnforcementGeneration == "1" &&
-		liveFence.CommitLedgerHead.NextCommitSeq == "1" &&
-		liveFence.CommitLedgerHead.GCFloorCommitSeq == "0" &&
-		liveFence.CommitLedgerHead.ContiguousAckedCommitSeq == "0"
+	h.mu.Unlock()
+	gateVaultID, gateWitnessHash, err := hi.InspectGateHealth(ctx, gen, h.dev.admissionKey)
+	if err != nil {
+		return false, &apiError{http.StatusBadGateway, "gate_incompatible", "gate process failed R21 pre-forward health check"}
+	}
+	h.mu.Lock()
+	liveFence, _, fenceErr := h.verifyLiveFenceUnfencedLocked()
+	h.mu.Unlock()
+	if fenceErr != nil {
+		return false, fenceErr
+	}
+	if liveFence.EnforcementMode != devices.ModeEnforced || (gen != "" && liveFence.EnforcementGeneration != gen) {
+		return false, &apiError{http.StatusBadGateway, "gate_incompatible", "live Fence enforcement state changed across gate health check"}
+	}
+	if gateVaultID != "" && (liveFence.VaultID == nil || *liveFence.VaultID != gateVaultID) {
+		return false, &apiError{http.StatusBadGateway, "gate_incompatible", "gate vault_id disagrees with live Fence"}
+	}
+	if gateWitnessHash != "" && !gateGenesisAdmissionMatchesFence(liveFence, gateVaultID, gateWitnessHash) {
+		return fenceAtGenesisLedgerHead(liveFence), &apiError{http.StatusBadGateway, "gate_incompatible", "gate first-setup witness does not match live Fence"}
+	}
+	return false, nil
 }
 
 func gateStagedAdmissionMatchesFence(liveFence *devices.FenceRecord, gateVaultID, gateWitnessHash string) bool {
@@ -288,30 +335,15 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, name string) (
 		}
 		// Pre-forward Gate R21 health check (§5.3.2) + post-health live-Fence linearization under h.mu
 		if hi, ok := h.o.Relay.(RelayHealthInspector); ok {
-			h.mu.Lock()
-			gen := ""
-			if h.dev.state != nil {
-				gen = h.dev.state.Projection.EnforcementGeneration
+			witnessLags, err := h.checkEnforcedGate(r.Context(), hi)
+			if refresher, ok := h.o.Relay.(GenesisWitnessRefresher); ok && witnessLags {
+				// Device commits outran Gate's pinned witness. Gate reads the
+				// live one now, and the same check decides again, once.
+				refresher.RefreshGenesisWitness(r.Context())
+				_, err = h.checkEnforcedGate(r.Context(), hi)
 			}
-			h.mu.Unlock()
-			gateVaultID, gateWitnessHash, err := hi.InspectGateHealth(r.Context(), gen, h.dev.admissionKey)
 			if err != nil {
-				return 0, nil, nil, store.Passkey{}, "", &apiError{http.StatusBadGateway, "gate_incompatible", "gate process failed R21 pre-forward health check"}
-			}
-			h.mu.Lock()
-			liveFence, _, fenceErr := h.verifyLiveFenceUnfencedLocked()
-			h.mu.Unlock()
-			if fenceErr != nil {
-				return 0, nil, nil, store.Passkey{}, "", fenceErr
-			}
-			if liveFence.EnforcementMode != devices.ModeEnforced || (gen != "" && liveFence.EnforcementGeneration != gen) {
-				return 0, nil, nil, store.Passkey{}, "", &apiError{http.StatusBadGateway, "gate_incompatible", "live Fence enforcement state changed across gate health check"}
-			}
-			if gateVaultID != "" && (liveFence.VaultID == nil || *liveFence.VaultID != gateVaultID) {
-				return 0, nil, nil, store.Passkey{}, "", &apiError{http.StatusBadGateway, "gate_incompatible", "gate vault_id disagrees with live Fence"}
-			}
-			if gateWitnessHash != "" && !gateGenesisAdmissionMatchesFence(liveFence, gateVaultID, gateWitnessHash) {
-				return 0, nil, nil, store.Passkey{}, "", &apiError{http.StatusBadGateway, "gate_incompatible", "gate first-setup witness does not match live Fence"}
+				return 0, nil, nil, store.Passkey{}, "", err
 			}
 		} else if hc, ok := h.o.Relay.(RelayHealthChecker); ok {
 			h.mu.Lock()

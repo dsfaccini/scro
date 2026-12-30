@@ -1442,6 +1442,21 @@ under `Authorization: Bearer {seam secret}` (`Cache-Control: no-store`):
   pruning as the security-events poll, with no recipient URLs, counts, or
   device identifiers). Both gate routes require only `SCRO_GATE_SEAM_SECRET`
   (`503` when unset, `401` on bearer mismatch).
+- `POST /v1/internal/fence-witness/refresh`, also from the proxy process to
+  the gate process under the same bearer, body and status rules as
+  `security-events/wake`. While the gate process holds a first-setup witness
+  and has no commit of its own, it reads the live `fence_witness_hash`
+  through `commit-reconcile`, verifies the answer as its fence poll does, and
+  stores the witness before it answers. `{"ok":true}` means the refresh ran,
+  not that the witness changed: a failed read changes nothing. An answer that
+  shows a rollback or an unexplained commit puts the gate process in `fenced`
+  mode, and the route answers `503` with the error code.
+  While the vault is enforced at generation 1 with `next_commit_seq` `"1"`,
+  the running proxy process calls the route after each fence change, without
+  waiting. It calls it once more, and waits up to 3 s, when a relayed call
+  finds the witness on `/api/health` more than one fence change behind. Then
+  it reads `/api/health` again and applies the same check. It never trusts the
+  refresh's answer.
 
 Outside the fetch listener, the proxy process serves unauthenticated,
 `Cache-Control: no-store` capability discovery on the **vault listener** at

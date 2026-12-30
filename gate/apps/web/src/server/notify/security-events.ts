@@ -742,7 +742,7 @@ export const securityEventsPoller = Layer.effectDiscard(
   }),
 )
 
-const isStrictEmptyJsonObject = (text: string): boolean => {
+export const isStrictEmptyJsonObject = (text: string): boolean => {
   try {
     const parsed: unknown = JSON.parse(text)
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && Object.keys(parsed).length === 0
@@ -751,7 +751,7 @@ const isStrictEmptyJsonObject = (text: string): boolean => {
   }
 }
 
-const wakeJson = (status: number, body: Record<string, unknown>) =>
+export const wakeJson = (status: number, body: Record<string, unknown>) =>
   withSecurityHeaders(
     new Response(JSON.stringify(body), {
       status,

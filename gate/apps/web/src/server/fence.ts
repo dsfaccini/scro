@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { canonicalJson } from "@scro/core"
-import { Clock, Context, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
+import { Clock, Context, Effect, Layer, Option, Redacted, Result, Schema, Semaphore } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ApprovalSignals } from "./approvals/signals"
 import { WebConfig } from "./config"
@@ -1854,7 +1854,9 @@ export class GateFence extends Context.Service<
     /**
      * Enforced `(1, W)` background witness refresh with transactional local-basis recheck on BOTH
      * positive (harmless `vault.unlock` witness advance) and negative (unexplained allocation / rollback)
-     * outcomes so own in-flight first commits are never falsely fenced.
+     * outcomes so own in-flight first commits are never falsely fenced. Calls run one at a time, so
+     * the Proxy read behind a call's result always starts after that call: a poll that read an older
+     * witness cannot make a later call lose its write.
      */
     refreshInitialGenesisWitness(): Effect.Effect<{ readonly refreshed: boolean }, FenceError>
     /**
@@ -6975,6 +6977,7 @@ export class GateFence extends Context.Service<
           syncGateHealth(yield* meta, { expectedRevision: preReopenRev })
         })
 
+      const genesisRefreshLock = Semaphore.makeUnsafe(1)
       const refreshInitialGenesisWitness = (): Effect.Effect<{ readonly refreshed: boolean }, FenceError> =>
         Effect.gen(function* () {
           const cur = yield* meta
@@ -7139,7 +7142,7 @@ export class GateFence extends Context.Service<
             syncGateHealth(yield* meta)
           }
           return { refreshed: updated }
-        })
+        }).pipe(genesisRefreshLock.withPermit)
 
       return GateFence.of({
         meta,

@@ -90,6 +90,8 @@ on:
       - proxy/internal/canaries/**
       - proxy/internal/devices/**
       - gate/apps/web/src/routes/v1/internal/canary-events/**
+      - gate/apps/web/src/routes/v1/internal/fence-witness/**
+      - gate/apps/web/src/server/fence-witness.ts
       - proxy/docs/testdata/canary_events.json
       - proxy/internal/store/**
       - proxy/cmd/scro-ingress-fence/**
