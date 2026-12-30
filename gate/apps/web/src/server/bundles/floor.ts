@@ -29,7 +29,7 @@ import {
   teardownWidth,
 } from "@scro/core"
 import { AwsGrantScope, AwsPolicy, awsFactsRules } from "@scro/core/aws"
-import { CloudflareGrantScope, CloudflarePolicy, cloudflareFactsRules } from "@scro/core/cloudflare"
+import { CloudflareGrantScope, CloudflarePolicy, cloudflareFactsRules, cloudflareWorkerPrefixSamples, isCloudflareWorkerPrefix } from "@scro/core/cloudflare"
 import { FlyGrantScope, FlyPolicy, flyFactsRules } from "@scro/core/fly"
 import { AzureGrantScope, AzurePolicy, azureFactsRules } from "@scro/core/azure"
 import { GcpGrantScope, GcpPolicy, gcpFactsRules } from "@scro/core/gcp"
@@ -212,8 +212,10 @@ export const evaluateScopeMode = (
             names: targets.recordType === undefined ? [] : ["recordType"],
           },
         }).decision.mode
-      // Of several Workers, the strictest answer counts: one the policy denies denies the scope.
-      const modes = scope.resources === undefined ? [modeOf(targets.resource)] : scope.resources.map(modeOf)
+      // Of several Workers or a name prefix, the strictest answer counts: one the policy denies denies the scope.
+      const workers = isCloudflareWorkerPrefix(targets.resource) ? cloudflareWorkerPrefixSamples(p.value, targets.resource) : (scope.resources ?? [targets.resource])
+      if (workers === undefined) return null
+      const modes = workers.map(modeOf)
       return modes.includes("deny") ? "deny" : modes.includes("ask") ? "ask" : "allow"
     }
     case "fly": {

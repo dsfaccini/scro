@@ -140,7 +140,7 @@ describe("a Cloudflare approval's options", () => {
       const domainCall = cloudflareCall({
         method: "PUT",
         url: `${A}/workers/domains`,
-        body: { zone_name: "example.com", hostname: "api.example.com", service: "api-worker" },
+        body: { zone_name: "example.com", hostname: "api.example.com" },
       })
       yield* Effect.forkChild(flow.decide(domainCall, new AbortController().signal))
       const [domainId = ""] = yield* pendingApprovals(browser)

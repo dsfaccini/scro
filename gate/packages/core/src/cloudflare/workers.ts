@@ -7,8 +7,12 @@
  * takes a script name in the letters Cloudflare gives it and nothing else, so
  * a Worker of a dispatch namespace (`worker/<namespace>/<name>`), a glob and a
  * look-alike in another script never match.
+ *
+ * A bundle member may name the Workers of one name prefix instead, as
+ * `worker/<prefix>*` (C-cloudflare-worker-prefix-grants).
  */
 import type { ObservableDimension, ObservedValue } from "../observed"
+import { globMatches, sampleGlobCells } from "../pattern"
 import type { CloudflareActionName } from "./actions"
 import type { CloudflareGrantScope } from "./grant"
 import type { CloudflareIntent } from "./intent"
@@ -18,6 +22,37 @@ export const cloudflareWorkerPattern = "^worker/[a-z0-9_][a-z0-9_-]{0,127}$"
 const workerPattern = new RegExp(cloudflareWorkerPattern)
 
 export const isCloudflareWorker = (resource: string | undefined): resource is string => resource !== undefined && workerPattern.test(resource)
+
+/** `worker/<prefix>*`, with at least one letter of the name before the `*`. */
+const workerPrefixPattern = /^worker\/[a-z0-9_][a-z0-9_-]{0,126}\*$/
+
+export const isCloudflareWorkerPrefix = (resource: string | undefined): resource is string => resource !== undefined && workerPrefixPattern.test(resource)
+
+/** Whether a grant would read `resource` as a pattern: a trailing `*`, or any `*` in a Worker's name. */
+export const readsAsCloudflarePattern = (resource: string): boolean => resource.endsWith("*") || (resource.startsWith("worker/") && resource.includes("*"))
+
+/**
+ * Whether the Worker prefix `prefix` covers `resource`: a Worker whose name
+ * starts with it, or a prefix at least as long. Never another kind, nor a
+ * dispatch namespace's Worker.
+ */
+export const cloudflareWorkerPrefixCovers = (prefix: string, resource: string): boolean =>
+  isCloudflareWorkerPrefix(prefix) && (isCloudflareWorker(resource) || isCloudflareWorkerPrefix(resource)) && globMatches(prefix, resource)
+
+const workerNameChars = [..."_-0123456789abcdefghijklmnopqrstuvwxyz"]
+
+/**
+ * Workers that stand for every one `prefix` covers: `policy` decides each
+ * other Worker of the prefix as it decides one of these. `undefined` when no
+ * sample can be told apart from the policy's rules.
+ */
+export const cloudflareWorkerPrefixSamples = (policy: Pick<CloudflarePolicy, "rules">, prefix: string): ReadonlyArray<string> | undefined => {
+  const narrower = policy.rules.flatMap((rule) => (rule.resource !== undefined && globMatches(prefix, rule.resource) ? [rule.resource] : []))
+  const samples = sampleGlobCells([prefix, ...narrower], { chars: workerNameChars })
+    ?.map((cell) => cell.value)
+    .filter((value) => isCloudflareWorker(value) && cloudflareWorkerPrefixCovers(prefix, value))
+  return samples === undefined || samples.length === 0 ? undefined : samples
+}
 
 const accountPattern = /^[0-9a-f]{32}$/
 

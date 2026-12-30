@@ -10,7 +10,9 @@
  *   resource `{kind}/{name}` of §8.4 from the first collection in the path
  *   that names one (`resourceCollections`), an R2 bucket as
  *   `bucket/{jurisdiction}/{name}` with `cf-r2-jurisdiction`, `default` when
- *   absent; a DNS record's name and type from the body.
+ *   absent; a DNS record's name and type from the body. A create or attach
+ *   whose path names nothing takes the body's name: `access/{name}` of a new
+ *   Access app, `worker/{service}` of a custom domain (`namedInBody`).
  * - **Unresolved** names what a lookup fills before a rule can match:
  *   `zone` on every zone route; `record` on every DNS record write, whose
  *   name takes the zone's suffix and, by id, the record's state before;
@@ -74,6 +76,7 @@ import {
   refuse,
   stringMember,
 } from "./read"
+import { isCloudflareWorker } from "./workers"
 
 export type { CloudflareCall } from "./read"
 
@@ -965,12 +968,30 @@ const tunnelSecret = (b: Builder, base: CloudflareActionName): void => {
   add(b, member(json(b), "tunnel_secret") === undefined ? base : "credential.mint")
 }
 
+/**
+ * The resource the body names where the path names none. An absent or empty
+ * name leaves the path's (none); a name `resource` refuses is unknown, so no
+ * grant covers it and a rule reads it as doubt.
+ */
+const namedInBody = (name: string | undefined, resource: (value: string) => string | undefined): Extra => {
+  if (name === undefined || name === "") return {}
+  const named = resource(name)
+  return named === undefined ? { resource: undefined, unknown: ["resource"] } : { resource: named }
+}
+
+const accountAccessApps = "/accounts/{account_id}/access/apps"
+
+/** An Access app's name as a resource names it: what a policy glob can hold (`../pattern.ts`), with no path separator. */
+const accessAppName = /^(?!\s)[^*/\\\p{C}\p{Zl}\p{Zp}]{1,255}(?<!\s)$/u
+
 const accessSaas = (b: Builder, base: CloudflareActionName): void => {
   if (!(b.op.requestMembers ?? []).includes("saas_app")) return add(b, base)
   cutBody(b, true)
   const body = json(b)
   const saas = stringMember(body, "type") === "saas" || (member(body, "saas_app") ?? null) !== null
-  add(b, saas ? "credential.mint" : base)
+  if (saas) return add(b, "credential.mint")
+  if (b.op.method !== "POST" || b.op.template !== accountAccessApps) return add(b, base)
+  add(b, base, namedInBody(stringMember(body, "name"), (name) => (accessAppName.test(name) ? `access/${name}` : undefined)))
 }
 
 const purge = (b: Builder, base: CloudflareActionName): void => {
@@ -1370,6 +1391,10 @@ const accountRouteEntries = (b: Builder, body: JsonValue): ReadonlyArray<Account
   return undefined
 }
 
+/** The Worker a custom domain attaches to: the body's `service`. */
+const attachedWorker = (body: JsonValue): Extra =>
+  namedInBody(stringMember(body, "service"), (service) => (isCloudflareWorker(`worker/${service}`) ? `worker/${service}` : undefined))
+
 const hostInZone = (host: string, zoneName: string): boolean => host === zoneName || host.endsWith(`.${zoneName}`)
 
 /**
@@ -1381,22 +1406,25 @@ const hostInZone = (host: string, zoneName: string): boolean => host === zoneNam
  */
 const accountRoute = (b: Builder, base: CloudflareActionName): void => {
   if (b.path.zoneId !== undefined) return add(b, base, {})
-  if (cutBody(b, false)) return add(b, base, { unknown: ["zone"] })
+  const attach = accountDomainUpdate.test(b.op.template)
+  if (cutBody(b, false)) return add(b, base, attach ? { resource: undefined, unknown: ["zone", "resource"] } : { unknown: ["zone"] })
   const body = json(b)
   if (body === undefined) return add(b, base, { unknown: ["zone"] })
+  const worker = attach ? attachedWorker(body) : {}
+  const zoneUnknown: Extra = { ...worker, unknown: ["zone", ...(worker.unknown ?? [])] }
   const entries = accountRouteEntries(b, body)
-  if (entries === undefined || entries.length === 0 || entries.some((e) => !e.valid)) return add(b, base, { unknown: ["zone"] })
+  if (entries === undefined || entries.length === 0 || entries.some((e) => !e.valid)) return add(b, base, zoneUnknown)
   const zoneIds = new Set(entries.map((e) => e.zoneId))
   const [singleZoneId] = zoneIds
   if (zoneIds.size === 1 && singleZoneId !== undefined) {
-    return add(b, base, { zoneId: singleZoneId, unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: singleZoneId }] })
+    return add(b, base, { ...worker, zoneId: singleZoneId, unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: singleZoneId }] })
   }
   const zoneNames = new Set(entries.map((e) => e.zoneName))
   const [singleZoneName] = zoneNames
   if (zoneNames.size === 1 && singleZoneName !== undefined && entries.every((e) => e.host !== undefined && hostInZone(e.host, singleZoneName))) {
-    return add(b, base, { zone: singleZoneName, unknown: ["zone"] })
+    return add(b, base, { ...zoneUnknown, zone: singleZoneName })
   }
-  add(b, base, { unknown: ["zone"] })
+  add(b, base, zoneUnknown)
 }
 
 // ---------------------------------------------------------------- findings from the body

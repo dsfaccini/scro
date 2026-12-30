@@ -13,9 +13,9 @@ import { buildCloudflareIntent, gatherCloudflareIntent } from "./intent"
 import { classifyCloudflareWithLookups, CloudflareResolver } from "./lookup"
 import { cloudflareDefaultPolicy, type CloudflarePolicy, evaluateCloudflare } from "./policy"
 import { cloudflareAskedAction, cloudflareGrantOffer, cloudflarePresenter } from "./present"
-import { A, account, authorize, envelope, fakeCloudflare, form, formHeaders, metadata, module } from "./requests.fixture"
+import { A, account, api, authorize, envelope, fakeCloudflare, form, formHeaders, metadata, module, Z, zone, zoneAnswer } from "./requests.fixture"
 import { cloudflarePolicyEnds, cloudflareSelectable, cloudflareStopAskingFor } from "./stop-asking"
-import { cloudflareSeveralWorkersActions, cloudflareWorkerDimension, withCloudflareWorkerRules } from "./workers"
+import { cloudflareSeveralWorkersActions, cloudflareWorkerDimension, cloudflareWorkerPrefixSamples, withCloudflareWorkerRules } from "./workers"
 
 const deploy = (script: string, inAccount = A) =>
   authorize({ method: "PUT", url: `${inAccount}/workers/scripts/${script}`, body: form([metadata({ main_module: "index.js", bindings: [] }), module]), headers: formHeaders })
@@ -23,7 +23,7 @@ const remove = (script: string) => authorize({ method: "DELETE", url: `${A}/work
 
 const intentOf = (policy: CloudflarePolicy, call: ReturnType<typeof deploy>) =>
   Effect.gen(function* () {
-    const { resolver } = fakeCloudflare((url) => (url.endsWith("/settings") ? envelope({ bindings: [] }) : undefined))
+    const { resolver } = fakeCloudflare((url) => (url.endsWith("/settings") ? envelope({ bindings: [] }) : url === `${api}/zones/${zone}` ? zoneAnswer : undefined))
     const out = yield* Effect.result(Effect.provideService(classifyCloudflareWithLookups(call), CloudflareResolver, resolver))
     if (Result.isFailure(out)) return assert.fail(out.failure.message)
     const decision = evaluateCloudflare(policy, { agentId: "laptop", actions: out.success.actions })
@@ -205,4 +205,112 @@ describe("the Workers a request may also name", () => {
     ])
     assert.notInclude([...cloudflareSeveralWorkersActions], "worker.delete")
   })
+})
+
+describe("a Cloudflare grant of a bundle member", () => {
+  const member = (action: string, targets: Record<string, string>, width = "anyOperation") => ({ agentId: "laptop", action, width, targets: { account, ...targets }, limit })
+  const scopeFrom = (scope: unknown) => Schema.decodeUnknownSync(CloudflareGrantScope)(scope)
+  const covers = (scope: unknown, call: ReturnType<typeof authorize>) =>
+    Effect.map(actionOf(call), (action) => cloudflareGrantCovers(cloudflareDefaultPolicy, { id: "g", scope: scopeFrom(scope), createdAt: now, used: 0 }, { agentId: "laptop", action, now }))
+  const createApp = (name?: string) =>
+    authorize({ method: "POST", url: `${A}/access/apps`, body: { type: "self_hosted", domain: "admin.example.com", ...(name === undefined ? {} : { name }) } })
+  const attach = (body: object) => authorize({ method: "PUT", url: `${A}/workers/domains`, body: { hostname: "admin.example.com", zone_id: zone, ...body } })
+
+  it.effect("covers each Worker whose name starts with the prefix, and nothing else", () =>
+    Effect.gen(function* () {
+      const app = member("worker.deploy", { resource: "worker/app-*" })
+      for (const name of ["app-site", "app-admin", "app-"]) assert.isTrue(yield* covers(app, deploy(name)), name)
+      for (const name of ["other-site", "app", "myapp-site"]) assert.isFalse(yield* covers(app, deploy(name)), name)
+      assert.isFalse(yield* covers(app, deploy("app-site", A.replace(account, "f".repeat(32)))), "another account")
+      assert.isFalse(yield* covers(app, createApp("app-admin")), "another kind")
+      const inNamespace = authorize({
+        method: "PUT",
+        url: `${A}/workers/dispatch/namespaces/app-ns/scripts/site`,
+        body: form([metadata({ main_module: "index.js", bindings: [] }), module]),
+        headers: formHeaders,
+      })
+      assert.isFalse(yield* covers(app, inNamespace), "a dispatch namespace's")
+    }),
+  )
+
+  it("refuses a pattern that is not one Worker name prefix, or where a grant takes none", () => {
+    assert.isTrue(decodes(member("worker.deploy", { resource: "worker/app-*" })))
+    for (const resource of ["*", "work*", "worker*", "worker/*", "worker/app-*-x", "worker/*-app", "worker/a*b*", "worker/app-**", "worker/ns/app-*", "worker/App*", "access/app-*", "bucket/default/app-*"]) {
+      assert.isFalse(decodes(member("worker.deploy", { resource })), resource)
+    }
+    assert.isFalse(decodes({ ...member("worker.deploy", { resource: "worker/app-*" }, "exact"), operationId: "worker-script-upload-worker-module" }), "exact")
+    assert.isFalse(decodes(member("worker.delete", { resource: "worker/app-*" })), "a delete")
+    assert.isFalse(decodes(member("access.app_write", { resource: "access/app-*" })), "an Access app")
+    assert.isFalse(decodes({ ...member("worker.deploy", {}), targets: { resource: "worker/app-*" } }), "no account")
+    assert.isFalse(decodes(member("worker.route_write", { resource: "worker/app", zone: "example*" })), "a zone pattern")
+    // A wildcard DNS record is a name, not a pattern.
+    assert.isTrue(decodes(member("dns.record_write", { resource: "record/*.example.com", zone: "example.com", recordType: "A" })))
+  })
+
+  it.effect("gives no grant to a request whose own target reads as a pattern", () =>
+    Effect.gen(function* () {
+      const action = yield* actionOf(deploy("app-*"))
+      assert.strictEqual(action.resource, "worker/app-*")
+      assert.isTrue(Result.isFailure(cloudflareGrantScopeFor(cloudflareDefaultPolicy, { agentId: "laptop", action, width: "anyOperation", limit })))
+      assert.isFalse(yield* covers(member("worker.deploy", { resource: "worker/app-*" }), deploy("app-*")))
+    }),
+  )
+
+  it("contains a grant of a Worker or a longer prefix it covers, never the other way round", () => {
+    const of = (resource: string) => scopeFrom(member("worker.deploy", { resource }))
+    const several = scopeFrom({ ...member("worker.deploy", {}), resources: ["worker/app-a", "worker/app-b"] })
+    assert.isTrue(cloudflareGrantContains(of("worker/app-*"), of("worker/app-site")))
+    assert.isTrue(cloudflareGrantContains(of("worker/app-*"), of("worker/app-s*")))
+    assert.isTrue(cloudflareGrantContains(of("worker/app-*"), several))
+    assert.isFalse(cloudflareGrantContains(of("worker/app-s*"), of("worker/app-*")))
+    assert.isFalse(cloudflareGrantContains(of("worker/app-site"), of("worker/app-*")))
+    assert.isFalse(cloudflareGrantContains(of("worker/app-*"), of("worker/other")))
+  })
+
+  it("samples a prefix so that each rule within it counts", () => {
+    const samples = (rules: CloudflarePolicy["rules"]) => cloudflareWorkerPrefixSamples({ rules }, "worker/app-*")
+    assert.deepStrictEqual(samples([{ action: "worker.deploy", resource: "worker/other", mode: "deny" }, { action: "worker.deploy", resource: "worker/a*", mode: "ask" }]), ["worker/app-_"])
+    assert.deepStrictEqual(
+      samples([{ action: "worker.deploy", resource: "worker/app-_*", mode: "ask" }, { action: "worker.deploy", resource: "worker/app-prod", mode: "deny" }, { action: "worker.deploy", resource: "worker/app-ns/x", mode: "deny" }]),
+      ["worker/app--", "worker/app-__", "worker/app-prod"],
+    )
+  })
+
+  it.effect("needs the zone id where a name may be that of an internal zone too", () =>
+    Effect.gen(function* () {
+      const write = authorize({ method: "POST", url: `${Z}/dns_records`, body: { name: "api.example.com", type: "A", content: "198.51.100.4" } })
+      const targets = { resource: "record/api.example.com", zone: "example.com", recordType: "A" }
+      assert.isFalse(yield* covers(member("dns.record_write", targets), write))
+      assert.isTrue(yield* covers(member("dns.record_write", { ...targets, zoneId: zone }), write))
+    }),
+  )
+
+  it.effect("covers the create of the Access app it names", () =>
+    Effect.gen(function* () {
+      const admin = member("access.app_write", { resource: "access/app-admin" })
+      assert.isTrue(yield* covers(admin, createApp("app-admin")))
+      for (const name of ["app-admin2", "app/admin", undefined]) assert.isFalse(yield* covers(admin, createApp(name)), name)
+      // The approval of a create says it covers creates, and not the changes an update by id makes.
+      const offer = cloudflareGrantOffer(cloudflareDefaultPolicy, yield* intentOf(cloudflareDefaultPolicy, createApp("app-admin")))
+      const wide = offer?.choices.find((c) => c.width === "anyOperation")
+      assert.include(JSON.stringify(wide), "reate the Access app named app-admin")
+      assert.isFalse(yield* covers(admin, authorize({ method: "PUT", url: `${A}/access/apps/a1`, body: { name: "app-admin", type: "self_hosted", domain: "admin.example.com" } })))
+    }),
+  )
+
+  it.effect("covers the custom domain of the Worker and zone it names, by the zone's name alone", () =>
+    Effect.gen(function* () {
+      const targets = { resource: "worker/app-admin", zone: "example.com" }
+      const admin = member("worker.route_write", targets)
+      assert.isTrue(yield* covers(admin, attach({ service: "app-admin" })))
+      assert.isTrue(yield* covers(member("worker.route_write", { ...targets, resource: "worker/app-*" }), attach({ service: "app-admin" })))
+      assert.isTrue(yield* covers(member("worker.route_write", { ...targets, zoneId: zone }), attach({ service: "app-admin" })))
+      for (const body of [{ service: "other" }, { service: "app/admin" }, {}]) assert.isFalse(yield* covers(admin, attach(body)), JSON.stringify(body))
+      assert.isFalse(yield* covers(admin, attach({ service: "app-admin", zone_id: undefined, zone_name: "example.com" })), "a zone scro did not look up")
+      assert.isFalse(yield* covers(member("worker.route_write", { ...targets, zone: "example.org" }), attach({ service: "app-admin" })), "another zone")
+      assert.isFalse(yield* covers(member("worker.route_write", { ...targets, zoneId: "1".repeat(32) }), attach({ service: "app-admin" })), "another zone id")
+      assert.isFalse(yield* covers(member("worker.route_write", { resource: "worker/app-admin" }), attach({ service: "app-admin" })), "a zone the grant does not name")
+      assert.isTrue(yield* covers(admin, authorize({ method: "POST", url: `${Z}/workers/routes`, body: { pattern: "admin.example.com/*", script: "app-admin" } })))
+    }),
+  )
 })

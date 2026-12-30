@@ -14,6 +14,8 @@
  * - Q4 template removal ends only activations minted from that exact `(name, version)`
  * - machine/group block revocation (`revokeForBlockInTx`)
  * - agent API `(agent_id, instance_id)` isolation + self-revoke (`EndReason: "agent"`)
+ * - Cloudflare members by Worker name prefix, new Access app and custom domain,
+ *   spent through the authorize flow (C-cloudflare-worker-prefix-grants)
  * - an AWS member's grant bound to the one mapped key pair the machine holds
  * - `Now` grouping without duplicate `NowYes`, preserving two members sharing `(gate, action)`
  */
@@ -23,19 +25,23 @@ import { cloudflareDefaultPolicy, type CloudflarePolicy } from "@scro/core/cloud
 import { defaultPolicy, type Policy } from "@scro/core/github"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
+import { A, form, formHeaders, metadata, module } from "../../../../../packages/core/src/cloudflare/requests.fixture"
 import { TestAgent } from "../../../test/agent"
 import { awsAccount, awsCall, awsPolicy, awsStamp, callerIdentity, testAws, testAwsGate, withAwsGate } from "../../../test/aws-gate"
+import { account as cfAccount, cloudflareCall, testCloudflare, testCloudflareGate, withCloudflareGate, zone as cfZone } from "../../../test/cloudflare-gate"
 import {
   decode,
   enroll,
   newAuthenticator,
   nowRead,
+  queue,
   setUp,
   signDraft,
   signPolicy,
   tap,
   TestBrowser,
   TestWorld,
+  untilListened,
   vaultCall,
   worldLayer,
 } from "../../../test/harness"
@@ -50,6 +56,7 @@ import { listSavedTemplates, removeSavedTemplate, revokeActiveBundle } from "./h
 import { GrantBundles } from "./store"
 
 const awsFlow = handlerFor(testAwsGate)
+const cloudflareFlow = handlerFor(testCloudflareGate)
 
 const agentCall = (agent: TestAgent, method: string, path: string, body?: unknown, instanceId?: string) =>
   agent.call({
@@ -664,6 +671,77 @@ describe("grant bundles", () => {
       }
     }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
   )
+})
+
+describe("Cloudflare members that name a target before it exists", () => {
+  beforeEach(() => testCloudflare.reset())
+
+  const limit = { minutes: 15, uses: 5 }
+  const member = (action: string, targets: Record<string, string>) => ({
+    gate: "cloudflare",
+    scope: { action, width: "anyOperation", targets: { account: cfAccount, ...targets } },
+    defaultLimit: limit,
+    maxLimit: limit,
+  })
+
+  it.effect("one activation lets a prefix's deploys, the app's create and the domain's attach through, and no neighbour", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      const refused = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", { name: "cf-wide", members: [member("worker.deploy", { resource: "worker/*" })] })
+      assert.strictEqual(refused.status, 409)
+      assert.include(JSON.stringify(refused.body), "worker/<prefix>*")
+
+      const proposed = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "cf-app",
+        members: [
+          member("worker.deploy", { resource: "worker/app-*" }),
+          member("access.app_write", { resource: "access/app-admin" }),
+          member("worker.route_write", { resource: "worker/app-admin", zone: "example.com" }),
+        ],
+      })
+      assert.strictEqual(proposed.status, 201, JSON.stringify(proposed.body))
+      const { proposal } = yield* decode(ProposalResp)(proposed)
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, proposal.id)).status, 200)
+      const act = yield* decode(ActivationResp)(yield* agentCall(agent, "POST", "/v1/agent/bundles/cf-app/requests", {}))
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, act.id)).status, 200)
+
+      const decide = (sent: Parameters<typeof cloudflareCall>[0]) =>
+        Effect.gen(function* () {
+          const call = cloudflareCall(sent, { agentId: "laptop" })
+          const { outcome } = yield* cloudflareFlow.decide(call, new AbortController().signal)
+          return (yield* cloudflareFlow.answer(call, outcome)).decision
+        })
+      const deploy = (script: string) =>
+        decide({ method: "PUT", url: `${A}/workers/scripts/${script}`, body: form([metadata({ main_module: "index.js", bindings: [] }), module]), headers: formHeaders })
+      const createApp = (name: string) => decide({ method: "POST", url: `${A}/access/apps`, body: { name, type: "self_hosted", domain: "admin.example.com" } })
+      const attach = (service: string) => decide({ method: "PUT", url: `${A}/workers/domains`, body: { service, hostname: "admin.example.com", zone_id: cfZone } })
+
+      assert.deepStrictEqual([yield* deploy("app-site"), yield* deploy("app-admin"), yield* createApp("app-admin"), yield* attach("app-admin")], ["allow", "allow", "allow", "allow"])
+      // Each neighbour opens an approval of its own; none of the four calls above did.
+      for (const neighbour of [deploy("other-site"), createApp("app-other"), attach("app-site")]) yield* Effect.forkChild(neighbour)
+      const asked = yield* untilListened(
+        Effect.map(queue(browser), (q) => {
+          const summaries = q.agents.flatMap((x) => x.approvals.map((p) => p.summary))
+          return summaries.length >= 3 ? Option.some(summaries.toSorted()) : Option.none()
+        }),
+      )
+      assert.lengthOf(asked, 3)
+      for (const [i, name] of ["access/app-other", "worker/other-site", "worker/app-site"].entries()) assert.include(asked[i], name)
+      const live = yield* (yield* testCloudflareGate.grants).live(yield* Clock.currentTimeMillis)
+      assert.deepStrictEqual(Object.fromEntries(live.map((g) => [g.grant.scope.action, g.grant.used])), { "worker.deploy": 2, "access.app_write": 1, "worker.route_write": 1 })
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed"), undefined, withCloudflareGate))),
+  )
+
+  it("evaluates a prefix as the strictest of the Workers it covers", () => {
+    const scope = member("worker.deploy", { resource: "worker/app-*" }).scope
+    const mode = (...rules: CloudflarePolicy["rules"]) => evaluateScopeMode("cloudflare", { ...cloudflareDefaultPolicy, rules: [...cloudflareDefaultPolicy.rules, ...rules] }, "laptop", scope)
+    const allow = { action: "worker.deploy", account: cfAccount, resource: "worker/app-*", mode: "allow" } as const
+    assert.strictEqual(mode(), "ask")
+    assert.strictEqual(mode(allow), "allow")
+    assert.strictEqual(mode(allow, { action: "worker.deploy", resource: "worker/app-admin", mode: "ask" }), "ask")
+    assert.strictEqual(mode(allow, { action: "worker.deploy", resource: "worker/app-prod*", mode: "deny" }), "deny")
+    assert.strictEqual(mode({ action: "worker.deploy", resource: "worker/other", mode: "deny" }), "ask")
+  })
 })
 
 describe("an AWS member's key pair", () => {

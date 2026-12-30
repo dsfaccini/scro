@@ -29,7 +29,9 @@
   grant on that Worker, so the tail's close on exit goes through.
 - When you will deploy several Workers of one account, tell the person which
   before the first deploy: they can add the ones scro knows to that approval's
-  grant. The Workers share the grant's uses.
+  grant. The Workers share the grant's uses. A grant bundle the person signs
+  can instead name every Worker of the account whose name starts with a prefix,
+  as `"resource": "worker/app-*"` at the width `anyOperation`.
 - `wrangler kv key get` prints a refusal as `403: Forbidden`, without scro's
   message. Run `scro approval list --pending`: it lists the approval the request
   opened, if it opened one.

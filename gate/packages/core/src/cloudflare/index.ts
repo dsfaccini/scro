@@ -210,7 +210,9 @@ export {
   cloudflareSeveralWorkersActions,
   cloudflareWorkerDimension,
   cloudflareWorkerPattern,
+  cloudflareWorkerPrefixSamples,
   isCloudflareWorker,
+  isCloudflareWorkerPrefix,
   takesSeveralWorkers,
   withCloudflareWorkerRules,
 } from "./workers"
