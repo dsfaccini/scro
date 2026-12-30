@@ -20,8 +20,8 @@ itself.
    give the person the link when your harness shows it while the command runs.
    Otherwise leave out `--wait`, which returns the link at once. Exit 0:
    active. Exit 2: still pending, so run `scro bundle show bda_…` with that id
-   until `status` is `active`. After a killed command, find the id with `scro
-   bundle list --pending`; do not request again. Exit 3: denied, expired,
+   until `status` is `active`. After a killed command, find the id with
+   `scro bundle list --pending`; do not request again. Exit 3: denied, expired,
    withdrawn or refused; do not ask again unchanged.
 4. Do the task. `scro grant list` shows what is left of each member.
 5. Run `scro bundle revoke bda_…` as soon as the task is done or abandoned.
