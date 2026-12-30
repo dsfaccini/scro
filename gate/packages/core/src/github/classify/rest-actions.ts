@@ -538,13 +538,58 @@ const enableAgentMerge: Handler = (ctx) =>
     ]
   })
 
-/** Running an automation: Copilot follows its stored prompt, plus the `context` the request adds. */
+/** Copilot starting on free text the request carries: no `command`, so no rule for one covers it (D277). */
+const copilotReads = (targets: Targets, reads: BotText): ClassifiedAction => {
+  const { command: _, ...rest } = targets
+  return { ...act("bot.invoke", { ...rest, bot: "@copilot" }), botTexts: [reads] }
+}
+
+/**
+ * Running an automation: Copilot follows its stored prompt. A `context` the
+ * request adds goes into that prompt, so it is free text.
+ */
 const runAutomation: Handler = (ctx) =>
   Effect.gen(function* () {
     const body = yield* fromResult(objectBody(ctx.body, ["event", "context"]))
     const context = posted("automation context", yield* fromResult(optionalString(body, "context")))
-    const run = act("bot.invoke", botTargets(ctx.targets, "@copilot", { how: `run automation ${ctx.params.get("automation_id") ?? ""}` }))
-    return one(context === undefined ? run : { ...run, botTexts: [context] })
+    if (context !== undefined && context.text !== "") return one(copilotReads(ctx.targets, context))
+    return one(act("bot.invoke", botTargets(ctx.targets, "@copilot", { how: `run automation ${ctx.params.get("automation_id") ?? ""}` })))
+  })
+
+/**
+ * Starting a Copilot task on the request's `prompt`. With a `head_ref`,
+ * Copilot commits to that branch, so the task is a push to it too: a frozen
+ * branch denies it.
+ */
+const createAgentTask: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const repo = yield* needRepo(ctx)
+    const body = yield* fromResult(objectBody(ctx.body, ["prompt", "head_ref"]))
+    const task = copilotReads(ctx.targets, { where: "task prompt", text: yield* fromResult(requiredString(body, "prompt")) })
+    const head = yield* fromResult(optionalString(body, "head_ref"))
+    return head === undefined ? [task] : [task, yield* pushToBranchOrDefault(repo, head)]
+  })
+
+/**
+ * Updating a code scanning or Dependabot alert. Assigning it to a bot starts
+ * the bot on it, with the `custom_instructions` of `agent_assignment` as free
+ * text.
+ */
+const updateAlert: Handler = (ctx) =>
+  Effect.gen(function* () {
+    const body = yield* fromResult(objectBody(ctx.body, assigneeFields))
+    const update = writeOther(ctx.operationId, ctx.targets)
+    const agent = body["agent_assignment"]
+    const instructions = isJsonObject(agent)
+      ? posted("agent instructions", yield* fromResult(optionalString(yield* fromResult(objectBody(agent, ["custom_instructions"])), "custom_instructions")))
+      : undefined
+    if (instructions === undefined || instructions.text === "") return [update, ...(yield* assignedBots(body, ctx.targets))]
+    const others = (yield* assignedBots({ ...body, agent_assignment: null }, ctx.targets, instructions)).map((action): ClassifiedAction => {
+      if (action.action !== "bot.invoke") return action
+      const { command: _, ...targets } = action.targets
+      return { ...action, targets }
+    })
+    return [update, ...others.filter((action) => action.targets.bot !== "@copilot"), copilotReads(ctx.targets, instructions)]
   })
 
 /** A route that starts `bot` on work of its own in the repo, with no text in the request. */
@@ -1045,6 +1090,9 @@ const handlers: { readonly [operationId: string]: Handler } = {
   "agent-merge/put-agent-merge-enrollment": enableAgentMerge,
 
   "agent-automations/create-repo-automation-task": runAutomation,
+  "agent-tasks/create-task-in-repo": createAgentTask,
+  "code-scanning/update-alert": updateAlert,
+  "dependabot/update-alert": updateAlert,
   "code-scanning/create-agentic-autofix": startBot("@copilot", "agentic autofix"),
   "dependabot/trigger-version-update": startBot("@dependabot", "version update"),
   "dependabot/trigger-multi-ecosystem-group-update": startBot("@dependabot", "version update"),

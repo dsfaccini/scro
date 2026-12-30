@@ -15,7 +15,7 @@ resolver lookup through the proxy process's read-through fetch.
 |---|---|---|---|---|
 | `read` | Any GET/HEAD outside the locked category, any GraphQL query | allow | 24 h, 100 uses | repo |
 | `pr.create` | Open a pull request | allow | 24 h, 100 uses | repo, base |
-| `pr.edit` | Title, body, draft state, reviewers requested | allow | 24 h, 100 uses | repo, base |
+| `pr.edit` | Title, body, draft state, reviewers requested, Agent Merge turned off | allow | 24 h, 100 uses | repo, base |
 | `pr.retarget` | Change a PR's base branch (D19) | allow; `ask` when the new base is the default branch or `release/*` | 24 h, 100 uses | repo, base |
 | `pr.close` / `pr.reopen` | Close or reopen a PR | allow | 24 h, 100 uses | repo |
 | `pr.update_branch` | Merge the base into the PR head | allow | 24 h, 100 uses | repo |
@@ -197,21 +197,25 @@ a GraphQL `botLogins` or `botIds` entry, an assignee id that is not a user's
 to the list. A user account by GraphQL id is not looked up, so a machine user
 the list names is caught by login only.
 
-Some REST routes start a bot with no text and no account in the request
-(C-bot-start-routes). Each is a `bot.invoke`:
+Some REST routes start a bot by themselves (C-bot-start-routes). Each is a
+`bot.invoke`:
 
 | Route | `bot` | `command` |
 |---|---|---|
 | Request a Copilot code review; also `pr.edit`, as any review request is | `@copilot` | `review request` |
 | Enable or change Agent Merge; also `pr.auto_merge` with the same `command` | `@copilot` | `agent merge` |
-| Run an automation | `@copilot` | `run automation {id}` |
+| Run an automation | `@copilot` | `run automation {id}`; none when the request adds a `context` |
+| Start an agent task; also `git.push` to its `head_ref`, when it names one | `@copilot` | none |
+| Assign a code scanning or Dependabot alert to a bot; also `write.other`, as any alert update is | the bot | `assign`; none with `custom_instructions` |
 | Send code scanning alerts to agentic autofix | `@copilot` | `agentic autofix` |
 | Trigger a Dependabot version update, of one entry or a multi-ecosystem group | `@dependabot` | `version update` |
 
 What an automation, autofix or version update works from is on GitHub: the
 automation's stored instructions, the alerts, `dependabot.yml`. The approval
-page names it and does not show it. It shows the `context` an automation run
-adds as a bot text.
+page names it and does not show it. The page shows as a bot text what the
+request itself tells the bot: a `context`, a task's `prompt` or
+`custom_instructions`. Such free text has no `command`, so a rule for one
+command never covers it.
 
 Agent Merge freezes the PR's head branch until the PR closes, and GitHub's
 auto-merge state never ends that freeze. The freeze stops the agent's pushes,

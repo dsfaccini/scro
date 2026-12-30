@@ -6,4 +6,6 @@
 - The request pins no head, so the action carries the head the PR has when the agent asks, and the re-check denies it when the head moved.
 - Turning Agent Merge off is `pr.edit`, as GraphQL's `disablePullRequestAutoMerge` is. It ends no freeze.
 - For a run whose instructions GitHub stores (`botRun` in `gate/packages/core/src/github/intent-facts.ts`), the approval page says what the bot works from instead of showing it. Denying would block every such run, since the request has no text to show.
-- Creating or editing an automation, starting an agent task, and every write of a pull request or issue artifact stay `write.other`, which asks. `locked-category.test.ts` lists the agent and Copilot writes left there, so a new one fails the test until someone decides it.
+- Free text the request gives the bot, such as an automation's `context` or a task's `prompt`, has no `command`, so an allow rule for one command never lets it through.
+- An agent task with a `head_ref` is also a `git.push` to that branch, because Copilot commits to it. A frozen branch denies it.
+- Creating or editing an automation starts no bot by itself. It and every write of a pull request or issue artifact stay `write.other`, which asks. `locked-category.test.ts` lists the agent and Copilot writes left there, so a new one fails the test until someone decides it.

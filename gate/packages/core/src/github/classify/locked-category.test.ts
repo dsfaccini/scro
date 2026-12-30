@@ -163,7 +163,6 @@ describe("rest-actions tables", () => {
       "agent-automations/detach-automation-tag",
       "agent-automations/edit-repo-automation",
       "agent-automations/update-repo-automation-tag",
-      "agent-tasks/create-task-in-repo",
       "copilot-spaces/create-for-org",
       "copilot-spaces/create-for-user",
       "copilot-spaces/create-resource-for-org",
@@ -176,7 +175,6 @@ describe("rest-actions tables", () => {
       "copilot-spaces/update-for-user",
       "copilot-spaces/update-resource-for-org",
       "copilot-spaces/update-resource-for-user",
-      "dependabot/update-alert",
     ])
   })
 

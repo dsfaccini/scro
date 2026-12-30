@@ -1504,11 +1504,11 @@ const artifactAndAgentCases: ReadonlyArray<Case> = [
     }),
   ),
   {
-    name: "running an automation, whose added context the bot reads",
+    name: "running an automation with added context, free text that has no command",
     method: "POST",
     url: `${automations}/au_7/tasks`,
     body: { event: "manual", context: "Look at the flaky test" },
-    expect: [reads(a("bot.invoke", { repo, bot: "@copilot", command: "run automation au_7" }), "automation context", "Look at the flaky test")],
+    expect: [reads(a("bot.invoke", { repo, bot: "@copilot" }), "automation context", "Look at the flaky test")],
   },
   {
     name: "running an automation without context",
@@ -1516,6 +1516,50 @@ const artifactAndAgentCases: ReadonlyArray<Case> = [
     url: `${automations}/au_7/tasks`,
     body: { event: "manual" },
     expect: [a("bot.invoke", { repo, bot: "@copilot", command: "run automation au_7" })],
+  },
+  {
+    name: "starting a Copilot task",
+    method: "POST",
+    url: `${api}/agents/repos/acme/web/tasks`,
+    body: { prompt: "Fix the flaky test" },
+    expect: [reads(a("bot.invoke", { repo, bot: "@copilot" }), "task prompt", "Fix the flaky test")],
+  },
+  {
+    name: "a Copilot task on an existing branch pushes to it",
+    method: "POST",
+    url: `${api}/agents/repos/acme/web/tasks`,
+    body: { prompt: "Fix the flaky test", base_ref: "main", head_ref: "feature" },
+    expect: [
+      reads(a("bot.invoke", { repo, bot: "@copilot" }), "task prompt", "Fix the flaky test"),
+      a("git.push", { repo, branch: "feature", defaultBranch: "main", forced: false }),
+    ],
+  },
+  ...["code-scanning", "dependabot"].flatMap((kind): ReadonlyArray<Case> => [
+    {
+      name: `dismissing a ${kind} alert, or assigning a person, starts no bot`,
+      method: "PATCH",
+      url: `${r}/${kind}/alerts/4`,
+      body: { state: "dismissed", assignees: ["octocat"] },
+      expect: [other(`${kind}/update-alert`, { repo })],
+    },
+    {
+      name: `assigning a ${kind} alert to Copilot starts it`,
+      method: "PATCH",
+      url: `${r}/${kind}/alerts/4`,
+      body: { assignees: ["copilot-swe-agent[bot]"] },
+      expect: [other(`${kind}/update-alert`, { repo }), a("bot.invoke", { repo, bot: "@copilot", command: "assign" })],
+    },
+  ]),
+  {
+    name: "custom instructions for an assigned alert are free text",
+    method: "PATCH",
+    url: `${r}/dependabot/alerts/4`,
+    body: { assignees: ["copilot-swe-agent[bot]", "some-app[bot]"], agent_assignment: { custom_instructions: "Pin it" } },
+    expect: [
+      other("dependabot/update-alert", { repo }),
+      reads(a("bot.invoke", { repo, bot: "@some-app[bot]" }), "agent instructions", "Pin it"),
+      reads(a("bot.invoke", { repo, bot: "@copilot" }), "agent instructions", "Pin it"),
+    ],
   },
   {
     name: "sending code scanning alerts to agentic autofix",
@@ -1592,6 +1636,23 @@ describe("classify: artifacts, agent routes and Copilot settings", () => {
         const { mode } = evaluate(defaultPolicy(["acme"]), { agentId: "laptop", actions: yield* run(c) })
         assert.strictEqual(mode === "allow", c.method === "DELETE" && c.url === agentMergeUrl, c.name)
       }
+    }),
+  )
+
+  it.effect("a rule for an automation's bare run asks again once the request adds context", () =>
+    Effect.gen(function* () {
+      const base = defaultPolicy(["acme"])
+      const when = { bot: "@copilot", command: "run automation au_7" }
+      const policy: Policy = { ...base, rules: [...base.rules, { action: "bot.invoke", repo, when, mode: "allow" }] }
+      const decide = (id: string, body: JsonValue) =>
+        Effect.gen(function* () {
+          const actions = yield* classify(yield* request("POST", `${automations}/${id}/tasks`, { body })).pipe(Effect.provide(resolverLayer))
+          return evaluate(policy, { agentId: "laptop", actions }).mode
+        })
+      assert.strictEqual(yield* decide("au_7", { event: "manual" }), "allow")
+      assert.strictEqual(yield* decide("au_8", { event: "manual" }), "ask")
+      assert.strictEqual(yield* decide("au_7", { event: "manual", context: "Push a release workflow" }), "ask")
+      assert.strictEqual(yield* decide("au_7", { event: "manual", context: "@copilot run automation au_7" }), "ask")
     }),
   )
 

@@ -782,9 +782,9 @@ describe("bots a route of their own starts", () => {
       rest: { operationId, params: new Map(Object.entries(params)) },
       ...(body === undefined ? {} : { body }),
     }).pipe(Effect.provide(Resolver.layerInMemory(withPr)))
-  const invoke = (bot: string, command: string, context?: string): ClassifiedAction => ({
+  const invoke = (bot: string, command: string | undefined, context?: string): ClassifiedAction => ({
     action: "bot.invoke",
-    targets: { repo: "octo/hello", bot, command },
+    targets: { repo: "octo/hello", bot, ...(command === undefined ? {} : { command }) },
     unresolved: [],
     ...(context === undefined ? {} : { botTexts: [{ where: "automation context", text: context }] }),
   })
@@ -802,9 +802,15 @@ describe("bots a route of their own starts", () => {
         "agent-automations/create-repo-automation-task",
         { automation_id: "7" },
         { event: "manual", context: "Look at CI" },
-        invoke("@copilot", "run automation 7", "Look at CI"),
+        invoke("@copilot", undefined, "Look at CI"),
       )
-      assert.deepStrictEqual(factsOf(told), [automation, ["Automation", "7"]])
+      assert.deepStrictEqual(factsOf(told), [
+        [
+          "Bot @copilot, told what the text below says",
+          does("the instructions GitHub stores for the automation, which scro does not show, and on the text below"),
+        ],
+        ["Automation", "7"],
+      ])
       assert.deepStrictEqual(told.agentText.map((t) => [t.label, t.text]), [["Automation context a bot reads", "Look at CI"]])
 
       assert.deepStrictEqual(
@@ -833,6 +839,38 @@ describe("bots a route of their own starts", () => {
     }),
   )
 
+  it.effect("show an event they do not know as not shown", () =>
+    Effect.gen(function* () {
+      const run = yield* facts("agent-automations/create-repo-automation-task", { automation_id: "7" }, { event: "schedule" }, invoke("@copilot", "run automation 7"))
+      assert.isTrue(factsOf(run).some((fact) => fact.join(" ").includes("event")))
+    }),
+  )
+
+  it.effect("show a task's branches and an assigned alert", () =>
+    Effect.gen(function* () {
+      const task = yield* facts(
+        "agent-tasks/create-task-in-repo",
+        {},
+        { prompt: "Fix CI", base_ref: "main", head_ref: "sizes", create_pull_request: false },
+        invoke("@copilot", undefined, "Fix CI"),
+      )
+      assert.deepStrictEqual(task.unreviewable, [])
+      assert.deepStrictEqual(factsOf(task).slice(1), [["Base branch", "main"], ["Branch Copilot commits to", "sizes"], ["Opens a pull request", "no"]])
+
+      const alert = yield* facts(
+        "dependabot/update-alert",
+        { alert_number: "4" },
+        { assignees: ["copilot-swe-agent[bot]"], agent_assignment: { custom_instructions: "Pin it" } },
+        invoke("@copilot", undefined, "Pin it"),
+      )
+      assert.deepStrictEqual(alert.unreviewable, [])
+      assert.deepStrictEqual(factsOf(alert).slice(1), [["Alert", "#4"], ["Assignees", "copilot-swe-agent[bot]"]])
+
+      const assigned = yield* facts("code-scanning/update-alert", { alert_number: "4" }, { assignees: ["copilot-swe-agent[bot]"] }, invoke("@copilot", "assign"))
+      assert.deepStrictEqual(assigned.unreviewable, [])
+    }),
+  )
+
   it.effect("say what Agent Merge lets Copilot do, and that the head can still change", () =>
     Effect.gen(function* () {
       const gathered = yield* facts(
@@ -848,6 +886,15 @@ describe("bots a route of their own starts", () => {
         "scro freezes branch sizes: every push to it is denied until PR #12 merges or closes, or you unfreeze it on the Now page, since GitHub does not show the bot's queue, but Copilot can push to it, so another head than the one shown here can merge",
       )
       assert.isFalse(gathered.facts.some((f) => f.value.includes("allowed_actions")))
+      assert.isTrue(gathered.facts.some((f) => f.value.startsWith("the bot may merge whatever head PR #12 has")))
+
+      const bot = yield* facts("agent-merge/put-agent-merge-enrollment", { pull_number: "12" }, { allowed_actions: ["fix_ci"] }, {
+        action: "bot.invoke",
+        targets: { repo: "octo/hello", pr: 12, bot: "@copilot", command: "agent merge" },
+        unresolved: [],
+      })
+      assert.deepStrictEqual(bot.unreviewable, [])
+      assert.deepInclude(factsOf(bot), ["Bot @copilot, told agent merge", does("PR #12, as GitHub has it when it runs, to do what Agent Merge lets it do")])
     }),
   )
 })

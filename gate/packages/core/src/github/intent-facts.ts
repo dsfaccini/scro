@@ -989,7 +989,48 @@ const botRun = ({ rest, body }: RequestFactsContext): BotRun | undefined => {
       return {
         reads: "the instructions GitHub stores for the automation, which scro does not show",
         facts: fact("automation", "Automation", rest.params.get("automation_id")),
-        shown: ["event", "context"],
+        shown: ["context", ...(fields["event"] === "manual" ? ["event"] : [])],
+      }
+    case "agent-tasks/create-task-in-repo": {
+      const named = [
+        ["base_ref", "Base branch"],
+        ["head_ref", "Branch Copilot commits to"],
+        ["model", "Model"],
+        ["custom_agent", "Custom agent"],
+      ] as const
+      const opens = fields["create_pull_request"]
+      return {
+        reads: "the repo",
+        facts: [
+          ...named.flatMap(([name, label]) => fact(name, label, stringField(fields, name))),
+          ...fact("create_pull_request", "Opens a pull request", typeof opens === "boolean" ? (opens ? "yes" : "no") : undefined),
+        ],
+        shown: [
+          "prompt",
+          ...named.map(([name]) => name).filter((name) => stringField(fields, name) !== undefined),
+          ...(typeof opens === "boolean" ? ["create_pull_request"] : []),
+        ],
+      }
+    }
+    case "code-scanning/update-alert":
+    case "dependabot/update-alert": {
+      const assignees = stringListField(fields, "assignees") ?? []
+      const agent = fields["agent_assignment"]
+      const onlyInstructions = isJsonObject(agent) && Object.keys(agent).every((name) => name === "custom_instructions")
+      return {
+        reads: "the alert, as GitHub has it when it runs",
+        facts: [
+          ...fact("alert", "Alert", `#${rest.params.get("alert_number") ?? ""}`),
+          ...fact("assignees", "Assignees", assignees.length === 0 ? undefined : assignees.join(", ")),
+        ],
+        shown: [...(assignees.length === 0 ? [] : ["assignees"]), ...(onlyInstructions ? ["agent_assignment"] : [])],
+      }
+    }
+    case "agent-merge/put-agent-merge-enrollment":
+      return {
+        reads: `PR #${rest.params.get("pull_number") ?? ""}, as GitHub has it when it runs, to do what Agent Merge lets it do`,
+        facts: [],
+        shown: [],
       }
     case "code-scanning/create-agentic-autofix": {
       const alerts = numberListField(fields, "alert_numbers") ?? []
@@ -1057,10 +1098,11 @@ const chatopsFacts: Gatherer = ({ action, mode }, _json, _policy, context) => {
   const key = chatopsFactKey(action.action, named)
   const merges = action.action === "pr.merge" || action.action === "pr.auto_merge"
   const run = action.action === "bot.invoke" ? botRun(context) : undefined
+  const texts = action.botTexts ?? []
   const value = merges
-    ? `the bot merges whatever head ${pr === undefined ? "the PR" : `PR #${pr}`} has when it runs, not the head shown here`
+    ? `the bot ${agentMergeAllowed(context) === undefined ? "merges" : "may merge"} whatever head ${pr === undefined ? "the PR" : `PR #${pr}`} has when it runs, not the head shown here`
     : action.action === "bot.invoke"
-      ? `the bot acts with its own token and the repo's secrets ${run === undefined ? "when it reads the text below" : `on ${run.reads}`}: it can comment, push, review and run workflows as far as its token lets it; scro does not see what it does`
+      ? `the bot acts with its own token and the repo's secrets ${run === undefined ? "when it reads the text below" : `on ${run.reads}${texts.length === 0 ? "" : ", and on the text below"}`}: it can comment, push, review and run workflows as far as its token lets it; scro does not see what it does`
       : `the bot performs ${action.action} when it runs, on whatever it finds then`
   const label =
     action.action !== "bot.invoke"
@@ -1069,7 +1111,6 @@ const chatopsFacts: Gatherer = ({ action, mode }, _json, _policy, context) => {
         ? `Bot ${named}, told what the text below says`
         : `Bot ${named}, told ${command}`
   const commandFact: IntentFact = { key, label, value, code: false }
-  const texts = action.botTexts ?? []
   const shown = (subject: string, text: string): GatheredFacts => {
     const hidden = invisibleCount(text)
     return {
