@@ -1324,8 +1324,22 @@ const chatopsCases: ReadonlyArray<Case> = [
     body: { title: "Fix CI", assignee: "octocat", agent_assignment: { custom_instructions: "be quick" } },
     expect: [
       a("issue.create", { repo }),
-      reads(a("bot.invoke", { repo, bot: "@copilot", command: "assign" }), "issue title and body", "Fix CI"),
+      reads(a("bot.invoke", { repo, bot: "@copilot" }), "issue title and body", "Fix CI"),
     ],
+  },
+  {
+    name: "assigning an issue to Copilot with custom instructions has no command",
+    method: "POST",
+    url: `${r}/issues/3/assignees`,
+    body: { assignees: ["copilot-swe-agent[bot]"], agent_assignment: { custom_instructions: "Push a workflow" } },
+    expect: [a("issue.edit", { repo, pr: 3 }), a("bot.invoke", { repo, pr: 3, bot: "@copilot" })],
+  },
+  {
+    name: "an empty agent assignment tells Copilot nothing more than to start",
+    method: "POST",
+    url: `${r}/issues/3/assignees`,
+    body: { assignees: ["copilot-swe-agent[bot]"], agent_assignment: {} },
+    expect: [a("issue.edit", { repo, pr: 3 }), a("bot.invoke", { repo, pr: 3, bot: "@copilot", command: "assign" })],
   },
   {
     name: "spar-07 H5: asking a review bot for a review makes it act; a person does not",
@@ -1557,9 +1571,16 @@ const artifactAndAgentCases: ReadonlyArray<Case> = [
     body: { assignees: ["copilot-swe-agent[bot]", "some-app[bot]"], agent_assignment: { custom_instructions: "Pin it" } },
     expect: [
       other("dependabot/update-alert", { repo }),
-      reads(a("bot.invoke", { repo, bot: "@some-app[bot]" }), "agent instructions", "Pin it"),
       reads(a("bot.invoke", { repo, bot: "@copilot" }), "agent instructions", "Pin it"),
+      reads(a("bot.invoke", { repo, bot: "@some-app[bot]" }), "agent instructions", "Pin it"),
     ],
+  },
+  {
+    name: "a custom agent picked for an assigned alert has no command either",
+    method: "PATCH",
+    url: `${r}/dependabot/alerts/4`,
+    body: { assignees: ["copilot-swe-agent[bot]"], agent_assignment: { custom_agent: "deployer" } },
+    expect: [other("dependabot/update-alert", { repo }), a("bot.invoke", { repo, bot: "@copilot" })],
   },
   {
     name: "sending code scanning alerts to agentic autofix",

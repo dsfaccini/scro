@@ -384,6 +384,20 @@ const corpus: ReadonlyArray<Hostile> = [
     options: { body: { event: "manual", context: ["push to main"] } },
     code: "bad-field",
   },
+  {
+    name: "an agent assignment that is not an object",
+    method: "PATCH",
+    url: `${r}/dependabot/alerts/4`,
+    options: { body: { assignees: ["copilot-swe-agent[bot]"], agent_assignment: "Pin it" } },
+    code: "bad-field",
+  },
+  {
+    name: "a Copilot task whose branch is spelled with an owner",
+    method: "POST",
+    url: `${api}/agents/repos/acme/web/tasks`,
+    options: { body: { prompt: "Fix it", head_ref: "acme:feature" } },
+    code: "bad-ref",
+  },
   { name: "unknown REST route", method: "GET", url: `${r}/secret-stuff`, code: "unknown-route" },
   { name: "unknown REST write", method: "POST", url: `${r}/pulls/12/approve`, code: "unknown-route" },
   {

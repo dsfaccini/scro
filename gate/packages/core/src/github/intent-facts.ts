@@ -976,9 +976,9 @@ interface BotRun {
 }
 
 /**
- * The bot a request starts by a route of its own, not by a text or on a PR:
- * what it works from is on GitHub, so the page says where instead of showing
- * it. None for any other request.
+ * The bot a request starts by a route of its own: what it works from on
+ * GitHub, which the page names instead of showing. The request's own text to
+ * the bot is a bot text. None for any other request.
  */
 const botRun = ({ rest, body }: RequestFactsContext): BotRun | undefined => {
   const fields = isJsonObject(body) ? body : {}
@@ -1108,7 +1108,7 @@ const chatopsFacts: Gatherer = ({ action, mode }, _json, _policy, context) => {
     action.action !== "bot.invoke"
       ? `Bot command ${named}`
       : command === undefined
-        ? `Bot ${named}, told what the text below says`
+        ? `Bot ${named}, told what the ${run !== undefined && texts.length === 0 ? "request" : "text below"} says`
         : `Bot ${named}, told ${command}`
   const commandFact: IntentFact = { key, label, value, code: false }
   const shown = (subject: string, text: string): GatheredFacts => {

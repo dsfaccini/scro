@@ -20,7 +20,9 @@ import { canonicalJson } from "../../intent"
 import { type ReleaseAsset, Resolver, type RestCommentKind } from "../resolver"
 import {
   accountActions,
+  assignmentTells,
   botTargets,
+  toldFreely,
   act,
   type Classification,
   chatops,
@@ -181,18 +183,20 @@ const loginsAt = (body: JsonObject, field: string): Result.Result<ReadonlyArray<
 /**
  * The bots an issue or PR request assigns (spar-07 H5): `assignees` and
  * `assignee`, and `agent_assignment`, which hands the issue to the Copilot
- * coding agent.
+ * coding agent. An assignment that tells the agent more has no `command`.
  */
 const assignedBots = (body: JsonObject, targets: Targets, reads?: BotText): Classification =>
   Effect.gen(function* () {
     const logins = [...(yield* fromResult(loginsAt(body, "assignees"))), ...(yield* fromResult(loginsAt(body, "assignee")))]
     const actions = [...(yield* accountActions("assign", logins.map((login) => ({ login })), targets, reads))]
     const agent = body["agent_assignment"]
-    if (agent !== undefined && agent !== null) {
+    if (agent === undefined || agent === null) return actions
+    if (!isJsonObject(agent)) return yield* denied("bad-field", "body field agent_assignment must be an object")
+    if (!actions.some((action) => action.action === "bot.invoke" && action.targets.bot === "@copilot")) {
       const copilot = act("bot.invoke", botTargets(targets, "@copilot", { how: "assign" }))
       actions.push(reads === undefined ? copilot : { ...copilot, botTexts: [reads] })
     }
-    return actions
+    return assignmentTells(agent) ? actions.map(toldFreely) : actions
   })
 
 /** An issue or PR `body`, which GitHub lets a request clear with `null`. */
@@ -538,11 +542,9 @@ const enableAgentMerge: Handler = (ctx) =>
     ]
   })
 
-/** Copilot starting on free text the request carries: no `command`, so no rule for one covers it (D277). */
-const copilotReads = (targets: Targets, reads: BotText): ClassifiedAction => {
-  const { command: _, ...rest } = targets
-  return { ...act("bot.invoke", { ...rest, bot: "@copilot" }), botTexts: [reads] }
-}
+/** Copilot starting on free text the request carries. */
+const copilotReads = (targets: Targets, reads: BotText): ClassifiedAction =>
+  toldFreely({ ...act("bot.invoke", { ...targets, bot: "@copilot" }), botTexts: [reads] })
 
 /**
  * Running an automation: Copilot follows its stored prompt. A `context` the
@@ -583,13 +585,7 @@ const updateAlert: Handler = (ctx) =>
     const instructions = isJsonObject(agent)
       ? posted("agent instructions", yield* fromResult(optionalString(yield* fromResult(objectBody(agent, ["custom_instructions"])), "custom_instructions")))
       : undefined
-    if (instructions === undefined || instructions.text === "") return [update, ...(yield* assignedBots(body, ctx.targets))]
-    const others = (yield* assignedBots({ ...body, agent_assignment: null }, ctx.targets, instructions)).map((action): ClassifiedAction => {
-      if (action.action !== "bot.invoke") return action
-      const { command: _, ...targets } = action.targets
-      return { ...action, targets }
-    })
-    return [update, ...others.filter((action) => action.targets.bot !== "@copilot"), copilotReads(ctx.targets, instructions)]
+    return [update, ...(yield* assignedBots(body, ctx.targets, instructions?.text === "" ? undefined : instructions))]
   })
 
 /** A route that starts `bot` on work of its own in the repo, with no text in the request. */

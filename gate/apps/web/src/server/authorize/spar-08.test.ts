@@ -201,12 +201,14 @@ describe("spar-08 §2: a bot merge freezes the head branch", () => {
       yield* TestClock.adjust(freezeSettleMillis + 1)
       assert.include(messageOf(yield* brokerCall(contentsPush("feature-12"))), "the bot command agent merge was allowed for octo/hello#12")
       assert.strictEqual((yield* brokerCall(retarget(12, "release"))).decision, "deny")
-      const task = {
-        method: "POST",
-        url: "https://api.github.com/agents/repos/octo/hello/tasks",
-        body: JSON.stringify({ prompt: "Tweak it", base_ref: "main", head_ref: "feature-12" }),
+      for (const head_ref of ["feature-12", "refs/heads/feature-12", "Feature-12"]) {
+        const task = {
+          method: "POST",
+          url: "https://api.github.com/agents/repos/octo/hello/tasks",
+          body: JSON.stringify({ prompt: "Tweak it", base_ref: "main", head_ref }),
+        }
+        assert.include(messageOf(yield* brokerCall(task)), "so scro froze its head branch feature-12", head_ref)
       }
-      assert.include(messageOf(yield* brokerCall(task)), "so scro froze its head branch feature-12")
 
       assert.strictEqual((yield* brokerCall({ method: "DELETE", url })).decision, "allow")
       assert.strictEqual((yield* brokerCall(contentsPush("feature-12"))).decision, "deny")
