@@ -160,8 +160,8 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
   `ask`; other labels are `allow`.
 - Grant cap overrides in a policy only tighten the cap in `docs/actions.md`.
 - A policy may set `grantDurations`, the times in minutes the approval page
-  offers for a grant: 1 to 8 whole numbers from 1 to 1440, ascending, each
-  once. Absent, it offers 15 min, 1 h, 4 h, 8 h and 24 h. Each approval offers
+  and the vault page offer for a grant: 1 to 8 whole numbers from 1 to 1440, ascending, each
+  once. Absent, they offer 15 min, 1 h, 4 h, 8 h and 24 h. Each approval offers
   those under its grant cap and the cap itself, so the field raises no limit
   and the evaluator ignores it. Only the person sets it, on the policy page:
   no proposal can change it (C-policy-grant-durations).

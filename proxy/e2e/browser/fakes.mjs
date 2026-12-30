@@ -400,6 +400,7 @@ const APPROVALS = {
   apr_unchosen00000000: { vector: "approval-grant", patch: true },
   apr_grant00000000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 } },
   apr_chosen0000000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [...cases["approval-grant-merge-any-pr"].model.context, REPLACES, STAYS_DENIED] },
+  apr_durations0000000: { vector: "approval-grant-policy-durations", patch: true },
   apr_severalverbs0000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: severalVerbs },
   apr_unworded00000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: unworded },
   apr_asksinname000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: asksInName },
@@ -480,7 +481,12 @@ function approvalModel(id) {
 }
 
 function begin(name, body) {
-  if (name === "approval.begin") return approvalModel(body.approval_id);
+  if (name === "approval.begin") {
+    const model = approvalModel(body.approval_id);
+    // As the gate does: a page that does not say it reads grant.durations gets none.
+    if (model?.grant && !(body.client_capabilities ?? []).includes("grant_durations_v1")) delete model.grant.durations;
+    return model;
+  }
   if (name === "policy.begin") {
     const d = DRAFTS[body.draft_id];
     if (!d) return null;

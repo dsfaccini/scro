@@ -260,6 +260,20 @@ export const shapeOfferForLegacyClient = (
   return { offer: { ...offer, cap: nextCap, choices, chosen }, droppedWidth }
 }
 
+/**
+ * The offer with the policy's own grant durations, for a client that sent
+ * `grant_durations_v1`: any other refuses the member it does not know and
+ * offers the default durations (C-policy-grant-durations).
+ */
+export const withGrantDurations = (
+  offer: GrantOffer | null,
+  grantDurations: GrantOffer["durations"],
+  capabilities: ReadonlySet<string>,
+): GrantOffer | null =>
+  offer === null || grantDurations === undefined || !capabilities.has(clientCapabilities.grantDurationsV1)
+    ? offer
+    : { ...offer, durations: grantDurations }
+
 const legacyFallbackText = (action: string, width: string): string => {
   if (width === teardownWidth) return "This version of the page cannot allow the delete too. It approves this request once."
   if (action === "d1.query" || action === "d1.write") {
@@ -286,7 +300,9 @@ const legacyFallbackText = (action: string, width: string): string => {
  * caps. A stored pick of an omitted width (or exceeding the lowered cap) drops
  * to `null` with an unsigned info context line for omitted widths. `withChosen`
  * and `chosenGrantLines` run against the unstripped offer so per-width cap
- * validation and preview lines stay accurate for legacy clients too.
+ * validation and preview lines stay accurate for legacy clients too. The
+ * policy's `grantDurations` go out as `grant.durations` only behind
+ * `grant_durations_v1`.
  */
 export const approvalModel = <T extends GateTypes>(
   gate: ServedGate<T, GateServices>,
@@ -327,7 +343,7 @@ export const approvalModel = <T extends GateTypes>(
       signed: { change: record.intentText, nonce },
       view: gate.module.present.approval(record.intent),
       context: [...context, ...(yield* chosenGrantLines(gate, record, policy, previewOffer, renderBounds.context - context.length))],
-      grant: wireOffer,
+      grant: withGrantDurations(wireOffer, policy.grantDurations, capabilities),
     }
     yield* checkedModel(model)
     return { model, nonce }

@@ -173,15 +173,19 @@ absent, the gate omits `anyResource`, every per-choice `cap` member, and
 choices' effective caps (`choice.cap ?? offer.cap`) so legacy clients cannot
 build a grant that widens any choice past its server-side cap (`approval.finish`
 still enforces tighter server-side width caps unconditionally). When
-`teardown_v1` is absent, the gate omits `teardown`. A stored pick whose width
+`teardown_v1` is absent, the gate omits `teardown`. With
+`grant_durations_v1`, the grant offer carries `durations`, the
+`grantDurations` of the policy in force, when that policy sets them; without
+it, the gate omits the member, since an older page refuses a member it does
+not know (C-policy-grant-durations). A stored pick whose width
 was omitted (or whose limits exceed the lowered legacy `offer.cap`) drops to
 `chosen: null` (or `grant: null` if no other choice remains), and when a
 stored pick's width was omitted, the gate prepends an unsigned `info` context
 line explaining the approve-once fallback so it is never truncated out. Clients discover supported capabilities
-from `capabilities: ["choice_cap_v1", "teardown_v1"]` (and legacy
+from `capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"]` (and legacy
 `choice_cap_v1: true`) on `GET /api/health`; the vault page sends
 `supports_choice_cap: true` and `client_capabilities: ["choice_cap_v1",
-"teardown_v1"]`, falling back on `400 bad_request` to `supports_choice_cap:
+"teardown_v1", "grant_durations_v1"]`, falling back on `400 bad_request` to `supports_choice_cap:
 true` alone and then to the bare body during rolling upgrades.
 
 The page, before the tap:
@@ -209,10 +213,12 @@ The page, before the tap:
    when `chosen.audience` is omitted); `"group"` adds `"groupId": grant.group.id`
    to the signed grant scope so the grant covers only that session group. The
    target, actions, duration and use limit appear before the tap. The time
-   in the sentence is a `<select>` of 15 min, 1 h, 4 h, 8 h and 24 h under the
-   active choice's minute cap, that cap itself and the chosen minutes, which the approval page may have
-   typed, with "another time…" to type one when the cap exceeds the largest quick
-   preset at or below it. The use count in the sentence
+   in the sentence is a `<select>` of the offer's `durations`, or 15 min, 1 h,
+   4 h, 8 h and 24 h when it has none, under the active choice's minute cap,
+   that cap itself and the chosen minutes, which the approval page may have
+   typed. "another time…" types one: beside the offer's `durations`, when the
+   cap is over 1 min; beside the defaults, when the cap exceeds the largest of
+   15 min, 1 h and 4 h at or below it. The use count in the sentence
    preselects `chosen.uses` (falling back to `#approval=…&uses=N` clamped to
    the choice's use cap, else the choice's use cap) and, when the choice's use
    cap exceeds 1, is an inline `<select>` up to that cap, with "another count…"
@@ -576,7 +582,7 @@ A model has exactly the members of its ceremony.
 - **Item**: `{"ref": <pointer>, "label": <text ≤ 200>, "style": <style>}`.
 - **Context line**: `{"label": <text ≤ 200>, "text": <text ≤ 500>, "tone": <tone>}`.
 - **Tone**: `"info"`, `"warning"` or `"danger"`.
-- **Grant offer**: `{"action": <text ≤ 200>, "cap": {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}, "choices": [<choice>, …], "chosen": {"width": <key>, "minutes": <safe integer ≥ 1>, "uses"?: <safe integer ≥ 1>, "audience"?: "group" | "machine"} | null, "group"?: {"id": <group or run id>, "label": <text ≤ 200>}}`, 1 to 8 choices.
+- **Grant offer**: `{"action": <text ≤ 200>, "cap": {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}, "choices": [<choice>, …], "chosen": {"width": <key>, "minutes": <safe integer ≥ 1>, "uses"?: <safe integer ≥ 1>, "audience"?: "group" | "machine"} | null, "group"?: {"id": <group or run id>, "label": <text ≤ 200>}, "durations"?: [<minutes>, …]}`, 1 to 8 choices.
   `chosen` is the choice the person picked on the gate's approval page, a
   width of the offer with minutes (and optional `uses`) within that choice's
   effective cap (`choice.cap ?? offer.cap`), and optional `audience`
@@ -587,7 +593,10 @@ A model has exactly the members of its ceremony.
   verified `/instanceId` names a forwarder session group
   (`fw:<token_id>:g_<group>` or `fw:<token_id>:g_<group>/m_<member>`, whose
   `id` is `fw:<token_id>:g_<group>`) or a cloud-job run
-  (`jwt:<trust_id>:<key>`, whose `id` is that run id).
+  (`jwt:<trust_id>:<key>`, whose `id` is that run id). `durations` holds the
+  times the signed policy offers, 1 to 8 whole minutes from 1 to 1440. They
+  may be over a cap: the page leaves out those, and the cap alone bounds a
+  grant.
 - **Choice**: `{"width": <key>, "label": <text ≤ 200>, "tone": <tone>, "scope": <signed text ≤ 4 KiB>, "view": [<item>, …], "cap"?: {"minutes": <safe integer ≥ 1>, "uses": <safe integer ≥ 1>}}`,
   1 to 64 items. `width` matches `^[A-Za-z][A-Za-z0-9]{0,31}$` and is
   distinct within the offer; the gate module names its widths. When `cap` is
@@ -658,6 +667,7 @@ refuses it.
   optional `chosen.uses` is at most its effective cap `uses`. When
   `grant.group` is present, `grant.group.id` must equal `groupOf(/instanceId)`;
   `chosen.audience === "group"` is valid only when `grant.group` is present.
+  When `durations` is present, each is larger than the one before.
 - **Reserved titles:** no section title or choice label, trimmed and
   lower-cased, equals `also signed` or `from the gate, not signed`: those are
   the page's own boxes.

@@ -1026,7 +1026,7 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   Cloudflare cancels an export that is not polled continuously (verified,
   R§9).
 - **Per-width cap negotiation:** `GET /api/health` advertises
-  `capabilities: ["choice_cap_v1", "teardown_v1"]` alongside legacy
+  `capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"]` alongside legacy
   `choice_cap_v1: true`, and `approval.begin` accepts optional
   `supports_choice_cap?: boolean` (mapped strictly to `choice_cap_v1`, never
   `teardown_v1`) and `client_capabilities?: string[]` (up to 32 entries matching
@@ -1034,12 +1034,13 @@ alerting webhooks' `secret` ask for nothing (verified, R§1).
   `choice_cap_v1` receive no `anyResource` choice, no per-choice `cap` field,
   no `chosen.uses` field, and `offer.cap` lowered to the elementwise minimum of
   kept choices' effective caps; clients without `teardown_v1` receive no
-  `teardown` choice. A stored pick whose width was omitted (or whose `minutes`
+  `teardown` choice, and clients without `grant_durations_v1` no
+  `grant.durations` (C-policy-grant-durations). A stored pick whose width was omitted (or whose `minutes`
   or `uses` exceeds the lowered legacy `offer.cap`) drops to `chosen: null`
   (or `grant: null` if no other choice remains), and an omitted picked width
   prepends an unsigned info context line explaining the approve-once fallback,
   kept before context truncation. The vault page sends `supports_choice_cap:
-  true` and `client_capabilities: ["choice_cap_v1", "teardown_v1"]`, falling
+  true` and `client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"]`, falling
   back on `400 bad_request` to `supports_choice_cap: true` alone and then to
   the bare body during rolling upgrades. `approval.finish`
   (`checkedCloudflareGrant`) enforces `widthCaps` unconditionally

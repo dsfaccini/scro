@@ -1,8 +1,8 @@
 /**
  * The grant durations a signed policy offers (C-policy-grant-durations): the
- * minutes the approval page lists for a grant. They are choices, not a limit:
- * the grant cap alone bounds a grant, so changing them neither loosens nor
- * tightens a policy. Only the owner sets them, on the policy page.
+ * minutes the approval page and the vault page list for a grant. They are
+ * choices, not a limit: the grant cap alone bounds a grant, so changing them
+ * neither loosens nor tightens a policy. Only the owner sets them, on the policy page.
  */
 import { Schema } from "effect"
 import { sameCanonical } from "./lower-policy"
