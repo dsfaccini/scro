@@ -4,6 +4,7 @@
 // its checks against what the proxy process holds (docs/seam.md §5). Shared by
 // the vault page and internal/admin/render-model.test.mjs, so it uses only Web
 // Crypto and no DOM.
+import { globMatches } from "./dotenv.js";
 import { b64u, canonicalize, fromB64u, placeText, queryAdded as addedQuery, RETURN_PATH, sha256 } from "./vault.js";
 
 const utf8 = new TextEncoder();
@@ -1036,10 +1037,12 @@ const AUTH_PATH_SEGMENTS = new Set([
   "signing", "impersonate", "sudo", "admin",
 ]);
 
+// isAuthBearingPath reports whether rule path names an auth-bearing word, or
+// holds a glob such as "tok*" that takes one. A whole "*" does not count.
 export function isAuthBearingPath(path) {
   if (typeof path !== "string") return false;
   const parts = path.toLowerCase().split(/[/._:-]+/).filter(Boolean);
-  return parts.some((p) => AUTH_PATH_SEGMENTS.has(p));
+  return parts.some((p) => AUTH_PATH_SEGMENTS.has(p) || (/[^*]/.test(p) && p.includes("*") && [...AUTH_PATH_SEGMENTS].some((word) => globMatches(p, word))));
 }
 
 function canonicalRuleHost(host) {

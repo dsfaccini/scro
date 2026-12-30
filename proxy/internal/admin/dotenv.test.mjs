@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
-  mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow,
+  mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow, globMatches,
   presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
   unknownMethod, upgradeRules, wipe,
 } from "./assets/dotenv.js";
@@ -1051,6 +1051,9 @@ test("presetAskUpdateRules removes allow rules shadowed by preset ask rules and 
   assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" }, { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
   assert.equal(askRuleShadowsAllow({ methods: [], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: ["WEBSOCKET"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
   assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: [], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  const covers = (a, b) => askRuleShadowsAllow({ methods: ["*"], host: "a.example", path: a }, { methods: ["GET"], host: "a.example", path: b });
+  for (const [a, b] of [["/app-*", "/app-*"], ["/app-*", "/app-b*"], ["/a*", "/a*b"], ["/*", "/app-*"], ["/app-*", "/app-x"], ["/app-*/**", "/app-b*/x/**"]]) assert.equal(covers(a, b), true, `${a} ${b}`);
+  for (const [a, b] of [["/app-b*", "/app-*"], ["/app-*", "/*"], ["/a*b", "/a*"], ["/app-x", "/app-*"], ["/app-*", "/app-*/**"]]) assert.equal(covers(a, b), false, `${a} ${b}`);
 });
 
 // ---- the routes rules open (docs/design/websocket.md §3, §8.3) ----
@@ -1159,6 +1162,24 @@ test("mintNoteWarnings: a rules change warns of each mint note its rules open th
   assert.deepEqual(mintNoteWarnings(served, narrowed("/v1/convai/conversation/token"), eleven), []);
   // An ask rule lets the route through once approved, so it warns too.
   assert.equal(mintNoteWarnings(served, { ...noTokens, ask: [anyRule("generativelanguage.googleapis.com", "/v1beta/auth_tokens")] }, gemini).length, 1);
+});
+
+test("mintNoteWarnings reads a glob within a segment as the routes it takes", () => {
+  const note = (path) => [{ mint_notes: [{ kind: "unbounded", method: "POST", host: "a.example", path }] }];
+  const rules = (allow, deny = []) => ({ allow: [{ host: "a.example", methods: ["*"], path: allow }], deny: deny.map((path) => ({ host: "a.example", methods: ["*"], path })) });
+  const warns = (path, ...r) => mintNoteWarnings(note(path), rules(...r)).length === 1;
+  assert.equal(warns("/v1/tokens", "/v1/tok*"), true);
+  assert.equal(warns("/v1/tokens", "/v1/app*"), false);
+  assert.equal(warns("/v1/tokens", "/v1/**", ["/v1/tok*"]), false);
+  assert.equal(warns("/v1/tokens/*", "/v1/tokens/app-*"), true);
+  assert.equal(warns("/v1/tokens/*", "/v1/tokens/app-*", ["/v1/tokens/app-b*"]), true);
+  assert.equal(warns("/v1/tokens/*", "/v1/tokens/app-*", ["/v1/tokens/a*"]), false);
+});
+
+test("globMatches never backtracks", () => {
+  const long = "a".repeat(1 << 14);
+  assert.equal(globMatches(`${"a*".repeat(1000)}b`, long), false);
+  assert.equal(globMatches(`${"*a".repeat(1000)}*b`, `${long}b`), true);
 });
 
 test("presetSocketUpdate gives a credential stored before its preset carried WebSockets the preset's rules, and clears once applied", () => {

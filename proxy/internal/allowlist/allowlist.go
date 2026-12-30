@@ -18,7 +18,9 @@ type Rule struct {
 	// Methods are uppercase HTTP methods and MethodWebSocket, or ["*"] for any
 	// HTTP method.
 	Methods []string `json:"methods"`
-	// Path is a segment glob: "*" matches one segment, a final "**" matches zero or more.
+	// Path is a segment glob: a "*" segment matches one segment, a "*" beside
+	// other characters, as in "app-*", matches zero or more characters within
+	// its segment, and a final "**" matches zero or more segments.
 	Path string `json:"path"`
 }
 
@@ -82,7 +84,7 @@ const defaultPort = "443"
 
 // Validate reports whether r is a well-formed rule: a lowercase host with an
 // optional port, uppercase methods or ["*"], and a path glob whose "**" appears
-// only as the final segment.
+// only as the whole final segment.
 func Validate(r Rule) error {
 	if r.Host != strings.ToLower(r.Host) {
 		return errors.New("host must be lowercase")
@@ -147,9 +149,8 @@ func validatePath(path string) error {
 			if i != len(segs)-1 {
 				return errors.New(`"**" is allowed only as the final segment`)
 			}
-		case s == "*":
-		case strings.Contains(s, "*"):
-			return errors.New(`"*" and "**" must be whole segments`)
+		case strings.Contains(s, "**"):
+			return errors.New(`"**" must be a whole segment`)
 		}
 		for j := 0; j < len(s); j++ {
 			if c := s[j]; c <= ' ' || c >= 0x7f || strings.IndexByte(`%\?#;`, c) >= 0 {
@@ -255,10 +256,10 @@ func MatchWithAsk(req Request, allow, ask, deny []Rule) Decision {
 	return Decision{Reason: "no allow rule matched"}
 }
 
-// ruleMatches reports whether r matches. For a deny rule, a literal segment
-// also matches that segment followed by ".suffix" or ":suffix", so neither a
-// format suffix nor a Google custom method can step around it (DECISIONS.md
-// D31, D146).
+// ruleMatches reports whether r matches. For a deny rule, a segment other than
+// "*" also matches what it matches followed by ".suffix" or ":suffix", so
+// neither a format suffix nor a Google custom method can step around it
+// (DECISIONS.md D31, D146).
 func ruleMatches(r Rule, req Request, host string, segs []string, isDeny bool) bool {
 	ruleHost, err := CanonicalHost(r.Host)
 	if err != nil || ruleHost != host || !methodMatches(r.Methods, req, isDeny) {
@@ -289,7 +290,58 @@ func segmentMatches(pattern, seg string, isDeny bool) bool {
 	if pattern == "*" || strings.EqualFold(pattern, seg) {
 		return true
 	}
+	if strings.Contains(pattern, "*") {
+		// Request.EncodedSlash leaves a "/" in seg. The "*" of an allow rule
+		// never matches it; that of a deny rule does, so an encoded "/" cannot
+		// step around the rule.
+		if !isDeny && strings.Contains(seg, "/") {
+			return false
+		}
+		pattern, seg = strings.Map(foldRune, pattern), strings.Map(foldRune, seg)
+		return globMatches(pattern, seg) || isDeny && (globMatches(pattern+".*", seg) || globMatches(pattern+":*", seg))
+	}
 	return isDeny && len(seg) > len(pattern) && (seg[len(pattern)] == '.' || seg[len(pattern)] == ':') && strings.EqualFold(pattern, seg[:len(pattern)])
+}
+
+// foldRune folds r as strings.EqualFold does against an ASCII pattern: besides
+// the uppercase letters, U+017F folds to "s" and U+212A to "k".
+func foldRune(r rune) rune {
+	switch {
+	case r >= 'A' && r <= 'Z':
+		return r + 'a' - 'A'
+	case r == '\u017f':
+		return 's'
+	case r == '\u212a':
+		return 'k'
+	}
+	return r
+}
+
+// globMatches reports whether pattern, each "*" of which matches zero or more
+// bytes, matches all of s. It takes the leftmost place of each literal part
+// and never backtracks, so it runs in linear time.
+func globMatches(pattern, s string) bool {
+	parts := strings.Split(pattern, "*")
+	last := len(parts) - 1
+	if last == 0 {
+		return pattern == s
+	}
+	s, ok := strings.CutPrefix(s, parts[0])
+	if !ok {
+		return false
+	}
+	s, ok = strings.CutSuffix(s, parts[last])
+	if !ok {
+		return false
+	}
+	for _, part := range parts[1:last] {
+		i := strings.Index(s, part)
+		if i < 0 {
+			return false
+		}
+		s = s[i+len(part):]
+	}
+	return true
 }
 
 // methodMatches compares case-insensitively. HEAD also matches a rule that

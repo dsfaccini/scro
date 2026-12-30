@@ -11,6 +11,7 @@ import { UsageError } from "../operations"
 import { hostNameValid } from "../setup/mint-request"
 import { escapeTerminal as e } from "../terminal"
 import { sentence, waitAnswered } from "./request-key"
+import { validatePathForm } from "./rules"
 import { type Injection, keyPaths, mergePlacements, parseInjection, parseRule, RequestReply, type Rule } from "./wire"
 
 const RulesProposalReply = Schema.Struct({ ...RequestReply.fields, url: Schema.String })
@@ -21,7 +22,6 @@ const lowercaseCredentialIdPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const ruleMethods: ReadonlySet<string> = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "WEBSOCKET", "*"])
 const httpTokenPattern = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const basicUserPattern = /^[\x20-\x39\x3b-\x7e]{1,64}$/
-const forbiddenPathChars = new Set(["%", "\\", "?", "#", ";"])
 const maxRulesPerList = 128
 const maxProposalHosts = 16
 const maxPlacementsPerHost = 8
@@ -58,30 +58,6 @@ export const validateHostForm = (raw: string): HostValidation => {
     }
   }
   return { ok: true, host: trimmed, canonical: `${name}:${port}` }
-}
-
-const validatePathForm = (path: string): string | undefined => {
-  if (!path.startsWith("/")) return 'path must start with "/"'
-  if (path === "/") return undefined
-  const segments = path.slice(1).split("/")
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i] ?? ""
-    if (seg === "") return "path must not contain empty segments or a trailing slash"
-    if (seg === "." || seg === "..") return "path must not contain dot segments"
-    if (seg === "**") {
-      if (i !== segments.length - 1) return '"**" is allowed only as the final segment'
-    } else if (seg !== "*" && seg.includes("*")) {
-      return '"*" and "**" must be whole segments'
-    }
-    for (let j = 0; j < seg.length; j += 1) {
-      const code = seg.charCodeAt(j)
-      const ch = seg.charAt(j)
-      if (code <= 0x20 || code >= 0x7f || forbiddenPathChars.has(ch)) {
-        return `path contains a forbidden character ${JSON.stringify(ch)}`
-      }
-    }
-  }
-  return undefined
 }
 
 /**

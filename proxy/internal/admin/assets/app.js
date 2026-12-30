@@ -1367,7 +1367,7 @@ const RULE_TOPICS = {
 
 function ruleTopic(r) {
   if (r.methods.every((m) => m === SOCKET_METHOD)) return "WebSockets";
-  const words = r.path.split("/").filter((s) => s && !s.includes("*"));
+  const words = r.path.split("/").filter((s) => s && s !== "*" && s !== "**");
   if (!words.length) return r.methods.includes("*") ? `all of ${r.host}` : `${r.methods.join(" ")} on all of ${r.host}`;
   const last = words[words.length - 1];
   const topic = RULE_TOPICS[words.slice(-2).join("/")] || RULE_TOPICS[last];
