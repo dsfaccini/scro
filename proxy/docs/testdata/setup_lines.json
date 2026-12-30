@@ -6155,6 +6155,226 @@
       "host_params": {}
     },
     {
+      "name": "npm",
+      "title": "npm",
+      "allow": [
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/npm/v1/security/advisories/bulk"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/npm/v1/security/audits/quick"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "GET"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/stage/package/**"
+        }
+      ],
+      "deny": [
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/-/npm/v1/tokens/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/-/npm/v1/oidc/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/npm/v1/user"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/-/org/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/-/team/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/-/user/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/v1/login"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "PUT"
+          ],
+          "path": "/-/v1/login"
+        }
+      ],
+      "inject": [
+        {
+          "host": "registry.npmjs.org",
+          "scheme": "bearer"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
+      "name": "pypi",
+      "title": "PyPI",
+      "allow": [],
+      "deny": [],
+      "inject": [
+        {
+          "host": "upload.pypi.org",
+          "scheme": "basic",
+          "name": "__token__"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [
+        "export TWINE_USERNAME=__token__"
+      ],
+      "host_params": {}
+    },
+    {
+      "name": "testpypi",
+      "title": "TestPyPI",
+      "allow": [
+        {
+          "host": "test.pypi.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/legacy"
+        }
+      ],
+      "deny": [
+        {
+          "host": "test.pypi.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/_/oidc/**"
+        }
+      ],
+      "inject": [
+        {
+          "host": "test.pypi.org",
+          "scheme": "basic",
+          "name": "__token__"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [
+        "export TWINE_USERNAME=__token__"
+      ],
+      "host_params": {}
+    },
+    {
+      "name": "crates-io",
+      "title": "crates.io",
+      "allow": [
+        {
+          "host": "crates.io",
+          "methods": [
+            "GET"
+          ],
+          "path": "/api/v1/crates/**"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "GET"
+          ],
+          "path": "/api/v1/users/**"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "GET"
+          ],
+          "path": "/api/v1/summary"
+        }
+      ],
+      "deny": [
+        {
+          "host": "crates.io",
+          "methods": [
+            "PUT"
+          ],
+          "path": "/api/v1/crates/*/owners"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/api/v1/crates/*/owners"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/v1/me/tokens/**"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/v1/trusted_publishing/**"
+        }
+      ],
+      "inject": [
+        {
+          "host": "crates.io",
+          "scheme": "header",
+          "name": "Authorization"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
       "name": "mcp",
       "title": "MCP server",
       "allow": [],

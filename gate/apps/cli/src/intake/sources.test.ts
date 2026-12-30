@@ -1,4 +1,4 @@
-import { existsSync, symlinkSync } from "node:fs"
+import { existsSync, readFileSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
@@ -7,6 +7,8 @@ import type { Discovery } from "./source"
 import { awsSource } from "./sources/aws"
 import { dotenvSource, parseDotenv } from "./sources/dotenv"
 import { ghSource } from "./sources/gh"
+import { cargoSource, npmSource, pypiSource } from "./sources/registries"
+import { rewriteFile } from "./rewrite"
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 
@@ -341,6 +343,112 @@ describe("the gh source", () => {
         found: [],
         skipped: [["gh auth token", join(f.bin, "gh"), 0, "gh answers with a scro placeholder for github.com; scro holds the token"]],
       })
+    }),
+  )
+})
+
+/** The file once every value `d` found in it is its placeholder. */
+const rewritten = (path: string, d: Discovery) =>
+  rewriteFile(
+    path,
+    d.candidates.flatMap((c) => (c.place._tag === "FileValue" ? [{ ...c.place, placeholder: "scro-x" }] : [])),
+  ).pipe(Effect.map(() => readFileSync(path, "utf8")))
+
+describe("the package registry sources", () => {
+  it.effect("read npm's token for the public registry, and leave variables and other registries", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const path = f.write(
+        "home/.npmrc",
+        [
+          "; a comment",
+          "registry=https://registry.npmjs.org/",
+          "//registry.npmjs.org/:_authToken=npm_old",
+          '//registry.npmjs.org/:_authToken = "npm_new" ; mine',
+          "//npm.pkg.github.com/:_authToken=${NPM_TOKEN}",
+          "//npm.example.com/:_authToken=other",
+          "//registry.npmjs.org/:_password=cGFzcw==",
+          "",
+        ].join("\n"),
+      )
+      const d = yield* npmSource.discover({ paths: [] }).pipe(Effect.provide(f.layer()))
+      assert.deepStrictEqual(view(d), {
+        found: [["~/.npmrc", "[registry.npmjs.org] _authToken", "npm_new"]],
+        skipped: [
+          ["~/.npmrc", "//npm.example.com/:_authToken", 6, "a login for a registry scro key import does not know"],
+          ["~/.npmrc", "//registry.npmjs.org/:_password", 7, "a password login; make a granular access token on npmjs.com"],
+          ["~/.npmrc", "[registry.npmjs.org] _authToken", 3, "set again on line 4; the last one wins, and this line stays on disk"],
+        ],
+      })
+      assert.include(yield* rewritten(path, d), '//registry.npmjs.org/:_authToken = "scro-x" ; mine\n')
+    }),
+  )
+
+  it.effect("read the PyPI and TestPyPI tokens, and leave passwords, other hosts and other sections", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const path = f.write(
+        "home/.pypirc",
+        [
+          "[distutils]",
+          "index-servers = pypi",
+          "[pypi]",
+          "username = __token__",
+          "password = pypi-one",
+          "[testpypi]",
+          "repository: https://test.pypi.org/legacy/",
+          "password: pypi-two",
+          "[work]",
+          "password = secret",
+          "",
+        ].join("\n"),
+      )
+      const d = yield* pypiSource.discover({ paths: [] }).pipe(Effect.provide(f.layer()))
+      assert.deepStrictEqual(view(d), {
+        found: [
+          ["~/.pypirc", "[pypi] password", "pypi-one"],
+          ["~/.pypirc", "[testpypi] password", "pypi-two"],
+        ],
+        skipped: [["~/.pypirc", "[work] password", 10, "a section scro key import does not know; it reads [pypi] and [testpypi]"]],
+      })
+      assert.include(yield* rewritten(path, d), "password = scro-x\n[testpypi]\nrepository: https://test.pypi.org/legacy/\npassword: scro-x\n")
+
+      f.write("home/.pypirc", "[pypi]\nusername = octo\npassword = hunter2\n[testpypi]\nrepository = https://pypi.example.com/legacy/\npassword = pypi-x\n")
+      assert.deepStrictEqual(view(yield* pypiSource.discover({ paths: [] }).pipe(Effect.provide(f.layer()))), {
+        found: [],
+        skipped: [
+          ["~/.pypirc", "[pypi] password", 3, "a password login; make an API token, whose username is __token__"],
+          ["~/.pypirc", "[testpypi] password", 6, "its repository is not on test.pypi.org"],
+        ],
+      })
+    }),
+  )
+
+  it.effect("read Cargo's crates.io token, keep its quotes, and leave other registries and symlinks", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      const path = f.write("home/.cargo/credentials.toml", '[registry]\ntoken = "cio_one" # mine\n\n[registries.work]\ntoken = "w"\n')
+      symlinkSync(path, join(f.home, ".cargo", "credentials"))
+      const d = yield* cargoSource.discover({ paths: [] }).pipe(Effect.provide(f.layer()))
+      assert.deepStrictEqual(view(d), {
+        found: [["~/.cargo/credentials.toml", "[registry] token", "cio_one"]],
+        skipped: [
+          ["~/.cargo/credentials.toml", "[registries.work] token", 5, "scro key import reads only the token of [registry], for crates.io"],
+          ["~/.cargo/credentials", "", 0, "a symlink, which scro key import does not rewrite"],
+        ],
+        leftBehind: [],
+      })
+      assert.strictEqual(yield* rewritten(path, d), '[registry]\ntoken = "scro-x" # mine\n\n[registries.work]\ntoken = "w"\n')
+    }),
+  )
+
+  it.effect("find nothing on a machine without the files", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      for (const source of [npmSource, pypiSource, cargoSource]) {
+        const d = yield* source.discover({ paths: [] }).pipe(Effect.provide(f.layer()))
+        assert.strictEqual(d.candidates.length + d.skipped.length, 0, source.id)
+      }
     }),
   )
 })

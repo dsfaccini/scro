@@ -77,7 +77,8 @@ scro CLI / MCP ──HTTPS_PROXY───▶ agent host ──signed machine nam
   machine token to a hardware or OS-isolated P-256 key under `_scro`/`scro`, or
   a direct machine token where no forwarder is installed), plus a placeholder
   `GH_TOKEN` and placeholder AWS keys. No GitHub token, no AWS key, no passkey.
-  `scro key import` moves keys from `.env` files and `~/.aws/credentials` into
+  `scro key import` moves keys from `.env` files, `~/.aws/credentials`,
+  `~/.npmrc`, `~/.pypirc` and `~/.cargo/credentials.toml` into
   the vault; `scro setup aws` points the AWS SDKs at S3's path-style hosts;
   `scro github token-url` prints GitHub's token page, filled in as the vault
   page fills it, and `scro cloudflare token-url --permission dns:edit`

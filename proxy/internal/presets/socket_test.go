@@ -310,6 +310,23 @@ func TestDenyNotes(t *testing.T) {
 			"* api.scaleway.com/secret-manager/**",
 			"* api.scaleway.com/k8s/*/regions/*/clusters/*/kubeconfig",
 		},
+		"npm": {
+			"* registry.npmjs.org/-/npm/v1/tokens/**",
+			"* registry.npmjs.org/-/npm/v1/oidc/**",
+			"POST registry.npmjs.org/-/npm/v1/user",
+			"* registry.npmjs.org/-/org/**",
+			"* registry.npmjs.org/-/team/**",
+			"* registry.npmjs.org/-/user/**",
+			"POST registry.npmjs.org/-/v1/login",
+			"PUT registry.npmjs.org/-/v1/login",
+		},
+		"testpypi": {"* test.pypi.org/_/oidc/**"},
+		"crates-io": {
+			"PUT crates.io/api/v1/crates/*/owners",
+			"DELETE crates.io/api/v1/crates/*/owners",
+			"* crates.io/api/v1/me/tokens/**",
+			"* crates.io/api/v1/trusted_publishing/**",
+		},
 	}
 	for _, p := range All() {
 		var got []string

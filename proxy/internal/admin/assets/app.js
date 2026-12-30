@@ -7,7 +7,7 @@ import { qrMatrix, qrPath } from "./qr.js";
 import * as rm from "./render-model.js";
 import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
-  anyHost, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup,
+  anyHost, askMember, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup,
   gatewayKeyHost, gatewayPlaceholder, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
@@ -3618,7 +3618,7 @@ function presetMatches(query) {
   const q = query.toLowerCase();
   if (!q) return SUGGESTED_PRESETS.map((name) => presets.find((p) => p.name === name)).filter(Boolean);
   const host = (s) => (q.includes(".") ? s : s.slice(0, s.lastIndexOf(".")));
-  const found = presets.filter((p) => [presetTitle(p), p.name, ...p.allow.map((r) => host(r.host)), ...(p.env || [])].some((s) => String(s).toLowerCase().includes(q)));
+  const found = presets.filter((p) => [presetTitle(p), p.name, ...allowAndAsk(p).map((r) => host(r.host)), ...(p.env || [])].some((s) => String(s).toLowerCase().includes(q)));
   const prefix = (p) => presetTitle(p).toLowerCase().startsWith(q);
   return [...found.filter(prefix), ...found.filter((p) => !prefix(p))];
 }
@@ -3637,7 +3637,7 @@ function renderChoices() {
   const rows = [
     ...presets.map((p) => [p.name, presetTitle(p), anyHost(p) ? sub("On the admin host you name.") : hasTemplates(p)
       ? sub(`${andList(presetServices(p).map(serviceTitle).filter(Boolean))}${rootPreset(p) ? "." : ", in the regions you pick."}`)
-      : sub([...new Set(p.allow.map((r) => r.host))].join(", "), true),
+      : sub([...new Set(allowAndAsk(p).map((r) => r.host))].join(", "), true),
       null, () => chooseCredential(p)]),
     ["custom", "Custom", sub("Any other API: you write the hosts and rules."), null, () => chooseCredential(null)],
     ["dotenv", "Paste a .env file", sub("Several API keys at once, with two passkey taps."), null, openImport],
@@ -4493,6 +4493,31 @@ const ROTATION = {
     label: "Meta Model API docs",
     how: "create or mint a new Meta Model API key, store it here with Edit secret so clients keep sending the placeholder, then revoke the old key.",
   },
+  // A token's value cannot change: create one, then delete the old one
+  // (docs.npmjs.com/creating-and-viewing-access-tokens).
+  npm: {
+    href: "https://www.npmjs.com/settings/~/tokens",
+    label: "npm access tokens",
+    how: "create a granular token for the same packages, store it here with Edit secret, then delete the old one.",
+  },
+  // API tokens are listed on the account settings page (pypi.org/help/#apitoken).
+  pypi: {
+    href: "https://pypi.org/manage/account/#api-tokens",
+    label: "PyPI API tokens",
+    how: "create a token with the same project scope, store it here with Edit secret, then remove the old one.",
+  },
+  testpypi: {
+    href: "https://test.pypi.org/manage/account/#api-tokens",
+    label: "TestPyPI API tokens",
+    how: "create a token with the same project scope, store it here with Edit secret, then remove the old one.",
+  },
+  // crates.io/settings/tokens lists, creates and revokes tokens
+  // (doc.rust-lang.org/cargo/reference/publishing.html).
+  "crates-io": {
+    href: "https://crates.io/settings/tokens",
+    label: "crates.io API tokens",
+    how: "create a token with the same scopes and crates, store it here with Edit secret, then revoke the old one.",
+  },
   // Google Search Console uses a dedicated service account JSON key or OAuth
   // root kept separate from broad gcp ADC.
   "google-search-console": {
@@ -4530,9 +4555,12 @@ function hostFor(p, c, hosts) {
   return c.keyHost ? { host: c.keyHost, key: true } : null;
 }
 
-// presetRules are preset p's allow rules, deny rules and injections, with the
+// presetRules are preset p's allow, ask and deny rules and injections, with the
 // host of a base URL in the file in place of p's hosts.
-const presetRules = (p, host) => (host && host.host ? rehost(p, host.host) : { allow: p.allow, deny: p.deny, inject: p.inject });
+const presetRules = (p, host) => (host && host.host ? rehost(p, host.host) : { allow: p.allow, ...askMember(p.ask), deny: p.deny, inject: p.inject });
+
+// allowAndAsk are the rules that let a request through, alone or once approved.
+const allowAndAsk = (rules) => [...(rules.allow || []), ...(rules.ask || [])];
 
 // readReview parses the source and keeps names, lines and value lengths only;
 // a base URL's host is not secret and is kept.
@@ -4551,7 +4579,7 @@ function readReview() {
       }
       // A row's key is its planned credential id, unique in the plan.
       const host = hostFor(p, c, plan.hosts);
-      creds.push({ key: c.id, preset: c.preset, id: c.id, names: c.names, lines: c.lines, length: c.value.length, host, allow: presetRules(p, host).allow, keyHost: c.keyHost || null, regions: c.regions || [] });
+      creds.push({ key: c.id, preset: c.preset, id: c.id, names: c.names, lines: c.lines, length: c.value.length, host, uses: allowAndAsk(presetRules(p, host)), keyHost: c.keyHost || null, regions: c.regions || [] });
     }
     const left = [...unmapped, ...plan.settings.map((s) => ({ ...s, reason: "marked a secret by you", setting: true }))];
     const ignored = (u) => (imp.moved.get(u.name) ?? (u.setting ? "settings" : "unmapped")) === "settings";
@@ -4871,7 +4899,7 @@ function hostNote(c) {
   if (!c.host.host) {
     return h("p", { class: "meta" }, `${c.host.name}, line ${c.host.line}: ${c.host.reason}, so the key goes to the preset's hosts.`);
   }
-  const own = c.host.host === c.keyHost || servedPreset(c.preset).allow.some((r) => r.host === c.host.host);
+  const own = c.host.host === c.keyHost || allowAndAsk(servedPreset(c.preset)).some((r) => r.host === c.host.host);
   return h("p", { class: own ? "meta" : "meta warn-text" },
     "Sends the key only to ", host, `, from ${c.host.name}, line ${c.host.line}`,
     own ? ". " : `, which is not a host of the preset${c.keyHost ? " or of the key" : ""}. Keep it only if you set that URL yourself. `,
@@ -4882,11 +4910,11 @@ function hostNote(c) {
     } }, c.keyHost ? "Use the key's own host" : "Use the preset's hosts"));
 }
 
-// importProblem says why a row of preset p, whose credential gets allow rules
-// allow, cannot be stored under its id, with its placeholder names or, for a
+// importProblem says why a row of preset p, whose credential gets the allow
+// and ask rules uses, cannot be stored under its id, with its placeholder names or, for a
 // preset with host templates, in its regions, or null. A credential with a
 // gate is stored only as a new one (C31), and its placeholder must be its own.
-function importProblem(row, ids, p, allow) {
+function importProblem(row, ids, p, uses) {
   try {
     parseEnv(row.env);
   } catch (err) {
@@ -4900,7 +4928,7 @@ function importProblem(row, ids, p, allow) {
   if (!stored && row.id !== row.newId) return `${row.id} is no longer stored. Store this one as a new credential.`;
   const labelProblem = textProblem("label", rowLabel(row), 100);
   if (labelProblem) return `Label: ${labelProblem}.`;
-  const holder = heldBy(proposePlaceholder({ allow, inject: p && p.inject }, row.id), row.id);
+  const holder = heldBy(proposePlaceholder({ allow: uses, inject: p && p.inject }, row.id), row.id);
   if (holder) return `The stored ${holder.id} holds the placeholder the page builds from the preset and this id.`;
   if (hasTemplates(p)) {
     const regions = words(row.regions);
@@ -4931,7 +4959,7 @@ function updateImport() {
   for (const c of imp.review.credentials) {
     const row = imp.rows.get(c.key);
     if (!row.status) continue;
-    const problem = row.selected ? importProblem(row, ids, servedPreset(c.preset), c.allow) : null;
+    const problem = row.selected ? importProblem(row, ids, servedPreset(c.preset), c.uses) : null;
     const refused = imp.failed && imp.failed.key === c.key ? imp.failed.message : null;
     if (problem) problems += 1;
     markRow(row, problem);
@@ -4972,7 +5000,7 @@ async function storeImport() {
   if (!picked.length) throw new PageError("bad_request", "tick at least one key to store");
   if (picked.length > v.PUT_MANY_MAX) throw new PageError("bad_request", `an import stores at most ${v.PUT_MANY_MAX} credentials`);
   for (const [key, row] of picked) {
-    const problem = importProblem(row, ids, servedPreset(row.preset), reviewed.get(key).allow);
+    const problem = importProblem(row, ids, servedPreset(row.preset), reviewed.get(key).uses);
     if (problem) throw new PageError("bad_request", `${row.id}: ${problem}`);
   }
   imp.failed = null;
@@ -5002,11 +5030,12 @@ async function storeImport() {
       // every service. The credential carries its preset's gate (C4), which
       // only an AWS key pair has here (C31).
       const rules = hasTemplates(p) ? fillPreset(p, { [REGION]: words(row.regions) }) : presetRules(p, host);
-      if (importRefuses(rules.allow)) throw new PageError("bad_request", `${row.id}: ${host && host.name ? host.name : row.id} names a host of a preset with a gate, which an import never stores`);
+      if (importRefuses(allowAndAsk(rules))) throw new PageError("bad_request", `${row.id}: ${host && host.name ? host.name : row.id} names a host of a preset with a gate, which an import never stores`);
       items.push({
         id: row.id,
         ciphertext: await v.sealCredential(vaultKey, row.id, c.value),
         allow: rules.allow,
+        ...askMember(rules.ask),
         deny: rules.deny,
         inject: rules.inject,
         gate: p.gate,
@@ -5350,7 +5379,7 @@ function planIntake(entries) {
         if (g) g.entries.push(e);
         else groups.push({ value: e.value, entries: [e] });
       }
-      credentials.push({ key: preset, preset, id: preset, groups: groups.map((g) => g.entries.map((e) => ({ ...place(e), env: e.name }))) });
+      credentials.push({ key: preset, preset, id: preset, groups: groups.map((g) => g.entries.map((e) => ({ ...place(e), env: entryEnv(e.name) }))) });
     }
     credentials.sort((a, b) => (a.preset < b.preset ? -1 : a.preset > b.preset ? 1 : 0));
     r.unmapped.sort((a, b) => a.index - b.index);
@@ -5506,7 +5535,7 @@ function intakeRow(c) {
 // placeholder, and the seal maps the entry to it.
 function intakeProblem(c, row, ids) {
   const p = servedPreset(c.preset);
-  const problem = importProblem(row, ids, p, p.allow);
+  const problem = importProblem(row, ids, p, allowAndAsk(p));
   if (problem) return problem;
   const picked = rowEntries(c);
   if (!picked) return "Pick the key to seal.";
@@ -5583,13 +5612,14 @@ async function sealIntake() {
       const joined = pair ? pairAws(opened).pairs[0] : pscalePair ? pairPlanetScale(opened).pairs[0] : null;
       if ((pair || pscalePair) && !joined) throw new PageError("intake_changed", "the upload no longer holds that key pair; review it again");
       const rules = hasTemplates(p) ? fillPreset(p, { [REGION]: words(row.regions) }) : p;
-      if (importRefuses(rules.allow)) throw new PageError("bad_request", `${row.id}: a host of a preset with a gate is never sealed through the intake`);
+      if (importRefuses(allowAndAsk(rules))) throw new PageError("bad_request", `${row.id}: a host of a preset with a gate is never sealed through the intake`);
       const stored = credentials.find((x) => x.id === row.id);
       try {
         items.push({
           id: row.id,
           ciphertext: await v.sealCredential(vaultKey, row.id, joined ? joined.value : opened[0].value),
           allow: rules.allow,
+          ...askMember(rules.ask),
           deny: rules.deny,
           inject: rules.inject,
           gate: p.gate,
@@ -6784,18 +6814,18 @@ const proxySuffix = (host) => `@${host}:${proxyPort()}`;
 // The page's own wrappers of the setup line helpers of dotenv.js, over the
 // served presets and status and the stored credentials.
 const presetsOf = (c) => presetsNaming(presetCache, c);
-const presetPart = (allow, inject, chosen) => presetPartOf(presetCache, allow, inject, chosen);
+const presetPart = (rules, inject, chosen) => presetPartOf(presetCache, rules, inject, chosen);
 const placeholderOf = (c) => placeholderOfIn(presetCache, c);
 const setupNames = () => setupNamesOf(presetCache);
 const placeholderLines = (pairs) => placeholderLinesOf(presetCache, pairs);
 
 // proposePlaceholder is the placeholder the page gives a credential with
-// rules, its allow rules and injections, and id id, {preset part}-{id}
+// rules, its allow and ask rules and injections, and id id, {preset part}-{id}
 // (import-and-mint.md §1), or "" for none when that breaks the proxy
 // process's rule. chosen names the preset the person picked, if any. The
 // person never types one.
 function proposePlaceholder(rules, id, chosen) {
-  const p = credentialPlaceholder(presetPart(rules.allow, rules.inject, chosen), id);
+  const p = credentialPlaceholder(presetPart(allowAndAsk(rules), rules.inject, chosen), id);
   return v.placeholderValid(p) ? p : "";
 }
 // heldBy is the stored credential other than id that holds placeholder p, or
@@ -9535,7 +9565,7 @@ function keyRules(k) {
       ...((k.offer.fields || []).length ? { fields: k.offer.fields } : {}),
     };
   }
-  const base = hasTemplates(p) ? fillPreset(p, { [offerParam(p)]: k.offer.regions }) : { allow: p.allow, deny: p.deny, inject: p.inject };
+  const base = hasTemplates(p) ? fillPreset(p, { [offerParam(p)]: k.offer.regions }) : { allow: p.allow, ...askMember(p.ask), deny: p.deny, inject: p.inject };
   const key = (r) => v.canonicalize(r);
   const dropped = new Set(k.offer.drop_deny.map(key));
   const have = new Set(base.allow.map(key));
@@ -10746,9 +10776,9 @@ async function answeringOffer(requestId) {
 // templates.
 function storedOfPreset(p, r, token) {
   if (hasTemplates(p)) return null;
-  const hosts = new Set(p.allow.map((x) => x.host));
+  const hosts = new Set(allowAndAsk(p).map((x) => x.host));
   const env = requestEnv(r);
-  return credentials.find((c) => c.allow.some((x) => hosts.has(x.host)) && !(token && token.credentials.includes(c.id))
+  return credentials.find((c) => allowAndAsk(c).some((x) => hosts.has(x.host)) && !(token && token.credentials.includes(c.id))
     && env.every((n) => (c.env || []).includes(n))) || null;
 }
 
@@ -15785,7 +15815,7 @@ function openInfo(title, ...nodes) {
 // serviceOf names what a credential is for: its preset, else its first host.
 function serviceOf(c) {
   const p = presetsOf(c)[0];
-  return p ? presetTitle(p) : (c.allow[0] && c.allow[0].host) || "";
+  return p ? presetTitle(p) : (allowAndAsk(c)[0] || { host: "" }).host;
 }
 
 // providerIdName names the provider id of a credential's key hint (C472).

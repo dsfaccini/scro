@@ -200,10 +200,10 @@ describe("scro doctor (A2)", () => {
         `  gh auth token: ${join(f.bin, "gh")}: a GitHub token gh holds for github.com. If the agents need GitHub, first store a new fine-grained token in the vault. Then run env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN ${join(f.bin, "gh")} auth logout --no-revoke --hostname github.com, with --user NAME when gh holds several accounts. Without --no-revoke, gh also revokes the token at GitHub, a copy in the vault included; gh before 2.106.0 revokes nothing and has no --no-revoke, so drop the flag there.`,
         "  ~/.git-credentials line 1: github.com: a password or token for github.com. Delete the line; the proxy process attaches the token for the hosts it holds one for.",
         "  ~/.netrc: machine api.example.com: a password for api.example.com. Delete its password.",
-        "  ~/.npmrc line 1: //registry.npmjs.org/:_authToken: an npm token or password. Delete the line.",
+        "  ~/.npmrc line 1: //registry.npmjs.org/:_authToken: an npm token or password. scro key import --source npm moves it into the vault and leaves a placeholder.",
         "  ~/.docker/config.json: ghcr.io: a login for ghcr.io. Run docker logout ghcr.io.",
-        "  ~/.pypirc line 3: [pypi] password: a PyPI password or token. Delete the line.",
-        "  ~/.cargo/credentials.toml line 2: token: a crates.io token. Run cargo logout.",
+        "  ~/.pypirc line 3: [pypi] password: a PyPI password or token. scro key import --source pypi moves it into the vault and leaves a placeholder.",
+        "  ~/.cargo/credentials.toml line 2: token: a Cargo registry token. scro key import --source cargo moves it into the vault and leaves a placeholder.",
         "  ~/.cache/huggingface/token: a Hugging Face token. Run hf auth logout, or delete the file.",
         "Store each token you need in the vault, then fix or remove each bypass here. scro doctor prints no value.",
         result.out.at(-2) ?? "",
@@ -217,6 +217,19 @@ describe("scro doctor (A2)", () => {
         const printed = [...output.out, ...output.err].join("\n")
         for (const [name, value] of Object.entries(secrets)) assert.notInclude(printed, value, name)
       }
+    }),
+  )
+
+  it.effect("leaves an npm line whose quoted value the import replaced, and names the registry flag for another Cargo registry", () =>
+    Effect.gen(function* () {
+      const f = fixture()
+      f.write("home/.npmrc", '//registry.npmjs.org/:_authToken = "scro-npm-000000000000000000001" ; mine\n')
+      f.write("home/.cargo/credentials.toml", '[registries.work]\ntoken = "w-secret"\n')
+      const result = yield* run({}, f)
+      const printed = result.out.join("\n")
+      assert.include(printed, "1 bypass on this machine")
+      assert.include(printed, "Run cargo logout, with --registry NAME for a registry other than crates.io.")
+      assert.notInclude(printed, "w-secret")
     }),
   )
 

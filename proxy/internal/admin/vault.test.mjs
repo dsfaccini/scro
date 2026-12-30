@@ -115,6 +115,10 @@ test("credential.put_many refuses what the proxy process refuses", async () => {
   const gated = await v.putManyAction([{ ...item("a"), gate: "github" }]);
   assert.equal(gated.action.credentials[0].gate, "github");
   assert.equal("authorizer" in gated.action.credentials[0], false);
+  // So are the ask rules, without which a key would run unasked.
+  const rule = { host: "a.example", methods: ["POST"], path: "/x" };
+  const asking = await v.putManyAction([{ ...item("a"), ask: [rule] }, { ...item("b"), ask: [] }]);
+  assert.deepEqual(asking.action.credentials.map((c) => c.ask), [[rule], undefined]);
   // A placeholder and a folder are members only when set (docs/formats.md).
   const placed = await v.putManyAction([{ ...item("a"), placeholder: "scro-a", folder: "folder-1" }, { ...item("b"), placeholder: "", folder: "" }]);
   assert.deepEqual(placed.action.credentials.map((c) => [c.placeholder, c.folder]), [["scro-a", "folder-1"], [undefined, undefined]]);

@@ -17,6 +17,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/npm"
 	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
@@ -678,7 +679,8 @@ func (p *Proxy) writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, 
 // API's error shape, with status 200 on slack.com and the refusal's status on
 // files.slack.com (slack.RefusalBody). On api.polar.sh it takes Polar's error
 // shape with the refusal's status (polar.RefusalBody). On a host of the gate ssbroker it
-// takes the broker's error shape (ssbroker.RefusalBody). s is the connection the request came on.
+// takes the broker's error shape (ssbroker.RefusalBody). On
+// registry.npmjs.org it adds the member npm prints (npm.RefusalBody). s is the connection the request came on.
 func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string, s *session) error {
 	status := refusals[kind].status
 	if s.fly {
@@ -720,6 +722,9 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 	}
 	if s.cloudflare {
 		return writeSimple(bw, req, status, "application/json", cloudflare.ErrorBody(cloudflare.CodeDenied, msg, ""), true)
+	}
+	if s.npm {
+		return writeSimple(bw, req, status, "application/json", npm.RefusalBody(msg), true)
 	}
 	if s.googleToken {
 		return writeSimple(bw, req, status, "application/json", gcp.OAuthError(status, msg), true)

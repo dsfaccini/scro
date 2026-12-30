@@ -19,6 +19,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/gcp"
 	"github.com/dsfaccini/scro/proxy/internal/llm"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/npm"
 	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -127,8 +128,11 @@ type headerSet struct {
 // with one (C5). On api.cloudflare.com (onCloudflare) a credential with the
 // gate cloudflare or none sends Cloudflare's declared headers instead, since
 // dropping one changes what the request does (docs/design/cloudflare.md §7.6).
-func extraHeaders(gate string, onCloudflare bool) headerSet {
+// On registry.npmjs.org (onNPM) one without a gate sends npm's.
+func extraHeaders(gate string, onCloudflare, onNPM bool) headerSet {
 	switch {
+	case onNPM && gate == "":
+		return headerSet{names: npm.DeclaredNames}
 	case onCloudflare && (gate == "" || gate == cloudflare.Gate):
 		return headerSet{names: cloudflare.DeclaredNames}
 	case gate == "":
