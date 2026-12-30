@@ -193,6 +193,14 @@ test("grant bundles vault UI: formats object-valued scope.targets and uses --des
   );
   assert.equal(bundleTargetSummary({ action: "x", later: ["a"], limit: { minutes: 1, uses: 1 } }), 'later: ["a"]');
   assert.ok(!bundleTargetSummary({ targets: { bucket: { name: "b", region: "eu-central-1" } } }).includes("[object Object]"));
+  assert.equal(
+    bundleTargetSummary({ action: "access.app_write", width: "anyOperation", targets: { account: "acc", resource: "access/app-admin" } }),
+    "anyOperation · account: acc · resource: access/app-admin (on any domain)",
+  );
+  assert.equal(
+    bundleTargetSummary({ action: "worker.route_write", width: "anyOperation", targets: { account: "acc", resource: "worker/app-admin", zone: "(unknown)" } }),
+    "anyOperation · account: acc · resource: worker/app-admin · zone: (unknown — on any zone)",
+  );
 });
 
 test("llm gate Slice 2 Vault helpers and compact (i) disclosure invariants", async () => {

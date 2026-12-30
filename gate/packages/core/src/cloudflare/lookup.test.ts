@@ -73,13 +73,13 @@ describe("the zone lookup", () => {
     )
   })
 
-  it.effect("resolves zone_id from an account-level worker.route_write body and fails closed on account mismatch", () =>
+  it.effect("resolves zone_id from an account-level worker.route_write body and fails closed on account, zone_name, or hostname mismatch", () =>
     Effect.gen(function* () {
       const fake = fakeCloudflare()
       const route = authorize({
         method: "PUT",
         url: `${A}/workers/scripts/api/routes`,
-        body: [{ pattern: "api.example.com/*", zone_id: zone, zone_name: "evil.com" }],
+        body: [{ pattern: "api.example.com/*", zone_id: zone, zone_name: "Example.COM." }],
       })
       const a = oneOf(yield* actionsOf(route, fake))
       assert.deepInclude(a, { action: "worker.route_write", zoneId: zone, zone: "example.com", account, resource: "worker/api", unresolved: [], unknown: [] })
@@ -96,6 +96,49 @@ describe("the zone lookup", () => {
       assert.strictEqual(failedAction.zone, undefined)
       assert.include(failedAction.lookupFailed ?? "", "another account")
       assert.strictEqual(evaluateCloudflare(policy, { agentId: "laptop", actions: [failedAction] }).mode, "ask")
+
+      // Conflicting zone_id + zone_name fails closed with bad-value.
+      const stagingZone = answering({ [`${api}/zones/${zone}`]: envelope({ id: zone, name: "staging.example", account: { id: account } }) })
+      const mismatchName = yield* looked(
+        authorize({
+          method: "PUT",
+          url: `${A}/workers/domains`,
+          body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone, zone_name: "prod.example" },
+        }),
+        stagingZone,
+      )
+      assert.isTrue(Result.isFailure(mismatchName))
+      if (Result.isFailure(mismatchName)) {
+        assert.strictEqual(mismatchName.failure.code, "bad-value")
+        assert.include(mismatchName.failure.message, "zone_name")
+      }
+
+      // Out-of-zone hostname alongside zone_id (without zone_name) fails closed with bad-value.
+      const outOfZoneHost = yield* looked(
+        authorize({
+          method: "PUT",
+          url: `${A}/workers/domains`,
+          body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone },
+        }),
+        stagingZone,
+      )
+      assert.isTrue(Result.isFailure(outOfZoneHost))
+      if (Result.isFailure(outOfZoneHost)) {
+        assert.strictEqual(outOfZoneHost.failure.code, "bad-value")
+        assert.include(outOfZoneHost.failure.message, "hostname or pattern")
+      }
+
+      // Out-of-zone pattern on script routes alongside zone_id fails closed with bad-value.
+      const outOfZonePattern = yield* looked(
+        authorize({
+          method: "PUT",
+          url: `${A}/workers/scripts/api/routes`,
+          body: [{ pattern: "login.prod.example/*", zone_id: zone }],
+        }),
+        stagingZone,
+      )
+      assert.isTrue(Result.isFailure(outOfZonePattern))
+      if (Result.isFailure(outOfZonePattern)) assert.strictEqual(outOfZonePattern.failure.code, "bad-value")
     }),
   )
 })

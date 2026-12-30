@@ -161,6 +161,9 @@ export interface CloudflareAction {
   readonly keys?: CloudflareKeys
   readonly record?: CloudflareRecord
   readonly worker?: CloudflareWorkerCode
+  /** Claimed zone names and route hostnames from an account-level route body, cross-checked against the zone lookup. */
+  readonly routeZoneNames?: ReadonlyArray<string>
+  readonly routeHosts?: ReadonlyArray<string>
   /** What the request may name but no one can read: doubt (§8.4). */
   readonly unknown: ReadonlyArray<CloudflareTargetKind>
   /** What `lookups` fill. The evaluator denies an action with any left. */
@@ -598,6 +601,8 @@ interface Extra {
   readonly keys?: CloudflareKeys
   readonly record?: CloudflareRecord
   readonly worker?: CloudflareWorkerCode
+  readonly routeZoneNames?: ReadonlyArray<string>
+  readonly routeHosts?: ReadonlyArray<string>
   readonly unknown?: ReadonlyArray<CloudflareTargetKind>
   readonly unresolved?: ReadonlyArray<CloudflareTargetKind>
   readonly lookups?: ReadonlyArray<CloudflareLookup>
@@ -627,6 +632,8 @@ const add = (b: Builder, action: CloudflareActionName, extra: Extra = {}): void 
     ...(extra.keys === undefined ? {} : { keys: extra.keys }),
     ...(extra.record === undefined ? {} : { record: extra.record }),
     ...(extra.worker === undefined ? {} : { worker: extra.worker }),
+    ...(extra.routeZoneNames === undefined ? {} : { routeZoneNames: extra.routeZoneNames }),
+    ...(extra.routeHosts === undefined ? {} : { routeHosts: extra.routeHosts }),
     unknown: distinct([...b.path.unknown, ...(extra.unknown ?? [])]),
     unresolved: distinct([...b.path.unresolved, ...(extra.unresolved ?? [])]),
     lookups: distinct([...b.path.lookups, ...(extra.lookups ?? [])]),
@@ -1362,19 +1369,22 @@ const safeRouteHost = (raw: string, allowWildcard: boolean): string | undefined 
 
 const readRouteEntry = (item: JsonValue, kind: "domain" | "route"): AccountRouteEntry => {
   if (typeof item === "string") {
-    if (kind !== "route") return { zoneId: undefined, zoneName: undefined, host: undefined, valid: false }
+    if (kind !== "route") refuse("bad-value", "a domain entry is not a JSON object")
     const host = safeRouteHost(item, true)
-    return { zoneId: undefined, zoneName: undefined, host, valid: host !== undefined }
+    if (host === undefined) refuse("bad-value", "a route pattern is empty or invalid")
+    return { zoneId: undefined, zoneName: undefined, host, valid: true }
   }
-  if (!isJsonObject(item)) return { zoneId: undefined, zoneName: undefined, host: undefined, valid: false }
+  if (!isJsonObject(item)) refuse("bad-value", "a route entry is not a JSON object")
   const rawZoneId = stringMember(item, "zone_id")
   const rawZoneName = stringMember(item, "zone_name")
   const rawHost = kind === "route" ? stringMember(item, "pattern") : stringMember(item, "hostname")
   const zoneId = rawZoneId === undefined ? undefined : zoneIdPattern.test(rawZoneId) ? rawZoneId : undefined
   const zoneName = rawZoneName === undefined ? undefined : safeDnsName(rawZoneName)
   const host = rawHost === undefined ? undefined : safeRouteHost(rawHost, kind === "route")
-  const valid = (rawZoneId === undefined || zoneId !== undefined) && (rawZoneName === undefined || zoneName !== undefined) && (rawHost === undefined || host !== undefined)
-  return { zoneId, zoneName, host, valid }
+  if (rawZoneId !== undefined && zoneId === undefined) refuse("bad-value", "a route zone_id is empty or invalid")
+  if (rawZoneName !== undefined && zoneName === undefined) refuse("bad-value", "a route zone_name is empty or invalid")
+  if (rawHost !== undefined && host === undefined) refuse("bad-value", `a route ${kind === "route" ? "pattern" : "hostname"} is empty or invalid`)
+  return { zoneId, zoneName, host, valid: true }
 }
 
 const accountRouteEntries = (b: Builder, body: JsonValue): ReadonlyArray<AccountRouteEntry> | undefined => {
@@ -1395,14 +1405,18 @@ const accountRouteEntries = (b: Builder, body: JsonValue): ReadonlyArray<Account
 const attachedWorker = (body: JsonValue): Extra =>
   namedInBody(stringMember(body, "service"), (service) => (isCloudflareWorker(`worker/${service}`) ? `worker/${service}` : undefined))
 
-const hostInZone = (host: string, zoneName: string): boolean => host === zoneName || host.endsWith(`.${zoneName}`)
+export const hostInZone = (host: string, zoneName: string): boolean => host === zoneName || host.endsWith(`.${zoneName}`)
 
 /**
  * Worker routes and custom domains on an account route may carry `zone_id`,
- * `zone_name`, `hostname` or `pattern` in the body. When every entry agrees on
- * one valid `zone_id`, look the zone up authoritatively on Cloudflare. An
- * unverified `zone_name` is kept only as request-supplied display text while
- * leaving `zone` in `unknown` so policy, re-checks and stop-asking fail closed.
+ * `zone_name`, `hostname` or `pattern` in the body. Empty or malformed route
+ * fields, conflicting `zone_id`s, conflicting `zone_name`s, and out-of-zone
+ * hosts fail closed with `bad-value` instead of downgrading to an unknown zone
+ * that could match a `zone: "(unknown)"` grant. When every entry agrees on one
+ * valid `zone_id`, look the zone up authoritatively on Cloudflare and verify
+ * any claimed `zone_name` or host against the lookup result. An unverified
+ * `zone_name` without `zone_id` is kept only as display text while leaving
+ * `zone` in `unknown` so policy, re-checks and stop-asking fail closed.
  */
 const accountRoute = (b: Builder, base: CloudflareActionName): void => {
   if (b.path.zoneId !== undefined) return add(b, base, {})
@@ -1413,11 +1427,30 @@ const accountRoute = (b: Builder, base: CloudflareActionName): void => {
   const worker = attach ? attachedWorker(body) : {}
   const zoneUnknown: Extra = { ...worker, unknown: ["zone", ...(worker.unknown ?? [])] }
   const entries = accountRouteEntries(b, body)
-  if (entries === undefined || entries.length === 0 || entries.some((e) => !e.valid)) return add(b, base, zoneUnknown)
+  if (entries === undefined || entries.length === 0) return add(b, base, zoneUnknown)
+  if (entries.some((e) => !e.valid)) refuse("bad-value", "a route entry has an empty or invalid zone or host field")
+  for (const e of entries) {
+    if (e.zoneName !== undefined && e.host !== undefined && !hostInZone(e.host, e.zoneName)) {
+      refuse("bad-value", "a route hostname or pattern does not belong to its zone_name")
+    }
+  }
   const zoneIds = new Set(entries.map((e) => e.zoneId))
   const [singleZoneId] = zoneIds
   if (zoneIds.size === 1 && singleZoneId !== undefined) {
-    return add(b, base, { ...worker, zoneId: singleZoneId, unresolved: ["zone"], lookups: [{ kind: "zone", zoneId: singleZoneId }] })
+    const routeZoneNames = distinct(entries.flatMap((e) => (e.zoneName === undefined ? [] : [e.zoneName])))
+    if (routeZoneNames.length > 1) refuse("bad-value", "route entries disagree on zone_name")
+    const routeHosts = distinct(entries.flatMap((e) => (e.host === undefined ? [] : [e.host])))
+    return add(b, base, {
+      ...worker,
+      zoneId: singleZoneId,
+      unresolved: ["zone"],
+      lookups: [{ kind: "zone", zoneId: singleZoneId }],
+      ...(routeZoneNames.length === 0 ? {} : { routeZoneNames }),
+      ...(routeHosts.length === 0 ? {} : { routeHosts }),
+    })
+  }
+  if (entries.some((e) => e.zoneId !== undefined)) {
+    refuse("bad-value", "route entries must all name the same zone_id")
   }
   const zoneNames = new Set(entries.map((e) => e.zoneName))
   const [singleZoneName] = zoneNames
