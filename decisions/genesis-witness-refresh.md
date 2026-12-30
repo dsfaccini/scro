@@ -8,8 +8,10 @@ accepts a witness at most one fence change old, so a sign-in in between got
 - The refresh carries no witness. The gate process reads it through the same
   verified `commit-reconcile` as its poll, and the proxy process checks
   `/api/health` again afterwards.
-- The gate process runs one refresh at a time. Otherwise a poll that read an
-  older witness could finish last and make the newer refresh lose its write.
+- Both processes run one refresh at a time and coalesce waiting calls into at
+  most one follow-up refresh. Otherwise a poll that read an older witness
+  could finish last and make the newer refresh lose its write, or a burst of
+  concurrent calls could queue unbounded refreshes.
 - The call after a fence change does not wait, because the gate process's read
   needs the lock the change holds.
 - The ingress fence has the same limit and refuses a relayed call before the

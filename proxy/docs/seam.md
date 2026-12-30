@@ -1449,14 +1449,18 @@ under `Authorization: Bearer {seam secret}` (`Cache-Control: no-store`):
   through `commit-reconcile`, verifies the answer as its fence poll does, and
   stores the witness before it answers. `{"ok":true}` means the refresh ran,
   not that the witness changed: a failed read changes nothing. An answer that
-  shows a rollback or an unexplained commit puts the gate process in `fenced`
-  mode, and the route answers `503` with the error code.
+  shows a rollback, an unexplained commit, or a fence mismatch puts the gate
+  process in `fenced` mode, and the route answers `503` with the error code.
   While the vault is enforced at generation 1 with `next_commit_seq` `"1"`,
   the running proxy process calls the route after each fence change, without
-  waiting. It calls it once more, and waits up to 3 s, when a relayed call
-  finds the witness on `/api/health` more than one fence change behind. Then
-  it reads `/api/health` again and applies the same check. It never trusts the
-  refresh's answer.
+  waiting. It triggers a refresh once more, and waits for it, when a relayed
+  call finds the witness on `/api/health` more than one fence change behind;
+  each outbound refresh request times out after 3 s. Then it reads
+  `/api/health` again and applies the same check. It never trusts the
+  refresh's answer. Both processes coalesce concurrent refreshes into at most
+  one in flight and one queued follow-up (so a waiting relayed call behind an
+  in-flight refresh waits up to 6 s), ensuring every caller observes a read
+  started after it arrived without amplifying bursts.
 
 Outside the fetch listener, the proxy process serves unauthenticated,
 `Cache-Control: no-store` capability discovery on the **vault listener** at

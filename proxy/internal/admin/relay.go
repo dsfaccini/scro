@@ -76,6 +76,83 @@ type GenesisWitnessRefresher interface {
 	RefreshGenesisWitness(ctx context.Context)
 }
 
+type genesisRefreshRun struct {
+	seq  uint64
+	done chan struct{}
+}
+
+func (h *Handler) genesisRefreshStartedSeq() uint64 {
+	h.genesisRefreshMu.Lock()
+	defer h.genesisRefreshMu.Unlock()
+	return h.genesisRefreshStarted
+}
+
+// refreshGateGenesisWitness coalesces concurrent first-setup witness refreshes
+// into at most one in-flight call to Gate and one queued follow-up call.
+// minSeq is the minimum refresh sequence number the caller needs (0 means a
+// fresh run that starts strictly after this call). Every caller is guaranteed
+// a refresh that starts strictly after its reference point, while bursts cannot
+// amplify into N parallel requests or unbounded goroutines. When wait is true,
+// it blocks until that refresh ends or ctx is canceled.
+func (h *Handler) refreshGateGenesisWitness(ctx context.Context, r GenesisWitnessRefresher, minSeq uint64, wait bool) {
+	h.genesisRefreshMu.Lock()
+	if minSeq == 0 {
+		minSeq = h.genesisRefreshStarted + 1
+	}
+	if h.genesisRefreshCompleted >= minSeq {
+		h.genesisRefreshMu.Unlock()
+		return
+	}
+	var run *genesisRefreshRun
+	startLoop := false
+	switch {
+	case h.genesisRefreshInFlight != nil && h.genesisRefreshInFlight.seq >= minSeq:
+		run = h.genesisRefreshInFlight
+	case h.genesisRefreshInFlight == nil:
+		h.genesisRefreshStarted++
+		run = &genesisRefreshRun{seq: h.genesisRefreshStarted, done: make(chan struct{})}
+		h.genesisRefreshInFlight = run
+		startLoop = true
+	default:
+		if h.genesisRefreshQueued == nil {
+			h.genesisRefreshQueued = &genesisRefreshRun{done: make(chan struct{})}
+		}
+		run = h.genesisRefreshQueued
+	}
+	h.genesisRefreshMu.Unlock()
+
+	if startLoop {
+		go func(cur *genesisRefreshRun) {
+			for {
+				r.RefreshGenesisWitness(context.Background())
+				h.genesisRefreshMu.Lock()
+				h.genesisRefreshCompleted = cur.seq
+				close(cur.done)
+				if h.genesisRefreshQueued != nil {
+					h.genesisRefreshStarted++
+					cur = h.genesisRefreshQueued
+					cur.seq = h.genesisRefreshStarted
+					h.genesisRefreshInFlight = cur
+					h.genesisRefreshQueued = nil
+					h.genesisRefreshMu.Unlock()
+					continue
+				}
+				h.genesisRefreshInFlight = nil
+				h.genesisRefreshMu.Unlock()
+				return
+			}
+		}(run)
+	}
+
+	if !wait {
+		return
+	}
+	select {
+	case <-run.done:
+	case <-ctx.Done():
+	}
+}
+
 // fenceAtGenesisLedgerHead reports whether the vault is enforced at generation
 // 1 with no commit allocated, the only state in which Gate pins a first-setup
 // witness.
@@ -335,12 +412,15 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, name string) (
 		}
 		// Pre-forward Gate R21 health check (§5.3.2) + post-health live-Fence linearization under h.mu
 		if hi, ok := h.o.Relay.(RelayHealthInspector); ok {
+			beforeRefreshSeq := h.genesisRefreshStartedSeq()
 			witnessLags, err := h.checkEnforcedGate(r.Context(), hi)
 			if refresher, ok := h.o.Relay.(GenesisWitnessRefresher); ok && witnessLags {
 				// Device commits outran Gate's pinned witness. Gate reads the
 				// live one now, and the same check decides again, once.
-				refresher.RefreshGenesisWitness(r.Context())
-				_, err = h.checkEnforcedGate(r.Context(), hi)
+				h.refreshGateGenesisWitness(r.Context(), refresher, beforeRefreshSeq+1, true)
+				if r.Context().Err() == nil {
+					_, err = h.checkEnforcedGate(r.Context(), hi)
+				}
 			}
 			if err != nil {
 				return 0, nil, nil, store.Passkey{}, "", err

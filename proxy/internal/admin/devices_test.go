@@ -4257,6 +4257,207 @@ func TestR21SignInRightAfterPairingOnFreshVault(t *testing.T) {
 	}
 }
 
+func TestR21ConcurrentLaggingSignInCoalescesGenesisRefresh(t *testing.T) {
+	t.Parallel()
+	e := newR21Env(t, nil)
+	sr := e.doAtomicR21Setup()
+
+	readWitness := func() string {
+		t.Helper()
+		f, err := e.fence.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.WitnessHash
+	}
+
+	var gMu sync.Mutex
+	pinned := readWitness()
+	refreshEnabled := false
+	pinnedWitness := func() string {
+		gMu.Lock()
+		defer gMu.Unlock()
+		return pinned
+	}
+
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	staleHealthSeen := make(chan struct{}, 64)
+	var refreshCalls atomic.Int32
+	var signins atomic.Int32
+	boot := devices.RandomB16()
+	gateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			wit := pinnedWitness()
+			w.Header().Set("X-Scro-Admission-Ack", devices.ComputeAdmissionAck(e.admissionKey, "gate", boot, r.Header.Get("X-Scro-Admission-Nonce"), "1", devices.ModeEnforced, wit))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "r21_device_auth_v1": true, "boot_id": boot, "vault_id": sr.vaultID,
+				"mode": devices.ModeEnforced, "enforcement_generation": "1", "fence_witness_hash": wit,
+			})
+			select {
+			case staleHealthSeen <- struct{}{}:
+			default:
+			}
+			return
+		case "/v1/internal/fence-witness/refresh":
+			if r.Header.Get("Authorization") != "Bearer "+e.seamSecret {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			gMu.Lock()
+			enabled := refreshEnabled
+			gMu.Unlock()
+			if enabled {
+				n := refreshCalls.Add(1)
+				if n == 1 {
+					close(firstEntered)
+					<-releaseFirst
+				}
+				if f, err := e.fence.Read(); err == nil {
+					gMu.Lock()
+					pinned = f.WitnessHash
+					gMu.Unlock()
+				}
+			}
+		case "/v1/vault/signin.begin":
+			signins.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer gateSrv.Close()
+
+	cfg, err := config.Parse([]string{
+		"SCRO_PROXY_VAULT_ORIGIN=" + e.vaultOrigin,
+		"SCRO_PROXY_GATE_URL=" + gateSrv.URL,
+		"SCRO_PROXY_SEAM_SECRET=" + e.seamSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caObj, err := loadAdminTestCA(t, e.dataDir, e.clock.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h, err = admin.New(admin.Options{
+		Store:         e.st,
+		Vault:         e.v,
+		Audit:         e.auditLog,
+		RelyingParty:  webauthn.RelyingParty{ID: e.rpID, Origin: e.vaultOrigin},
+		UIOrigin:      e.uiOrigin,
+		CA:            caObj,
+		ReadCookieKey: e.readCookieK,
+		Relay:         gate.NewRelay(*cfg.GateProcess, e.vaultOrigin, 0, nil),
+		RelayNames:    admin.RelayNames,
+		Now:           e.clock.Now,
+		Logger:        slog.New(slog.NewJSONHandler(e.logs, nil)),
+		DataDir:       e.dataDir,
+		Fence:         e.fence,
+		DeviceMetaKey: e.metaKey,
+		SeamSecret:    e.seamSecret,
+		AdmissionKey:  e.admissionKey,
+		VaultOrigin:   e.vaultOrigin,
+		VaultRPID:     e.rpID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance the fence by two commits while refreshes are ignored so Gate lags past Lag-1.
+	e.clock.Advance(10 * time.Second)
+	dev := newTestInstallKey(t, devices.DeviceKindBrowser)
+	canon, nonce, ch := e.issueChallenge(map[string]any{
+		"kind": admin.KindDeviceEnrollStart, "vault_id": sr.vaultID,
+		"device_id": dev.deviceID, "device_key_alg": dev.alg,
+		"device_public_key": dev.pubB64, "device_kind": dev.kind, "label": "Burst laptop",
+	})
+	rec := e.doJSON(http.MethodPost, "/v1/actions", map[string]any{
+		"action": json.RawMessage(canon), "nonce": webauthn.Base64URL(nonce),
+		"assertion":    e.mustAssert(sr.passkey, ch),
+		"device_proof": dev.signActionProof(t, e, admin.KindDeviceEnrollStart, sr.vaultID, canon, nonce, e.clock.Now()),
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enroll start: %d %s", rec.Code, rec.Body.String())
+	}
+	var start struct {
+		AttemptID       string `json:"attempt_id"`
+		MatchGeneration string `json:"match_generation"`
+		MatchNumber     string `json:"match_number"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &start); err != nil {
+		t.Fatal(err)
+	}
+	canon, nonce, ch = e.issueChallenge(map[string]any{
+		"kind": admin.KindDeviceEnrollConfirm, "vault_id": sr.vaultID,
+		"attempt_id": start.AttemptID, "operation_id": devices.RandomB16(),
+		"target_device_id": dev.deviceID, "target_device_public_key": dev.pubB64,
+		"confirmer_device_id": sr.deviceKey.deviceID, "match_generation": start.MatchGeneration,
+	})
+	rec = e.doJSON(http.MethodPost, "/v1/actions", map[string]any{
+		"action": json.RawMessage(canon), "nonce": webauthn.Base64URL(nonce),
+		"assertion":    e.mustAssert(sr.passkey, ch),
+		"device_proof": sr.deviceKey.signActionProof(t, e, admin.KindDeviceEnrollConfirm, sr.vaultID, canon, nonce, e.clock.Now()),
+		"match_number": start.MatchNumber,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enroll confirm: %d %s", rec.Code, rec.Body.String())
+	}
+
+	gMu.Lock()
+	refreshEnabled = true
+	gMu.Unlock()
+
+	const burst = 8
+	codes := make([]int, burst)
+	var wg sync.WaitGroup
+	// Launch the first caller and wait until its refresh is in flight on Gate.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		codes[0] = e.doJSON(http.MethodPost, "/v1/relay/signin.begin", json.RawMessage(`{}`), nil).Code
+	}()
+	select {
+	case <-firstEntered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first refresh did not reach Gate")
+	}
+
+	// Launch the rest of the burst while the first refresh is held in flight.
+	for i := 1; i < burst; i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[idx] = e.doJSON(http.MethodPost, "/v1/relay/signin.begin", json.RawMessage(`{}`), nil).Code
+		}()
+	}
+
+	// Wait until every caller has observed the stale witness on /api/health
+	// while the first refresh is still held in flight, then release it.
+	for i := 0; i < burst; i++ {
+		select {
+		case <-staleHealthSeen:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("only %d of %d callers probed /api/health", i, burst)
+		}
+	}
+	close(releaseFirst)
+	wg.Wait()
+
+	for i, code := range codes {
+		if code != http.StatusOK {
+			t.Fatalf("caller %d got status %d, want 200", i, code)
+		}
+	}
+	if got := refreshCalls.Load(); got > 2 {
+		t.Fatalf("burst of %d lagging sign-ins triggered %d outbound refreshes, want <= 2", burst, got)
+	}
+	if got := signins.Load(); got != burst {
+		t.Fatalf("forwarded %d sign-ins, want %d", got, burst)
+	}
+}
+
 // TestR21DirectProxyRelayStagedPostHealthAndEnforcedEpoch2 proves v12 §1.1 & §1.2
 // on direct Proxy /v1/relay/* forwarding:
 // (1) ModeStaged (gen="0") requires live post-health witness match under h.mu,

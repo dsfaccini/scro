@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -285,5 +286,42 @@ func TestCloudflareStoreChoice(t *testing.T) {
 				t.Fatalf("CloudflareStoreChoice() = (%v, %v, %v), want (%v, %v, %v)", allows, ver, ok, tc.wantAllows, tc.wantVer, tc.wantOK)
 			}
 		})
+	}
+}
+
+func TestRefreshGenesisWitness(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/internal/fence-witness/refresh" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, "bad path", http.StatusNotFound)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+testSecret {
+			t.Errorf("Authorization = %q, want seam secret", got)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if got := r.Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json", got)
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || string(raw) != "{}" {
+			t.Errorf("body = %q (err=%v), want {}", string(raw), err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	cfg, err := config.Parse([]string{"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com", "SCRO_PROXY_GATE_URL=" + srv.URL, "SCRO_PROXY_SEAM_SECRET=" + testSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRelay(*cfg.GateProcess, "https://vault.example.com", 0, srv.Client())
+	r.RefreshGenesisWitness(context.Background())
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("RefreshGenesisWitness calls = %d, want 1", got)
 	}
 }

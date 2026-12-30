@@ -938,7 +938,7 @@ func (h *Handler) wakeGateGenesisWitness(committed *devices.FenceRecord) {
 		return
 	}
 	if r, ok := h.o.Relay.(GenesisWitnessRefresher); ok {
-		go r.RefreshGenesisWitness(context.Background())
+		h.refreshGateGenesisWitness(context.Background(), r, 0, false)
 	}
 }
 
