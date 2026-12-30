@@ -19,10 +19,11 @@ import { SEATBELT_BINARY } from "./confinement/seatbelt"
 import { parseForwarderProxyUrl } from "./forwarder/session-client"
 import { defaultForwarderPaths, readForwarderStatus } from "./forwarder/store"
 import type { ServiceCheck } from "./gateway/setup"
-import { AgentMachine, type Candidate, type Discovery, displayPath, lineRanges } from "./intake/source"
+import { AgentMachine, type Candidate, type CredentialSource, type Discovery, displayPath, lineRanges } from "./intake/source"
 import { awsSource } from "./intake/sources/aws"
 import { dotenvSource } from "./intake/sources/dotenv"
 import { ghHostsLogoutFixForEnv, ghLogoutForEnv, ghSource } from "./intake/sources/gh"
+import { cargoSource, npmSource, pypiSource } from "./intake/sources/registries"
 import { isPlaceholder } from "./intake/wire"
 import { gitCredentialLines, proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { googleSecrets, googleType, jsonObject } from "./keys/google-root"
@@ -461,14 +462,16 @@ const gitCredentialHost = (line: string) => {
 /** `//registry/:_authToken=value` and the like in `.npmrc`, with a literal value: the key. */
 const npmKey = (line: string) => {
   const m = /^\s*([^#;=\s][^=]*?(?:_authToken|_auth|_password))\s*=\s*(.*)$/.exec(line)
-  const value = m?.[2]?.trim() ?? ""
+  const raw = m?.[2]?.trim() ?? ""
+  const value = /^(["']?)([^\s"'\\;#]+)\1(?:\s*[;#].*)?$/.exec(raw)?.[2] ?? raw
   return m !== null && value !== "" && !value.includes("${") && !isPlaceholder(value) ? (m[1] ?? "") : undefined
 }
 
-/** `token = "…"` in Cargo's credentials. */
+/** `token = "…"` or `token = '…'` in Cargo's credentials. */
 const cargoToken = (line: string) => {
-  const m = /^\s*token\s*=\s*"([^"]*)"/.exec(line)
-  return m !== null && (m[1] ?? "") !== "" && !isPlaceholder(m[1] ?? "") ? "token" : undefined
+  const m = /^\s*token\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(line)
+  const value = m?.[1] ?? m?.[2] ?? ""
+  return m !== null && value !== "" && !isPlaceholder(value) ? "token" : undefined
 }
 
 /**
@@ -3283,6 +3286,24 @@ const fromMcpTokenStores = Effect.gen(function* () {
   return out
 })
 
+/**
+ * Points each login that `scro key import` moves for a package registry's
+ * client at the import, and leaves the fix of any other.
+ */
+const withRegistryImport = (source: CredentialSource, findings: ReadonlyArray<Finding>) =>
+  Effect.gen(function* () {
+    const at = (src: string, line: number | undefined) => `${src}:${line}`
+    const imported = new Set<string>()
+    const found = yield* source.discover({ paths: [] })
+    for (const c of found.candidates) imported.add(at(c.source, c.place.line))
+    wipe(found)
+    return findings.map((f): Finding =>
+      imported.has(at(f.source, f.line))
+        ? { ...f, fix: `scro key import --source ${source.id} moves it into the vault and leaves a placeholder.` }
+        : f,
+    )
+  })
+
 /** Zeroes every candidate's value once the findings are made. */
 const wipe = (d: Discovery) => {
   for (const c of d.candidates) c.value.fill(0)
@@ -3830,10 +3851,13 @@ export const runDoctor = Effect.gen(function* () {
     ...(yield* fromProxyPasswords(git.helpers)),
     ...(yield* fromProxyCa),
     ...(yield* fromNetrc),
-    ...(yield* lineCheck((m) => [join(m.home, ".npmrc")], npmKey, () => "an npm token or password", "Delete the line.")),
+    ...(yield* withRegistryImport(npmSource, yield* lineCheck((m) => [join(m.home, ".npmrc")], npmKey, () => "an npm token or password", "Delete the line."))),
     ...(yield* fromDocker),
-    ...(yield* fromPypirc),
-    ...(yield* lineCheck((m) => [join(m.home, ".cargo", "credentials.toml"), join(m.home, ".cargo", "credentials")], cargoToken, () => "a crates.io token", "Run cargo logout.")),
+    ...(yield* withRegistryImport(pypiSource, yield* fromPypirc)),
+    ...(yield* withRegistryImport(
+      cargoSource,
+      yield* lineCheck((m) => [join(m.home, ".cargo", "credentials.toml"), join(m.home, ".cargo", "credentials")], cargoToken, () => "a Cargo registry token", "Run cargo logout, with --registry NAME for a registry other than crates.io."),
+    )),
     ...(yield* fromTerraform),
     ...(yield* fromHuggingFace),
     ...(yield* fromGoogle),

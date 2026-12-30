@@ -36,8 +36,8 @@ type Request struct {
 	// the server decodes one. The caller sets it for the rest-json rows of
 	// the sigv4 host table, where an ARN in a path label encodes its "/"
 	// (docs/design/aws-proxy.md §4), for Cloud Storage, for
-	// api.cloudflare.com, and for searchconsole.googleapis.com; everywhere
-	// else an encoded "/" is refused (D16).
+	// api.cloudflare.com, for searchconsole.googleapis.com, and for
+	// registry.npmjs.org; everywhere else an encoded "/" is refused (D16).
 	EncodedSlash bool
 	// EncodedURLSegment, when set alongside EncodedSlash, also permits a
 	// percent-encoded http:// or https:// URL as one path segment (allowing

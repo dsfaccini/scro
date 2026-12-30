@@ -2,7 +2,7 @@
 import { fold } from "../fold"
 
 /** Whether `segment` matches a rule's literal: in any case, and before a `.` or `:` suffix. */
-const matchesLiteral = (literal: string, segment: string): boolean => {
+export const matchesLiteral = (literal: string, segment: string): boolean => {
   const folded = fold(segment)
   return folded === literal || folded.startsWith(`${literal}.`) || folded.startsWith(`${literal}:`)
 }

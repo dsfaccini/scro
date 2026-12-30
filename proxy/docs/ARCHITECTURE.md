@@ -72,6 +72,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/hetzner` | What the proxy process knows of `api.hetzner.cloud`: its gate id (`hetzner`), default read-through fetch path (`/v1/servers/*`), and Hetzner Cloud's v1 error envelope (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/slack` | What the proxy process knows of Slack's hosts, `slack.com` and `files.slack.com`: the Web API's error shape (`ErrorBody`, `RefusalBody`), the form of a stored token and the placeholders that tell a bot token's credential from a user token's (`CheckToken`, `KindOfPlaceholder`), and the gate `slack`'s closed list of lookups (`IsLookup`). Pure. |
 | `internal/ssbroker` | What the proxy process knows of the admin API of session-syncer's message broker: its gate id (`ssbroker`), the shape of the admin host a person names (`HostPattern`), the routes the preset allows (`Routes`), and the broker's error shape (`ErrorBody`, `RefusalBody`). Pure. |
+| `internal/npm` | What the proxy process knows of `registry.npmjs.org`: the audit routes, the declared headers `npm-otp` and `npm-auth-type`, which of them a request record redacts, and the refusal shape npm prints. Pure. |
 | `internal/polar` | What the proxy process knows of `api.polar.sh`: its gate id (`polar`), the declared header `polar-version`, the default read-through fetch paths of single items (`DefaultFetchPaths`), and Polar's error shape (`ErrorBody`, `RefusalBody`). Pure. |
 | `internal/e2b` | The E2B sandbox-create check on `api.e2b.app` (`POST /sandboxes`, `POST /v2/sandboxes`): refuses `iam`, `network.rules`, `network.egressProxy`, alternate spellings, duplicate keys, encodings and malformed bodies fail-closed while allowing ordinary sandbox creation (`LookupCreate`, `Check`, C-e2b-preset). Pure. |
 | `internal/streamroute` | The stream route table: the methods and paths on a gated host whose body the proxy listener streams upstream after the gate decides them without it (`Lookup`), `docs/design/fly.md` §7. Pure. |
@@ -106,8 +107,8 @@ For each `CONNECT host:port` on the proxy listener:
    A JWT sign-in that reaches no exchange gets a text that says why. The
    first `407` on a connection keeps it open for the retry with credentials;
    a second closes it (D128).
-2. **Route the connection.** A host that appears in any credential's allow rules
-   is a **credentialed host**. The proxy terminates TLS for it with a leaf
+2. **Route the connection.** A host that appears in any credential's allow or
+   ask rules is a **credentialed host**. The proxy terminates TLS for it with a leaf
    certificate from the proxy CA when the token may use a credential naming
    it, and for every token when a credential with a gate or ask rules names
    it (C556). A host of the Google host table, a Google Workspace host and
@@ -203,6 +204,12 @@ For each HTTP request inside a terminated connection:
    while unlocked, without it while locked (D48), since the request opens
    nothing in the vault. An ephemeral token ends at a vault lock (C550), so
    it carries no own login after one. An upgrade never goes this way.
+   **Public registry read.** On `registry.npmjs.org`, `test.pypi.org` and
+   `crates.io`, a `GET` or `HEAD` with no `Authorization`, and such a post to
+   npm's audit routes, goes upstream with the forwarded headers and no
+   credential, for every token and while locked too, with the machine token
+   checked as for an own login (`publicRegistryRead`,
+   C-package-registry-presets).
    **Upgrade.** A request with an `Upgrade` header, on any host, goes to the
    WebSocket handshake instead of the steps below
    (`docs/design/websocket.md` §4). It is refused before the dial unless it
@@ -423,7 +430,9 @@ any other status; the registry's error envelope with code `DENIED` on
 route; the last two with the refusal's own status (`docs/design/fly.md`
 §5.3). On `api.hetzner.cloud` every refusal is Hetzner Cloud's v1 error
 envelope, `{"error": {"code": "scro_denied", "message": "scro: …"}}`, with the
-refusal's own status (`docs/formats.md` "Deny shapes"). On `slack.com` and
+refusal's own status (`docs/formats.md` "Deny shapes"). On
+`registry.npmjs.org` a refusal repeats its message in the member `error`, the
+only one npm prints: the proxy process adds it to the generic gate's too. On `slack.com` and
 `files.slack.com` every refusal is the Web API's error shape with `error`
 `scro_denied`: with status `200` on `slack.com`, since Slack's Node SDK drops
 the body of any other status, and with the refusal's own status on
@@ -435,7 +444,7 @@ client may resend after a 5xx by itself, and `detail` says what to read before
 sending it again. On a host that a
 credential of the gate `ssbroker` names, every refusal is the broker's error
 shape, `{"error": "scro_denied", "message": "scro: …"}`, with the refusal's
-own status. A gate's own
+own status. Every other gate
 deny passes through verbatim, and the `407` on the proxy listener stays plain
 text.
 
@@ -591,9 +600,11 @@ in snake case.
 - Matching is case-insensitive and ignores duplicate and trailing slashes. A
   request path with a `.` or `..` segment, or a percent-encoded `/`, `\` or `.`,
   matches nothing. On the rest-json rows of the sigv4 host table, on Cloud
-  Storage, on `api.cloudflare.com`, and on `searchconsole.googleapis.com` a
+  Storage, on `api.cloudflare.com`, on `searchconsole.googleapis.com`, and on
+  `registry.npmjs.org`, whose scoped names npm sends as `@scope%2fname`, a
   `%2F` inside one segment passes and matches as part of that segment (C40,
-  C336, C345, C-presets-fishaudio-scaleway-meta-gsc); on
+  C336, C345, C-presets-fishaudio-scaleway-meta-gsc,
+  C-package-registry-presets); on
   `searchconsole.googleapis.com` a percent-encoded `http://` or `https://` URL
   segment (including `://` and an optional single trailing `/`, with no dot
   segments or other empty segments) also passes for `{siteUrl}` and
@@ -651,6 +662,13 @@ the Worker upload's part names, Stream's TUS headers and `upload-creator`,
 and Wrangler's preview session token, whose value the request record
 redacts. Any other `cf-*`, `tus-*` or `upload-*` header, an R2 key header
 and a `content-encoding` on any request but an R2 object put → `400`.
+
+On `registry.npmjs.org` a credential without a gate sends npm's declared
+headers instead of the provider headers (`internal/npm` `DeclaredNames`):
+`npm-otp`, the one-time password of the account's second factor, whose value
+the request record redacts, and `npm-auth-type`. They stay in `request_hash`,
+so a publish npm repeats with a one-time password asks the person again
+(C-package-registry-presets).
 
 A forwarded, provider or declared header that appears twice → `400`, and so
 does any one name under a declared prefix. User-Agent is the exception: its
@@ -739,6 +757,10 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `agent37` | `api.agent37.com`, `sandbox.agent37.app` | `bearer` on `api.agent37.com`; `header` `X-Agent37-Key` on `sandbox.agent37.app` | `api.agent37.com` instance lifecycle and template reads (ask on `DELETE` `/v1/instances/*`); `POST` `sandbox.agent37.app/v1/instances/*/exec` (workspace-wide key scope) | `api.agent37.com/v1/` + `keys/**`, `api-keys/**`, `workspace/**`, `billing/**`; `POST` `api.agent37.com/v1/instances/*/public-ports/**`, `api.agent37.com/v1/instances/*/signed-urls/**` |
 | `fishaudio` | `api.fish.audio` | `bearer` | `GET` `POST` `PATCH` `DELETE` `/v1/agent/**`, `/model/**`; `POST` `/v1/tts/**`, `/v1/asr`, `/v1/audio/**`, `/v1/voice-design`; `GET` `/apikey/self` | `/v1/auth/tokens/**`, `/v1/api-keys/**`, `/wallet/**`, `/v1/audit-logs/**` |
 | `scaleway` | `api.scaleway.com` | `header` `X-Auth-Token` | `GET` `/**`; ask on `POST` `PUT` `PATCH` `DELETE` `/**` | `POST` `PUT` `PATCH` `DELETE` `/iam/*/` + `api-keys/**`, `jwts/**`, `policies/**`, `rules/**`, `groups/**`, `users/**`, `ssh-keys/**`; `/secret-manager/**`, `/k8s/*/regions/*/clusters/*/kubeconfig` |
+| `npm` | `registry.npmjs.org` | `bearer` | `GET` `/**`; `POST` `/-/npm/v1/security/advisories/bulk`, `/-/npm/v1/security/audits/quick`, `/-/stage/package/*`, `/-/stage/package/*/*`; ask, with a package as one segment or two, on `PUT` a package (publish, deprecate), `PUT` `DELETE` its `-rev/*` and `DELETE` its tarball's `-rev/*` (unpublish, maintainers), and under `/-/package/*/` on `PUT` `DELETE` `dist-tags/*`, `POST` `access`, `POST` `trust`, `DELETE` `trust/*` and writes to `collaborators/**` | `/-/npm/v1/tokens/**`, `/-/npm/v1/oidc/**`, `/-/org/**`, `/-/team/**`, `/-/user/**`; `POST` `PUT` `PATCH` `DELETE` `/-/npm/v1/user/**`; `POST` `PUT` `/-/v1/login` |
+| `pypi` | `upload.pypi.org` | `basic` `__token__` | ask on `POST` `/legacy` | none |
+| `testpypi` | `test.pypi.org` | `basic` `__token__` | `POST` `/legacy` | `/_/oidc/**` |
+| `crates-io` | `crates.io` | `header` `Authorization` | `/api/v1/` + `GET` `crates/**`, `users/**`, `summary`; ask on `PUT` `crates/new`, `DELETE` `crates/*/*/yank`, `PUT` `crates/*/*/unyank` | `/api/v1/` + `PUT` `DELETE` `crates/*/owners`; `me/tokens/**`, `trusted_publishing/**` |
 
 Every rule takes any method unless the table says otherwise; a `WEBSOCKET`
 rule names a socket route, whose socket protocol mints nothing
@@ -953,10 +975,15 @@ Railway CLI), `fly` `FLY_ACCESS_TOKEN` and `FLY_API_TOKEN` (flyctl), `slack`
 `SLACK_BOT_TOKEN` (Bolt), `slack-user` `SLACK_USER_TOKEN`, `ss-broker`
 `SS_BROKER_ADMIN_TOKEN`, `vultr`
 `VULTR_API_KEY` (vultr-cli and terraform-provider-vultr), `e2b` `E2B_API_KEY`
-(E2B CLI and JS/Python SDKs). A preset may also carry `placeholder`, the value its
+(E2B CLI and JS/Python SDKs), `npm` `NODE_AUTH_TOKEN` (`actions/setup-node`),
+`NPM_CONFIG_TOKEN` (`bun publish`) and `NPM_TOKEN` (npm's docs), each of which
+npm and pnpm read only through a line in `.npmrc`, `pypi` and `testpypi`
+`TWINE_PASSWORD` (twine) and `UV_PUBLISH_TOKEN` (uv), and `crates-io`
+`CARGO_REGISTRY_TOKEN` (Cargo). A preset may also carry `placeholder`, the value its
 placeholder names get, and `setup`, its own setup lines (D163): GitHub's
 `setup` is the three git lines; Hugging Face's is `HF_HUB_DISABLE_XET=1` and
-its placeholder `hf_scro`; `claude-code`'s placeholder is
+its placeholder `hf_scro`; `pypi`'s and `testpypi`'s are
+`TWINE_USERNAME=__token__`; `claude-code`'s placeholder is
 `sk-ant-oat01-scro`, in the setup token's shape; `e2b`'s placeholder is
 `e2b_scro`, preserving the `e2b_` prefix; `slack`'s is `xoxb-scro` and
 `slack-user`'s `xoxp-scro`, each in its token's shape; both Railway presets' are `RAILWAY_NO_TELEMETRY=1`,

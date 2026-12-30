@@ -316,8 +316,9 @@ Four routes, and what each exposes:
 2. **Make it on a laptop and paste it on the phone over a shared clipboard.**
    The value also sits in the laptop's clipboard, where any process,
    agents included, can read it.
-3. **`scro key import` on the laptop.** It reads `.env` files and `~/.aws`
-   profiles, and encrypts each value to a one-time key the vault page made;
+3. **`scro key import` on the laptop.** It reads `.env` files, `~/.aws`
+   profiles and the npm, PyPI and crates.io tokens in `~/.npmrc`, `~/.pypirc`
+   and `~/.cargo`, and encrypts each value to a one-time key the vault page made;
    the page shows only names, sources and lengths, and you seal what you
    keep. It needs a machine token: add the laptop as a machine with no
    credentials.
@@ -341,8 +342,8 @@ Four routes, and what each exposes:
 1. Enroll the machine with `sudo scro setup forwarder --enroll --user NAME --vault https://vault.example.com` (default, one passkey tap on the vault page). Without admin access, add the machine on the vault page and connect it with `scro setup env --connect` (pasting the setup line at the hidden prompt).
 2. Make a new fine-grained token for each owner and store it on the vault
    page. Never store gh's own login token: it reaches every owner the
-   account can reach. `scro key import`, the migration command for `.env` files
-   and `~/.aws`, moves the machine's other keys.
+   account can reach. `scro key import`, the migration command for `.env` files,
+   `~/.aws` and package registries' tokens, moves the machine's other keys.
 3. Run `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`, then revoke the old
    token at GitHub. `--no-revoke` clears gh's login on this machine and
    makes no network call. Without it, gh 2.106.0 and later also revoke the

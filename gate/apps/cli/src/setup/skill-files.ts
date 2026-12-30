@@ -18,6 +18,7 @@ import googleWorkspace from "../../../../skills/scro/references/google-workspace
 import hetzner from "../../../../skills/scro/references/hetzner.md" with { type: "text" }
 import keys from "../../../../skills/scro/references/keys.md" with { type: "text" }
 import mcp from "../../../../skills/scro/references/mcp.md" with { type: "text" }
+import packageRegistries from "../../../../skills/scro/references/package-registries.md" with { type: "text" }
 import polar from "../../../../skills/scro/references/polar.md" with { type: "text" }
 import policy from "../../../../skills/scro/references/policy.md" with { type: "text" }
 import postgres from "../../../../skills/scro/references/postgres.md" with { type: "text" }
@@ -45,6 +46,7 @@ export const skillReferences: Readonly<Record<string, string>> = {
   hetzner,
   keys,
   mcp,
+  "package-registries": packageRegistries,
   polar,
   policy,
   postgres,
