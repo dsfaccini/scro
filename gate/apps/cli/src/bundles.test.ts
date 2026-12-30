@@ -1,5 +1,8 @@
 import { assert, describe, it } from "@effect/vitest"
+import { Effect } from "effect"
+import { createServer } from "node:http"
 import { collectMembersFromLogs } from "./bundles"
+import { runCli } from "./run-cli"
 
 describe("scro bundle CLI helpers", () => {
   it("skips allow-mode actions with grantCap = none (e.g. GitHub account.activity) and refuses ask/deny ones", () => {
@@ -35,4 +38,26 @@ describe("scro bundle CLI helpers", () => {
     assert.lengthOf(askResult.violations, 1)
     assert.strictEqual(askResult.violations[0]?.code, "no_grant_cap")
   })
+})
+
+describe("scro bundle request --wait", () => {
+  it.effect("prints the id and the link before it waits, and keeps --json's stdout one document", () =>
+    Effect.gen(function* () {
+      const id = `bda_${"A".repeat(22)}`
+      const activation = { id, status: "pending", url: "https://ui.example/approvals" }
+      const server = createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(JSON.stringify(activation))
+      })
+      yield* Effect.promise(() => new Promise<void>((done) => server.listen(0, "127.0.0.1", done)))
+      yield* Effect.addFinalizer(() => Effect.promise(() => new Promise<void>((done) => server.close(() => done()))))
+      const address = server.address()
+      if (address === null || typeof address === "string") return assert.fail("the server has no port")
+      const url = `http://127.0.0.1:${address.port}`
+      const waited = yield* runCli({ url }, "bundle", "request", "demo", "--wait", "--timeout", "0s", "--json")
+      assert.strictEqual(waited.code, 2)
+      assert.deepStrictEqual(waited.err, [`activation request: ${id}`, "approve on scro: https://ui.example/approvals"])
+      assert.deepStrictEqual(JSON.parse(waited.out.join("\n")), activation)
+    }).pipe(Effect.scoped),
+  )
 })

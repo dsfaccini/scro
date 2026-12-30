@@ -20,9 +20,9 @@ itself.
    give the person the link when your harness shows it while the command runs.
    Otherwise leave out `--wait`, which returns the link at once. Exit 0:
    active. Exit 2: still pending, so run `scro bundle show bda_…` with that id
-   until `status` is `active`. After a killed command, find the id with
-   `scro bundle list --pending`; do not request again. Exit 3: denied, expired, withdrawn or refused; do not ask again
-   unchanged.
+   until `status` is `active`. After a killed command, find the id with `scro
+   bundle list --pending`; do not request again. Exit 3: denied, expired,
+   withdrawn or refused; do not ask again unchanged.
 4. Do the task. `scro grant list` shows what is left of each member.
 5. Run `scro bundle revoke bda_…` as soon as the task is done or abandoned.
    It ends all the grants of that activation. Do not leave them to expire.
@@ -66,8 +66,8 @@ and repeats:
   service has its own fields. The surest way to a right one is to copy it from
   a grant the person gave for that action, except a grant whose `width` is
   `teardown` or Hetzner's `namePrefix`, which no bundle takes.
-- A `git.push` member for the default branch needs the commit, `sha` in
-  `targets`, or `"anyCommit": true` beside `targets`. Without either, the
+- A `git.push` member for the default branch needs `branch` in `targets`, and
+  either `sha` there or `"anyCommit": true` beside `targets`. Without them, the
   bundle activates and the push still asks.
 - Name exact targets, and give each member the fewest minutes and uses the
   task needs. Without limits, a member gets the most its action allows.
