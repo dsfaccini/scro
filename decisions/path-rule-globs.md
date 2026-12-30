@@ -2,8 +2,10 @@
 
 Details:
 - `*` matches zero or more characters. A segment that is only `*` still matches one whole segment.
-- An allow rule's glob never matches an encoded `/`, on the hosts that let one through inside a segment included (`allowlist.Request.EncodedSlash`); a deny or ask rule's glob does. Each reads the unclear case as the stricter answer.
+- On the hosts that let an encoded `/` through inside a segment (`allowlist.Request.EncodedSlash`), a `*` beside other characters never matches one in an allow rule, and does in a deny or ask rule: each takes the stricter reading. A segment that is only `*` matches it in each.
 - A deny or ask glob also matches what it matches followed by `.suffix` or `:suffix`, as a literal segment does (D31, D146).
 - Matching takes the leftmost place of each literal part and never backtracks, so a rule with many `*` costs linear time (`globMatches` in `proxy/internal/allowlist/allowlist.go`, `TestSegmentGlobStress`).
 - `allowlist.Validate` is the authority. The CLI checks the same form before it sends a rule (`validatePathForm` in `gate/apps/cli/src/keys/rules.ts`). The vault page's `rulesAllow` gives the same answers, pinned by `proxy/internal/admin/testdata/rule_match.json`.
-- The vault page warns of an auth-bearing path when a glob takes an auth-bearing word, such as `tok*`. A segment that is only `*` does not count.
+- The vault page warns of an auth-bearing path when a glob takes an auth-bearing word, such as `tok*`, or a common name of several words, such as `api-*` for `api-keys` (`isAuthBearingPath`). A segment that is only `*` does not count.
+- An update a preset offers for its WebSocket routes keeps a deny rule with such a glob (`presetSocketUpdate`), since no preset rule replaces the rest of what it refuses.
+- The gate's `FETCH_PATHS` globs go through the same validator and matcher, so they take the same form.

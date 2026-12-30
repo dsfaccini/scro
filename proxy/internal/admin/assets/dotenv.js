@@ -1351,12 +1351,17 @@ export function mintNoteWarnings(presets, rules, stored = null) {
   return allowedMintNotes(presets, rules).filter((n) => !had.has(noteKey(n))).map(mintNoteText);
 }
 
+// hasSegmentGlob reports whether rule path has a "*" beside other characters.
+const hasSegmentGlob = (path) => segments(path).some((s) => s.includes("*") && s !== "*" && s !== "**");
+
 // presetSocketUpdate returns {preset, rules, sockets} for stored credential c,
 // which keeps the rules it was stored with (C317), when an ungated preset
 // carries WebSockets on its hosts: c's rules plus the preset's socket routes
 // on c's hosts, and in place of each deny rule of c that the preset lacks and
 // that refuses one of those routes or the route of a mint note other than an
-// unbounded one, the preset's deny rules under its path. sockets is whether
+// unbounded one, the preset's deny rules under its path. A deny rule with
+// a glob such as "app-*" stays: the person wrote it, and no preset rule
+// replaces the rest of what it refuses. sockets is whether
 // it adds a socket route. null when that changes nothing. The person applies
 // the rules with credential.set_rules.
 export function presetSocketUpdate(presets, c) {
@@ -1367,8 +1372,8 @@ export function presetSocketUpdate(presets, c) {
     if (!sockets.length) continue;
     const opened = [...sockets.map((r) => ({ method: "GET", host: r.host, path: r.path, socket: true })), ...(p.mint_notes || []).filter((n) => n.kind !== "unbounded")];
     const inPreset = new Set(p.deny.map(ruleKey));
-    const refusesOpened = (d) => !inPreset.has(ruleKey(d)) && opened.some((route) => routeRequests({ deny: [d] }, route).some((req) => ruleMatches(d, req, true)));
-    const under = (d, r) => ruleHost(d.host) === ruleHost(r.host) && d.path.endsWith("/**") && pathCovers(d.path, r.path);
+    const refusesOpened = (d) => !inPreset.has(ruleKey(d)) && !hasSegmentGlob(d.path) && opened.some((route) => routeRequests({ deny: [d] }, route).some((req) => ruleMatches(d, req, true)));
+    const under = (d, r) => ruleHost(d.host) === ruleHost(r.host) && d.path.endsWith("/**") && r.path.startsWith(d.path.slice(0, -2));
     const have = new Set([...c.allow, ...c.deny].map(ruleKey));
     const added = sockets.filter((r) => !have.has(ruleKey(r)));
     const stale = c.deny.filter(refusesOpened);

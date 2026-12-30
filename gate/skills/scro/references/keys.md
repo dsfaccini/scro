@@ -72,7 +72,9 @@
   names that share a start, write one rule such as
   `PUT registry.npmjs.org/app-*` instead of one per name or `*` for all. It
   takes `/app-` and `/app-cli`, not `/app-cli/x`. `**` is never part of a
-  segment: `app-**` is refused.
+  segment: `app-**` is refused. In an allow rule, a `*` beside other
+  characters never takes an encoded `/`: `/@scope*` does not cover
+  `/@scope%2fname`, the form npm sends to publish a scoped package.
 - Never write the person step-by-step instructions for clicking through the
   vault page to tick or untick credentials: run `scro key release` to drop
   them, or `scro key request` to send a one-tap prompt.

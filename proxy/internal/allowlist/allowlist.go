@@ -18,7 +18,7 @@ type Rule struct {
 	// Methods are uppercase HTTP methods and MethodWebSocket, or ["*"] for any
 	// HTTP method.
 	Methods []string `json:"methods"`
-	// Path is a segment glob: a "*" segment matches one segment, a "*" beside
+	// Path is a path glob: a "*" segment matches one segment, a "*" beside
 	// other characters, as in "app-*", matches zero or more characters within
 	// its segment, and a final "**" matches zero or more segments.
 	Path string `json:"path"`

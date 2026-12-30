@@ -2573,7 +2573,7 @@ together with the gate PM.
   and no other host takes one with the gate `aws`, else `403`. A `sigv4`
   injection off the table gets `403` too.
 - A fetch `GET` path must match the gate's `SCRO_PROXY_GATE_{ID}_FETCH_PATHS`
-  (segment globs, comma-separated) as well as the allowlist. When the variable
+  (path globs, comma-separated) as well as the allowlist. When the variable
   is unset, `hetzner` defaults to `/v1/servers/*`, `polar` to
   `polar.DefaultFetchPaths` and `route` defaults to
   `/api/v2/device/*,/v1/servers/*` and the Polar item paths in

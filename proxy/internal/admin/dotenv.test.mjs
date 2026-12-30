@@ -1222,6 +1222,10 @@ test("presetSocketUpdate keeps what the person changed, and leaves a credential 
   const own = anyRule("api.openai.com", "/v1/files/**");
   const update = presetSocketUpdate(served, { ...BEFORE.openai, deny: [...BEFORE.openai.deny, own] });
   assert.ok(update.rules.deny.some((r) => r.path === own.path));
+  // A deny glob within a segment stays, though it refuses a socket route.
+  const glob = anyRule("api.openai.com", "/v1/re*");
+  assert.ok(presetSocketUpdate(served, { ...BEFORE.openai, deny: [...BEFORE.openai.deny, glob] }).rules.deny.some((r) => r.path === glob.path));
+  assert.equal(presetSocketUpdate(served, { ...servedPreset("openai"), gate: "", deny: [...servedPreset("openai").deny, glob] }), null);
   // Socket routes added by hand behind the deny rule that refuses them: the update swaps that rule.
   const handmade = { ...BEFORE.openai, allow: servedPreset("openai").allow };
   sameRules(presetSocketUpdate(served, handmade).rules.deny, servedPreset("openai").deny);
