@@ -2129,8 +2129,8 @@ hand-offs and the checks; `make test-js` runs it against
   same-address warning of gate D222 from `agent_addr` and `viewer_addr`. The
   grant control shows the grant picked on the approval page, the offer's
   `chosen`, and no other width: the gate writes its lines for that grant
-  alone (gate C287). The time in the sentence is a `<select>` of its
-  durations, up to the offer's cap, with "another time…" to type one; the
+  alone (gate C287). The time in the sentence is a `<select>` of the
+  policy's durations, or the default ones, up to the choice's cap, with "another time…" to type one; the
   page adds the limit to the choice's scope and signs the RFC 8785 text.
   With none chosen the page approves once. Under the grant's sentence it
   lists, one line each, the gate's "Replaces" and "Stays denied" lines: the

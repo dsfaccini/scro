@@ -94,6 +94,7 @@ import {
   type GenerationBoundaryResponse,
   type ReconcileUnackedHistoric,
 } from "../src/server/fence"
+import { refreshFenceWitness } from "../src/server/fence-witness"
 import { FrozenBranches } from "../src/server/github/frozen-branches"
 import { ReadThrough } from "../src/server/github/read-through/resolver"
 import {
@@ -136,6 +137,7 @@ import { buildRuntimeLayer } from "../src/server/runtime"
 import { createGateStartupCallbacks, listPasskeys } from "../src/server/session-routes"
 import { currentSession, sessionBindingOf, Sessions } from "../src/server/sessions"
 import { finishSignIn, startSignIn } from "../src/server/signin"
+import { nextSecond } from "./next-second"
 import { vault } from "../src/server/vault/calls"
 import { SoftwareAuthenticator } from "./software-authenticator"
 
@@ -179,7 +181,7 @@ const signRawEs256 = (key: InstallKey, msg: Uint8Array): string =>
   b64u(cryptoSign("sha256", msg, { key: key.privateKey, dsaEncoding: "ieee-p1363" }))
 
 const buildMessage1 = (parts: {
-  readonly alg: "ES256"
+  readonly alg: "ES256" | "ES384"
   readonly purpose: string
   readonly origin: string
   readonly peerOrigin: string
@@ -720,9 +722,11 @@ const startRealStack = async (options?: {
       }
       const hook = beforeClass1Prepare
       const vaultEffect =
-        hook === undefined
-          ? vault(webReq)
-          : vault(webReq).pipe(
+        reqUrl === "/v1/internal/fence-witness/refresh"
+          ? refreshFenceWitness(webReq)
+          : hook === undefined
+            ? vault(webReq)
+            : vault(webReq).pipe(
               Effect.provideServiceEffect(
                 GateFence,
                 Effect.map(GateFence, (base) => ({
@@ -20416,5 +20420,142 @@ describe("R21 Gate integration preparation against real Go scro-proxy (7a39bf4c 
       }
     },
     90_000,
+  )
+
+  it(
+    "signs in right after a device is paired on a fresh vault, with no fence poll running",
+    async () => {
+      // `startRealStack` starts no poller, so only the proxy process can bring Gate's witness up to date.
+      const stack = await startRealStack()
+      try {
+        const readGenesis = Effect.gen(function* () {
+          const rec = yield* (yield* DeviceAuthority).commitReconcile({
+            vault_id: stack.vaultId,
+            gate_enforcement_generation: "1",
+            contiguous_terminal_seq: "0",
+            ledger_digest_at_contiguous: commitChainGenesis(stack.vaultId),
+            known_entries_above_gc_floor: [],
+            last_rev_seq: "0",
+          })
+          expect(rec.next_commit_seq).toBe("1")
+          const witness = rec.fence_witness_hash
+          if (witness === undefined) throw new Error("expected a first-setup fence_witness_hash")
+          return { witness, fenceSeq: Number(rec.fence_seq) }
+        })
+        const before = await stack.runtime.runPromise(
+          Effect.gen(function* () {
+            const genesis = yield* readGenesis
+            const sql = yield* SqlClient.SqlClient
+            yield* sql`
+              UPDATE gate_meta
+              SET pending_initial_setup_genesis = 1, initial_genesis_fence_witness = ${genesis.witness}
+              WHERE id = 1
+            `
+            return genesis
+          }),
+        )
+
+        const act = async (
+          action: Record<string, unknown>,
+          proof: { readonly alg: "ES256" | "ES384"; readonly deviceId: string; readonly sign: (msg: Uint8Array) => string },
+          extra: Record<string, unknown> = {},
+        ) => {
+          const kind = Schema.decodeUnknownSync(Schema.String)(action.kind)
+          const post = (path: string, body: unknown) =>
+            fetch(`${stack.adminUrl}${path}`, {
+              method: "POST",
+              headers: { origin: vaultOrigin, "content-type": "application/json" },
+              body: JSON.stringify(body),
+            })
+          const chRes = await post("/v1/challenges", { action })
+          if (!chRes.ok) throw new Error(`${kind} challenge failed: ${chRes.status} ${await chRes.text()}`)
+          const ch = Schema.decodeUnknownSync(challengeSchema)(await chRes.json())
+          const assertion = await stack.authenticator.get({
+            challenge: ch.challenge,
+            rpId: "vault.example",
+            allowCredentials: [{ id: stack.passkeyId, type: "public-key" }],
+          })
+          const timestampS = String(Math.floor(Date.now() / 1000))
+          const requestNonce = b64u(randomBytes(16))
+          const message = buildMessage1({
+            alg: proof.alg,
+            purpose: kind,
+            origin: vaultOrigin,
+            peerOrigin: uiOrigin,
+            vaultId: stack.vaultId,
+            scopeDigestB32: ch.challenge,
+            bodySha256Hex: sha256Hex(Result.getOrThrow(canonicalJson(action))),
+            deviceId: proof.deviceId,
+            timestampS,
+            requestNonce,
+          })
+          const res = await post("/v1/actions", {
+            action,
+            nonce: ch.nonce,
+            assertion: {
+              credential_id: assertion.id,
+              client_data_json: assertion.response.clientDataJSON,
+              authenticator_data: assertion.response.authenticatorData,
+              signature: assertion.response.signature,
+            },
+            device_proof: {
+              alg: proof.alg,
+              device_id: proof.deviceId,
+              timestamp_s: timestampS,
+              request_nonce: requestNonce,
+              signature: proof.sign(message),
+            },
+            ...extra,
+          })
+          if (!res.ok) throw new Error(`${kind} failed: ${res.status} ${await res.text()}`)
+          return res.json()
+        }
+
+        // A device can confirm only an attempt that starts in a later second than its own enrollment.
+        await nextSecond()
+        const laptop = makeBrowserEs384Key()
+        const attempt = Schema.decodeUnknownSync(
+          Schema.Struct({ attempt_id: Schema.String, match_generation: Schema.String, match_number: Schema.String }),
+        )(
+          await act(
+            {
+              kind: "device.enroll.start",
+              vault_id: stack.vaultId,
+              device_id: laptop.deviceId,
+              device_key_alg: laptop.alg,
+              device_public_key: laptop.publicKeyB97,
+              device_kind: "browser",
+              label: "Second laptop",
+            },
+            { alg: laptop.alg, deviceId: laptop.deviceId, sign: (msg) => signRawEs384(laptop, msg) },
+          ),
+        )
+        await act(
+          {
+            kind: "device.enroll.confirm",
+            vault_id: stack.vaultId,
+            attempt_id: attempt.attempt_id,
+            operation_id: b64u(randomBytes(16)),
+            target_device_id: laptop.deviceId,
+            target_device_public_key: laptop.publicKeyB97,
+            confirmer_device_id: stack.deviceKey.deviceId,
+            match_generation: attempt.match_generation,
+          },
+          { alg: stack.deviceKey.alg, deviceId: stack.deviceKey.deviceId, sign: (msg) => signRawEs256(stack.deviceKey, msg) },
+          { match_number: attempt.match_number },
+        )
+
+        // The pairing alone moved the fence past the one change the relay tolerates.
+        const paired = await stack.runtime.runPromise(readGenesis)
+        expect(paired.fenceSeq).toBeGreaterThanOrEqual(before.fenceSeq + 2)
+
+        // `signInViaRealProxy` expects 200 from the relayed `signin.begin`.
+        const signedIn = await stack.signInViaRealProxy()
+        expect(signedIn.sessionCookie).not.toBe("")
+      } finally {
+        await stack.close()
+      }
+    },
+    45_000,
   )
 })

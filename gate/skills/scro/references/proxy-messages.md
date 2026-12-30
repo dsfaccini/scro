@@ -1,7 +1,8 @@
 # Proxy messages
 
 `SKILL.md`, "Act on every proxy message", holds the rows for a locked vault and a
-blocked machine. Every other proxy message has its row here:
+blocked machine. Every other proxy message has its row here.
+An older proxy process says capability token where these rows say machine token.
 
 | The message says | Do this |
 |---|---|
@@ -94,3 +95,7 @@ If `HTTPS_PROXY` points at `http://…@localhost:…` and the connection to
 the person to check the forwarder service. Otherwise run `scro vault wait`, then send the
 same request again. After any outage, run `scro approval list --pending` and
 follow each approval's next step.
+
+A Node request that fails with `ERR_PROXY_TUNNEL` to a private address was
+sent to the proxy, which refuses private addresses. Add that address to
+`NO_PROXY` for that one command: `NO_PROXY="$NO_PROXY,10.1.2.3" node app.js`.

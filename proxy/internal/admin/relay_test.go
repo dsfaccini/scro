@@ -206,6 +206,41 @@ func TestRelayForwards(t *testing.T) {
 	}
 }
 
+// The page and the gate process negotiate the render model through the relay:
+// it passes the page's capabilities and the gate's grant durations unread, and
+// an older page's begin and its model as they are.
+func TestRelayApprovalBeginCapabilities(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, body, answer string }{
+		{
+			"grant_durations_v1",
+			`{"approval_id":"apr_AbCdEfGhIjKlMnOp","supports_choice_cap":true,"client_capabilities":["choice_cap_v1","teardown_v1","grant_durations_v1"]}`,
+			`{"ceremony_id":"AAAAAAAAAAAAAAAAAAAAAA","model":{"grant":{"durations":[30,120,600]}}}`,
+		},
+		{
+			"older page",
+			`{"approval_id":"apr_AbCdEfGhIjKlMnOp","supports_choice_cap":true}`,
+			`{"ceremony_id":"AAAAAAAAAAAAAAAAAAAAAA","model":{"grant":{}}}`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := newFakeGate(t, jsonAnswer(200, tt.answer))
+			e := newRelayEnv(t, g, 0, "approval.begin")
+			first, _ := e.setUp()
+			e.unlock(first, 3600)
+			rec := e.post("/v1/relay/approval.begin", "application/json", []byte(tt.body), map[string]string{"Cookie": admin.ReadCookieName + "=" + e.readCookie})
+			if rec.Code != http.StatusOK || rec.Body.String() != tt.answer {
+				t.Fatalf("relay = %d %q, want 200 %q", rec.Code, rec.Body.String(), tt.answer)
+			}
+			calls := g.received()
+			if len(calls) != 1 || string(calls[0].body) != tt.body {
+				t.Fatalf("the gate process got %+v, want one call with %q", calls, tt.body)
+			}
+		})
+	}
+}
+
 // The gate's status is relayed, a refusal included.
 func TestRelayGateStatus(t *testing.T) {
 	t.Parallel()

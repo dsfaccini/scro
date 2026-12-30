@@ -11571,14 +11571,24 @@ function recordFacts(record) {
 
 // ---- the grant control ----
 
-// grantDurations: 15 min, 1 h, 4 h, 8 h and 24 h under the cap, and the cap
-// itself (approval-options §6.3). The uses are the cap's, a runaway bound.
-function grantDurations(cap) {
-  return [...[15, 60, 240, 480, 1440].filter((m) => m < cap), cap];
+// grantDurations: the durations the signed policy sets, or 15 min, 1 h, 4 h,
+// 8 h and 24 h when the offer names none, under the cap; the cap itself; and
+// the time picked on the approval page (approval-options §6.3,
+// C-policy-grant-durations).
+const DEFAULT_GRANT_DURATIONS = [15, 60, 240, 480, 1440];
+function grantDurations(offer, cap, picked) {
+  const listed = (offer.durations ?? DEFAULT_GRANT_DURATIONS).filter((m) => m < cap);
+  return [...new Set([...listed, cap, picked])].sort((a, b) => a - b);
+}
+
+// grantAllowsCustom: a policy's own list may hold nothing under a short cap, so a typed time is there beside it at every cap over 1 min.
+function grantAllowsCustom(offer, cap) {
+  return offer.durations === undefined ? durationAllowsCustom(GRANT_QUICK_PRESETS, cap) : cap > 1;
 }
 
 function fmtMinutes(m) {
-  return m % 60 === 0 ? `${m / 60} h` : `${m} min`;
+  if (m < 60) return `${m} min`;
+  return m % 60 === 0 ? `${m / 60} h` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
 // chosenGrant is the grant the person picked on the approval page, the
@@ -11622,10 +11632,8 @@ function grantControl(c, chosen, granted, sentence) {
   const activeCap = rm.choiceCap(c.model, chosen.choice);
   const cap = activeCap.minutes;
   const usesCap = activeCap.uses;
-  const durations = grantDurations(cap);
-  if (!durations.includes(chosen.minutes)) durations.push(chosen.minutes);
-  durations.sort((a, b) => a - b);
-  const allowCustom = durationAllowsCustom(GRANT_QUICK_PRESETS, cap);
+  const durations = grantDurations(offer, cap, chosen.minutes);
+  const allowCustom = grantAllowsCustom(offer, cap);
   let activeMinutes = chosen.minutes;
   let activeUses = chosen.uses;
   const select = h("select", { id: "grant-minutes", "aria-label": `How long, at most ${fmtMinutes(cap)}` },
@@ -12019,7 +12027,7 @@ async function beginHandoff(flow) {
         rawBegin = await relayCall(ho0.begin, {
           ...ho0.body,
           supports_choice_cap: true,
-          client_capabilities: ["choice_cap_v1", "teardown_v1"],
+          client_capabilities: ["choice_cap_v1", "teardown_v1", "grant_durations_v1"],
         });
       } catch (err) {
         if (err instanceof Refusal && err.code === "bad_request") {

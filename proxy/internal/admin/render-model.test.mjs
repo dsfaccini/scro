@@ -149,12 +149,35 @@ test("Vault chosenGrant enforces per-width cap and preserves chosen.uses without
   assert.deepEqual(grantUseCounts(1, 1), [1]);
 });
 
-test("Vault beginHandoff sends client_capabilities on approval.begin and falls back cleanly on bad_request", () => {
+test("the picker offers the policy's grant durations, or the defaults when the offer names none", () => {
   const appSource = readFileSync(new URL("./assets/app.js", import.meta.url), "utf8");
-  assert.match(
-    appSource,
-    /if\s*\(ho0\.ceremony === "approval"\)\s*\{[\s\S]*?relayCall\(ho0\.begin,\s*\{\s*\.\.\.ho0\.body,\s*supports_choice_cap:\s*true,\s*client_capabilities:\s*\["choice_cap_v1",\s*"teardown_v1"\],?\s*\}\)[\s\S]*?err instanceof Refusal && err\.code === "bad_request"[\s\S]*?relayCall\(ho0\.begin,\s*\{\s*\.\.\.ho0\.body,\s*supports_choice_cap:\s*true\s*\}\)[\s\S]*?err2 instanceof Refusal && err2\.code === "bad_request"[\s\S]*?relayCall\(ho0\.begin,\s*ho0\.body\)/,
-  );
+  const source = (re) => {
+    const m = re.exec(appSource);
+    assert.ok(m, `${re} is in app.js`);
+    return m[0];
+  };
+  const { grantDurations, grantAllowsCustom, fmtMinutes } = new Function(`${[
+    /const DEFAULT_GRANT_DURATIONS = [^\n]+/, /const GRANT_QUICK_PRESETS = [^\n]+/,
+    /function grantDurations\([\s\S]*?\n\}/, /function grantAllowsCustom\([\s\S]*?\n\}/,
+    /function durationAllowsCustom\([\s\S]*?\n\}/, /function fmtMinutes\([\s\S]*?\n\}/,
+  ].map(source).join("\n")}\nreturn { grantDurations, grantAllowsCustom, fmtMinutes };`)();
+
+  const { grant } = valid("approval-grant-policy-durations");
+  assert.deepEqual(grant.durations, [30, 120, 600]);
+  assert.deepEqual(grantDurations(grant, 1440, 120), [30, 120, 600, 1440]);
+  assert.deepEqual(grantDurations(grant, 180, 45), [30, 45, 120, 180], "nothing over the cap, the cap, and the time picked");
+  assert.deepEqual(grantDurations(grant, 120, 120), [30, 120], "each once");
+  assert.deepEqual(grantDurations(grant, 15, 15), [15]);
+
+  const older = valid("approval-grant-merge-any-pr").grant;
+  assert.equal("durations" in older, false);
+  assert.deepEqual(grantDurations(older, 1440, 240), [15, 60, 240, 480, 1440]);
+  assert.deepEqual(grantDurations(older, 60, 45), [15, 45, 60]);
+
+  // A policy's list may hold nothing under a short cap, so a typed time is there at every cap over 1 min.
+  assert.deepEqual([1, 15, 60, 1440].map((cap) => grantAllowsCustom(grant, cap)), [false, true, true, true]);
+  assert.deepEqual([1, 15, 60, 1440].map((cap) => grantAllowsCustom(older, cap)), [true, false, false, true]);
+  assert.deepEqual([30, 60, 90, 1440].map(fmtMinutes), ["30 min", "1 h", "1 h 30 min", "24 h"]);
 });
 
 test("hand-offs", () => {

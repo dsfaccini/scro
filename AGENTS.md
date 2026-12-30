@@ -144,6 +144,12 @@ should give the right answer at the first read.
   lacks what the server supports, fix the code in the same change. When the
   fix has to wait, open an issue in this repo: the text says what works today
   and links the issue, and so does the log row.
+- When your change adds, removes or changes a CLI command or flag, an MCP tool,
+  or how approvals, grants or bundles work, update the agent skill
+  (`gate/skills/scro/`) and the command's `--help` in the same pull request.
+  `gate/apps/cli/src/skill.test.ts` fails when a command or tool has no entry;
+  only you can tell whether the entry still says the right thing
+  (C-skill-cli-parity).
 - Add the question to `agent_docs/doc-questions.md`, with the right answer,
   the file that gives it and a quote of the text that misled. Add the row in
   commit that makes the fix.

@@ -189,6 +189,14 @@ are rejected with `400 bad_request`.
    decodes strictly through `gate.pages.grantScopeJson` (with excess property checks).
 4. Gate-specific v1 restrictions:
    - every gate: `scope.width` is never `"teardown"`.
+   - `cloudflare`: `targets.resource` may be `worker/<prefix>*` at the width
+     `anyOperation`, on the actions whose grant may name several Workers, with
+     `targets.account` set. Beside
+     that and the wildcards of the widths `anyResource` and `modelFamily`, a
+     resource that ends in `*` is refused, as is a `*` in `account`, `zoneId`
+     or `zone`. `object` and `key` are exact names, `*` included. The policy check
+     takes the strictest answer for the Workers the prefix covers, so a `deny`
+     rule for one of them refuses the member (C-cloudflare-worker-prefix-grants).
    - `hetzner`: `scope.width` must equal `"server"` (never `"namePrefix"`).
    - `github`: `scope.targets` must include all fixed exclusions required by
      `grantExclusions` (`forced: false` for `git.push`, `fork: false` for
