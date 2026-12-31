@@ -7,16 +7,19 @@ import {
   R21SignInStarted,
   type SessionBinding,
   checkGateSessionEnvelopeDowngrade,
+  clearCookieFreeSessionToken,
   clearSignInTx,
   computeHandoffBindingId,
   computeUiBindNonceHash,
   ensureUiDeviceKey,
   gateProofPurpose,
+  loadCookieFreeSessionToken,
   loadSignInTx,
   loadUiDeviceKey,
   observeGateBinding,
   observeGateSessionEnvelope,
   parseGateSessionEnvelope,
+  saveCookieFreeSessionToken,
   saveSignInTx,
   signGateHttpHeader,
   signSignInStartBody,
@@ -180,6 +183,17 @@ function isProtectedSnapshotCurrent(snap: AuthoritySnapshot): boolean {
   )
 }
 
+const isSessionHeaderPath = (path: string): boolean => {
+  const pathname = path.split("?")[0] ?? path
+  return pathname !== "/api/health" && pathname !== "/api/signin/start" && pathname !== "/api/signin/finish"
+}
+
+async function readSessionAuthHeaders(): Promise<Record<string, string>> {
+  if (typeof window === "undefined") return {}
+  const token = await loadCookieFreeSessionToken()
+  return token === null || token === "" ? {} : { "X-Scro-Session": token }
+}
+
 export function clearSessionBinding(): void {
   sessionEpoch += 1
   authorityResetEpoch += 1
@@ -190,6 +204,7 @@ export function clearSessionBinding(): void {
   activeVaultUrl = null
   sessionBootstrapInFlight = null
   vaultUrlRead = undefined
+  void clearCookieFreeSessionToken()
 }
 
 function resolveSessionTupleFromEnvelope(
@@ -266,6 +281,9 @@ function recordSessionFromBody(body: unknown, readEpoch: number): boolean {
       (activeVaultUrl !== null && next.vaultUrl !== activeVaultUrl))
   const isAuthorityReplacement = authorityObserved || disagreesWithPrebound
   activeSignedIn = next.signedIn
+  if (next.signedIn === false) {
+    void clearCookieFreeSessionToken()
+  }
   activeVaultOrigin = next.vaultOrigin
   activeVaultUrl = next.vaultUrl
   activeBinding = next.binding
@@ -317,7 +335,7 @@ async function ensureSessionBootstrap(
   const bootObserved = initObserved
   const run = (async (): Promise<number | null> => {
     try {
-      const response = await fetch("/api/session")
+      const response = await fetch("/api/session", { headers: await readSessionAuthHeaders() })
       if (!response.ok) {
         return sessionEpoch === bootEpoch ? bootEpoch : null
       }
@@ -401,6 +419,7 @@ const readWithSnapshot = async <T>(
       activeVaultUrl = null
       sessionBootstrapInFlight = null
       vaultUrlRead = undefined
+      void clearCookieFreeSessionToken()
     }
     const error = decodeError(body)
     throw new RequestFailed(
@@ -436,12 +455,13 @@ async function prepareProtectedProof(
   const initEpoch = sessionEpoch
   const initResetEpoch = authorityResetEpoch
   const initObserved = authorityObserved
+  const sessionHeaders = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : {}
   const purpose = gateProofPurpose(method, path)
   if (purpose === null || purpose === "gate.signin_finish") {
-    return { headers: {}, snap: captureSnapshot() }
+    return { headers: sessionHeaders, snap: captureSnapshot() }
   }
   if (typeof window === "undefined") {
-    return { headers: {}, snap: captureSnapshot() }
+    return { headers: sessionHeaders, snap: captureSnapshot() }
   }
   if (activeBinding === null || activeVaultOrigin === null) {
     const postBootEpoch = await ensureSessionBootstrap(initEpoch, initResetEpoch, initObserved)
@@ -451,14 +471,14 @@ async function prepareProtectedProof(
   }
   const snap = captureSnapshot()
   if (snap.binding === null || snap.vaultOrigin === null) {
-    return { headers: {}, snap }
+    return { headers: sessionHeaders, snap }
   }
   const key = await loadUiDeviceKey().catch(() => null)
   if (!isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed while loading device signing key.")
   }
   if (key === null) {
-    return { headers: {}, snap }
+    return { headers: sessionHeaders, snap }
   }
   const header = await signGateHttpHeader(key, {
     purpose,
@@ -477,7 +497,7 @@ async function prepareProtectedProof(
   if (!isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed while signing request proof.")
   }
-  return { headers: { "X-Scro-Device-Proof": header }, snap }
+  return { headers: { ...sessionHeaders, "X-Scro-Device-Proof": header }, snap }
 }
 
 export const getJson = async <T>(path: string, schema: Schema.Decoder<T>): Promise<T> => {
@@ -494,7 +514,7 @@ export const postJson = async <T>(path: string, body: unknown, schema: Schema.De
   if (path !== "/api/session" && !isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed before request dispatch.")
   }
-  return read(
+  const result = await read(
     await fetch(path, {
       method: "POST",
       headers: { "content-type": "application/json", ...proof },
@@ -504,6 +524,10 @@ export const postJson = async <T>(path: string, body: unknown, schema: Schema.De
     path,
     snap,
   )
+  if (path === "/api/logout" || path === "/api/logout-everywhere") {
+    clearSessionBinding()
+  }
+  return result
 }
 
 /**
@@ -539,7 +563,7 @@ export const startBoundSignIn = async (
   let vaultOrigin = vaultUrlKnown !== null ? new URL(vaultUrlKnown).origin : activeVaultOrigin
   if (vaultOrigin === null) {
     try {
-      const response = await fetch("/api/session")
+      const response = await fetch("/api/session", { headers: await readSessionAuthHeaders() })
       assertStartCurrent("while resolving vault origin")
       if (response.ok) {
         const body: unknown = await response.json().catch(() => null)
@@ -616,6 +640,7 @@ export const startBoundSignIn = async (
       vault_origin: resolvedVaultOrigin,
       ...(started.vault_id === undefined ? {} : { vault_id: started.vault_id }),
       ...(started.enforcement_generation === undefined ? {} : { enforcement_generation: started.enforcement_generation }),
+      ...(started.signinToken === undefined ? {} : { signinToken: started.signinToken }),
     })
     return {
       vaultUrl: started.vaultUrl,
@@ -640,6 +665,9 @@ export const finishBoundSignIn = async (ceremonyId: string | null, code: string)
   const body = ceremonyId !== null && tx !== null ? { ceremony_id: ceremonyId, code } : { code }
   const rawBody = JSON.stringify(body)
   const headers: Record<string, string> = { "content-type": "application/json" }
+  if (tx?.signinToken !== undefined && tx.signinToken !== "") {
+    headers["X-Scro-SignIn"] = tx.signinToken
+  }
   const resolvedVaultOrigin = tx?.vault_origin ?? finishSnap.vaultOrigin
 
   if (ceremonyId !== null && tx !== null && typeof window !== "undefined") {
@@ -687,6 +715,9 @@ export const finishBoundSignIn = async (ceremonyId: string | null, code: string)
   }
   if (finished.sessionBinding !== undefined && finished.sessionBinding !== null) {
     observeGateBinding(finished.sessionBinding)
+  }
+  if (finished.sessionToken !== undefined && finished.sessionToken !== "") {
+    await saveCookieFreeSessionToken(finished.sessionToken)
   }
   sessionEpoch += 1
   authorityResetEpoch += 1
@@ -781,7 +812,8 @@ const vaultUrl = (): Promise<ResolvedVaultUrl> => {
   const reqSnap = captureSnapshot()
   const entry: { readonly initEpoch: number; readonly promise: Promise<ResolvedVaultUrl> } = {
     initEpoch,
-    promise: fetch("/api/session")
+    promise: readSessionAuthHeaders()
+      .then((headers) => fetch("/api/session", { headers }))
       .then((response) => readWithSnapshot(response, SessionStatus, "/api/session", reqSnap))
       .then(({ value: status, postSnap }) => {
         if (status.vaultUrl === null) {

@@ -87,6 +87,10 @@ type Options struct {
 	// TestMappedHost is populated only in proxytest builds for explicitly mapped
 	// SCRO_PROXY_TEST_UPSTREAM hosts. Always nil in release builds.
 	TestMappedHost func(host string) bool
+	// ActivatedListeners provides pre-bound listeners for Proxy, Vault, and Fetch.
+	// When set, Run validates and serves these listeners directly without calling
+	// net.Listen or reading systemd activation environment variables.
+	ActivatedListeners *ActivatedListeners
 }
 
 // Addrs are the bound listener addresses.
@@ -683,20 +687,27 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		return err
 	}
 
-	proxyL, adminL, fetchL, err := listenAll(cfg.ProxyAddr, cfg.AdminAddr, cfg.FetchAddr, cfg.FetchUnixSocket)
+	proxyLs, adminLs, fetchL, err := resolveListeners(cfg, o.ActivatedListeners)
 	if err != nil {
 		return err
 	}
-	defer proxyL.Close()
-	defer adminL.Close()
-	defer fetchL.Close()
-	blockedEndpoints.AddListenerAddr(proxyL.Addr())
-	blockedEndpoints.AddListenerAddr(adminL.Addr())
-	if cfg.FetchUnixSocket == "" {
-		blockedEndpoints.AddListenerAddr(fetchL.Addr())
+	defer func() {
+		for _, l := range proxyLs {
+			_ = l.Close()
+		}
+		for _, l := range adminLs {
+			_ = l.Close()
+		}
+		_ = fetchL.Close()
+	}()
+	if err := validateAdminListenersTransport(adminLs, adminTLS != nil, cfg.AdminPlaintextPrivateNetwork); err != nil {
+		return err
 	}
+	registerListenerAddrs(blockedEndpoints, proxyLs, adminLs, fetchL, cfg.FetchUnixSocket != "")
 	if adminTLS != nil {
-		adminL = tls.NewListener(adminL, adminTLS)
+		for i, l := range adminLs {
+			adminLs[i] = tls.NewListener(l, adminTLS)
+		}
 	}
 
 	// D102: SIGUSR1 is handled before the pid file names this process; its
@@ -733,7 +744,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		ErrorLog:          errLog,
 	}
 
-	served := make(chan error, 4)
+	served := make(chan error, len(proxyLs)+len(adminLs)+2)
 	var claimSrv *http.Server
 	if cfg.HostedClaimSocket {
 		l, err := listenHostedClaims(dataDir, cfg.HostedClaimSocketPath)
@@ -750,13 +761,25 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		}
 		go func() { served <- fmt.Errorf("hosted claim listener: %w", claimSrv.Serve(l)) }()
 	}
-	go func() { served <- fmt.Errorf("proxy listener: %w", px.Serve(proxyL)) }()
-	go func() { served <- fmt.Errorf("vault listener: %w", adminSrv.Serve(adminL)) }()
+	for _, l := range proxyLs {
+		go func(ln net.Listener) { served <- fmt.Errorf("proxy listener: %w", px.Serve(ln)) }(l)
+	}
+	for _, l := range adminLs {
+		go func(ln net.Listener) { served <- fmt.Errorf("vault listener: %w", adminSrv.Serve(ln)) }(l)
+	}
 	go func() { served <- fmt.Errorf("fetch listener: %w", fetchSrv.Serve(fetchL)) }()
 
+	proxyAddrs := make([]string, len(proxyLs))
+	for i, l := range proxyLs {
+		proxyAddrs[i] = l.Addr().String()
+	}
+	adminAddrs := make([]string, len(adminLs))
+	for i, l := range adminLs {
+		adminAddrs[i] = l.Addr().String()
+	}
 	logger.Info("listening",
-		"proxy_addr", proxyL.Addr().String(), "proxy_tls", cfg.ProxyTLS, "require_proxy_protocol_v2", cfg.RequireProxyProtocolV2, "proxy_hosts", cfg.ProxyHosts,
-		"vault_addr", adminL.Addr().String(), "vault_tls", adminTLS != nil,
+		"proxy_addr", proxyAddrs[0], "proxy_addrs", proxyAddrs, "proxy_tls", cfg.ProxyTLS, "require_proxy_protocol_v2", cfg.RequireProxyProtocolV2, "proxy_hosts", cfg.ProxyHosts,
+		"vault_addr", adminAddrs[0], "vault_addrs", adminAddrs, "vault_tls", adminTLS != nil,
 		"fetch_addr", fetchL.Addr().String(), "vault", v.State().String())
 	if adminTLS == nil {
 		logger.Warn("vault listener serves plain HTTP: put it behind a TLS reverse proxy on this host, or set SCRO_PROXY_VAULT_TLS_CERT and SCRO_PROXY_VAULT_TLS_KEY; the unlock request carries the vault key")
@@ -774,7 +797,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		logger.Info("breach canaries are on (SCRO_PROXY_BREACH_CANARIES=on)")
 	}
 	if o.Ready != nil {
-		o.Ready(Addrs{Proxy: proxyL.Addr(), Admin: adminL.Addr(), Fetch: fetchL.Addr()})
+		o.Ready(Addrs{Proxy: proxyLs[0].Addr(), Admin: adminLs[0].Addr(), Fetch: fetchL.Addr()})
 	}
 
 	var sweepC <-chan time.Time

@@ -7,6 +7,7 @@ import { readableColors } from "./colors"
 import { ForwarderSystem } from "./forwarder/setup"
 import { runUserHomeHelperCli, userHomeHelperArg } from "./forwarder/user-home"
 import { ServiceSystem } from "./gateway/setup"
+import { LaptopSystem } from "./laptop/setup"
 import { Ask } from "./intake/ask"
 import { AgentMachine } from "./intake/source"
 import { Clipboard, KeyInput } from "./keys/key-input"
@@ -28,6 +29,7 @@ startScro(process.argv.slice(2)).pipe(
   Effect.provide(SelfCommand.layer),
   Effect.provide(ServiceSystem.layer),
   Effect.provide(ForwarderSystem.layer),
+  Effect.provide(LaptopSystem.layer),
   Effect.provide(AttestationTransport.layer),
   Effect.provide(readableColors),
   Effect.provide(BunServices.layer),

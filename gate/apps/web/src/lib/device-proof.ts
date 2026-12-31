@@ -13,6 +13,7 @@ export const EMPTY_BODY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
 export const UI_KEY_DB_NAME = "scro-ui-device-keys"
 export const UI_KEY_STORE_NAME = "keys"
 export const UI_KEY_RECORD_ID = "primary"
+export const SESSION_TOKEN_RECORD_ID = "cookie-free-session-token"
 
 const PROOF_DOMAIN = "scro/v1/device-proof"
 const HTTP_REQUEST_DOMAIN = "scro/v1/http-request"
@@ -45,6 +46,7 @@ export type SessionBinding = typeof SessionBinding.Type
 export const R21SessionEnvelope = Schema.Struct({
   signedIn: Schema.Boolean,
   vaultUrl: Schema.NullOr(Schema.String),
+  sessionTransport: Schema.optionalKey(Schema.Literals(["cookie", "header"])),
   vaultId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   enforcementMode: Schema.optionalKey(
     Schema.NullOr(Schema.Literals(["uninitialized", "staged", "enforced", "fenced", "reset_pending"])),
@@ -62,12 +64,14 @@ export const R21SignInStarted = Schema.Struct({
   expires_at_s: Schema.optionalKey(Schema.String),
   vault_id: Schema.optionalKey(Schema.String),
   enforcement_generation: Schema.optionalKey(Schema.String),
+  signinToken: Schema.optionalKey(Schema.String),
 })
 export type R21SignInStarted = typeof R21SignInStarted.Type
 
 export const R21SignInFinishOk = Schema.Struct({
   ok: Schema.Literal(true),
   sessionBinding: Schema.optionalKey(Schema.NullOr(SessionBinding)),
+  sessionToken: Schema.optionalKey(Schema.String),
 })
 export type R21SignInFinishOk = typeof R21SignInFinishOk.Type
 
@@ -78,6 +82,7 @@ const StoredSignInTxSchema = Schema.Struct({
   vault_id: Schema.optionalKey(Schema.String),
   enforcement_generation: Schema.optionalKey(Schema.String),
   vault_origin: Schema.optionalKey(Schema.String),
+  signinToken: Schema.optionalKey(Schema.String),
 })
 export type StoredSignInTx = typeof StoredSignInTxSchema.Type
 
@@ -570,6 +575,68 @@ export async function clearUiDeviceKey(): Promise<void> {
   } finally {
     db.close()
   }
+}
+
+// ---- Origin-scoped cookie-free session token storage (IndexedDB + in-memory fallback) ----
+
+let memoryCookieFreeSessionToken: string | null = null
+
+let pendingCookieFreeTokenOp: Promise<void> = Promise.resolve()
+
+export async function loadCookieFreeSessionToken(): Promise<string | null> {
+  await pendingCookieFreeTokenOp
+  try {
+    const db = await openUiKeyDb()
+    try {
+      const tx = db.transaction(UI_KEY_STORE_NAME, "readonly")
+      const raw: unknown = await awaitIdb(tx.objectStore(UI_KEY_STORE_NAME).get(SESSION_TOKEN_RECORD_ID))
+      const token = typeof raw === "string" && raw.length > 0 ? raw : null
+      memoryCookieFreeSessionToken = token
+      return token
+    } finally {
+      db.close()
+    }
+  } catch {
+    return memoryCookieFreeSessionToken
+  }
+}
+
+export async function saveCookieFreeSessionToken(token: string): Promise<void> {
+  memoryCookieFreeSessionToken = token
+  const next = pendingCookieFreeTokenOp.then(async () => {
+    try {
+      const db = await openUiKeyDb()
+      try {
+        const tx = db.transaction(UI_KEY_STORE_NAME, "readwrite")
+        await awaitIdb(tx.objectStore(UI_KEY_STORE_NAME).put(token, SESSION_TOKEN_RECORD_ID))
+      } finally {
+        db.close()
+      }
+    } catch {
+      // In-memory fallback already updated for non-IndexedDB environments.
+    }
+  })
+  pendingCookieFreeTokenOp = next
+  await next
+}
+
+export async function clearCookieFreeSessionToken(): Promise<void> {
+  memoryCookieFreeSessionToken = null
+  const next = pendingCookieFreeTokenOp.then(async () => {
+    try {
+      const db = await openUiKeyDb()
+      try {
+        const tx = db.transaction(UI_KEY_STORE_NAME, "readwrite")
+        await awaitIdb(tx.objectStore(UI_KEY_STORE_NAME).delete(SESSION_TOKEN_RECORD_ID))
+      } finally {
+        db.close()
+      }
+    } catch {
+      // Ignore IndexedDB unavailability during cleanup.
+    }
+  })
+  pendingCookieFreeTokenOp = next
+  await next
 }
 
 // ---- Tab-isolated sessionStorage ceremony binding ----

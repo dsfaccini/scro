@@ -1345,6 +1345,7 @@ describe("scro --json", () => {
         "setup forwarder",
         "setup gcloud",
         "setup google-workspace",
+        "setup laptop",
         "skill",
       ]
       // The attestation JSON test in attest.test.ts supplies a pinned fixture signing key.

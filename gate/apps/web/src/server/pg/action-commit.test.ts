@@ -222,6 +222,7 @@ const makeLayer = (opts?: {
       sessionIdleMillis: 60_000,
       uiOnly: false,
       trustProxy: true,
+      cookieFreeSession: false,
     }),
   )
   return appLayer(cfg, {

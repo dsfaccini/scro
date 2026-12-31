@@ -49,6 +49,7 @@ export const SessionStatus = Schema.Struct({
   vault: Schema.NullOr(Schema.Literals(["uninitialized", "locked", "unlocked"])),
   signedIn: Schema.Boolean,
   vaultUrl: Schema.NullOr(Schema.String),
+  sessionTransport: Schema.optionalKey(Schema.Literals(["cookie", "header"])),
   proxyBuild: Schema.optionalKey(Schema.NullOr(Schema.String)),
   proxyStartedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Signed in only, and absent while telemetry needs nothing from a page. */

@@ -61,6 +61,13 @@ import {
 } from "../socket-activation"
 import { terminalQr } from "../terminal-qr"
 import {
+  acquireDirLock,
+  acquireSystemLock,
+  defaultLaptopPaths,
+  hasLaptopServicesInstalled,
+  type LaptopPaths,
+} from "../system-services"
+import {
   computeForwarderCanaryTag,
   forwarderCanaryDir,
   forwarderCanaryFilePath,
@@ -113,7 +120,7 @@ import {
   type UserHomeSuccess,
 } from "./user-home"
 
-const sha256HexShape = /^[0-9a-f]{64}$/
+export const sha256HexShape = /^[0-9a-f]{64}$/
 const safeSystemEnv: Readonly<Record<string, string>> = {
   PATH: "/usr/sbin:/usr/bin:/sbin:/bin",
   LC_ALL: "C",
@@ -154,7 +161,7 @@ export const validateExistingForwarderUser = (
 }
 
 /** Reads `UID_MIN` from `/etc/login.defs` on Linux, defaulting to `1000`. */
-const readLinuxUidMin = (): Effect.Effect<number> =>
+export const readLinuxUidMin = (): Effect.Effect<number> =>
   Effect.promise(async () => {
     const raw = await readFile("/etc/login.defs", "utf8").catch(() => undefined)
     if (raw === undefined) return 1000
@@ -225,11 +232,11 @@ export const separateUserSteps = (platform: string, enroll: boolean): string =>
     "Then start the agents as that user.",
   ].join("\n")
 
-const xmlEscape = (text: string): string =>
+export const xmlEscape = (text: string): string =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;")
 
 /** The `admin` group of macOS. */
-const darwinAdminGid = 80
+export const darwinAdminGid = 80
 
 /** Renders the macOS LaunchDaemon plist (`/Library/LaunchDaemons/dev.scro.forwarder.plist`) with launchd socket activation. */
 export const renderForwarderLaunchDaemon = (input: {
@@ -386,7 +393,7 @@ export const renderForwarderSystemdUnit = (input: {
   ].join("\n")
 
 /** Runs a system command with sanitized `PATH` and `LC_ALL=C` and a 15 s timeout. */
-const runCommand = (argv: ReadonlyArray<string>): Effect.Effect<CommandResult> =>
+export const runCommand = (argv: ReadonlyArray<string>): Effect.Effect<CommandResult> =>
   Effect.callback<CommandResult>((resume) => {
     const [cmd, ...args] = argv
     if (cmd === undefined) return resume(Effect.succeed({ code: 127, stdout: "", stderr: "empty command" }))
@@ -439,7 +446,7 @@ const lookupGroupNames = (name: string, primaryGroup: string): Effect.Effect<Rea
   Effect.map(runCommand(["id", "-Gn", name]), (res) => groupNamesOf(res, primaryGroup))
 
 /** Looks up an OS user on macOS (`dscl` + `id`) or Linux (`getent passwd` + `getent group` + `id -G/-Gn`). */
-const lookupSystemUser = (platform: string, name: string): Effect.Effect<OsUserInfo | undefined> =>
+export const lookupSystemUser = (platform: string, name: string): Effect.Effect<OsUserInfo | undefined> =>
   Effect.gen(function* () {
     if (platform === "linux") {
       const res = yield* runCommand(["getent", "passwd", name])
@@ -597,7 +604,7 @@ export const fetchSetupLinesViaForwarder = (input: {
  * on newly created directories (or a `0700` leaf) without mutating pre-existing
  * system directories, and verifies the full chain.
  */
-const ensureRootDirSafely = async (dirPath: string): Promise<void> => {
+export const ensureRootDirSafely = async (dirPath: string): Promise<void> => {
   const ancestorErr = await checkRootOwnedAncestors(dirPath)
   if (ancestorErr !== undefined) throw new Error(ancestorErr)
   const missing: Array<string> = []
@@ -637,7 +644,7 @@ const ensureRootDirSafely = async (dirPath: string): Promise<void> => {
  * ownership (returning `false`), or writes via an `O_EXCL` temp file + `fchown`/
  * `fchmod` before `rename` (returning `true`).
  */
-const copyBinarySafely = async (src: string, dest: string, targetUser: OsUserInfo): Promise<boolean> => {
+export const copyBinarySafely = async (src: string, dest: string, targetUser: OsUserInfo): Promise<boolean> => {
   await ensureRootDirSafely(dirname(dest))
 
   const targetGids = new Set<number>([targetUser.gid, ...(targetUser.gids ?? [])])
@@ -738,6 +745,7 @@ export class ForwarderSystem extends Context.Service<
   {
     readonly platform: string
     readonly paths: ForwarderPaths
+    readonly laptopPaths?: LaptopPaths | undefined
     readonly uid: () => number
     readonly execPath: () => string
     readonly isCompiledBinary: () => boolean
@@ -785,9 +793,11 @@ export class ForwarderSystem extends Context.Service<
   static readonly layer = Layer.sync(ForwarderSystem, () => {
     const platform = process.platform
     const paths = defaultForwarderPaths(platform)
+    const laptopPaths = defaultLaptopPaths(platform)
     return ForwarderSystem.of({
       platform,
       paths,
+      laptopPaths,
       uid: () => (typeof process.getuid === "function" ? process.getuid() : -1),
       execPath: () => process.execPath,
       isCompiledBinary: () => selfArgv(process.execPath, process.argv).length === 1,
@@ -860,83 +870,111 @@ export const pickFreeDarwinRoleUid = (dsclOutput: string): number | undefined =>
   return undefined
 }
 
+export interface SystemUserOps {
+  readonly platform: string
+  readonly user: string
+  readonly run: (argv: ReadonlyArray<string>) => Effect.Effect<CommandResult>
+  readonly lookupUser: (name: string) => Effect.Effect<OsUserInfo | undefined>
+}
+
+export const ensureSystemUser = (sys: SystemUserOps) =>
+  Effect.gen(function* () {
+    const existing = yield* sys.lookupUser(sys.user)
+    if (existing !== undefined) {
+      const uidMin = sys.platform === "linux" ? yield* readLinuxUidMin() : 500
+      const err = validateExistingForwarderUser(existing, sys.platform, uidMin)
+      if (err !== undefined) {
+        return yield* new UsageError({ message: `refused: ${err}` })
+      }
+      return existing
+    }
+    if (sys.platform === "darwin") {
+      const uidList = yield* sys.run(["dscl", ".", "-list", "/Users", "UniqueID"])
+      if (uidList.code !== 0) {
+        return yield* new UsageError({
+          message: `could not list macOS user UIDs via dscl: ${uidList.stderr.trim() || uidList.stdout.trim() || "unknown error"}`,
+        })
+      }
+      const roleUid = pickFreeDarwinRoleUid(uidList.stdout)
+      if (roleUid === undefined) {
+        return yield* new UsageError({
+          message: `no free macOS role-account UID available in 450..499 for ${sys.user}`,
+        })
+      }
+      const created = yield* sys.run([
+        "sysadminctl",
+        "-addUser",
+        sys.user,
+        "-UID",
+        String(roleUid),
+        "-shell",
+        "/usr/bin/false",
+        "-home",
+        "/var/empty",
+        "-roleAccount",
+      ])
+      if (created.code !== 0) {
+        return yield* new UsageError({
+          message: `could not create role account ${sys.user}: ${created.stderr.trim() || created.stdout.trim() || "unknown error"}`,
+        })
+      }
+    } else {
+      const created = yield* sys.run(["useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", sys.user])
+      if (created.code !== 0) {
+        return yield* new UsageError({
+          message: `could not create system account ${sys.user}: ${created.stderr.trim() || created.stdout.trim() || "unknown error"}`,
+        })
+      }
+    }
+    const createdUser = yield* sys.lookupUser(sys.user)
+    if (createdUser === undefined) {
+      return yield* new UsageError({ message: `created OS user ${sys.user}, but could not look up its uid/gid` })
+    }
+    return createdUser
+  })
+
 const ensureForwarderUser = Effect.gen(function* () {
   const sys = yield* ForwarderSystem
-  const existing = yield* sys.lookupUser(sys.paths.user)
-  if (existing !== undefined) {
-    const uidMin = sys.platform === "linux" ? yield* readLinuxUidMin() : 500
-    const err = validateExistingForwarderUser(existing, sys.platform, uidMin)
-    if (err !== undefined) {
-      return yield* new UsageError({ message: `refused: ${err}` })
-    }
-    return existing
-  }
-  if (sys.platform === "darwin") {
-    const uidList = yield* sys.run(["dscl", ".", "-list", "/Users", "UniqueID"])
-    if (uidList.code !== 0) {
-      return yield* new UsageError({
-        message: `could not list macOS user UIDs via dscl: ${uidList.stderr.trim() || uidList.stdout.trim() || "unknown error"}`,
-      })
-    }
-    const roleUid = pickFreeDarwinRoleUid(uidList.stdout)
-    if (roleUid === undefined) {
-      return yield* new UsageError({
-        message: `no free macOS role-account UID available in 450..499 for ${sys.paths.user}`,
-      })
-    }
-    const created = yield* sys.run([
-      "sysadminctl",
-      "-addUser",
-      sys.paths.user,
-      "-UID",
-      String(roleUid),
-      "-shell",
-      "/usr/bin/false",
-      "-home",
-      "/var/empty",
-      "-roleAccount",
-    ])
-    if (created.code !== 0) {
-      return yield* new UsageError({
-        message: `could not create role account ${sys.paths.user}: ${created.stderr.trim() || created.stdout.trim() || "unknown error"}`,
-      })
-    }
-  } else {
-    const created = yield* sys.run(["useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", sys.paths.user])
-    if (created.code !== 0) {
-      return yield* new UsageError({
-        message: `could not create system account ${sys.paths.user}: ${created.stderr.trim() || created.stdout.trim() || "unknown error"}`,
-      })
-    }
-  }
-  const createdUser = yield* sys.lookupUser(sys.paths.user)
-  if (createdUser === undefined) {
-    return yield* new UsageError({ message: `created OS user ${sys.paths.user}, but could not look up its uid/gid` })
-  }
-  return createdUser
+  return yield* ensureSystemUser({
+    platform: sys.platform,
+    user: sys.paths.user,
+    run: sys.run,
+    lookupUser: sys.lookupUser,
+  })
 })
 
 const userGoneMillis = 2_000
 
+/** Deletes the shared system OS user, when there is one, and fails unless the user is gone. */
+export const deleteSystemUser = (sys: SystemUserOps) =>
+  Effect.gen(function* () {
+    const { user } = sys
+    if ((yield* sys.lookupUser(user)) === undefined) return
+    // dscl deletes only the account's record: its home is /var/empty, which many system accounts share.
+    const argv = sys.platform === "darwin" ? ["dscl", ".", "-delete", `/Users/${user}`] : ["userdel", user]
+    const deleted = yield* sys.run(argv)
+    const deadline = Date.now() + userGoneMillis
+    while (deleted.code === 0) {
+      if ((yield* sys.lookupUser(user)) === undefined) return
+      if (Date.now() >= deadline) break
+      yield* Effect.promise(() => new Promise<void>((r) => setTimeout(r, 150)))
+    }
+    return yield* new UsageError({ message: `could not delete OS user ${user}: ${argv.join(" ")} (${deleted.code}): ${outputOf(deleted)}` })
+  })
+
 /** Deletes the forwarder's OS user, when there is one, and fails unless the user is gone. */
 const deleteForwarderUser = Effect.gen(function* () {
   const sys = yield* ForwarderSystem
-  const { user } = sys.paths
-  if ((yield* sys.lookupUser(user)) === undefined) return
-  // dscl deletes only the account's record: its home is /var/empty, which many system accounts share.
-  const argv = sys.platform === "darwin" ? ["dscl", ".", "-delete", `/Users/${user}`] : ["userdel", user]
-  const deleted = yield* sys.run(argv)
-  const deadline = Date.now() + userGoneMillis
-  while (deleted.code === 0) {
-    if ((yield* sys.lookupUser(user)) === undefined) return
-    if (Date.now() >= deadline) break
-    yield* Effect.promise(() => new Promise<void>((r) => setTimeout(r, 150)))
-  }
-  return yield* new UsageError({ message: `could not delete OS user ${user}: ${argv.join(" ")} (${deleted.code}): ${outputOf(deleted)}` })
+  return yield* deleteSystemUser({
+    platform: sys.platform,
+    user: sys.paths.user,
+    run: sys.run,
+    lookupUser: sys.lookupUser,
+  })
 })
 
 /** Returns the lowercase hex SHA-256 of `path`, or `undefined` if unreadable. */
-const fileSha256 = (path: string): Effect.Effect<string | undefined> =>
+export const fileSha256 = (path: string): Effect.Effect<string | undefined> =>
   Effect.promise(async () => {
     const bytes = await readFile(path).catch(() => undefined)
     return bytes === undefined ? undefined : createHash("sha256").update(bytes).digest("hex")
@@ -1592,22 +1630,15 @@ const enrollRecordCanaries = (input: {
     }
   })
 
-/** Serializes record and service changes across setup commands, including re-mint and remove. */
+/**
+ * Serializes record and service changes across setup commands, including re-mint,
+ * laptop deployment coordination (`.system-lock`), and remove. Always acquires
+ * `.system-lock` before `.setup-lock` so concurrent setups cannot deadlock.
+ */
 const lockForwarderSetup = Effect.gen(function* () {
   const sys = yield* ForwarderSystem
-  yield* sys.ensureRootDir(sys.paths.baseDir).pipe(Effect.mapError((message) => new UsageError({ message })))
-  const lock = join(sys.paths.baseDir, ".setup-lock")
-  yield* Effect.acquireRelease(
-    Effect.tryPromise({
-      try: () => mkdir(lock, { mode: 0o700 }),
-      catch: (error) => new UsageError({
-        message: error instanceof Error && "code" in error && error.code === "EEXIST"
-          ? `Another token forwarder setup may be running. If none is running, remove ${lock} and retry`
-          : `Could not lock token forwarder setup at ${lock}: ${error instanceof Error ? error.message : String(error)}`,
-      }),
-    }),
-    () => Effect.promise(() => rmdir(lock)),
-  )
+  yield* acquireSystemLock(sys.paths.baseDir, sys.ensureRootDir, "token forwarder setup")
+  yield* acquireDirLock(join(sys.paths.baseDir, ".setup-lock"), "token forwarder setup")
 })
 
 const rotateForwarderRecord = (
@@ -2303,6 +2334,8 @@ export const setupForwarder = (input: {
         })
       }
       if (owned.length === all.length) {
+        const laptopPaths = sys.laptopPaths ?? defaultLaptopPaths(sys.platform)
+        const laptopInstalled = yield* Effect.promise(() => hasLaptopServicesInstalled(laptopPaths))
         // The store goes last, with its agent records: --remove finds nothing to do without them, so a removal that
         // fails before that can be run again.
         yield* Effect.gen(function* () {
@@ -2321,7 +2354,9 @@ export const setupForwarder = (input: {
             yield* Effect.promise(() => rm(sys.paths.servicePath, { force: true }))
             yield* runOrFail(sys.run, ["systemctl", "daemon-reload"])
           }
-          yield* deleteForwarderUser
+          if (!laptopInstalled) {
+            yield* deleteForwarderUser
+          }
         }).pipe(
           Effect.mapError(
             (e) =>
@@ -2336,7 +2371,11 @@ export const setupForwarder = (input: {
         if (sys.platform === "darwin") {
           yield* Effect.promise(() => rm(join(dirname(sys.paths.binaryPath), "libscro_se.dylib"), { force: true }))
         }
-        lines.push(`Removed the forwarder service, token store, binary copy, and OS user ${sys.paths.user}.`)
+        lines.push(
+          laptopInstalled
+            ? `Removed the forwarder service, token store, and binary copy. Kept OS user ${sys.paths.user} and ${sys.paths.baseDir} because laptop deployment services are still installed.`
+            : `Removed the forwarder service, token store, binary copy, and OS user ${sys.paths.user}.`,
+        )
       } else {
         for (const r of owned) {
           yield* Effect.promise(() => rm(agentRecordPath(sys.paths.storeDir, r.agent_id), { force: true }))
