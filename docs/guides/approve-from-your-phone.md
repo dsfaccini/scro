@@ -26,7 +26,9 @@ approval page.
   it ends after today. To list other times there, set **Times offered** under
   **Grant caps** on the policy page.
 - A push that changes a sensitive path, such as a workflow file, always asks.
-  No grant covers a force push.
+  No grant covers a force push. The approval of such a push offers no time,
+  and neither does one whose changes scro could not check, such as the first
+  push of a new branch.
 - When the 90 seconds run out first, the push fails with
   `scro: … is waiting for approval` and the approval's link. Approve it, and
   the same push goes through once within 15 minutes.

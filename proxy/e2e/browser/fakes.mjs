@@ -172,8 +172,24 @@ const autoMergeLabeled = (relabel) => ({
 });
 const named = (label, name) => label.replace("#12 of octo/hello", `#12 from ${name} of octo/hello`);
 
+// A PR that changes a workflow file, on which only an older gate offers a grant.
+function changesWorkflow(_model, intent) {
+  intent.actions[0].targets.sensitive = true;
+  const fact = intent.facts.find((f) => f.key.endsWith(":sensitive-paths"));
+  fact.value = ".github/workflows/ci.yml";
+  fact.code = true;
+}
+
+// A merge whose fork and sensitive-path targets the gate could not read, so a group's row shows only the looked-up facts.
+function withoutPullFacts(model, intent) {
+  delete intent.actions[0].targets.headRepo;
+  delete intent.actions[0].targets.sensitive;
+  if (model.view[0]) model.view[0].items = model.view[0].items.filter((item) => !/\/targets\/(?:headRepo|sensitive)$/.test(item.ref));
+}
+
 // A grant an older gate could still offer: it lets sensitive paths through, and its line says so.
-function sensitiveIncluded(model) {
+function sensitiveIncluded(model, intent) {
+  changesWorkflow(model, intent);
   const choice = model.grant.choices[0];
   model.grant.choices = [choice];
   const scope = JSON.parse(choice.scope);
@@ -400,6 +416,7 @@ const APPROVALS = {
   apr_unchosen00000000: { vector: "approval-grant", patch: true },
   apr_grant00000000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 } },
   apr_chosen0000000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [...cases["approval-grant-merge-any-pr"].model.context, REPLACES, STAYS_DENIED] },
+  apr_oldergate0000000: { vector: "approval-grant-merge-any-pr", patch: true, context: [], present: changesWorkflow },
   apr_durations0000000: { vector: "approval-grant-policy-durations", patch: true },
   apr_severalverbs0000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: severalVerbs },
   apr_unworded00000000: { vector: "approval-grant", patch: true, chosen: { width: "exact", minutes: 60 }, present: unworded },
@@ -409,9 +426,9 @@ const APPROVALS = {
   apr_gone000000000000: { vector: "approval-once", patch: false },
   apr_invalid000000000: { vector: "pointer-outside", patch: false },
   // An approval group (C487): merges of PR 12 and PR 13 into main of octo/hello by one agent.
-  apr_groupa0000000000: { vector: "approval-once", patch: true },
-  apr_groupb0000000000: { vector: "approval-once", patch: true, pr: 13, head: "1207abc071230000000000000000000000000000" },
-  apr_groupc0000000000: { vector: "approval-once", patch: true, pr: 13, head: "1207abc071230000000000000000000000000000", base: "release/1.0" },
+  apr_groupa0000000000: { vector: "approval-once", patch: true, present: withoutPullFacts },
+  apr_groupb0000000000: { vector: "approval-once", patch: true, present: withoutPullFacts, pr: 13, head: "1207abc071230000000000000000000000000000" },
+  apr_groupc0000000000: { vector: "approval-once", patch: true, present: withoutPullFacts, pr: 13, head: "1207abc071230000000000000000000000000000", base: "release/1.0" },
   apr_commenta00000000: commentEdit(211),
   apr_commentb00000000: commentEdit(222),
   apr_commentc00000000: commentEdit(233),

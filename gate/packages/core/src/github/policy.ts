@@ -356,7 +356,7 @@ const matchTargetCondition = (
  * sensitive path, or comes from a fork's head branch (`headRepo` other than
  * `repo`). `undefined` when the gate could not read it.
  */
-export const exclusionFact = (action: ClassifiedAction, key: ExclusionKey): boolean | undefined => {
+export const exclusionFact = (action: Pick<ClassifiedAction, "targets">, key: ExclusionKey): boolean | undefined => {
   const { targets } = action
   switch (key) {
     case "forced":

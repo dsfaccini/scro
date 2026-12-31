@@ -410,6 +410,10 @@ page. Some grants are narrower than the cap says (D121):
   exclusion covers only a request whose fact the gate read: a push whose
   ancestry it could not tell, a PR whose files it could not list, or a rerun
   whose run it could not tell from a tag's, asks.
+- A request that its grant's exclusions would keep out, or whose fact the
+  gate could not read, gets no grant, and the approval page says why
+  (C-grants-cover-their-request). The first push of a new branch is one such
+  request: the gate has no branch to compare it with.
 - A rerun of a run GitHub names no branch for, as a fork PR's run or a run
   without a workflow file, gets no grant (C256): a grant would keep no
   branch, so it would cover the workflow on every branch, and the gate cannot

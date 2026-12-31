@@ -1105,6 +1105,10 @@ checks.included = { sentence: await sentenceText(), reach: (await text("#grant-r
 expect("chosen: a grant that lets sensitive paths through says so in the sentence, and says nothing of them still asks",
   checks.included.sentence.includes("PRs that change CI, build or dependency files included") && /^Pull requests from forks still ask\./.test(checks.included.reach)
   && !checks.included.notice.includes("still ask"), checks.included);
+await open("#approval=apr_oldergate0000000");
+checks.olderGate = (await text(".sign-notice"))[0] ?? "";
+expect("chosen: an older gate's grant that would keep out the request it is offered on says so",
+  checks.olderGate.endsWith("You allow it now, but others like it, and ones from forks, still ask."), checks.olderGate);
 // C-policy-grant-durations: a policy's own list, bounded by the cap, with the picked time selected and a typed time beside it.
 await open("#approval=apr_durations0000000");
 checks.policyDurations = await page.locator("#grant-minutes option").evaluateAll((els) => els.map((e) => [e.value, e.textContent, e.selected]));
@@ -1123,8 +1127,8 @@ checks.chosen = await page.evaluate(() => ({
 expect("chosen: the approval page's pick, 4 h of 15 min to 24 h, and no other width", checks.chosen.widths === 0 && checks.chosen.minutes === "240"
   && JSON.stringify(checks.chosen.durations) === JSON.stringify(["15", "60", "240", "480", "1440", "custom"]), checks.chosen);
 expect("chosen: exact grant reach and limits precede the button", /^Let laptop-claude merge any pull request into main of octo\/hello until \S+.* up to \d+ times?$/.test(await sentenceText())
-  && /^Approves this request now and creates the grant\.$/.test((await text("#grant-reach"))[0])
-  && (await text(".sign-notice"))[0].endsWith("You allow it now, but others like it, and ones from forks, still ask.")
+  && /^Pull requests that change CI, build or dependency files, or come from forks, still ask\.\s*Approves this request now and creates the grant\.$/.test((await text("#grant-reach"))[0])
+  && (await text(".sign-notice")).length === 0
   && (await text(".lead-box .pull-link"))[0] === "Open pull request 12 on GitHub"
   && /^Allow until ([^,]+, )?\S+( [AP]M)? with passkey$/.test((await text("#ceremony-approve"))[0]), [await text("#grant-reach"), await text("#ceremony-approve")]);
 checks.chosenPhone = await atPhone("#ceremony-approve");
