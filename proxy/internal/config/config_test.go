@@ -902,3 +902,105 @@ func TestPGBrokerFlag(t *testing.T) {
 		t.Fatalf("expected invalid SCRO_PROXY_PG_BROKER error, got %v", err)
 	}
 }
+
+func TestUnixSocketConfig(t *testing.T) {
+	c, err := Parse(base(
+		"SCRO_PROXY_GATE_SOCKET=/tmp/scro/gate.sock",
+		"SCRO_PROXY_FETCH_SOCKET=/tmp/scro/fetch.sock",
+		"SCRO_PROXY_SEAM_SECRET="+testSecret,
+		"SCRO_PROXY_AGENT_HOST=scro.agent",
+	))
+	if err != nil {
+		t.Fatalf("valid UDS config failed: %v", err)
+	}
+	if c.GateProcess == nil || c.GateProcess.UnixSocket != "/tmp/scro/gate.sock" {
+		t.Fatalf("unexpected GateProcess: %+v", c.GateProcess)
+	}
+	if c.GateProcess.URL == nil || c.GateProcess.URL.String() != "http://gate.invalid" || c.GateProcess.URL.Path != "" {
+		t.Fatalf("unexpected GateProcess.URL: %v", c.GateProcess.URL)
+	}
+	if c.GateProcess.AgentHost != "scro.agent:443" {
+		t.Fatalf("unexpected AgentHost: %q", c.GateProcess.AgentHost)
+	}
+	if c.FetchUnixSocket != "/tmp/scro/fetch.sock" || c.FetchAddr != "" {
+		t.Fatalf("unexpected fetch config: sock=%q addr=%q", c.FetchUnixSocket, c.FetchAddr)
+	}
+	if strings.Contains(c.String(), "s3cr3t") || !strings.Contains(c.String(), "unix_socket=/tmp/scro/gate.sock") || !strings.Contains(c.String(), "fetch_unix_socket=/tmp/scro/fetch.sock") {
+		t.Fatalf("unexpected config String: %s", c.String())
+	}
+
+	// Mutual exclusion.
+	if _, err := Parse(base(
+		"SCRO_PROXY_GATE_URL=http://127.0.0.1:8787",
+		"SCRO_PROXY_GATE_SOCKET=/tmp/scro/gate.sock",
+		"SCRO_PROXY_SEAM_SECRET="+testSecret,
+	)); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("expected gate mutual exclusion error, got %v", err)
+	}
+	if _, err := Parse(base(
+		"SCRO_PROXY_FETCH_ADDR=127.0.0.1:8082",
+		"SCRO_PROXY_FETCH_SOCKET=/tmp/scro/fetch.sock",
+	)); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("expected fetch mutual exclusion error, got %v", err)
+	}
+	if _, err := Parse(base("SCRO_PROXY_GATE_SOCKET=/tmp/scro/gate.sock")); err == nil || !strings.Contains(err.Error(), "SCRO_PROXY_SEAM_SECRET") {
+		t.Fatalf("expected missing seam secret error, got %v", err)
+	}
+
+	// Length boundary: 103 bytes ok, 104 rejected.
+	exact103 := "/" + strings.Repeat("a", 102)
+	if _, err := Parse(base("SCRO_PROXY_FETCH_SOCKET=" + exact103)); err != nil {
+		t.Fatalf("103-byte socket path rejected: %v", err)
+	}
+	tooLong104 := "/" + strings.Repeat("a", 103)
+
+	badPaths := []string{
+		"",
+		"relative/gate.sock",
+		"/",
+		"/tmp/scro/",
+		"/tmp/../tmp/gate.sock",
+		"/tmp/./gate.sock",
+		"/tmp//gate.sock",
+		"/tmp/gate\x00.sock",
+		tooLong104,
+	}
+	for _, bad := range badPaths {
+		if _, err := Parse(base("SCRO_PROXY_GATE_SOCKET="+bad, "SCRO_PROXY_SEAM_SECRET="+testSecret)); err == nil {
+			t.Errorf("SCRO_PROXY_GATE_SOCKET=%q accepted", bad)
+		}
+		if _, err := Parse(base("SCRO_PROXY_FETCH_SOCKET=" + bad)); err == nil {
+			t.Errorf("SCRO_PROXY_FETCH_SOCKET=%q accepted", bad)
+		}
+	}
+}
+
+func TestBlockedEndpointsConfig(t *testing.T) {
+	c, err := Parse(base("SCRO_PROXY_BLOCKED_ENDPOINTS="))
+	if err != nil || len(c.BlockedEndpoints) != 0 {
+		t.Fatalf("empty blocked endpoints: %v %v", c.BlockedEndpoints, err)
+	}
+	c, err = Parse(base("SCRO_PROXY_BLOCKED_ENDPOINTS=127.0.0.1:3000,[::1]:3000,[::ffff:127.0.0.1]:4000,0.0.0.0:5000,[::]:6000"))
+	if err != nil {
+		t.Fatalf("valid blocked endpoints failed: %v", err)
+	}
+	if len(c.BlockedEndpoints) != 5 {
+		t.Fatalf("got %d blocked endpoints: %v", len(c.BlockedEndpoints), c.BlockedEndpoints)
+	}
+	if c.BlockedEndpoints[2].String() != "127.0.0.1:4000" {
+		t.Fatalf("expected unmapped IPv4-mapped address, got %s", c.BlockedEndpoints[2])
+	}
+	for _, bad := range []string{
+		"not-an-addr",
+		"127.0.0.1",
+		"127.0.0.1:0",
+		"localhost:3000",
+		"[fe80::1%eth0]:3000",
+		"127.0.0.1:3000,",
+		",127.0.0.1:3000",
+	} {
+		if _, err := Parse(base("SCRO_PROXY_BLOCKED_ENDPOINTS=" + bad)); err == nil {
+			t.Errorf("SCRO_PROXY_BLOCKED_ENDPOINTS=%q accepted", bad)
+		}
+	}
+}

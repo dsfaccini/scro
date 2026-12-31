@@ -1605,3 +1605,50 @@ Authorization: Bearer {seam secret}
   `cloudflare_policy: {"account_id", "account_name"?, "allows", "policy_version"}`.
   On any other answer or timeout, `cloudflare_policy` is omitted and the vault
   page falls back to offering the store choice.
+
+## Unix domain socket transport
+
+When the proxy process and the gate process run on the same host under the same
+effective user, both directions of the seam may use private Unix domain sockets
+in place of loopback TCP:
+
+| Direction | Proxy process | Gate process | TCP counterpart (mutually exclusive) |
+|---|---|---|---|
+| proxy process → gate process | `SCRO_PROXY_GATE_SOCKET` | `SCRO_GATE_SEAM_SOCKET` | `SCRO_PROXY_GATE_URL` |
+| gate process → proxy process fetch listener | `SCRO_PROXY_FETCH_SOCKET` | `SCRO_GATE_PROXY_FETCH_SOCKET` | explicit `SCRO_PROXY_FETCH_ADDR` / `SCRO_GATE_PROXY_FETCH_URL` |
+
+- **Mutual exclusion and path validation:** setting both a socket variable and
+  its TCP counterpart is rejected at startup. Each socket path must be a
+  cleaned absolute path with no `..` segments, no NUL bytes, no trailing `/`,
+  not `/`, and at most 103 bytes (Darwin `sun_path` limit minus NUL).
+- **No TCP fallback:** when `SCRO_PROXY_GATE_SOCKET` is set, the proxy process
+  sets the gate base URL internally to `http://gate.invalid` (empty path) and
+  dials only `("unix", path)` with proxy environment variables ignored. When
+  `SCRO_PROXY_FETCH_SOCKET` is set, `FetchAddr` is empty and no TCP fetch
+  listener is bound.
+- **Directory, socket, and peer invariants (fail closed):**
+  - Parent directory (`os.Lstat`): must be a real directory (not a symlink),
+    mode `0700`, owned by the process effective UID.
+  - Socket file (`os.Lstat`): must be a socket (`os.ModeSocket`, never a symlink
+    or regular file), mode `0600`, owned by the process effective UID.
+  - Existing stale path before binding: must pass `os.Lstat` as `os.ModeSocket`
+    owned by the current effective UID before removal.
+  - Peer identity: the Go proxy process verifies on every dialed and accepted
+    Unix socket connection that the peer effective UID matches `os.Geteuid()`
+    via `SO_PEERCRED` on Linux or `LOCAL_PEERCRED` on Darwin; unsupported
+    platforms fail closed. The Node gate process enforces the `0700` directory,
+    `0600` socket, and `euid` checks via `lstatSync` and relies on the Go
+    peer's credentials check plus the seam secret.
+  - Listener peer check: a Unix-socket fetch listener accepts `RemoteAddr`
+    `"@"` (Linux) or `""` (Darwin); a TCP fetch listener continues to accept
+    only loopback and private TCP peers and refuses `"@"` and `""`.
+  - Clean shutdown unlinks the bound socket.
+- **Local endpoint blocking:** `SCRO_PROXY_BLOCKED_ENDPOINTS` accepts an
+  optional comma-separated list of `IP:port` literals (IPv4-mapped IPv6
+  addresses are unmapped; `0.0.0.0` and `::` expand to loopback, unspecified,
+  and interface addresses on that port). Upstream dialers in the proxy process
+  (including credentialed routes), the fetch listener, and the key-hint client
+  refuse connections to `SCRO_PROXY_BLOCKED_ENDPOINTS` as well as the proxy
+  process's own bound proxy, vault, and TCP fetch listeners. Blind tunnels and
+  JWKS lookups skip TCP DNS resolution for `gate.invalid` when
+  `SCRO_PROXY_GATE_SOCKET` is set.

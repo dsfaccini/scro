@@ -8,7 +8,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { Clock, Context, Duration, Effect, Layer, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
-import { fetchListenerUrl } from "./fetch-listener"
+import { fetchListenerTarget, fetchProxySeam } from "./fetch-listener"
 
 // ---------------------------------------------------------------- Wire Patterns & Domain Labels
 
@@ -1359,7 +1359,7 @@ export class ProxyDevices extends Context.Service<ProxyDevices, ProxyDevicesShap
     ProxyDevices,
     Effect.gen(function* () {
       const config = yield* WebConfig
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         const fail = Effect.fail(unconfiguredError)
         return ProxyDevices.of({
           authorizeRequest: () => fail,
@@ -1380,7 +1380,7 @@ export class ProxyDevices extends Context.Service<ProxyDevices, ProxyDevicesShap
         })
       }
 
-      const baseUrl = config.brokerFetchUrl
+      const brokerFetch = config.brokerFetch
       const secretStr = Redacted.value(config.seamSecret)
       const expectedUiOrigin = config.origin
       const expectedVaultOrigin = config.vault?.origin
@@ -1401,7 +1401,7 @@ export class ProxyDevices extends Context.Service<ProxyDevices, ProxyDevicesShap
         verifyBinding?: (decoded: A, nowS: bigint) => { readonly code: string; readonly detail: string } | undefined,
       ): Effect.Effect<A, ProxyDeviceError> =>
         Effect.gen(function* () {
-          const url = yield* fetchListenerUrl(baseUrl, path).pipe(
+          const target = yield* fetchListenerTarget(brokerFetch, path).pipe(
             Effect.mapError((e) => new ProxyDeviceError({ status: 503, code: "proxy_unconfigured", detail: e.message, transient: true })),
           )
           const reply = yield* Effect.tryPromise({
@@ -1416,7 +1416,7 @@ export class ProxyDevices extends Context.Service<ProxyDevices, ProxyDevicesShap
                 signal,
                 ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
               }
-              const resp = await fetch(url, init)
+              const resp = await fetchProxySeam(target, init)
               return { status: resp.status, text: await resp.text() }
             },
             catch: (cause) =>

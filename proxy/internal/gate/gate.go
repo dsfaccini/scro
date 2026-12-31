@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -40,6 +41,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
+	"github.com/dsfaccini/scro/proxy/internal/uds"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
@@ -325,21 +327,40 @@ func (c *Client) PreviewLimit(gate string) int {
 // gets a 503.
 const GateIdleTimeout = 2 * time.Second
 
-// GateTransport returns a transport for calls to the gate process.
+// GateTransport returns a transport for TCP calls to the gate process.
 func GateTransport() *http.Transport {
 	return &http.Transport{IdleConnTimeout: GateIdleTimeout}
 }
 
+// GateTransportFor returns a transport for calls to the gate process p. When
+// p.UnixSocket is set, it dials only that Unix domain socket with zero TCP
+// fallback, validating directory mode/owner, socket type/mode/owner, and peer
+// EUID on every connection.
+func GateTransportFor(p config.GateProcess) *http.Transport {
+	if p.UnixSocket != "" {
+		sockPath := p.UnixSocket
+		return &http.Transport{
+			IdleConnTimeout: GateIdleTimeout,
+			Proxy:           nil,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return uds.DialContext(ctx, sockPath)
+			},
+		}
+	}
+	return GateTransport()
+}
+
 // New returns a client for the gate process p. timeout bounds each call. hc
-// carries the transport; nil uses GateTransport, which ignores proxy
-// environment variables. records keeps each call's request record; nil keeps
-// none. The client never follows a redirect.
+// carries the transport; nil uses GateTransportFor(p), which ignores proxy
+// environment variables and dials only p.UnixSocket when set. records keeps
+// each call's request record; nil keeps none. The client never follows a
+// redirect.
 func New(p config.GateProcess, timeout time.Duration, hc *http.Client, records Recorder) *Client {
 	var c http.Client
 	if hc != nil {
 		c = *hc
 	} else {
-		c.Transport = GateTransport()
+		c.Transport = GateTransportFor(p)
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	u := *p.URL

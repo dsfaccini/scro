@@ -149,6 +149,11 @@ type Config struct {
 	UpstreamRoots *x509.CertPool
 	// Dial dials upstream "host:port"; nil means a net.Dialer with a 10 s timeout.
 	Dial DialFunc
+	// Resolver resolves upstream host names when checking BlockedEndpoints; nil
+	// uses net.DefaultResolver when Dial is nil.
+	Resolver proxy.Resolver
+	// BlockedEndpoints refuses connections to local scro service endpoints.
+	BlockedEndpoints *proxy.EndpointBlocker
 	// OnUpstream, if set, records the upstream HTTP status seen for a credential.
 	OnUpstream func(credentialID, stamp string, status int)
 	// DevicesSeam serves R21 /v1/devices/* and /v1/security-events seam routes.
@@ -213,9 +218,18 @@ func New(cfg Config) (*Handler, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	customDial := cfg.Dial != nil
 	if cfg.Dial == nil {
 		d := &net.Dialer{Timeout: 10 * time.Second}
 		cfg.Dial = d.DialContext
+	}
+	dial := cfg.Dial
+	if cfg.BlockedEndpoints != nil {
+		resolver := cfg.Resolver
+		if resolver == nil && !customDial {
+			resolver = net.DefaultResolver
+		}
+		dial = cfg.BlockedEndpoints.DialContext(cfg.Dial, resolver)
 	}
 	return &Handler{
 		cfg:    cfg,
@@ -224,7 +238,7 @@ func New(cfg Config) (*Handler, error) {
 		gates:  maps.Clone(cfg.Gates),
 		upstream: &http.Client{
 			Transport: &http.Transport{
-				DialContext:         cfg.Dial,
+				DialContext:         dial,
 				TLSClientConfig:     &tls.Config{RootCAs: cfg.UpstreamRoots, MinVersion: tls.VersionTLS12},
 				TLSHandshakeTimeout: 10 * time.Second,
 				IdleConnTimeout:     90 * time.Second,

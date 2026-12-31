@@ -56,7 +56,7 @@ const aws =
 
 const lookUp = (url: string, c: ReadableCall) =>
   Effect.gen(function* () {
-    const resolver = brokerAwsResolver({ url: new URL(`${url}/v1/fetch`), secret: Redacted.make(brokerSecret), timeout: Duration.seconds(5) })
+    const resolver = brokerAwsResolver({ target: { _tag: "Tcp", url: new URL(`${url}/v1/fetch`) }, secret: Redacted.make(brokerSecret), timeout: Duration.seconds(5) })
     const call = yield* authorize(c)
     const classified = yield* Effect.result(Effect.provideService(classifyAwsWithLookups(call, policy), AwsResolver, resolver))
     return Result.getOrThrow(classified).actions
@@ -161,7 +161,7 @@ describe("the AWS lookups through the proxy process", () => {
           ? { status: 200, body: `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>${account}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>` }
           : { proxyStatus: 403, error: "operation is not in the gate's fetch operations" },
       )
-      const resolver = brokerAwsResolver({ url: new URL(`${url}/v1/fetch`), secret: Redacted.make(brokerSecret), timeout: Duration.seconds(5) })
+      const resolver = brokerAwsResolver({ target: { _tag: "Tcp", url: new URL(`${url}/v1/fetch`) }, secret: Redacted.make(brokerSecret), timeout: Duration.seconds(5) })
       const found = yield* Effect.provideService(awsCallerAccount("aws-main", "eu-west-1"), AwsResolver, resolver)
       assert.deepStrictEqual(found, { account, stamp: fakeProxyStamp })
       assert.deepStrictEqual(proxy.forwarded.map((f) => [f.url, f.body]), [["https://sts.eu-west-1.amazonaws.com/", "Action=GetCallerIdentity&Version=2011-06-15"]])

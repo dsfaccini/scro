@@ -4,7 +4,7 @@
  */
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
-import { fetchListenerUrl } from "./fetch-listener"
+import { fetchListenerTarget, fetchProxySeam } from "./fetch-listener"
 
 const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
 
@@ -69,18 +69,18 @@ export class ProxyPgTargets extends Context.Service<
     ProxyPgTargets,
     Effect.gen(function* () {
       const config = yield* WebConfig
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return ProxyPgTargets.of({
           list: Effect.fail(
             new PgTargetsUnavailable({ detail: "SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_SEAM_SECRET are required" }),
           ),
         })
       }
-      const url = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/pg-targets").pipe(Effect.orDie)
+      const target = yield* fetchListenerTarget(config.brokerFetch, "/v1/pg-targets").pipe(Effect.orDie)
       const secret = config.seamSecret
       const read = Effect.tryPromise({
         try: async (signal) => {
-          const response = await fetch(url, {
+          const response = await fetchProxySeam(target, {
             headers: { authorization: `Bearer ${Redacted.value(secret)}` },
             redirect: "manual",
             signal,

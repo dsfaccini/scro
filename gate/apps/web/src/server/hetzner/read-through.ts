@@ -12,7 +12,7 @@ import { Effect, Option, Redacted } from "effect"
 import { Hex } from "effect/encoding"
 import { WebConfig } from "../config"
 import { bodyKey } from "../crypto"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget } from "../fetch-listener"
 import { brokerFetchBytes, type FetchListener } from "../github/read-through/broker-fetch"
 import { defaultFetchTimeout } from "../github/read-through/config"
 
@@ -65,18 +65,18 @@ export const brokerHetznerResolver = (
   })
 
 export const hetznerResolverFromConfig = Effect.gen(function* () {
-  const { brokerFetchUrl, seamSecret, vault } = yield* WebConfig
-  if (brokerFetchUrl === undefined || seamSecret === undefined) return unavailableHetznerResolver
+  const { brokerFetch, brokerFetchUrl, seamSecret, vault } = yield* WebConfig
+  if (brokerFetch === undefined || seamSecret === undefined) return unavailableHetznerResolver
   const hmac = makeHetznerBodyNoNameHmac(seamSecret)
-  const url = yield* Effect.option(fetchListenerUrl(brokerFetchUrl, "/v1/fetch"))
-  return Option.match(url, {
+  const target = yield* Effect.option(fetchListenerTarget(brokerFetch, "/v1/fetch"))
+  return Option.match(target, {
     onNone: () =>
       HetznerResolver.of({
         ...unavailableHetznerResolver,
         hmacBodyWithoutName: hmac,
       }),
-    onSome: (u) =>
-      brokerHetznerResolver({ url: u, secret: seamSecret, timeout: defaultFetchTimeout }, [brokerFetchUrl, vault?.origin], hmac),
+    onSome: (t) =>
+      brokerHetznerResolver({ target: t, secret: seamSecret, timeout: defaultFetchTimeout }, [brokerFetchUrl, vault?.origin], hmac),
   })
 })
 

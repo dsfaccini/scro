@@ -46,6 +46,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/proxy"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/uds"
 	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/webauthn"
 )
@@ -431,6 +432,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 		awsSvc.SetHostedBindings(hostedBindings)
 		attestService = awsSvc
 	}
+	blockedEndpoints := proxy.NewEndpointBlocker(cfg.BlockedEndpoints, nil)
 	var px *proxy.Proxy
 	primaryProxyHost := ""
 	if len(cfg.ProxyHosts) > 0 {
@@ -498,7 +500,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 			return out
 		},
 		ReadCookieKey: readCookieKey,
-		HintClient:    hintClient(o),
+		HintClient:    hintClient(o, blockedEndpoints),
 		Build:         o.Build,
 		StartedAt:     startedAt,
 		Now:           o.Clock.Now,
@@ -621,12 +623,13 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 				ExpiresAt:      offer.ExpiresAt,
 			}, nil
 		},
-		SelfAddrs:     cfg.SelfAddrs,
-		Now:           o.Clock.Now,
-		Logger:        logger,
-		UpstreamRoots: o.UpstreamRoots,
-		Resolver:      o.Resolver,
-		Dial:          o.Dial,
+		SelfAddrs:        cfg.SelfAddrs,
+		BlockedEndpoints: blockedEndpoints,
+		Now:              o.Clock.Now,
+		Logger:           logger,
+		UpstreamRoots:    o.UpstreamRoots,
+		Resolver:         o.Resolver,
+		Dial:             o.Dial,
 	})
 	if err != nil {
 		return err
@@ -650,42 +653,48 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	}
 	counterReads.setPreviewLimits(gate.PreviewLimitsFromConfig(cfg.BodyPreviewLimit, cfg.Gates))
 	fetchHandler, err := fetch.New(fetch.Config{
-		Counters:      counterReads,
-		Credentials:   adapter,
-		PGTargets:     st,
-		Tokens:        adapter,
-		Notices:       notices,
-		PasskeyOffers: adminHandler,
-		MachineOffers: machineOffersAdapter{adminHandler},
-		Vault:         adapter,
-		Passkeys:      adminHandler,
-		VaultStates:   adapter,
-		Requests:      records,
-		Audit:         auditLog,
-		SeamSecret:    seamSecret,
-		Gates:         cfg.Gates,
-		Now:           o.Clock.Now,
-		Logger:        logger,
-		UpstreamRoots: o.UpstreamRoots,
-		Dial:          o.Dial,
-		OnUpstream:    px.RecordUpstream,
-		DevicesSeam:   adminHandler,
-		GoogleTokens:  px,
-		CanaryEvents:  fetchCanaryEvents,
-		AzureTokens:   px,
+		Counters:         counterReads,
+		Credentials:      adapter,
+		PGTargets:        st,
+		Tokens:           adapter,
+		Notices:          notices,
+		PasskeyOffers:    adminHandler,
+		MachineOffers:    machineOffersAdapter{adminHandler},
+		Vault:            adapter,
+		Passkeys:         adminHandler,
+		VaultStates:      adapter,
+		Requests:         records,
+		Audit:            auditLog,
+		SeamSecret:       seamSecret,
+		Gates:            cfg.Gates,
+		Now:              o.Clock.Now,
+		Logger:           logger,
+		UpstreamRoots:    o.UpstreamRoots,
+		Dial:             o.Dial,
+		Resolver:         o.Resolver,
+		BlockedEndpoints: blockedEndpoints,
+		OnUpstream:       px.RecordUpstream,
+		DevicesSeam:      adminHandler,
+		GoogleTokens:     px,
+		CanaryEvents:     fetchCanaryEvents,
+		AzureTokens:      px,
 	})
 	if err != nil {
 		return err
 	}
 
-	listeners, err := listen(cfg.ProxyAddr, cfg.AdminAddr, cfg.FetchAddr)
+	proxyL, adminL, fetchL, err := listenAll(cfg.ProxyAddr, cfg.AdminAddr, cfg.FetchAddr, cfg.FetchUnixSocket)
 	if err != nil {
 		return err
 	}
-	for _, l := range listeners {
-		defer l.Close()
+	defer proxyL.Close()
+	defer adminL.Close()
+	defer fetchL.Close()
+	blockedEndpoints.AddListenerAddr(proxyL.Addr())
+	blockedEndpoints.AddListenerAddr(adminL.Addr())
+	if cfg.FetchUnixSocket == "" {
+		blockedEndpoints.AddListenerAddr(fetchL.Addr())
 	}
-	proxyL, adminL, fetchL := listeners[0], listeners[1], listeners[2]
 	if adminTLS != nil {
 		adminL = tls.NewListener(adminL, adminTLS)
 	}
@@ -706,7 +715,7 @@ func run(ctx context.Context, cfg config.Config, o Options, shutdownGrace time.D
 	defer os.Remove(pidPath)
 
 	errLog := slog.NewLogLogger(logger.Handler(), slog.LevelDebug)
-	adminH, fetchH := listenerHandlers(adminHandler, fetchHandler, adminTLS != nil, logger)
+	adminH, fetchH := listenerHandlers(adminHandler, fetchHandler, adminTLS != nil, cfg.FetchUnixSocket != "", logger)
 	adminSrv := &http.Server{
 		Handler:           adminH,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -843,20 +852,41 @@ loop:
 	return runErr
 }
 
-// listen binds every address or none.
-func listen(addrs ...string) ([]net.Listener, error) {
-	var out []net.Listener
-	for _, a := range addrs {
-		l, err := net.Listen("tcp", a)
-		if err != nil {
-			for _, o := range out {
-				o.Close()
-			}
-			return nil, fmt.Errorf("listen on %s: %w", a, err)
+// listenAll binds the proxy and admin TCP listeners and either the TCP or
+// Unix-socket fetch listener. On any error, all previously bound listeners are
+// closed.
+func listenAll(proxyAddr, adminAddr, fetchAddr, fetchUnixSocket string) (proxyL, adminL, fetchL net.Listener, err error) {
+	var opened []net.Listener
+	closeOpened := func() {
+		for _, l := range opened {
+			_ = l.Close()
 		}
-		out = append(out, l)
 	}
-	return out, nil
+	proxyL, err = net.Listen("tcp", proxyAddr)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("listen on %s: %w", proxyAddr, err)
+	}
+	opened = append(opened, proxyL)
+	adminL, err = net.Listen("tcp", adminAddr)
+	if err != nil {
+		closeOpened()
+		return nil, nil, nil, fmt.Errorf("listen on %s: %w", adminAddr, err)
+	}
+	opened = append(opened, adminL)
+	if fetchUnixSocket != "" {
+		fetchL, err = uds.Listen(fetchUnixSocket)
+		if err != nil {
+			closeOpened()
+			return nil, nil, nil, fmt.Errorf("listen on unix socket %s: %w", fetchUnixSocket, err)
+		}
+	} else {
+		fetchL, err = net.Listen("tcp", fetchAddr)
+		if err != nil {
+			closeOpened()
+			return nil, nil, nil, fmt.Errorf("listen on %s: %w", fetchAddr, err)
+		}
+	}
+	return proxyL, adminL, fetchL, nil
 }
 
 // adapter serves the store and the vault to the proxy and the fetch listener.
@@ -1151,9 +1181,10 @@ func jwksClient(o Options, cfg config.Config) *http.Client {
 		baseDial = d.DialContext
 	}
 	selfPrefixes := slices.Clone(cfg.SelfAddrs)
+	blocked := proxy.NewEndpointBlocker(cfg.BlockedEndpoints, nil)
 	var gateHost string
 	var gatePort uint16
-	if cfg.GateProcess != nil && cfg.GateProcess.URL != nil && cfg.GateProcess.URL.Hostname() != "" {
+	if cfg.GateProcess != nil && cfg.GateProcess.UnixSocket == "" && cfg.GateProcess.URL != nil && cfg.GateProcess.URL.Hostname() != "" {
 		u := cfg.GateProcess.URL
 		gateHost = u.Hostname()
 		p := u.Port()
@@ -1226,7 +1257,7 @@ func jwksClient(o Options, cfg config.Config) *http.Client {
 				continue
 			}
 			ap := netip.AddrPortFrom(ip, port)
-			if _, ok := gateSet[ap]; ok {
+			if _, ok := gateSet[ap]; ok || blocked.IsBlocked(ap) {
 				continue
 			}
 			c, err := baseDial(ctx, "tcp", ap.String())
@@ -1252,16 +1283,21 @@ func jwksClient(o Options, cfg config.Config) *http.Client {
 }
 
 // hintClient is the admin handler's client for the key hint's provider reads
-// (C472): the fetch listener's upstream dial and roots, no redirects.
-func hintClient(o Options) *http.Client {
+// (C472): the fetch listener's upstream dial and roots, refusing blocked local
+// scro service endpoints, no redirects.
+func hintClient(o Options, blocked *proxy.EndpointBlocker) *http.Client {
 	dial := o.Dial
 	if dial == nil {
 		d := &net.Dialer{Timeout: 10 * time.Second}
 		dial = d.DialContext
 	}
+	resolver := o.Resolver
+	if resolver == nil && o.Dial == nil {
+		resolver = net.DefaultResolver
+	}
 	return &http.Client{
 		Transport: &http.Transport{
-			DialContext:         dial,
+			DialContext:         blocked.DialContext(dial, resolver),
 			TLSClientConfig:     &tls.Config{RootCAs: o.UpstreamRoots, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 10 * time.Second,
 		},

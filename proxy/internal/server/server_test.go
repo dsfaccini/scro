@@ -18,7 +18,9 @@ import (
 
 	"github.com/dsfaccini/scro/proxy/internal/admin"
 	"github.com/dsfaccini/scro/proxy/internal/config"
+	"github.com/dsfaccini/scro/proxy/internal/proxy"
 	"github.com/dsfaccini/scro/proxy/internal/store"
+	"github.com/dsfaccini/scro/proxy/internal/uds"
 )
 
 type syncBuffer struct {
@@ -382,5 +384,212 @@ func TestRunWiresSeamRoutes(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), seamSecret) || strings.Contains(logs.String(), secretFile) {
 		t.Fatal("server logs exposed the seam secret or its file path")
+	}
+}
+
+func testUDSDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "scro-srv-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestUnixSocketSeamEndToEnd(t *testing.T) {
+	dir := testUDSDir(t)
+	gateSock := filepath.Join(dir, "gate.sock")
+	fetchSock := filepath.Join(dir, "fetch.sock")
+	const seamSecret = "seam-secret-0123456789abcdef0123456789"
+
+	// Refuse binding fetch socket over an existing regular file.
+	regPath := filepath.Join(dir, "not-a-sock")
+	if err := os.WriteFile(regPath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badCfg, err := config.Parse([]string{
+		"SCRO_PROXY_DATA_DIR=" + t.TempDir(),
+		"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com",
+		"SCRO_PROXY_FETCH_SOCKET=" + regPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCfg.ProxyAddr, badCfg.AdminAddr = "127.0.0.1:0", "127.0.0.1:0"
+	if err := Run(t.Context(), badCfg, Options{Log: io.Discard}); err == nil {
+		t.Fatal("expected Run to refuse non-socket file at SCRO_PROXY_FETCH_SOCKET")
+	}
+
+	// Start fake gate process on UDS.
+	gateLn, err := uds.Listen(gateSock)
+	if err != nil {
+		t.Fatalf("uds.Listen gate: %v", err)
+	}
+	gateHits := make(chan string, 4)
+	gateSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gateHits <- r.Method + " " + r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})}
+	go func() { _ = gateSrv.Serve(gateLn) }()
+	t.Cleanup(func() { _ = gateSrv.Close() })
+
+	// Start an unblocked loopback upstream listener on an ephemeral port.
+	upstreamLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstreamLn.Close()
+	go func() {
+		for {
+			c, err := upstreamLn.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	cfg, err := config.Parse([]string{
+		"SCRO_PROXY_DATA_DIR=" + t.TempDir(),
+		"SCRO_PROXY_VAULT_ORIGIN=https://vault.example.com",
+		"SCRO_PROXY_GATE_SOCKET=" + gateSock,
+		"SCRO_PROXY_FETCH_SOCKET=" + fetchSock,
+		"SCRO_PROXY_SEAM_SECRET=" + seamSecret,
+		"SCRO_PROXY_BLOCKED_ENDPOINTS=127.0.0.1:39999",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ProxyAddr, cfg.AdminAddr = "127.0.0.1:0", "127.0.0.1:0"
+
+	ready := make(chan Addrs, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, Options{Log: io.Discard, Ready: func(a Addrs) { ready <- a }}) }()
+
+	var addrs Addrs
+	select {
+	case addrs = <-ready:
+	case err := <-done:
+		t.Fatalf("Run returned before ready: %v", err)
+	}
+
+	if ua, ok := addrs.Fetch.(*net.UnixAddr); !ok || ua.Name != fetchSock {
+		t.Fatalf("expected unix fetch listener at %s, got %T %v", fetchSock, addrs.Fetch, addrs.Fetch)
+	}
+	if err := uds.CheckSocket(fetchSock); err != nil {
+		t.Fatalf("bound fetch socket failed CheckSocket: %v", err)
+	}
+
+	udsClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return uds.DialContext(ctx, fetchSock)
+			},
+		},
+	}
+	doFetch := func(method, path, body, auth string) (int, string) {
+		t.Helper()
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, "http://fetch.invalid"+path, rdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := udsClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	// GET /v1/vault-state succeeds over UDS with seam secret, 401 without.
+	if code, _ := doFetch(http.MethodGet, "/v1/vault-state", "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("GET /v1/vault-state without auth = %d, want 401", code)
+	}
+	if code, body := doFetch(http.MethodGet, "/v1/vault-state", "", seamSecret); code != http.StatusOK || !strings.Contains(body, `"vault":"uninitialized"`) {
+		t.Fatalf("GET /v1/vault-state over UDS = %d %s", code, body)
+	}
+	// POST /v1/fetch reaches handler (returns 403 for unknown credential, not 403 peer forbidden).
+	if code, body := doFetch(http.MethodPost, "/v1/fetch", `{"credential_id":"missing","method":"GET","url":"https://api.github.com/user"}`, seamSecret); code != http.StatusForbidden || !strings.Contains(body, `"credential_unknown"`) {
+		t.Fatalf("POST /v1/fetch over UDS = %d %s, want 403 credential_unknown", code, body)
+	}
+
+	// Verify relay call from vault listener forwards over UDS to fake gate.
+	relayReq, err := http.NewRequest(http.MethodPost, "http://"+addrs.Admin.String()+"/v1/relay/signin.begin", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayReq.Header.Set("Content-Type", "application/json")
+	relayReq.Header.Set("Origin", "https://vault.example.com")
+	relayResp, err := http.DefaultClient.Do(relayReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = relayResp.Body.Close()
+	if relayResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/relay/signin.begin over UDS = %d, want 200", relayResp.StatusCode)
+	}
+	select {
+	case hit := <-gateHits:
+		if hit != "POST /v1/vault/signin.begin" {
+			t.Fatalf("unexpected gate hit: %q", hit)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for fake gate UDS hit")
+	}
+
+	// Verify hintClient refuses proxy, admin, and explicit BlockedEndpoints
+	// while allowing another loopback port.
+	blocked := proxy.NewEndpointBlocker(cfg.BlockedEndpoints, nil)
+	blocked.AddListenerAddr(addrs.Proxy)
+	blocked.AddListenerAddr(addrs.Admin)
+	hc := hintClient(Options{}, blocked)
+	tr := hc.Transport.(*http.Transport)
+	for _, ep := range []string{addrs.Proxy.String(), addrs.Admin.String(), "127.0.0.1:39999"} {
+		if _, err := tr.DialContext(context.Background(), "tcp", ep); err == nil {
+			t.Errorf("hintClient allowed blocked endpoint %s", ep)
+		}
+	}
+	c, err := tr.DialContext(context.Background(), "tcp", upstreamLn.Addr().String())
+	if err != nil {
+		t.Fatalf("hintClient refused unblocked loopback port %s: %v", upstreamLn.Addr(), err)
+	}
+	_ = c.Close()
+
+	// Verify jwksClient builds cleanly under UDS without trying to resolve gate.invalid.
+	jc := jwksClient(Options{}, cfg)
+	if jc == nil {
+		t.Fatal("jwksClient returned nil")
+	}
+
+	// Verify blind tunnel check via Run's proxy listener (using UDS) does not
+	// fail closed trying to resolve gate.invalid.
+	if _, err := http.Get("http://" + addrs.Admin.String() + "/v1/status"); err != nil {
+		t.Fatalf("GET /v1/status failed: %v", err)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run after cancel = %v", err)
+	}
+	if _, err := os.Lstat(fetchSock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected fetch socket to be unlinked on shutdown, got err=%v", err)
 	}
 }
