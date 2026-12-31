@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Result, Schema } from "effect"
-import { actions } from "./actions"
-import type { ClassifiedAction } from "./classified-action"
+import { actionNames, actions } from "./actions"
+import { type ClassifiedAction, Targets } from "./classified-action"
 import {
   coveringGrants,
   type Grant,
@@ -19,7 +19,7 @@ import {
   offeredGrantWidths,
   useGrant,
 } from "./grant"
-import { defaultPolicy, evaluate, type Policy } from "./policy"
+import { defaultPolicy, evaluate, grantCapFor, type Policy } from "./policy"
 
 /** The defaults, and a rule of the person's that asks before `needs-*` labels, which are not gate labels. */
 const policy: Policy = {
@@ -813,5 +813,166 @@ describe("repo-scaffolding grant caps (C-repo-scaffolding-grant-caps)", () => {
     assert.isTrue(grantContains(prefixGrant, exactGrant))
     assert.isFalse(grantContains(prefixGrant, ownerGrant))
     assert.isFalse(grantContains(exactGrant, prefixGrant))
+  })
+})
+
+describe("C-grants-cover-their-request: a grant covers the request it is signed on", () => {
+  const rerun: ClassifiedAction = {
+    action: "workflow.rerun",
+    targets: { repo: "acme/web", runId: 7, workflow: "ci.yml", event: "push", ref: "v1.2.0", tagRun: false },
+    unresolved: [],
+  }
+  const withTargets = (action: ClassifiedAction, targets: Partial<Targets>): ClassifiedAction => ({ ...action, targets: { ...action.targets, ...targets } })
+  const autoMerge: ClassifiedAction = { ...merge(12, shaA), action: "pr.auto_merge" }
+  const { forced: _forced, ...forcedUnread } = push("feature", shaA).targets
+  const { headRepo: _headRepo, ...forkUnread } = merge(12, shaA).targets
+  const { tagRun: _tagRun, ...tagRunUnread } = rerun.targets
+
+  it("offers none and gives the reason when an exclusion keeps the request out, or scro could not read its fact", () => {
+    const cases: ReadonlyArray<readonly [ClassifiedAction, string]> = [
+      [withTargets(rerun, { tagRun: true }), "a rerun grant never covers a run on a tag"],
+      [withTargets(push("main", shaA), { forced: true }), "a push grant never covers a force push"],
+      [withTargets(push("feature", shaA), { forced: true, sensitive: true }), "a push grant never covers a force push"],
+      [
+        withTargets(push("release/1", shaA), { sensitive: true }),
+        "a push grant never covers a change to CI, build or dependency files",
+      ],
+      [withTargets(merge(12, shaA), { headRepo: "ada/web" }), "a merge grant never covers a PR from a fork"],
+      [
+        withTargets(merge(12, shaA), { sensitive: true }),
+        "a merge grant never covers a PR that changes CI, build or dependency files",
+      ],
+      [withTargets(autoMerge, { headRepo: "ada/web" }), "a merge grant never covers a PR from a fork"],
+      [
+        withTargets(autoMerge, { sensitive: true }),
+        "a merge grant never covers a PR that changes CI, build or dependency files",
+      ],
+      [
+        { ...push("feature"), targets: forcedUnread },
+        "scro could not tell whether this push drops commits, and a push grant never covers a force push",
+      ],
+      [
+        { ...merge(12, shaA), targets: forkUnread },
+        "scro could not tell whether this PR comes from a fork, and a merge grant never covers a PR from a fork",
+      ],
+      [
+        { ...rerun, targets: tagRunUnread },
+        "scro could not tell whether this run was on a tag, and a rerun grant never covers a run on a tag",
+      ],
+    ]
+    for (const [action, why] of cases) {
+      assert.deepStrictEqual(offeredGrantWidths(policy, action), [], why)
+      assert.strictEqual(noGrantReason(policy, action), why)
+      for (const width of GrantWidth.literals) {
+        assert.strictEqual(reasonOf(grantScopeFor(policy, { agentId: "laptop", action, limit: { minutes: 1, uses: 1 }, width })), "not-grantable", width)
+      }
+    }
+  })
+
+  it("a grant that lets sensitive paths through still fits a request that changes one", () => {
+    const sensitive = withTargets(push("main", shaA), { sensitive: true })
+    const through = Result.getOrThrow(
+      grantScopeFor(policy, { agentId: "laptop", action: sensitive, limit: hour, width: "anyCommit", letThrough: ["sensitive"] }),
+    )
+    assert.isTrue(grantCovers(policy, grant(through), { agentId: "laptop", action: sensitive, now: 0 }))
+  })
+
+  it("returns undefined for noGrantReason when a non-commit width is offered, and reports missing repo accurately", () => {
+    const { headSha: _headSha, ...mergeNoSha } = merge(12, shaA).targets
+    const { sha: _sha, ...pushMainNoSha } = push("main", shaA).targets
+    const { repo: _pushRepo, ...pushMainNoRepo } = push("main", shaA).targets
+    const { repo: _mergeRepo, ...mergeNoRepo } = merge(12, shaA).targets
+
+    const mergeWithoutHead: ClassifiedAction = { action: "pr.merge", targets: mergeNoSha, unresolved: [] }
+    const autoMergeWithoutHead: ClassifiedAction = { action: "pr.auto_merge", targets: mergeNoSha, unresolved: [] }
+    const pushWithoutSha: ClassifiedAction = { action: "git.push", targets: pushMainNoSha, unresolved: [] }
+    assert.deepStrictEqual(offeredGrantWidths(policy, mergeWithoutHead), ["anyPr"])
+    assert.isUndefined(noGrantReason(policy, mergeWithoutHead))
+    assert.deepStrictEqual(offeredGrantWidths(policy, autoMergeWithoutHead), ["anyCommit", "anyPr"])
+    assert.isUndefined(noGrantReason(policy, autoMergeWithoutHead))
+    assert.deepStrictEqual(offeredGrantWidths(policy, pushWithoutSha), ["anyCommit"])
+    assert.isUndefined(noGrantReason(policy, pushWithoutSha))
+
+    const cappedMerge: Policy = { ...policy, grantCaps: [{ action: "pr.merge", cap: "none" }] }
+    assert.strictEqual(
+      noGrantReason(cappedMerge, mergeWithoutHead),
+      "pr.merge gets no grant: each request needs its own approval",
+    )
+
+    assert.strictEqual(
+      noGrantReason(policy, { action: "git.push", targets: pushMainNoRepo }),
+      "a grant covers one repo, and this request names none",
+    )
+    assert.strictEqual(
+      noGrantReason(policy, { action: "pr.merge", targets: mergeNoRepo }),
+      "a grant covers one repo, and this request names none",
+    )
+  })
+
+  it("every action, target and exclusion fact: each offered width covers the same request, and noGrantReason is defined iff none is offered", () => {
+    const full: Targets = {
+      repo: "acme/web",
+      pr: 12,
+      base: "main",
+      headSha: shaA,
+      sha: shaB,
+      branch: "feature",
+      defaultBranch: "main",
+      tag: "v1.2.0",
+      ref: "feature",
+      label: "docs",
+      environment: "prod",
+      workflow: "ci.yml",
+      inputs: "{}",
+      event: "push",
+      context: "ci",
+      state: "success",
+      secret: "TOKEN",
+      author: "ada",
+      kind: "delete",
+    }
+    const without = (key: string): Targets => Schema.decodeUnknownSync(Targets)(Object.fromEntries(Object.entries(full).filter(([k]) => k !== key)))
+    const shapes: ReadonlyArray<Targets> = [
+      full,
+      { repo: "acme/web" },
+      { ...full, branch: "main" },
+      { ...full, branch: "release/1" },
+      { ...full, label: "safe-to-test" },
+      { ...full, command: "/merge" },
+      { ...full, renamedFrom: "bug" },
+      ...Object.keys(full).map(without),
+    ]
+    const flags = (key: "forced" | "sensitive" | "tagRun"): ReadonlyArray<Partial<Targets>> => [{}, { [key]: false }, { [key]: true }]
+    const heads: ReadonlyArray<Partial<Targets>> = [{}, { headRepo: "acme/web" }, { headRepo: "ada/web" }]
+    const facts = flags("forced").flatMap((a) => flags("sensitive").flatMap((b) => flags("tagRun").flatMap((c) => heads.map((d) => ({ ...a, ...b, ...c, ...d })))))
+    const offeredFor = new Set<string>()
+    for (const name of actionNames) {
+      for (const shape of shapes) {
+        for (const fact of facts) {
+          const action: ClassifiedAction = {
+            action: name,
+            targets: { ...shape, ...fact },
+            unresolved: [],
+            ...(name === "write.other" ? { operation: "x" } : {}),
+          }
+          const widths = offeredGrantWidths(policy, action).filter((width) => grantCapFor(policy, name, width) !== "none")
+          const reason = noGrantReason(policy, action)
+          if (widths.length === 0 && reason === undefined) assert.fail(`no reason: ${JSON.stringify(action)}`)
+          if (widths.length > 0 && reason !== undefined) assert.fail(`spurious reason "${reason}" when offering ${widths.join(",")}: ${JSON.stringify(action)}`)
+          for (const width of widths) {
+            offeredFor.add(name)
+            const built = grantScopeFor(policy, { agentId: "laptop", action, limit: { minutes: 1, uses: 1 }, width })
+            if (Result.isFailure(built) || !grantCovers(policy, grant(built.success), { agentId: "laptop", action, now: 0 })) {
+              assert.fail(`dead on arrival: ${width} ${JSON.stringify(action)}`)
+            }
+          }
+        }
+      }
+    }
+    // Every action with a grant cap is offered one somewhere in the table, but repo.create, which only a bundle grants.
+    assert.deepStrictEqual(
+      actionNames.filter((name) => actions[name].grantCap !== "none" && !offeredFor.has(name)),
+      ["repo.create"],
+    )
   })
 })

@@ -207,15 +207,17 @@ export {
   cloudflareStandingDenyKey,
   unknownText as cloudflareUnknownText,
 } from "./recheck"
-export { cloudflareReachChip, cloudflareReachChips, cloudflareReachPhrase, cloudflareReachWords, cloudflareTargetNames } from "./reach-words"
+export { cloudflareReachChip, cloudflareReachChips, cloudflareReachPhrase, cloudflareReachWords, cloudflareTargetNames, cloudflareZoneReachChip, cloudflareZoneReachPhrase } from "./reach-words"
 export {
   cloudflareSeveralWorkersActions,
   cloudflareWorkerDimension,
   cloudflareWorkerPattern,
   cloudflareWorkerPrefixSamples,
+  cloudflareWorkerRuleActions,
   isCloudflareWorker,
   isCloudflareWorkerPrefix,
   takesSeveralWorkers,
   withCloudflareWorkerRules,
 } from "./workers"
 export { isR2S3Url, r2S3Actions } from "./r2-s3"
+export { type CloudflareZoneWidth, cloudflareZoneWidths, cloudflareZoneWidthSamples, isCloudflareZoneWidth, zoneWidthTarget } from "./zone-widths"

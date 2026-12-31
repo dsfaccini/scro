@@ -1406,6 +1406,32 @@ describe("Cloudflare members that name a target before it exists", () => {
     }).pipe(Effect.provide(worldLayer(new TestWorld("signed"), undefined, withCloudflareGate))),
   )
 
+  it("evaluates a zone width as the strictest of the targets it covers", () => {
+    const zoned = { zoneId: cfZone, zone: "example.com" }
+    const wide = (action: string, width: string, targets: Record<string, string>) => ({ ...member(action, { ...zoned, ...targets }).scope, width })
+    const modeOf = (scope: ReturnType<typeof wide>, ...rules: CloudflarePolicy["rules"]) =>
+      evaluateScopeMode("cloudflare", { ...cloudflareDefaultPolicy, rules: [...cloudflareDefaultPolicy.rules, ...rules] }, "laptop", scope)
+    const prefix = wide("dns.record_delete", "recordPrefix", { resource: "record/pr-*", recordType: "A" })
+    const records = wide("dns.record_delete", "anyInZone", { resource: "record/*", recordType: "A" })
+    const deny = { action: "dns.record_delete", mode: "deny" } as const
+    assert.strictEqual(modeOf(prefix), "ask")
+    assert.strictEqual(modeOf(prefix, { ...deny, resource: "record/pr-prod.example.com" }), "deny")
+    assert.strictEqual(modeOf(prefix, { ...deny, resource: "record/pr-prod*" }), "deny")
+    assert.strictEqual(modeOf(prefix, { ...deny, resource: "record/pr-*" }, { action: "dns.record_delete", resource: "record/pr-~", mode: "allow" }), "deny")
+    assert.strictEqual(modeOf(prefix, { ...deny, resource: "record/api.example.com" }), "ask")
+    assert.strictEqual(modeOf(prefix, { ...deny, resource: "record/pr-prod*", zone: "example.org" }), "ask")
+    assert.strictEqual(modeOf(prefix, { ...deny, when: { recordType: "TXT" } }), "ask")
+    assert.strictEqual(modeOf(records, { ...deny, resource: "record/api.example.com" }), "deny")
+    assert.strictEqual(modeOf(records, { ...deny, resource: "record/api.example.org" }), "ask")
+    assert.strictEqual(modeOf(records, { ...deny, resource: "record/example.com" }), "deny")
+    assert.strictEqual(modeOf(records, { action: "dns.record_delete", zone: "example.com", mode: "allow" }), "allow")
+    const settings = wide("security.write", "anyInZone", { resource: "setting/*" })
+    const rulesets = wide("security.write", "anyInZone", { resource: "ruleset*" })
+    const denySsl = { action: "security.write", resource: "setting/ssl", mode: "deny" } as const
+    assert.deepStrictEqual([modeOf(settings), modeOf(settings, denySsl), modeOf(rulesets, denySsl)], ["ask", "deny", "ask"])
+    assert.strictEqual(modeOf(rulesets, { action: "security.write", resource: "ruleset-phase/*", mode: "deny" }), "deny")
+  })
+
   it("evaluates a prefix as the strictest of the Workers it covers", () => {
     const scope = member("worker.deploy", { resource: "worker/app-*" }).scope
     const mode = (...rules: CloudflarePolicy["rules"]) => evaluateScopeMode("cloudflare", { ...cloudflareDefaultPolicy, rules: [...cloudflareDefaultPolicy.rules, ...rules] }, "laptop", scope)

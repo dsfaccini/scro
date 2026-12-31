@@ -16,9 +16,9 @@ import {
   groupOf,
 } from "../grant"
 import { canonicalJson } from "../intent"
-import { globMatches } from "../pattern"
 import type { McpCallAction } from "./classify"
 import { McpActionNameSchema, type McpDecision, mcpGrantCapFor, type McpPolicy } from "./policy"
+import { uriMatches } from "./uri"
 
 export const mcpGrantWidths = ["tool", "uri", "uriPrefix", "prompt"] as const
 export const McpGrantWidth = Schema.Literals(mcpGrantWidths)
@@ -50,8 +50,8 @@ export const mcpGrantContains = (a: McpGrantScope, b: McpGrantScope): boolean =>
   if (!grantGroupContains(a.groupId, b.groupId)) return false
   if (a.action !== b.action || a.credential !== b.credential) return false
   if (a.schemaSha256 !== undefined && a.schemaSha256 !== b.schemaSha256) return false
+  if (a.width === "uriPrefix" && (b.width === "uriPrefix" || b.width === "uri")) return uriMatches(a.target, b.target)
   if (a.width === b.width) return a.target === b.target
-  if (a.width === "uriPrefix" && b.width === "uri") return globMatches(a.target, b.target)
   return false
 }
 
@@ -177,7 +177,7 @@ export const mcpGrantCovers = (
   if (scope.schemaSha256 !== undefined && scope.schemaSha256 !== action.schemaSha256) return false
   if (scope.width === "tool") return action.tool === scope.target
   if (scope.width === "uri") return action.uri === scope.target
-  if (scope.width === "uriPrefix") return action.uri !== undefined && globMatches(scope.target, action.uri)
+  if (scope.width === "uriPrefix") return action.uri !== undefined && uriMatches(scope.target, action.uri)
   if (scope.width === "prompt") return action.prompt === scope.target
   return false
 }

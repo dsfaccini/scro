@@ -453,6 +453,10 @@ Machine; Google Cloud drops ephemeral `cachedContents/*` narrow rules on
   most `ask` (`matchAtLeast("ask")`, as `aws/policy.ts` does for
   `bypassesGovernance`), never `Indeterminate`, which would deny the request
   and leave the person no way to approve it once.
+- **A grant covers the request it is signed on**
+  (C-grants-cover-their-request). A request that an exclusion in the table of
+  §6.4 keeps out, or whose fact the gate could not read, gets no option 2,
+  and the vault page says why.
 - **Lookups.** Today the facts are gathered only when an approval opens, and
   for pushes only on the default branch (`defaultBranchPush` in
   `intent-facts.ts`); a grant is spent with no lookup (`spendGrants`). With
@@ -656,7 +660,7 @@ An estimate, for sizing; nothing here is built.
 The same three options, built after GitHub (§12 Q11) for every other gate
 (`docs/design/gate-parity.md` G1 to G3): "This request only"; "Requests like
 this, until 18:40" over the gate's grant widths and caps (AWS `exact` and
-`keyPrefix`, Google Cloud `exact`, Cloudflare `exact`, `anyOperation`, `anyResource` (on `d1.query`, `d1.write`, `kv.write` and `r2.object_write`), and on `ai.invoke` model calls `modelFamily` and `anyModel`);
+`keyPrefix`, Google Cloud `exact`, Cloudflare `exact`, `anyOperation`, `recordPrefix` and `anyInZone` (on DNS records, security settings and rulesets of one zone, C-cloudflare-zone-widths), `anyResource` (on `d1.query`, `d1.write`, `kv.write` and `r2.object_write`), and on `ai.invoke` model calls `modelFamily` and `anyModel`);
 "Requests like this, from now on" over its rule scope, narrowest reusable
 reach first: on AWS this resource or named target (`{account, region, when}`),
 then the whole account; on Cloudflare this resource or zone (`{account, zone}`,

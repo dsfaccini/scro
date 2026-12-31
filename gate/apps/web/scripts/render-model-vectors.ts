@@ -71,7 +71,7 @@ import { Base64Url } from "effect/encoding"
 import { awsGate } from "../src/server/aws/gate"
 import { bodyKey, sha256Base64Url } from "../src/server/crypto"
 import { githubGate } from "../src/server/github/gate"
-import { grantOffer } from "../src/server/github/grant-offer"
+import { approvalContext, grantOffer } from "../src/server/github/grant-offer"
 import { githubPresenter } from "../src/server/github/present"
 import { type PolicyChange, policySummary } from "../src/server/policy/sign"
 import { canonicalChange } from "../src/server/signed-change"
@@ -755,12 +755,12 @@ const intentV3 = (input: {
 }
 
 // Approve once: a merge pins its head, so no grant is offered.
-const mergeTargets: Targets = { repo: "octo/hello", pr: 12, base: "main", headSha: head }
+const mergeTargets: Targets = { repo: "octo/hello", pr: 12, base: "main", headSha: head, headRepo: "octo/hello", sensitive: false }
 const mergeFacts = [
   { key: "pr:octo/hello#12:base", label: "PR #12 base branch", value: "main", code: true },
   { key: "pr:octo/hello#12:head", label: "PR #12 head commit", value: head, code: true },
   { key: "pr:octo/hello#12:files", label: "Files changed", value: "3 files, +41 −7", code: false },
-  { key: "pr:octo/hello#12:sensitive-paths", label: "Sensitive paths", value: ".github/workflows/ci.yml", code: true },
+  { key: "pr:octo/hello#12:sensitive-paths", label: "Sensitive paths", value: "none", code: false },
 ]
 const mergeIntent = intentV3({
   action: "pr.merge",
@@ -769,10 +769,21 @@ const mergeIntent = intentV3({
   url: "https://api.github.com/repos/octo/hello/pulls/12/merge",
   sentUrl: "https://api.github.com/repos/Octo/Hello/pulls/12/merge",
   facts: mergeFacts,
-  agentText: [{ key: "pr:octo/hello#12:title", label: "PR #12 title", text: "Fix the release workflow\nand bump actions/checkout" }],
+  agentText: [{ key: "pr:octo/hello#12:title", label: "PR #12 title", text: "Fix a typo in the guide\nand reword its intro" }],
 })
 const mergeView = githubPresenter.approval(mergeIntent)
-// A merge offers grants for any PR into its base, never from a fork; sensitive paths ask unless let through.
+// The same merge of a PR that changes a workflow file: a grant would keep it out, so none is offered (C-grants-cover-their-request).
+const sensitiveMergeIntent = intentV3({
+  action: "pr.merge",
+  targets: { ...mergeTargets, sensitive: true },
+  method: "PUT",
+  url: mergeIntent.request.url,
+  sentUrl: "https://api.github.com/repos/Octo/Hello/pulls/12/merge",
+  facts: mergeFacts.map((fact) => (fact.key.endsWith(":sensitive-paths") ? { ...fact, value: ".github/workflows/ci.yml", code: true } : fact)),
+  agentText: mergeIntent.agentText.map((item) => ({ ...item, text: "Fix the release workflow\nand bump actions/checkout" })),
+})
+if (grantOffer(policy0, sensitiveMergeIntent) !== null) throw new Error("a merge that changes a sensitive path offers a grant")
+// A merge offers a grant for any PR into its base, never one from a fork or one that changes a sensitive path.
 const mergeOffer = grantOffer(policy0, mergeIntent)
 if (mergeOffer === null) throw new Error("pr.merge offers no grant")
 
@@ -799,7 +810,7 @@ const reviewView = githubPresenter.approval(reviewIntent)
 // default, never a force push (C214).
 const pushIntent = intentV3({
   action: "git.push",
-  targets: { repo: "ada/hello", branch: "fix-typo", defaultBranch: "main", sha, forced: false },
+  targets: { repo: "ada/hello", branch: "fix-typo", defaultBranch: "main", sha, forced: false, sensitive: false },
   method: "POST",
   url: "https://github.com/ada/hello.git/git-receive-pack",
   sentUrl: "https://github.com/ada/hello.git/git-receive-pack",
@@ -1040,6 +1051,13 @@ const mergeModel = {
   view: mergeView,
   context: [{ label: "First time", text: "laptop-claude has not merged in octo/hello before.", tone: "warning" }],
   grant: mergeOffer,
+}
+const sensitiveMergeModel = {
+  ...mergeModel,
+  signed: { ...mergeModel.signed, change: canonical(sensitiveMergeIntent) },
+  view: githubPresenter.approval(sensitiveMergeIntent),
+  context: [...mergeModel.context, ...approvalContext(policy0, sensitiveMergeIntent, null)],
+  grant: null,
 }
 // The person chose the any-PR grant for 4 h on the approval page; the page preselects it.
 const mergeChosenModel = { ...mergeModel, grant: { ...mergeOffer, chosen: { width: "anyPr", minutes: 240 } } }
@@ -1560,7 +1578,7 @@ const rerunPrModel = {
 }
 
 const cases = [
-  await valid("approval-once", "Approve once: a merge whose offer holds grants for any PR into its base; the person picks none, so the page signs null as the grant.", mergeModel),
+  await valid("approval-once", "Approve once: a merge of a PR that changes a sensitive path offers no grant and says why, so the page signs null as the grant.", sensitiveMergeModel),
   await valid("approval-text-sources", "A review separates request-authored text from GitHub lookup text.", mixedTextModel),
   await valid("approval-grant-merge-any-pr", "The merge with the any-PR width the person chose on the approval page, preselected: 4 h at the cap's 100 uses. The scope keeps the base and names fork and sensitive as false, so a PR from a fork or one changing a sensitive path still asks.", mergeChosenModel, {
     width: "anyPr",

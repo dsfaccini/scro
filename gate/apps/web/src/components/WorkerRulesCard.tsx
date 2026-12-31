@@ -1,4 +1,4 @@
-import { type CloudflarePolicy, cloudflareSeveralWorkersActions, cloudflareWorkerDimension, isCloudflareWorker, withCloudflareWorkerRules } from "@scro/core/cloudflare"
+import { type CloudflarePolicy, cloudflareWorkerDimension, cloudflareWorkerRuleActions, isCloudflareWorker, withCloudflareWorkerRules } from "@scro/core/cloudflare"
 import { type Mode, revealInvisible } from "@scro/core"
 import { useState } from "react"
 import type { PolicyInForce } from "../lib/api"
@@ -7,7 +7,7 @@ import { Button, Card, Field } from "./ui"
 /** What the person picked on the card so far. */
 export interface WorkerRules {
   readonly account: string | null
-  readonly action: (typeof cloudflareSeveralWorkersActions)[number]
+  readonly action: (typeof cloudflareWorkerRuleActions)[number]
   readonly mode: Mode
   readonly workers: ReadonlyArray<string>
   readonly typed: string
@@ -86,9 +86,9 @@ export function WorkerRulesCard({
               {...control}
               value={picked.action}
               disabled={busy}
-              onChange={(event) => change({ action: cloudflareSeveralWorkersActions.find((a) => a === event.target.value) ?? picked.action })}
+              onChange={(event) => change({ action: cloudflareWorkerRuleActions.find((a) => a === event.target.value) ?? picked.action })}
             >
-              {cloudflareSeveralWorkersActions.map((action) => (
+              {cloudflareWorkerRuleActions.map((action) => (
                 <option key={action}>{action}</option>
               ))}
             </select>

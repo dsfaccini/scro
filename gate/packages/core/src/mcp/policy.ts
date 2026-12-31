@@ -42,6 +42,7 @@ import { EditConflict } from "../proposal"
 import { boundText, renderBounds } from "../render-model"
 import { type McpActionName, mcpActionNames, mcpActions, isMcpHighImpact } from "./actions"
 import type { McpCallAction, McpTargetKind } from "./classify"
+import { uriMatches, uriSpellings } from "./uri"
 
 export const McpActionNameSchema = Schema.Literals(mcpActionNames)
 export const McpActionPattern = actionPatternSchema(mcpActionNames, "mcp.list")
@@ -106,7 +107,9 @@ const targetMatches = (pattern: string | undefined, value: string | undefined): 
 const matchRule = (_policy: McpPolicy, rule: McpRule, action: McpCallAction): RuleMatchOf<McpTargetKind> => {
   if (!targetMatches(rule.credential, action.credential)) return noMatch
   if (!targetMatches(rule.tool, action.tool)) return noMatch
-  if (!targetMatches(rule.uri, action.uri)) return noMatch
+  // A deny or an ask reads the scheme in any case, as a `uriPrefix` grant does, so no spelling slips past one into a grant.
+  const uriInAnyCase = rule.mode !== "allow" && rule.uri !== undefined && action.uri !== undefined && uriMatches(rule.uri, action.uri)
+  if (!uriInAnyCase && !targetMatches(rule.uri, action.uri)) return noMatch
   if (!targetMatches(rule.prompt, action.prompt)) return noMatch
   if (rule.when?.schemaSha256 !== undefined) {
     if (action.schemaSha256 !== rule.when.schemaSha256) return noMatch
@@ -284,7 +287,7 @@ export const mcpPolicyDiff = (before: McpPolicy, after: McpPolicy, work: number 
       action === "mcp.tool_call"
         ? sampleGlobCells(relevant.flatMap((r) => (r.tool === undefined ? [] : [r.tool])))
         : action === "mcp.resource_read"
-          ? sampleGlobCells(relevant.flatMap((r) => (r.uri === undefined ? [] : [r.uri])))
+          ? sampleGlobCells(uriSpellings(relevant.flatMap((r) => (r.uri === undefined ? [] : [r.uri]))))
           : action === "mcp.prompt_get"
             ? sampleGlobCells(relevant.flatMap((r) => (r.prompt === undefined ? [] : [r.prompt])))
             : [{ label: "(any)", value: "" }]

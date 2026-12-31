@@ -65,6 +65,10 @@ import {
   cloudflareTeardownMode,
   cloudflareUnknownText,
   cloudflareWidthCapFor,
+  cloudflareZoneReachChip,
+  cloudflareZoneReachPhrase,
+  isCloudflareZoneWidth,
+  zoneWidthTarget,
 } from "@scro/core/cloudflare"
 import { Effect, Result, Schema, SchemaTransformation } from "effect"
 import { gateApprovalOptions, operationOf, shortAnySentence, shortOperationSentence, teardownWords } from "../approvals/gate-options"
@@ -140,6 +144,7 @@ export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
   const { zone, account, object, key } = scope.targets
   const resource = scope.resources === undefined ? scope.targets.resource : scope.resources.join(", ")
   if (scope.width === teardownWidth) return `${scope.deletes ?? scope.action} of only the D1 database its create makes in account ${account ?? "(unknown)"}`
+  if (isCloudflareZoneWidth(scope.width)) return `${scope.action} (any operation) on ${zoneWidthTarget(scope)}`
   const anyZone = scope.action === "worker.route_write" && zone === cloudflareUnknownText
   const anyDomain = scope.action === "access.app_write" && scope.resources === undefined && scope.targets.resource?.startsWith("access/") === true
   const shownZone = isShown(zone) ? zone : anyZone ? "on any zone" : undefined
@@ -192,6 +197,27 @@ const opensOn = (action: CloudflareCallAction) => {
 const isModelTarget = (action: Pick<CloudflareCallAction, "action" | "resource">): boolean =>
   action.action === "ai.invoke" && action.resource?.startsWith("model/") === true
 
+/** `widthWords` of a width that reaches several targets of one zone. */
+const zoneWidthWords = (action: CloudflareCallAction, scope: CloudflareGrantScope, sentenced: boolean) => {
+  const { resource = "", recordType = "" } = scope.targets
+  const chip =
+    resource === "setting/*"
+      ? "Any security setting"
+      : resource === "ruleset*"
+        ? "Any ruleset"
+        : resource === "record/*"
+          ? `Any ${recordType} record`
+          : resource.slice("record/".length)
+  const { parts, scopeDetail } = shortAnySentence(action.action, cloudflareZoneReachPhrase(action.action, resource), cloudflareZoneReachChip(action.action, resource), zoneWidthTarget(scope))
+  return {
+    chip,
+    reach: `do ${cloudflareGrantText(scope)}`,
+    ...(scopeDetail === undefined ? {} : { scopeDetail }),
+    ...(sentenced ? { parts } : {}),
+    ...(scope.width === "anyInZone" ? { tone: "warning" as const } : {}),
+  }
+}
+
 /** A width's chip and what its grant lets the agent do, after "may". */
 const widthWords = (policy: CloudflarePolicy, intent: CloudflareIntent, action: CloudflareCallAction, operation: OperationWords | undefined, width: string) => {
   if (!isWidth(width)) return undefined
@@ -202,6 +228,7 @@ const widthWords = (policy: CloudflarePolicy, intent: CloudflareIntent, action: 
   if (create !== undefined && cap !== "none") {
     return teardownWords(create, operation, cloudflarePresenter.approval(intent), cloudflareIntentSummary(intent), `do ${cloudflareGrantText(scope)}`, cap)
   }
+  if (isCloudflareZoneWidth(width)) return { ...zoneWidthWords(action, scope, operation !== undefined), ...(cap === "none" ? {} : { cap }) }
   const hasObject = isShown(action.object)
   const hasKey = isShown(action.key)
   const isAnyResource = width === "anyResource"

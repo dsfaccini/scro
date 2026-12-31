@@ -574,3 +574,23 @@ export const cloudflareReachChip = (action: CloudflareActionName, resource: stri
       : action === "access.app_write" && resource?.startsWith("access/") === true
         ? { chip: "create", joins: "", scopeDetail: "Covers creating Access apps with this name, on any domain, and no later change to them." }
         : cloudflareReachChips[action]
+
+/** The words of a grant at a zone width, before `zoneWidthTarget`. */
+export const cloudflareZoneReachPhrase = (action: CloudflareActionName, wildcard: string | undefined): ReachPhrase =>
+  action === "dns.record_write"
+    ? "create or change"
+    : action === "dns.record_delete"
+      ? "delete"
+      : wildcard === "setting/*"
+        ? "change"
+        : "create, change or delete"
+
+/** The short chip and scope subtitle paired with `cloudflareZoneReachPhrase`. */
+export const cloudflareZoneReachChip = (action: CloudflareActionName, wildcard: string | undefined): ReachChip =>
+  action === "dns.record_write"
+    ? { chip: "write", joins: "", scopeDetail: "Covers creating or changing DNS records, but not renaming one or changing its type." }
+    : action === "dns.record_delete"
+      ? { chip: "delete", joins: "" }
+      : wildcard === "setting/*"
+        ? { chip: "change", joins: "", scopeDetail: "Covers SSL mode, minimum TLS version, security level and the zone's other protection settings." }
+        : { chip: "manage", joins: "", scopeDetail: "Covers creating, changing or deleting any ruleset, phase or rule." }
