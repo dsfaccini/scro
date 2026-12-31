@@ -184,9 +184,9 @@ the token record:
   sandbox cannot get a new token; the orchestrator restarts its task.
 - **What a sandbox token may call** on the agent host: the agent API and
   `GET /v1/token`, which answers its own credentials (C480);
-  `scro key release` drops credentials from it in memory (C486). It is
-  refused `scro key request` and `scro key import` (C138), which widen or
-  fill a stored token: those belong to the issuing token.
+  `scro run --only` narrows one command. It is refused `scro key request`,
+  `scro key release`, `scro key delete` and `scro key import` (C138), which
+  change a stored token or credential: those belong to the issuing token.
 - **Audit.** Each mint appends `token.sandbox_mint` to the vault audit log:
   the issuing token's id, the sandbox token's id and name, its lifetime and
   credentials. At fifty an hour that is about 1,200 records a day (an

@@ -47,10 +47,10 @@ const KindFetchCall = "fetch.call"
 // no passkey id, nonce, assertion or duration.
 const KindTokenBind = "token.bind"
 
-// KindTokenReleaseCredentials is the record kind of a credential release: a
-// token taking credentials off its own list with scro release-key
-// (docs/design/credential-prompts.md §4.3). The proxy process writes it while
-// unlocked; the record has no passkey id, nonce, assertion or duration.
+// KindTokenReleaseCredentials is the record kind of a credential release with
+// no passkey. The proxy process writes none (C-key-release-approval); an audit
+// log may hold some, so Verify takes them. The record has no passkey id, nonce,
+// assertion or duration.
 const KindTokenReleaseCredentials = "token.release_credentials"
 
 // KindJWTTrustExchange is the record kind of an ephemeral token minted at
@@ -210,16 +210,6 @@ func TokenBind(t time.Time, id string, prefix netip.Prefix) (Entry, error) {
 	return fetchEntry(t, KindTokenBind, a)
 }
 
-// TokenReleaseCredentials returns the token.release_credentials entry for
-// token id releasing credentials from agentAddr at t.
-func TokenReleaseCredentials(t time.Time, id, agentAddr string, credentials []string) (Entry, error) {
-	a := TokenReleaseCredentialsAction{AgentAddr: agentAddr, Credentials: credentials, ID: id, Kind: KindTokenReleaseCredentials}
-	if err := a.check(); err != nil {
-		return Entry{}, fmt.Errorf("%w: %w", ErrBadEntry, err)
-	}
-	return fetchEntry(t, KindTokenReleaseCredentials, a)
-}
-
 // JWTTrustExchange returns the jwt_trust.exchange entry for an ephemeral token
 // minted at POST /v1/oidc/exchange at t.
 func JWTTrustExchange(t time.Time, trustID, issuer, sub, instanceID, agentID, tokenID, agentAddr string, ttlS int64) (Entry, error) {
@@ -339,8 +329,8 @@ func FetchCall(t time.Time, gate, credentialID, host, operation string) (Entry, 
 }
 
 // fetchAction is the action of a record the proxy process appends with no
-// passkey: a read-through fetch, a token's first use, a credential release, a
-// JWT exchange or a block's start.
+// passkey: a read-through fetch, a token's first use, a JWT exchange, a
+// block's start, or the credential release of an earlier version.
 type fetchAction interface {
 	FetchGetAction | FetchCallAction | TokenBindAction | TokenReleaseCredentialsAction | JWTTrustExchangeAction | BlockStartAction | CanaryBlockStartAction | CanaryVaultLockAction
 	check() error
@@ -1169,6 +1159,7 @@ func checkSetCredentials(r record) error {
 		ID          string             `json:"id"`
 		Credentials []string           `json:"credentials"`
 		Request     webauthn.Base64URL `json:"request,omitempty"`
+		Stamp       string             `json:"stamp,omitempty"`
 	}
 	if err := dec.Decode(&a); err != nil {
 		return fmt.Errorf("token.set_credentials action: %w", err)

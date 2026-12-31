@@ -40,13 +40,15 @@ export const OfferNotice = Schema.Struct({
 
 /**
  * An agent's `scro key request`, open until a token's credential answers it; with `names`, its
- * `scro key names` (new placeholder names); with `rules`, its `scro key rules propose` (route rules).
+ * `scro key names` (new placeholder names); with `rules`, its `scro key rules propose` (route rules);
+ * with `delete`, its `scro key delete`.
  */
 export const RequestNotice = Schema.Struct({
   kind: Schema.Literal("credential_request"),
   ...fields,
   names: Schema.optionalKey(Schema.Literal(true)),
   rules: Schema.optionalKey(Schema.Literal(true)),
+  delete: Schema.optionalKey(Schema.Literal(true)),
 })
 
 /** An agent's `scro request-key ID... [--release ...]`, asking to add and remove stored credentials at one tap (docs/design/credential-prompts.md §5.2). */

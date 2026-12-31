@@ -51,8 +51,8 @@
      reaches all the workspace token reaches, so the workspace token adds
      nothing. Ask whether to replace it or keep both.
   2. To replace it, run `scro key release` with the workspace token's id
-     from `scro key list`, then `scro key request railway`, and run commands
-     as usual. To keep both, run
+     (`scro key list` shows it). Once the person approves the release, run
+     `scro key request railway`, and run commands as usual. To keep both, run
      `scro key request railway --env RAILWAY_ACCOUNT_API_TOKEN`, then run
      each command that needs it as above.
 - Never run `railway login`, `railway setup` or `railway mcp`: each reaches

@@ -153,6 +153,8 @@ interface WaitingRowParts {
   readonly details: ReactNode
   readonly meta: string
   readonly button: ReactNode
+  /** The row's No, under its text, where the request can be turned down without opening it. */
+  readonly decline?: ReactNode
 }
 
 /** How much of a row must show for it to count as viewed. */
@@ -277,6 +279,7 @@ export function WaitingSection({
   viewed,
   onResolve,
   onUnfreeze,
+  onKeepTemplate,
 }: {
   readonly items: ReadonlyArray<WaitingItem>
   /** How many wait: the Now icon's count and the badge's. */
@@ -289,6 +292,8 @@ export function WaitingSection({
   readonly viewed: (element: HTMLElement | null) => void
   readonly onResolve: (target: ResolveTarget) => void
   readonly onUnfreeze: (freeze: FrozenBranchSummary) => void
+  /** Rejects an agent's request to remove a bundle template, by its id. */
+  readonly onKeepTemplate: (removalId: string) => void
 }) {
   const agents = new Set(items.flatMap((item) => (item.agentId === null ? [] : [item.agentId])))
   const grouped = agents.size > 1
@@ -349,6 +354,15 @@ export function WaitingSection({
         }
       case "request":
         if (item.change !== undefined) {
+          if (item.change.add === 0) {
+            const what = item.change.remove === 1 ? "a credential" : `${item.change.remove} credentials`
+            return {
+              sentence: <>Asks to release {what}</>,
+              details: <p>Its machine loses {item.change.remove === 1 ? "it" : "them"} until you give {item.change.remove === 1 ? "it" : "them"} back. The vault keeps {item.change.remove === 1 ? "it" : "them"}.</p>,
+              meta: `open until ${clockTime(item.expiresAt)}`,
+              button: resolveButton(item, "Review", `Review the release for ${revealInvisible(item.agentId ?? "")}`),
+            }
+          }
           const parts: Array<string> = []
           if (item.change.add > 0) parts.push(`Add ${item.change.add}`)
           if (item.change.remove > 0) parts.push(`remove ${item.change.remove}`)
@@ -366,6 +380,14 @@ export function WaitingSection({
             details: <p>Review the proposed rules diff on the vault page. Its secret and placeholder stay.</p>,
             meta: `open until ${clockTime(item.expiresAt)}`,
             button: resolveButton(item, "Review", `Review rule changes for ${revealInvisible(item.agentId ?? "")}'s ${item.title} key`),
+          }
+        }
+        if (item.delete === true) {
+          return {
+            sentence: <>Asks to delete {withArticle(item.title)} key</>,
+            details: <p>Review the machines that use it on the vault page.</p>,
+            meta: `open until ${clockTime(item.expiresAt)}`,
+            button: resolveButton(item, "Review", `Review deleting ${withArticle(item.title)} key for ${revealInvisible(item.agentId ?? "")}`),
           }
         }
         if (item.names) {
@@ -502,6 +524,23 @@ export function WaitingSection({
           meta: `${item.memberCount} ${item.memberCount === 1 ? "member" : "members"} · ${item.gates.map(gateName).join(", ")} · asked ${clockTime(item.at)}`,
           button: resolveButton(item, "Review", `Review bundle activation ${revealInvisible(item.templateName)}`),
         }
+      case "bundle_remove":
+        return {
+          sentence: <>Asks to remove bundle template: <code>{revealInvisible(item.templateName)}</code></>,
+          details: (
+            <>
+              <p>Reason (untrusted): {revealInvisible(item.reason)}</p>
+              {item.displayHint !== null && <p>Session label (untrusted): {revealInvisible(item.displayHint)}</p>}
+            </>
+          ),
+          meta: `v${item.templateVersion} · ${item.activeCount === 0 ? "" : `ends ${item.activeCount} active ${item.activeCount === 1 ? "bundle" : "bundles"} · `}asked ${clockTime(item.at)}`,
+          button: resolveButton(item, "Review", `Review removing bundle template ${revealInvisible(item.templateName)}`),
+          decline: (
+            <Button size="sm" disabled={busy} aria-label={`Keep template ${revealInvisible(item.templateName)}`} onClick={() => onKeepTemplate(item.removalId)}>
+              Keep template
+            </Button>
+          ),
+        }
     }
   }
 
@@ -535,6 +574,7 @@ export function WaitingSection({
             <div className="now-more small">{p.details}</div>
           </details>
           <span className="list-meta">{wasSeen ? `${p.meta} · seen` : p.meta}</span>
+          {p.decline}
         </span>
         {p.button}
       </li>

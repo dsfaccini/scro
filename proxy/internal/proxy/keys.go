@@ -48,9 +48,6 @@ type Keys interface {
 	// CheckBatchOverlap checks whether a batch's entries, stored together,
 	// would give a stored token one placeholder name twice.
 	CheckBatchOverlap(entries []keybox.BatchEntry) (code, message string)
-	// ReleaseCredentials takes credIDs off tokenID's credential list with no
-	// passkey assertion, while unlocked (docs/design/credential-prompts.md §4).
-	ReleaseCredentials(tokenID, agentAddr string, credIDs []string) (released, notUsed, remaining []string, err error)
 	// ReleasesFor returns recent credential releases of tokenID (1 h TTL).
 	ReleasesFor(tokenID string) []keybox.Release
 	// SetCredentialsOff reports whether SCRO_PROXY_TOKEN_SET_CREDENTIALS=off.
@@ -508,9 +505,6 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 	fail := func(err error) bool {
 		switch {
 		case errors.Is(err, keybox.ErrLocked), errors.Is(err, vault.ErrLocked):
-			if req.RequestURI == releasesPath {
-				return refuse(intakeRefusal{http.StatusConflict, "vault_locked", "the vault is locked, so nothing attaches now, but the token still lists its credentials. Run this again once the person unlocks it"}, "")
-			}
 			return refuse(keysLocked, "")
 		case errors.Is(err, keybox.ErrOfferExists):
 			return refuse(keysOfferTaken, "")
@@ -572,7 +566,7 @@ func (p *Proxy) serveKeys(bw *bufio.Writer, req *http.Request, s *session, tok s
 			VaultOrigin string   `json:"vault_origin,omitempty"`
 		}{nonNil(agents), p.cfg.VaultOrigin})
 	case releasesPath:
-		return p.serveRelease(body, tok, sender, answer, refuse, fail)
+		return refuse(keysReleaseAsks, "")
 	case enrollIntentPath:
 		return p.serveMCPEnrollIntent(body, tok, answer, refuse)
 	case pgTargetOffersPath:

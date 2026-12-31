@@ -1,4 +1,4 @@
-import { type ApprovalStateOf, approvalDeadline, canonicalJson, type GateTypes, nextVersion } from "@scro/core"
+import { type ApprovalStateOf, approvalDeadline, BundleRemoveSignedChange, canonicalJson, type GateTypes, nextVersion } from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { AgentBlocks } from "./approvals/agent-blocks"
@@ -15,6 +15,7 @@ import { Audit } from "./audit"
 import { AuditExportSignedChange } from "@scro/core"
 import { AuditExports } from "./audit-exports/store"
 import type { ApprovalRecordOf, ServedGate } from "./authorize/served-gate"
+import { GrantBundles } from "./bundles/store"
 import { WebConfig } from "./config"
 import { isDPlus, parseStrictJsonObject, sha256Hex } from "./device-proof"
 import {
@@ -349,6 +350,14 @@ const AuditExportFinishRedoSchema = Schema.Struct({
   snapshot_audit_id: Schema.Number,
 })
 
+const BundleRemoveFinishRedoSchema = Schema.Struct({
+  change: Schema.String,
+  nonce: Schema.String,
+  removal_id: Schema.String,
+  signature: Schema.String,
+  signer: RedoSignerSchema,
+})
+
 const SignedApprovalRowSchema = Schema.Struct({
   signed_by: Schema.NullOr(Schema.String),
   nonce: Schema.NullOr(Schema.String),
@@ -603,7 +612,7 @@ export const createGateStartupCallbacks = (options?: {
     const vaultStateOpt = yield* Effect.serviceOption(ProxyVaultState)
     const agentBlocksOpt = yield* Effect.serviceOption(AgentBlocks)
     const redoServices = yield* Effect.context<
-      Gates | SqlClient.SqlClient | Audit | ApprovalSignals | PolicyDrafts | FrozenBranches | AuditExports | GateServices
+      Gates | SqlClient.SqlClient | Audit | ApprovalSignals | PolicyDrafts | FrozenBranches | AuditExports | GrantBundles | GateServices
     >()
 
     const runHistoricRedo = (
@@ -917,6 +926,53 @@ export const createGateStartupCallbacks = (options?: {
               )
           }).pipe(Effect.provide(redoServices))
           return { resultJson: JSON.stringify({ ok: true, export_id: data.export_id }), wakeApprovalIds: [...deferredWakes] }
+        }
+
+        if (entry.op_kind === "bundle_remove.finish") {
+          const decoded = Schema.decodeUnknownOption(BundleRemoveFinishRedoSchema)(parsed)
+          if (Option.isNone(decoded)) {
+            return yield* redoApplyFailed(`Malformed bundle_remove.finish redo payload for ${entry.commit_id}.`)
+          }
+          const data = decoded.value
+          if (data.signer.credential_id !== entry.passkey_id) {
+            return yield* redoApplyFailed(`Redo signer credential_id mismatch for ${entry.commit_id}.`)
+          }
+          const signedChange = Schema.decodeUnknownOption(Schema.fromJsonString(BundleRemoveSignedChange))(data.change)
+          if (Option.isNone(signedChange) || signedChange.value.removalId !== data.removal_id || signedChange.value.nonce !== data.nonce) {
+            return yield* redoApplyFailed(`Invalid bundle removal signed change in redo ${entry.commit_id}.`)
+          }
+          const { templateName, templateVersion, templateDigest } = signedChange.value
+          const ended = yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient
+            const bundles = yield* GrantBundles
+            return yield* Effect.gen(function* () {
+              const template = yield* bundles.findTemplateVersion(templateName, templateVersion)
+              // A template no longer active needs nothing more: the removal only narrows.
+              if (Option.isSome(template) && template.value.status !== "active") return 0
+              if (Option.isNone(template) || mode === "validate_after_start_over") {
+                return yield* redoApplyFailed(`Bundle template ${templateName} v${templateVersion} is not removed for redo ${entry.commit_id}.`)
+              }
+              if (template.value.templateDigest !== templateDigest) {
+                return yield* redoApplyFailed(`Bundle template ${templateName} v${templateVersion} digest mismatch for redo ${entry.commit_id}.`)
+              }
+              const done = yield* bundles
+                .commitRemoval({
+                  removalId: data.removal_id,
+                  signer: toSigner(data.signer),
+                  nonce: data.nonce,
+                  signature: data.signature,
+                  now: yield* Clock.currentTimeMillis,
+                  redo: true,
+                  expected: { templateName, templateVersion, templateDigest },
+                })
+                .pipe(Effect.mapError((err) => redoApplyFailed(`Bundle removal ${data.removal_id} for redo ${entry.commit_id}: ${err.message}`)))
+              return done.endedActivations
+            }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e)))
+          }).pipe(Effect.provide(redoServices))
+          return {
+            resultJson: JSON.stringify({ ok: true, name: templateName, version: templateVersion, ended }),
+            wakeApprovalIds: [...deferredWakes],
+          }
         }
 
         return yield* unhandledRedoError(entry.op_kind, entry.commit_id)

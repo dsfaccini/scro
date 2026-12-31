@@ -1344,23 +1344,27 @@ credential offers and credential requests in memory only.
   sorted and unique, and `SCRO_PROXY_VAULT_ORIGIN` when set, for
   `scro key add --for` to check against and build mint requests, and
   `scro key add --wizard` to list, C543, C564);
-  `POST /v1/credential-releases {credentials}` drops named credential ids or
-  preset names from the asking token while unlocked (`409 vault_locked` while
-  locked, `400 unknown_credential` on an unknown name), appends
-  `token.release_credentials`, and records each release in memory for 1 h so
-  a later refusal names it; `POST /v1/credential-offers`,
+  `POST /v1/credential-releases`, which older CLIs call, answers
+  `409 approval_required` and changes nothing (C-key-release-approval);
+  `POST /v1/credential-offers`,
   `POST /v1/credential-offers/check` and
   `POST /v1/credential-offers/result`.
   `POST /v1/credential-requests` takes `{preset, secret_page?, env?}` for a
   preset key, `{credential, env}` for a names request, `{credential, rules}`
-  for a rules request (`scro key rules propose`), or
-  `{credentials, release?}` for a credential change request naming stored
-  credential ids to add and/or remove (`403 action_off` when
-  `SCRO_PROXY_TOKEN_SET_CREDENTIALS=off`, `400` on release-only — use
-  `POST /v1/credential-releases`). One open change request per token: an
+  for a rules request (`scro key rules propose`),
+  `{custom, env}` for a key of a service with no preset (`scro key request
+  custom`), `{delete, reason}` for a delete request (`scro key delete`), or
+  `{credentials?, release?}` for a credential change request naming stored
+  credential ids to add, to remove or both (`403 action_off` when
+  `SCRO_PROXY_TOKEN_SET_CREDENTIALS=off`, `409 not_used` when the token uses
+  none of the names to release). A signed release stays in memory for 1 h so
+  a later refusal names it. One open change request per token: an
   identical ask returns the existing id, a different one replaces it. Its
   `/result` returns `state: "decided"` with `credentials`, `matched`, and
-  `agent_id` once applied. With `env`, a preset request asks under those
+  `agent_id` once applied. A person rejects a change, custom or delete request
+  with `DELETE /v1/credential-requests/{id}` on the vault listener, which takes
+  a reader and no assertion; the result then carries `rejected`, with
+  the state `decided` for a change request and `rejected` for the others. With `env`, a preset request asks under those
   placeholder names in place of the preset's,
   which a token that has a key of the preset may ask too: answered once
   the token uses a credential of the preset whose names hold them, `409
@@ -1385,7 +1389,7 @@ credential offers and credential requests in memory only.
   `#request=` link (opening Edit placeholders for a names request and Edit
   rules prefilled with the proposed diff and widening warnings for a rules
   request), and `title` the preset's title, which `scro key request` prints,
-  empty for a names, rules, or change request.
+  empty for a names, rules, change or delete request.
 - An offer is `{offer_id, preset, label, folder, for, regions, allow,
   drop_deny, enc, ciphertext}`: 16 random bytes, a preset, a label and folder
   by the store's rules, the machine names it proposes, regions only for `aws`,

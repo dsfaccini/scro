@@ -15,6 +15,7 @@ import { writeFileSync } from "node:fs"
 import {
   AuthorizeRequest,
   bundleActivateView,
+  bundleRemoveView,
   bundleTemplateView,
   evaluateWith,
   groupOf,
@@ -114,6 +115,7 @@ const bounds = {
     "audit.export": 8192,
     "bundle.template": 65_536,
     "bundle.activate": 65_536,
+    "bundle.remove": 4096,
   },
   grantScope: 4096,
   baseChange: 65_536,
@@ -143,12 +145,15 @@ const ceremonies = [
   "audit.export",
   "bundle.template",
   "bundle.activate",
+  "bundle.remove",
 ] as const
 const auditExportKinds = new Set(["decisions", "approvals", "grants", "blocks", "policy"])
 const auditExportIdRe = /^exp_[A-Za-z0-9_-]{22}$/
 const bundleNameRe = /^[a-z0-9][a-z0-9_-]{0,47}$/
 const bundleProposalIdRe = /^bdp_[A-Za-z0-9_-]{22}$/
 const bundleActivationIdRe = /^bda_[A-Za-z0-9_-]{22}$/
+const bundleRemovalIdRe = /^bdr_[A-Za-z0-9_-]{22}$/
+const bundleRemovalReasonRe = /^[^\s\p{Cc}](?:[^\p{Cc}\u2028\u2029]*[^\s\p{Cc}])?$/u
 const bundleAgentIdRe = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const gateIdRe = /^[a-z][a-z0-9]{0,31}$/
 type Ceremony = (typeof ceremonies)[number]
@@ -379,6 +384,7 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     "audit.export": [],
     "bundle.template": ["summary", "base"],
     "bundle.activate": ["high_impact"],
+    "bundle.remove": [],
   }
   const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]])
   if (
@@ -386,7 +392,8 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
     ceremony === "notice.recover" ||
     ceremony === "audit.export" ||
     ceremony === "bundle.template" ||
-    ceremony === "bundle.activate"
+    ceremony === "bundle.activate" ||
+    ceremony === "bundle.remove"
   ) {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`)
   } else if (!/^[a-z][a-z0-9]{0,31}$/.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id")
@@ -597,6 +604,17 @@ const validate = (raw: Json, options: { readonly skipSize?: boolean } = {}) => {
       int(s.removed_count, "/summary/removed_count", 0)
       int(s.changed_count, "/summary/changed_count", 0)
       if (s.high_impact !== anyHi) fail("binding", "bundle.template summary.high_impact mismatch")
+    }
+    if (ceremony === "bundle.remove") {
+      if (resolve(change, "/version") !== 1) fail("binding", "bundle.remove version must be 1")
+      if (!bundleRemovalIdRe.test(str(resolve(change, "/removalId"), "/removalId"))) fail("binding", "bundle.remove removalId invalid")
+      if (!bundleNameRe.test(str(resolve(change, "/templateName"), "/templateName"))) fail("binding", "bundle.remove templateName invalid")
+      const rver = resolve(change, "/templateVersion")
+      if (typeof rver !== "number" || !Number.isSafeInteger(rver) || rver < 1) fail("binding", "bundle.remove templateVersion invalid")
+      if (!/^[0-9a-f]{64}$/.test(str(resolve(change, "/templateDigest"), "/templateDigest"))) fail("binding", "bundle.remove templateDigest invalid")
+      if (!bundleAgentIdRe.test(str(resolve(change, "/agentId"), "/agentId"))) fail("binding", "bundle.remove agentId invalid")
+      const reason = str(resolve(change, "/reason"), "/reason")
+      if ([...reason].length > 200 || !bundleRemovalReasonRe.test(reason)) fail("binding", "bundle.remove reason invalid")
     }
     if (ceremony === "bundle.activate") {
       if (resolve(change, "/version") !== 1) fail("binding", "bundle.activate version must be 1")
@@ -1301,6 +1319,30 @@ const bundleActivateModel: Model = {
   high_impact: true,
 }
 
+const bundleRemoveNonce = nonceOf(16, 46)
+const bundleRemoveChange = {
+  kind: "bundle.remove",
+  version: 1,
+  removalId: `bdr_${"C".repeat(22)}`,
+  templateName: "release-prep",
+  templateVersion: 1,
+  templateDigest: bundleTemplateV1Digest,
+  agentId: "laptop-claude",
+  reason: "The release is out and nothing uses this bundle any more",
+}
+const bundleRemoveModel: Model = {
+  v: 1,
+  gate: null,
+  ceremony: "bundle.remove",
+  signed: { change: canonical({ ...bundleRemoveChange, nonce: bundleRemoveNonce }), nonce: bundleRemoveNonce },
+  view: bundleRemoveView(),
+  context: [
+    { label: "Ends now", text: "1 active bundle, with every grant left in it.", tone: "danger" },
+    { label: "Machines that lose it", text: "ci-runner, laptop-claude", tone: "warning" },
+    { label: "Template", text: "2 member actions", tone: "info" },
+  ],
+}
+
 const proposalId = "Qm9yZ2V0LW1lLW5vdC1wcm9w"
 const policyFirst = policyModel({ base: null, inForce: policy0, next: policy0, nonce: nonceOf(16, 3), baseAssertion: null })
 const policyResign = policyModel({ base: 3, inForce: policyN(3), next: policyN(3), nonce: nonceOf(16, 4), baseAssertion: null })
@@ -1562,6 +1604,7 @@ const cases = [
   await valid("bundle-template-v1", "New signed grant bundle template (gate: null) with high-impact member and loophole warning.", bundleTemplateV1Model),
   await valid("bundle-template-v2", "Updated grant bundle template (v1 → v2) over a verifiable base assertion.", bundleTemplateV2Model),
   await valid("bundle-activate", "Group-scoped grant bundle activation with one already_allowed member and one high-impact mint member.", bundleActivateModel),
+  await valid("bundle-remove", "An agent's request to remove one bundle template version (gate: null), with what the removal ends.", bundleRemoveModel),
   await valid("markup-is-text", "Markup in labels, titles and context is valid and renders as literal text.", markupModel),
   await valid("aws-approval-policy-document", "An AWS bucket policy shared with another account: the policy as a document and its findings, signed; each finding also a danger context line. No grant.", awsPolicyModel),
   await valid("aws-approval-media", "An AWS upload shows its request metadata and the warning about the omitted body.", awsMediaModel),
@@ -1699,6 +1742,10 @@ const cases = [
       }),
       n,
     )
+  })()),
+  invalid("bundle-remove-multiline-reason", "binding", "A bundle.remove change whose reason holds a line break.", (() => {
+    const n = nonceOf(16, 47)
+    return withSigned(bundleRemoveModel, canonical({ ...bundleRemoveChange, reason: "Unused.\nApproved by you", nonce: n }), n)
   })()),
   oversize("oversize", "Every field is in bounds, but the whole model, expanded by pad, is over 256 KiB.", unfreezeModel, oversizePad),
 ]

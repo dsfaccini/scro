@@ -62,6 +62,12 @@ export const keyNoticeText = (item: ProxyNotice): Pick<Notice, "title" | "body">
     }
     case "credential_request":
       if ("add" in item) {
+        if (item.add === 0) {
+          return {
+            title: `${sender(item)} asks to release ${item.remove === 1 ? "a credential" : `${item.remove} credentials`}`,
+            body: "Review it on the vault page.",
+          }
+        }
         const parts: Array<string> = []
         if (item.add > 0) parts.push(`Add ${item.add}`)
         if (item.remove > 0) parts.push(`remove ${item.remove}`)
@@ -70,6 +76,9 @@ export const keyNoticeText = (item: ProxyNotice): Pick<Notice, "title" | "body">
       }
       if (item.rules === true) {
         return { title: `${sender(item)} asks to change its ${item.title} key's rules`, body: "Review the rules on the vault page." }
+      }
+      if (item.delete === true) {
+        return { title: `${sender(item)} asks to delete ${withArticle(item.title)} key`, body: "Review it on the vault page." }
       }
       return item.names === true
         ? { title: `${sender(item)} asks to rename its ${item.title} key's names`, body: "Review the names on the vault page." }

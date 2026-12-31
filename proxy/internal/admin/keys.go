@@ -35,7 +35,6 @@ type KeyBox interface {
 	StoreBatch(id []byte, results []keybox.StoredResult) error
 	Reject(id []byte) error
 	KeyRequests
-	RecordReleases(tokenID string, ids []string)
 	Close()
 }
 
@@ -491,6 +490,9 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 	if err := h.requireUnlocked(); err != nil {
 		return nil, err
 	}
+	if err := h.checkCustomRequest(req.Request); err != nil {
+		return nil, err
+	}
 	st := h.o.Store.Snapshot()
 	offer, err := h.checkAdd(st, body)
 	if err != nil {
@@ -536,6 +538,9 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 				resp.RedirectURL = redirectURL
 			}
 		}
+	}
+	if len(req.Request) > 0 && h.o.Keys != nil {
+		h.o.Keys.DecideCustomRequest(req.Request)
 	}
 	return resp, nil
 }

@@ -1139,11 +1139,6 @@ func (k *keys) CheckBatchOverlap(entries []keybox.BatchEntry) (code, message str
 	return k.admin.CheckBatchOverlap(entries)
 }
 
-// ReleaseCredentials removes credIDs from tokenID with no passkey tap.
-func (k *keys) ReleaseCredentials(tokenID, agentAddr string, credIDs []string) ([]string, []string, []string, error) {
-	return k.admin.ReleaseCredentials(tokenID, agentAddr, credIDs)
-}
-
 func (k *keys) SetCredentialsOff() bool { return k.setCredentialsOff }
 
 // jwksClient builds an SSRF-guarded HTTP client for OIDC discovery and JWKS

@@ -57,7 +57,7 @@ const unlinked = items.filter((i) => i.kind !== "approval" && i.kind !== "propos
 
 const render = (shown: ReadonlyArray<WaitingItem>, seen: ReadonlySet<string> = new Set()) =>
   renderToStaticMarkup(
-    <WaitingSection items={shown} count={shown.length - seen.size} seen={seen} busy={false} now={t0} viewed={noop} onResolve={noop} onUnfreeze={noop} />,
+    <WaitingSection items={shown} count={shown.length - seen.size} seen={seen} busy={false} now={t0} viewed={noop} onResolve={noop} onUnfreeze={noop} onKeepTemplate={noop} />,
   )
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")
 
@@ -82,6 +82,40 @@ describe("Now's Waiting for you", () => {
       assert.include(page, words)
     }
     assert.strictEqual(render(unlinked).match(/class="now-agent-name/g)?.length, 2)
+  })
+
+  it("a release, a deletion and a bundle removal each say what the agent asks", () => {
+    const request = { kind: "request", agentId: "buildbox", at: t0, names: false, expiresAt: t0 + hour } as const
+    const html = render([
+      { ...request, id: "request:R1", requestId: "R1", title: "", change: { add: 0, remove: 1 } },
+      { ...request, id: "request:R2", requestId: "R2", title: "", change: { add: 0, remove: 2 } },
+      { ...request, id: "request:R3", requestId: "R3", title: "DeepSeek", delete: true },
+      {
+        kind: "bundle_remove",
+        id: "bundle-remove:bdr_1",
+        agentId: "buildbox",
+        at: t0,
+        removalId: "bdr_1",
+        templateName: "release-prep",
+        templateVersion: 2,
+        reason: "The release is out",
+        activeCount: 1,
+        displayHint: null,
+      },
+    ])
+    const page = text(html)
+    for (const words of [
+      "Asks to release a credential",
+      "Asks to release 2 credentials",
+      "Asks to delete a DeepSeek key",
+      "Asks to remove bundle template: release-prep",
+      "Reason (untrusted): The release is out",
+      "ends 1 active bundle",
+      "Keep template",
+    ]) {
+      assert.include(page, words)
+    }
+    assert.include(html, 'aria-label="Keep template release-prep"')
   })
 
   it("names the agent in each row when one agent has items, and says when nothing waits", () => {

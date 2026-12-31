@@ -184,11 +184,6 @@ func TestCredentialSetTokensStale(t *testing.T) {
 		"its credentials changed": func(e *env, p passkey, id string) {
 			e.mustAct(setCredentials(id, "mistral"), p.cred, nil, nil)
 		},
-		"its agent released a credential": func(e *env, _ passkey, id string) {
-			if _, _, _, err := e.h.ReleaseCredentials(id, "198.51.100.7", []string{"gemini"}); err != nil {
-				e.t.Fatal(err)
-			}
-		},
 		"it was renewed": func(e *env, p passkey, id string) { e.mustAct(tokenRenew(id, 7200), p.cred, nil, nil) },
 		"its CIDRs changed": func(e *env, p passkey, id string) {
 			e.mustAct(map[string]any{"kind": admin.KindTokenSetCIDRs, "id": id, "source_cidrs": []string{"0.0.0.0/0"}}, p.cred, nil, nil)

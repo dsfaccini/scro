@@ -443,6 +443,9 @@ export class VaultPlayer {
       case "bundle-activate":
         await this.#signChange("bundle_activate", { activation_id: id }, { confirm_high_impact: true })
         return undefined
+      case "bundle-remove":
+        await this.#signChange("bundle_remove", { removal_id: id })
+        return undefined
       case "approval":
         await this.#approve(id, options.grant)
         return undefined

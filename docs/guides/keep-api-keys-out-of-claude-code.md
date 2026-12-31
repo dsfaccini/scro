@@ -28,6 +28,7 @@ end.
    Code's remote MCP servers for GitHub or AWS, never a value.
 4. **For a key the machine lacks,** Claude Code runs `scro key request PRESET`,
    such as `scro key request openai`, and you paste the key on your phone.
+   For a service scro has no preset for, it runs `scro key request custom`.
 
 ## Claude Code's own login
 

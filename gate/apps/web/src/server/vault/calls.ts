@@ -12,6 +12,8 @@ import { auditExportBegin, auditExportFinish } from "./audit-export"
 import {
   bundleActivateBegin,
   bundleActivateFinish,
+  bundleRemoveBegin,
+  bundleRemoveFinish,
   bundleTemplateBegin,
   bundleTemplateFinish,
 } from "./bundles"
@@ -41,6 +43,8 @@ export const vault = vaultRoute<Exclude<AppServices, GateFence>>({
   "bundle_template.finish": bundleTemplateFinish,
   "bundle_activate.begin": bundleActivateBegin,
   "bundle_activate.finish": bundleActivateFinish,
+  "bundle_remove.begin": bundleRemoveBegin,
+  "bundle_remove.finish": bundleRemoveFinish,
   "signin.begin": signInBegin,
   "signin.finish": signInFinish,
   "settings.skip_approval_done": vaultSkipApprovalDone,

@@ -154,6 +154,87 @@ const parseRuleList = (flag: string, values: ReadonlyArray<string>): Effect.Effe
     return out
   })
 
+/** Validates `--host` values: lowercase, in order, each host once. */
+export const validateHosts = (values: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<string>, UsageError> =>
+  Effect.gen(function* () {
+    if (values.length > maxProposalHosts) return yield* new UsageError({ message: `--host takes at most ${maxProposalHosts} hosts` })
+    const byCanonical = new Map<string, string>()
+    for (const raw of values) {
+      const checked = validateHostForm(raw)
+      if (!checked.ok) return yield* new UsageError({ message: `--host: ${checked.message}` })
+      if (!byCanonical.has(checked.canonical)) byCanonical.set(checked.canonical, checked.host)
+    }
+    return [...byCanonical.values()]
+  })
+
+/** Hosts with the rules and injections flags propose on them. */
+export interface HostRules {
+  readonly hosts: ReadonlyArray<string>
+  readonly allow: ReadonlyArray<Rule>
+  readonly ask: ReadonlyArray<Rule>
+  readonly deny: ReadonlyArray<Rule>
+  readonly inject: ReadonlyArray<Injection>
+}
+
+/** Validates `--allow`, `--ask`, `--deny` and `--inject`; every one of `hosts` needs an allow or ask rule. */
+export const validateHostRules = (input: {
+  readonly hosts: ReadonlyArray<string>
+  readonly allow: ReadonlyArray<string>
+  readonly ask: ReadonlyArray<string>
+  readonly deny: ReadonlyArray<string>
+  readonly inject: ReadonlyArray<string>
+}): Effect.Effect<HostRules, UsageError> =>
+  Effect.gen(function* () {
+    const { hosts } = input
+    if (input.inject.length > maxProposalHosts * maxPlacementsPerHost) {
+      return yield* new UsageError({ message: `--inject takes at most ${maxProposalHosts} injections` })
+    }
+    const allow = yield* parseRuleList("--allow", input.allow)
+    const ask = yield* parseRuleList("--ask", input.ask)
+    const deny = yield* parseRuleList("--deny", input.deny)
+    const covered = new Set<string>()
+    for (const r of [...allow, ...ask]) {
+      const checked = validateHostForm(r.host)
+      if (checked.ok) covered.add(checked.canonical)
+    }
+    for (const host of hosts) {
+      const checked = validateHostForm(host)
+      if (checked.ok && !covered.has(checked.canonical)) {
+        return yield* new UsageError({ message: `--host ${host} needs at least one --allow or --ask rule on ${host}` })
+      }
+    }
+
+    const inject: Array<Injection> = []
+    const seenInjectHosts = new Set<string>()
+    const lines: Array<Injection> = []
+    for (const line of input.inject) {
+      const parsed = parseInjection(line, hosts)
+      if (typeof parsed === "string") return yield* new UsageError({ message: parsed })
+      if (parsed.length === 0) {
+        return yield* new UsageError({
+          message: '--inject without a host requires --host; otherwise write "host scheme [name]"',
+        })
+      }
+      lines.push(...parsed)
+    }
+    const merged = mergePlacements(lines)
+    if (merged.length > maxProposalHosts) {
+      return yield* new UsageError({ message: `--inject takes at most ${maxProposalHosts} injections` })
+    }
+    for (const item of merged) {
+      const err = validateInjection(item)
+      if (err !== undefined) return yield* new UsageError({ message: err })
+      const hostCheck = validateHostForm(item.host)
+      if (!hostCheck.ok) return yield* new UsageError({ message: `--inject: ${hostCheck.message}` })
+      if (seenInjectHosts.has(hostCheck.canonical)) {
+        return yield* new UsageError({ message: `--inject names host ${item.host} more than once` })
+      }
+      seenInjectHosts.add(hostCheck.canonical)
+      inject.push({ ...item, host: hostCheck.host })
+    }
+    return { hosts, allow, ask, deny, inject }
+  })
+
 /** Validates all `scro key rules propose` arguments and flags locally before any network call. */
 export const validateRulesProposalInput = (input: RulesProposalRawInput): Effect.Effect<ValidatedRulesProposal, UsageError> =>
   Effect.gen(function* () {
@@ -186,75 +267,11 @@ export const validateRulesProposalInput = (input: RulesProposalRawInput): Effect
         message: "name at least one rule change: --allow, --ask, --deny, --remove-allow, --remove-ask, --remove-deny, --host or --inject",
       })
     }
-    if (input.hosts.length > maxProposalHosts) {
-      return yield* new UsageError({ message: `--host takes at most ${maxProposalHosts} hosts` })
-    }
-    if (input.inject.length > maxProposalHosts * maxPlacementsPerHost) {
-      return yield* new UsageError({ message: `--inject takes at most ${maxProposalHosts} injections` })
-    }
-
-    const hosts: Array<string> = []
-    const hostCanonical = new Map<string, string>()
-    for (const rawHost of input.hosts) {
-      const checked = validateHostForm(rawHost)
-      if (!checked.ok) return yield* new UsageError({ message: `--host: ${checked.message}` })
-      if (!hostCanonical.has(checked.canonical)) {
-        hostCanonical.set(checked.canonical, checked.host)
-        hosts.push(checked.host)
-      }
-    }
-
-    const allow = yield* parseRuleList("--allow", input.allow)
-    const ask = yield* parseRuleList("--ask", input.ask)
-    const deny = yield* parseRuleList("--deny", input.deny)
+    const hosts = yield* validateHosts(input.hosts)
+    const { allow, ask, deny, inject } = yield* validateHostRules({ hosts, allow: input.allow, ask: input.ask, deny: input.deny, inject: input.inject })
     const removeAllow = yield* parseRuleList("--remove-allow", input.removeAllow)
     const removeAsk = yield* parseRuleList("--remove-ask", input.removeAsk)
     const removeDeny = yield* parseRuleList("--remove-deny", input.removeDeny)
-
-    // Every --host widened in this proposal must be covered by at least one --allow or --ask rule.
-    if (hosts.length > 0) {
-      const covered = new Set<string>()
-      for (const r of [...allow, ...ask]) {
-        const checked = validateHostForm(r.host)
-        if (checked.ok) covered.add(checked.canonical)
-      }
-      for (const [canon, display] of hostCanonical) {
-        if (!covered.has(canon)) {
-          return yield* new UsageError({
-            message: `--host ${display} needs at least one --allow or --ask rule on ${display}`,
-          })
-        }
-      }
-    }
-
-    const inject: Array<Injection> = []
-    const seenInjectHosts = new Set<string>()
-    const lines: Array<Injection> = []
-    for (const line of input.inject) {
-      const parsed = parseInjection(line, hosts)
-      if (typeof parsed === "string") return yield* new UsageError({ message: parsed })
-      if (parsed.length === 0) {
-        return yield* new UsageError({
-          message: '--inject without a host requires --host; otherwise write "host scheme [name]"',
-        })
-      }
-      lines.push(...parsed)
-    }
-    const merged = mergePlacements(lines)
-    if (merged.length > maxProposalHosts) {
-      return yield* new UsageError({ message: `--inject takes at most ${maxProposalHosts} injections` })
-    }
-    for (const item of merged) {
-      const err = validateInjection(item)
-      if (err !== undefined) return yield* new UsageError({ message: err })
-      const hostCheck = validateHostForm(item.host)
-      if (!hostCheck.ok) return yield* new UsageError({ message: `--inject: ${hostCheck.message}` })
-      if (seenInjectHosts.has(hostCheck.canonical)) {
-        return yield* new UsageError({ message: `--inject names host ${item.host} more than once` })
-      }
-      seenInjectHosts.add(hostCheck.canonical)
-      inject.push({ ...item, host: hostCheck.host })
-    }
 
     return {
       credential: input.credential,
