@@ -243,6 +243,7 @@ export const proxyRefusalKinds = [
   "agent_unavailable",
   "aws_chunked",
   "aws_credentials",
+  "aws_protocol",
   "azure_auxiliary",
   "azure_bearer",
   "azure_content_encoding",

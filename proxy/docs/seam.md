@@ -184,9 +184,13 @@ Content-Type: application/json
   exactly one token-held credential that matches the request. The proxy signs
   an allowed request with the candidate (C-aws-placeholder-selection).
 - On a sigv4 host the proxy process refuses, before the call, a request that
-  carries an `x-amz-*` or `x-amzn-bedrock-*` header that is not declared and
-  not one the proxy replaces (`x-amz-date`, `x-amz-content-sha256`,
-  `x-amz-security-token`). `x-amz-user-agent` is dropped. It refuses the
+  carries an `x-amz-*`, `x-amzn-*` or `smithy-protocol*` header that is not
+  declared and not one the proxy replaces (`x-amz-date`, `x-amz-content-sha256`,
+  `x-amz-security-token`) or drops (`x-amz-user-agent`, `x-amzn-trace-id`). It
+  also refuses with `400` any `smithy-protocol` header, `x-amz-target` off a
+  `json` row, an `Accept` media range naming `application/cbor` or `+cbor` on
+  any AWS row, a `Content-Type` naming `application/cbor` or `+cbor` off S3,
+  and any path other than `/` on a `query`, `ec2` or `json` row. It refuses the
   request rather than drop the header: without `x-amz-copy-source`, a
   `CopyObject` becomes a `PutObject` of an empty body. Other headers outside
   the set are dropped, as with any gate (proxy D23, D143).

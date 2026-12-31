@@ -34,11 +34,15 @@ packages. "Inference" marks the rest.
    framings are never used.
 3. **Refused before the gate sees anything:** query authentication
    (presigned URLs), `aws-chunked` bodies, a request `content-encoding` on
-   every table host but S3, an `x-amz-*` or `x-amzn-bedrock-*` header outside
-   the declared headers or with a name that is not an HTTP token, a repeated
-   declared header, a path or query with no single canonical form, any query
-   string on an IAM, STS, Secrets Manager, SSM, EC2 or Service Quotas host, and `range` or a
-   conditional header on an IAM, STS or SSM host.
+   every table host but S3, `smithy-protocol`, `x-amz-target` off a `json`
+   row, CBOR `Accept` media ranges on any table host, CBOR `Content-Type` off
+   S3, any path other than `/` on an IAM, STS, Secrets Manager, SSM, EC2 or
+   Service Quotas host, an `x-amz-*`, `x-amzn-*` or `smithy-protocol*` header
+   outside the declared/replaced/dropped headers or with a name that is not an
+   HTTP token, a repeated declared header, a path or query with no single
+   canonical form, any query string on an IAM, STS, Secrets Manager, SSM, EC2
+   or Service Quotas host, and `range` or a conditional header on an IAM, STS
+   or SSM host.
 4. **The authorize call gains `signing`**, from the table:
    `{"service", "region", "service_model"}`. The body travels as it does
    today. The AWS gate's declared headers, 84 names and one prefix at the
@@ -293,9 +297,10 @@ request the proxy would not sign as given:
 | query authentication | the URL query has `X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Signature`, `X-Amz-Date`, `X-Amz-SignedHeaders`, `X-Amz-Expires` or `X-Amz-Security-Token`, or SigV2's and S3's HMAC-SHA1 presigned URLs' `AWSAccessKeyId`, `Signature`, `SignatureMethod`, `SignatureVersion`, `SecurityToken` or `Expires`, in any case (`scro.md` §5, "Presigned URLs"). SigV2's `Timestamp` is not on the list: DataZone's `GetLineageNode` takes a `timestamp` query parameter, and a SigV2 query always carries `Signature`. The proxy would otherwise send two authentications. | 403 |
 | `aws-chunked` body | `content-encoding` names `aws-chunked`, or the request carries `x-amz-trailer` or `x-amz-decoded-content-length`, or the client's `x-amz-content-sha256` starts with `STREAMING-` (section 5) | 400 |
 | request content encoding | any `content-encoding` on a table host but S3. On S3 it is object metadata. Elsewhere the gate would classify bytes that AWS may read another way. No operation in scope has a `requestcompression` trait (verified on 1.42.63, and in spar-11 §1 item 3 on 1.43.123), and whether these services decode a gzip request body is unchecked. The AWS module never gunzips | 400 |
-| header name | a header the proxy would forward or judge as a declared header, any `x-amz-*` or `x-amzn-bedrock-*` name, whose lowercased name is not an RFC 9110 token, such as `X-Amz-Meta-A : v` with a space before the colon (C65). The signer refuses such a name, so after the gate it could only fail | 400 |
+| header name | a header the proxy would forward or judge as a declared header, any `x-amz-*`, `x-amzn-*` or `smithy-protocol*` name, whose lowercased name is not an RFC 9110 token, such as `X-Amz-Meta-A : v` or `Smithy-Protocol : rpc-v2-cbor` with a space before the colon (C65). The signer refuses such a name, so after the gate it could only fail | 400 |
 | range or conditional | `range`, `if-range`, `if-match`, `if-none-match`, `if-modified-since` or `if-unmodified-since` on an IAM, STS or SSM host, since the mint guard reads only whole answers (section 8, C64) | 400 |
-| undeclared AWS header | a header named `x-amz-*` or `x-amzn-bedrock-*` that is not a declared header of the AWS gate and not one the proxy replaces (`x-amz-date`, `x-amz-content-sha256`, `x-amz-security-token`). `x-amz-user-agent` is dropped, as SDK metadata (section 10, item 5) | 400 |
+| unsupported AWS protocol | `smithy-protocol` on any table host, `x-amz-target` off a `json` row, an `Accept` media range naming `application/cbor` or `+cbor` on any table host, a `Content-Type` naming `application/cbor` or `+cbor` off S3, or a path other than `/` on a `query`, `ec2` or `json` host (such as `/service/<svc>/operation/<op>`) | 400 |
+| undeclared AWS header | a header named `x-amz-*`, `x-amzn-*` or `smithy-protocol*` that is not a declared header of the AWS gate and not one the proxy replaces (`x-amz-date`, `x-amz-content-sha256`, `x-amz-security-token`) or drops (`x-amz-user-agent`, `x-amzn-trace-id`) (section 10, item 5) | 400 |
 | repeated header | a forwarded or declared header, `x-amz-meta-*` included, that appears more than once, User-Agent aside (`errDuplicateHeader` in `internal/proxy/inject.go`, now reaching the prefix) | 400 |
 | reserved bucket | an S3 bucket name, the `{b}` label or a path-style first segment, raw or percent-decoded, in any case, that ends with a suffix S3 reserves for access point aliases, Object Lambda aliases, Multi-Region Access Points, directory buckets or table buckets (section 5, `sigv4.ReservedBucket`). These reach resources outside the table | 400 |
 | query on an RPC host | any query string on a query, ec2 or json protocol host. Checked before the canonical form, so it keeps its own reason | 400 |
@@ -997,7 +1002,7 @@ accepted.
 | 2. `x-amz-target` declared, signed, hashed, label kept | **Adopted.** |
 | 3. Signing service and region on the call | **Settled on the proxy's shape** (spar-11 §2 row 1, P6). `signing.service_model` names the service model, since `bedrock` signs for two models, and the gate classifies by it. `signing` is always present and `null` off AWS, as the seam requires every field. |
 | 4. S3 declared headers; never SSE-C keys or `x-amz-mfa` | **Settled on the rule** (spar-11 §2 row 3, P7). The set is every header member of the service models less those that are secret members on the reviewed list, never by the `sensitive` flag. That adds `x-amz-meta-*` (boto3 sends it for `Metadata`; verified), `x-amz-checksum-mode` (boto3 sends `ENABLED` on every `GetObject`; verified), the Bedrock `x-amzn-bedrock-*` headers (a dropped guardrail header would run `InvokeModel` without the guardrail; boto3 sends them, verified) and the rest of S3's. Left out: `x-amz-trailer` and `x-amz-decoded-content-length`, since `aws-chunked` is refused, and `x-amz-bucket-object-lock-token`, a token from AWS Support that the record would serve (spar-11 item 13). SSE-C keys and `x-amz-mfa` are never declared. 84 names and one prefix at 1.44.15. |
-| 5. Refuse, not strip, an undeclared `x-amz-*` | **Adopted**, for `x-amz-*` and `x-amzn-bedrock-*` on every sigv4 host. This partly supersedes proxy D23 and D143 for the AWS gate: they drop a header outside the set, and here the request is refused. Other headers (`x-amzn-trace-id`, `amz-sdk-*`) are still dropped. `x-amz-user-agent` is dropped, as the gate doc lists it among the proxy's own. |
+| 5. Refuse, not strip, an undeclared `x-amz-*` | **Adopted**, for `x-amz-*`, `x-amzn-*` and `smithy-protocol*` on every sigv4 host. This partly supersedes proxy D23 and D143 for the AWS gate: they drop a header outside the set, and here the request is refused. `x-amz-user-agent` and `x-amzn-trace-id` are dropped as SDK metadata; `amz-sdk-*` headers are also dropped. `smithy-protocol`, `x-amz-target` off `json`, CBOR `Accept` on any row, CBOR `Content-Type` off S3, and non-`/` RPC paths are refused with `400` (`aws_protocol`). |
 | 6. Deny shape check | **Adopted and tightened.** The four shapes are byte templates, as `checkReportStatus` and `pktLines` in `internal/gate/deny.go` check git's report-status by its exact grammar, so the proxy needs no XML parser. The content type and the code pair with the host's protocol (spar-11 row 6). The query `xmlns` and the `RequestId` must equal the row's namespace and the call's id. The message has the bound and escaping above, which `answers.ts` matches (spar-11 row 5). Checked against botocore 1.42.63 on IAM, STS, Secrets Manager, SSM, both Bedrock services and S3: each template made one attempt and raised with the code and message intact, with `AccessDenied` or `AccessDeniedException` at 400 and at 403 in legacy and standard modes, and with `ScroApprovalPending` and the query `xmlns` at 403 in legacy, standard and adaptive modes. The same bodies at 429 made five attempts in legacy mode, and at 503 five in legacy and three in standard (verified). This agrees with the gate doc's 1.43.123 run. `botocore/parsers.py` reads `__type` for json and rest-json when `x-amzn-errortype` is absent (`BaseJSONParser._do_error_parse`, `RestJSONParser._inject_error_code`), and strips the XML namespace (`_node_tag`). The gate maps its 429 pending-cap deny to 403, which is what the checker requires. |
 | 7. Query authentication refused by the proxy | **Adopted** (§4), gate or none, since a table host always has the gate. |
 | 8. Fetch signs `sigv4` | **Adopted** (§9). |
@@ -1348,9 +1353,11 @@ One C entry each, at the final rebase:
   (C31), the placeholder pair, the key id in the
   ciphertext.
 - The refusals before the gate, among them a request `content-encoding` on
-  every table host but S3, and refuse-not-strip for undeclared `x-amz-*`
-  and `x-amzn-bedrock-*` headers. Partly supersedes proxy D23 and D143 for
-  the AWS gate.
+  every table host but S3, `smithy-protocol`, `x-amz-target` off `json`, CBOR
+  `Accept` on any row, CBOR `Content-Type` off S3, non-`/` RPC paths, and
+  refuse-not-strip for undeclared `x-amz-*`, `x-amzn-*` and `smithy-protocol*`
+  headers (`x-amz-user-agent` and `x-amzn-trace-id` are dropped). Partly
+  supersedes proxy D23 and D143 for the AWS gate.
 - An encoded `/` inside one path segment is allowed on the rest-json rows of
   the sigv4 host table, and matched as one segment. Amends proxy D16 for
   those hosts only. Every Bedrock call by ARN encodes the ARN's `/`, and a

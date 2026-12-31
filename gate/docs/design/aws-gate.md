@@ -290,17 +290,35 @@ proxy D40).
 
 Every reader:
 
+- picks the single accepted non-CBOR wire protocol for the service model
+  (`acceptedAwsProtocol`), ignoring `smithy-rpc-v2-cbor` / `rpc-v2-cbor` in
+  `metadata.protocols` while failing closed if zero, more than one, or an
+  unknown non-CBOR protocol remains; also requires `signing.service` to equal
+  the model's `signingName`;
+- validates every header key and value before protocol dispatch: keys must be
+  lowercase HTTP tokens, values (except `user-agent`) printable ASCII without
+  outer whitespace (`bad-header`); `smithy-protocol*`, `x-amzn-target`,
+  `x-amzn-query-mode`, and undeclared `x-amzn-*` headers are refused
+  (`unsupported-protocol`); undeclared `x-amz-*` headers (including bare
+  `x-amz-meta-`) are refused (`unknown-member`); `accept` naming
+  `application/cbor` or `+cbor` is refused on all AWS rows, and `content-type`
+  naming CBOR is refused off S3 (`unsupported-protocol`);
 - takes each name once, with the exact case of the model. A repeated form
   parameter, JSON key, XML element that is not a list member, query key or
-  header is `Unclassified`; so is `action=` or `secretId`;
+  header is `Unclassified`; so is a case-folded duplicate or `action=` or
+  `secretId`;
 - takes only members of the operation's input shape, at their `location`,
   with `.member.N` lists expanded in order and no gap. A member the shape
-  lacks is `Unclassified`;
+  lacks is `Unclassified`, as is any declared header on a `query`, `ec2` or
+  `json` call (except `x-amz-target` on `json`);
 - requires the protocol's content type: `application/x-www-form-urlencoded`
   (with or without `; charset=utf-8`) for `query` and `ec2`,
-  `application/x-amz-json-{jsonVersion}` for `json`, `application/json` or
-  none for a `rest-json` body, and an XML body only where the operation's
-  input has a `payload` structure. So no body is read by two parsers;
+  `application/x-amz-json-{jsonVersion}` for `json`, `application/json` (with
+  or without `; charset=utf-8`) or none on `rest-json` even when the body is
+  empty or truncated (unless `content-type` is a header member), and on S3
+  non-streaming calls without a `content-type` header member, XML or none for
+  XML/bodyless operations and JSON/plain/XML or none for `string` payloads
+  (such as `PutBucketPolicy`). So no body is read by two parsers;
 - reads `x-amz-target` only on `json` rows. On a `query`, `ec2`, `rest-json` or
   `rest-xml` call it is `Unclassified` (it is a declared header for the whole
   gate, P§10);
@@ -309,16 +327,20 @@ Every reader:
   No operation in scope has a `requestcompression` trait (verified in
   spar-11). A `content-encoding` header on a call whose `service_model` is
   not `s3` is `Unclassified`; the proxy refuses it first (section 9). On S3
-  it is object metadata, and a configuration or `DeleteObjects` body with one
-  is `Unclassified`.
+  `aws-chunked` is always refused, and a configuration or `DeleteObjects` body
+  or operation without object metadata with one is `Unclassified`.
 
 Per encoding:
 
 - **Form bodies:** `&`-separated `name=value`, each half percent-decoded once,
   `+` decoded as a space (botocore sends `+`: `CreatePolicy` carried
   `%3A+%22`, verified in spar-11). A `%` not followed by two hex digits,
-  invalid UTF-8 after decoding, or a raw `;`, which a server might split a
-  pair on and botocore percent-encodes (C69), is `Unclassified`.
+  invalid UTF-8 after decoding, a raw `;` (which a server might split a pair on
+  and botocore percent-encodes, C69), a decoded control byte or space in a
+  parameter name, a decoded NUL (`%00`) in a parameter value (`%0A`, `%0D` and
+  `%09` stay allowed for policy documents and tags), or a case-folded duplicate
+  parameter name is `Unclassified`. The query parser applies the same name/value
+  byte checks and case-folded duplicate check.
 - **JSON bodies:** one object, strict as proxy D40's decoder: no duplicate
   key, no trailing bytes, UTF-8 only. Nested structures follow the same
   member rule against their shapes; a `document` shape
@@ -1558,7 +1580,10 @@ conflicts. The gate's side, by the `seam.md` section each lands in:
    serve it to anyone with the request id (spar §1 item 13). Adopted
    (P§10 item 4): the rule leaves out the header members on the gate's
    secret-member list (section 3), never by the `sensitive` flag.
-5. Refuse, not strip, an undeclared `x-amz-*` or `x-amzn-bedrock-*` header:
+5. Refuse, not strip, an undeclared `x-amz-*`, `x-amzn-*` or `smithy-protocol*`
+   header (with `x-amz-user-agent` and `x-amzn-trace-id` dropped as SDK
+   metadata), and refuse `smithy-protocol`, `x-amz-target` off `json`, CBOR
+   `Accept` on any AWS row, CBOR `Content-Type` off S3, and non-`/` RPC paths:
    adopted (P§10 item 5; spar §3 G15). SSE-C and MFA delete are unsupported,
    since their headers carry secrets the record would serve (spar §3 G14):
    `secret-members.ts` lists them, so they stay undeclared and refused.

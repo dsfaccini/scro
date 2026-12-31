@@ -518,8 +518,9 @@ log adds the internal detail without header values.
 | 403 | the matching credential does not fit this host: a host of the sigv4 host table takes only a credential with the gate aws and sigv4 injections, and such a credential signs only there; ask the person to store the credential again |
 | 403 | the URL carries query authentication (X-Amz-Signature or another X-Amz-* signing parameter, or SigV2's Signature, AWSAccessKeyId or another of its parameters); send the request without a presigned URL, and the proxy process signs it |
 | 400 | the body is framed as aws-chunked (Content-Encoding aws-chunked, X-Amz-Trailer, X-Amz-Decoded-Content-Length or a STREAMING- X-Amz-Content-Sha256), which the proxy process never signs; set AWS_REQUEST_CHECKSUM_CALCULATION=when_required and pass no ChecksumAlgorithm |
+| 400 | the request uses an AWS wire protocol, header or RPC path scro does not support (such as Smithy RPC v2 CBOR, smithy-protocol, x-amz-target outside a JSON protocol host, or a path other than / on a query, EC2 or JSON host); send the request using the service's standard protocol on / without CBOR headers |
 | 400 | this AWS host takes no request Content-Encoding; send the body unencoded |
-| 400 | the request carries an x-amz-* or x-amzn-bedrock-* header the gate does not declare; send the request without it |
+| 400 | the request carries an x-amz-*, x-amzn-* or smithy-protocol* header the gate does not declare; send the request without it |
 | 400 | the request names an S3 bucket whose name ends with a suffix S3 reserves for access point aliases, Object Lambda aliases, Multi-Region Access Points, directory buckets or table buckets, which the proxy process does not reach; address a general-purpose bucket by its own name |
 | 400 | this AWS host takes no query string, not even a bare ?; send every parameter in the body |
 | 400 | the request path, query or a header value has no single canonical form for AWS signing (an empty or dot segment, a trailing /, an S3 path not in UriEncode form, a raw + or a stray % in the query, a byte outside printable ASCII); send the request in normal form |
@@ -670,12 +671,15 @@ A credential with the gate `aws` also sends the AWS gate's declared headers
 (C5, C41, `docs/seam.md` §1): the 84 names in `internal/sigv4`
 `DeclaredNames` and every name under `x-amz-meta-`, pinned to
 `docs/testdata/aws_headers.json`. The gate sees them and `request_hash`
-covers them. On a host of the sigv4 host table an `x-amz-*` or
-`x-amzn-bedrock-*` header is refused with `400`, not dropped, unless it is
+covers them. On a host of the sigv4 host table an `x-amz-*`, `x-amzn-*` or
+`smithy-protocol*` header is refused with `400`, not dropped, unless it is
 declared, one the signer replaces (`x-amz-date`, `x-amz-content-sha256`,
-`x-amz-security-token`) or `x-amz-user-agent`, which is dropped; so is any
-such name, or one under a declared prefix, that is not an HTTP token (C39,
-C65). Other headers outside the sets are dropped there too.
+`x-amz-security-token`), or one dropped as SDK metadata (`x-amz-user-agent`,
+`x-amzn-trace-id`); so is any such name, or one under a declared prefix, that
+is not an HTTP token (C39, C65), as well as `smithy-protocol`, `x-amz-target`
+off a `json` row, CBOR `Accept` media ranges on any table host, CBOR
+`Content-Type` off S3, and any path other than `/` on a `query`, `ec2` or
+`json` host. Other headers outside the sets are dropped there too.
 
 On `api.cloudflare.com` a credential with the gate `cloudflare` or none sends
 Cloudflare's declared headers instead of the provider headers

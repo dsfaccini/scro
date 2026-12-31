@@ -19,6 +19,10 @@ export type ReadCode =
   | "content-type"
   /** `x-amz-target` off a json row, or missing or wrong on one. */
   | "x-amz-target"
+  /** A wire protocol, header or encoding the reader does not support (e.g. Smithy RPC v2 CBOR, `smithy-protocol`, `x-amzn-*` outside declared headers). */
+  | "unsupported-protocol"
+  /** A header key that is not a lowercase HTTP token, or a header value outside printable ASCII or with outer whitespace. */
+  | "bad-header"
   /** The body is cut at 64 KiB and holds what the reader needs. */
   | "body-truncated"
   /** A bad `%`, a raw `+` in a URL, invalid UTF-8, or a path the proxy refuses too. */
