@@ -12,6 +12,19 @@ import { writeAtomically } from "../intake/rewrite"
 import { proxyUrlOf } from "../keys/env-file"
 
 export const CONFINEMENT_ACTIVE_ENV = "SCRO_CONFINEMENT_ACTIVE"
+export const CONFINEMENT_PROFILE_ENV = "SCRO_CONFINEMENT_PROFILE"
+
+const WHOLE_AGENT_ALLOWED_ENV_NAMES: ReadonlySet<string> = new Set([
+  "USER",
+  "LOGNAME",
+  "TERM",
+  "COLORTERM",
+  "LANG",
+  "TZ",
+])
+
+const safeLocaleKeyPattern =
+  /^LC_(ALL|CTYPE|NUMERIC|TIME|COLLATE|MONETARY|MESSAGES|PAPER|NAME|ADDRESS|TELEPHONE|MEASUREMENT|IDENTIFICATION)$/
 
 const systemRootCandidates = ["/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem"]
 
@@ -535,6 +548,110 @@ export const buildConfinedChildEnv = (input: ConfinedChildEnvInput): Record<stri
       child["XDG_CACHE_HOME"] = "/tmp/.cache"
     }
   }
+
+  return child
+}
+
+export interface WholeAgentChildEnvInput {
+  readonly parentEnv: Readonly<Record<string, string>>
+  readonly extracted: ExtractedEnvSettings
+  readonly sessionProxyUrl: string
+  readonly realHome: string
+  readonly realCwd: string
+  readonly caBundlePath: string
+  readonly label?: string
+  readonly certsDirExists?: boolean
+  readonly writableRoots?: ReadonlyArray<string>
+}
+
+const WHOLE_AGENT_RESERVED_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set([
+  "PATH",
+  "PWD",
+  "HOME",
+  "TMPDIR",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "GIT_CONFIG_PARAMETERS",
+  "SCRO_SESSION_LABEL",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "REQUESTS_CA_BUNDLE",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_USE_ENV_PROXY",
+  CONFINEMENT_ACTIVE_ENV,
+  CONFINEMENT_PROFILE_ENV,
+])
+
+/**
+ * Builds the strict allowlist child environment for whole-agent confinement:
+ * - copies ONLY `PATH` (sanitized), `USER`, `LOGNAME`, `TERM`, `COLORTERM`,
+ *   `LANG`, `TZ`, and safe `LC_*` keys from `parentEnv`,
+ * - pins `HOME`, `PWD`, `TMPDIR=/tmp`, and isolated XDG dirs,
+ * - injects the proxy URL, sanitized `NO_PROXY`/`no_proxy` (excluding
+ *   `scro.agent`), CA vars, safe placeholders, `GIT_CONFIG_PARAMETERS`,
+ *   `SCRO_CONFINEMENT_ACTIVE=1`, and `SCRO_CONFINEMENT_PROFILE=whole-agent`.
+ */
+export const buildWholeAgentChildEnv = (input: WholeAgentChildEnvInput): Record<string, string> => {
+  const child: Record<string, string> = {}
+
+  for (const [k, v] of Object.entries(input.parentEnv)) {
+    if (!WHOLE_AGENT_ALLOWED_ENV_NAMES.has(k) && !safeLocaleKeyPattern.test(k)) continue
+    if (isStrippedChildEnvName(k)) continue
+    if (holdsRootForwarderOrCapabilitySecret(v)) continue
+    child[k] = v
+  }
+
+  const rawPath = input.parentEnv["PATH"]
+  if (rawPath !== undefined && rawPath !== "" && !shouldStripChildEnvValue("PATH", rawPath)) {
+    const sanitizedPath = sanitizePathForSandbox(rawPath, input.writableRoots ?? [])
+    if (sanitizedPath !== "") child["PATH"] = sanitizedPath
+  }
+
+  child["HOME"] = input.realHome
+  child["TMPDIR"] = "/tmp"
+  child["XDG_CACHE_HOME"] = join(input.realHome, ".cache")
+  child["XDG_CONFIG_HOME"] = join(input.realHome, ".config")
+  child["XDG_DATA_HOME"] = join(input.realHome, ".local", "share")
+  child["PWD"] = validatePwdMatchesCwd(input.parentEnv["PWD"], input.realCwd)
+
+  const effectiveProxy = applyLabelToProxyUrl(input.sessionProxyUrl, input.label)
+  child["HTTPS_PROXY"] = effectiveProxy
+  child["https_proxy"] = effectiveProxy
+
+  const sanitizedNoProxy = sanitizeNoProxyForAgentHost(input.extracted.noProxy)
+  if (sanitizedNoProxy !== "") {
+    child["NO_PROXY"] = sanitizedNoProxy
+    child["no_proxy"] = sanitizedNoProxy
+  }
+
+  const reset = gitCredentialResetForProxy(effectiveProxy)
+  if (reset !== undefined) {
+    child["GIT_CONFIG_PARAMETERS"] = reset
+  }
+
+  child["SSL_CERT_FILE"] = input.extracted.caVars["SSL_CERT_FILE"] ?? input.caBundlePath
+  child["REQUESTS_CA_BUNDLE"] = input.extracted.caVars["REQUESTS_CA_BUNDLE"] ?? child["SSL_CERT_FILE"]
+  child["NODE_EXTRA_CA_CERTS"] =
+    input.extracted.caVars["NODE_EXTRA_CA_CERTS"] ?? join(input.realHome, ".config", "scro", "ca.pem")
+  child["NODE_USE_ENV_PROXY"] = input.extracted.caVars["NODE_USE_ENV_PROXY"] ?? "1"
+  const sslCertDir = input.extracted.caVars["SSL_CERT_DIR"]
+  if (sslCertDir !== undefined || input.certsDirExists === true) {
+    child["SSL_CERT_DIR"] = sslCertDir ?? join(input.realHome, ".config", "scro", "certs")
+  }
+
+  for (const [name, value] of Object.entries(input.extracted.placeholders)) {
+    if (WHOLE_AGENT_RESERVED_PLACEHOLDER_NAMES.has(name)) continue
+    if (isStrippedChildEnvName(name)) continue
+    if (holdsRootForwarderOrCapabilitySecret(value)) continue
+    child[name] = value
+  }
+
+  if (input.label !== undefined && input.label !== "") {
+    child["SCRO_SESSION_LABEL"] = input.label
+  }
+  child[CONFINEMENT_ACTIVE_ENV] = "1"
+  child[CONFINEMENT_PROFILE_ENV] = "whole-agent"
 
   return child
 }

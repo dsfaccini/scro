@@ -335,3 +335,132 @@ export const runConfinementPreflight = async (
     forwarderPort: endpoint.port,
   }
 }
+
+/**
+ * Preflight check for whole-agent confinement:
+ * - On Linux: verifies forwarder `key_tier`, CA readability, root-owned `bwrap`,
+ *   and a disposable `bwrap --unshare-net --unshare-user --unshare-pid
+ *   --unshare-ipc --unshare-uts --new-session ... /usr/bin/true` probe.
+ * - On macOS: fails closed cleanly reporting the Seatbelt whole-agent profile
+ *   is not yet qualified.
+ */
+export const runWholeAgentPreflight = async (
+  input: {
+    readonly home: string
+    readonly env: Readonly<Record<string, string>>
+    readonly agent?: string
+    readonly endpoint?: ForwarderEndpoint
+  },
+  deps: ConfinementPreflightDeps = {},
+): Promise<ConfinementPreflightResult> => {
+  const platform = deps.platform ?? process.platform
+  const backend = detectConfinementBackend(platform)
+  const networkBoundary = detectNetworkBoundary(backend, "whole-agent")
+  const fail = (reason: string, extra?: Partial<ConfinementPreflightResult>): ConfinementPreflightResult => ({
+    ok: false,
+    backend,
+    networkBoundary,
+    ...extra,
+    reason,
+  })
+
+  if (backend === "darwin-seatbelt") {
+    return fail("scro: macOS whole-agent Seatbelt profile is not yet qualified")
+  }
+  if (backend === "unsupported") {
+    return fail(`scro: whole-agent confinement is not supported on platform ${platform} (supported: linux)`)
+  }
+
+  let endpoint = input.endpoint
+  if (endpoint === undefined) {
+    const proxyFromEnv = [input.env["HTTPS_PROXY"], input.env["https_proxy"]].find((v) => v !== undefined && v !== "")
+    if (proxyFromEnv !== undefined && input.agent === undefined) {
+      endpoint = parseForwarderProxyUrl(proxyFromEnv)
+    }
+  }
+  if (endpoint === undefined) {
+    const envPath = await resolveEnvFileForPreflight(input.home, input.agent)
+    const envText = await Effect.runPromise(readEnvFile(envPath))
+    const fileProxy = envText === undefined ? undefined : proxyUrlOf(envText)
+    endpoint = parseForwarderProxyUrl(fileProxy)
+    if (endpoint === undefined) {
+      return fail(
+        "scro: whole-agent confinement requires a key-bound token forwarder (bearer env-file tokens are not supported). Run sudo scro setup forwarder --enroll --user NAME --vault URL",
+      )
+    }
+  }
+
+  const caErr = await checkCaReadable(input.home)
+  if (caErr !== undefined) return fail(caErr, { agentId: endpoint.agentId, forwarderPort: endpoint.port })
+
+  const listFn = deps.listSessions ?? listForwarderSessions
+  let listed: ListedSessions
+  try {
+    listed = await listFn(endpoint)
+  } catch (error) {
+    return fail(
+      `scro: whole-agent confinement could not reach the forwarder session API (${error instanceof Error ? error.message : String(error)}). Check that the forwarder service is running and re-enroll with sudo scro setup forwarder --enroll if needed`,
+      { agentId: endpoint.agentId, forwarderPort: endpoint.port },
+    )
+  }
+
+  if (listed.key_tier === null || listed.key_tier === "") {
+    return fail(
+      `scro: machine ${listed.agent_id} does not use a key-bound token forwarder record. Re-enroll with sudo scro setup forwarder --enroll --user NAME --vault URL before enabling whole-agent confinement`,
+      { agentId: listed.agent_id, forwarderPort: endpoint.port },
+    )
+  }
+
+  const resolveBwrap = deps.resolveBwrap ?? (() => resolveBwrapBinary())
+  const bwrap = await resolveBwrap()
+  if (bwrap === undefined) {
+    return fail(
+      "scro: whole-agent confinement requires a root-owned bubblewrap binary at /usr/bin/bwrap or /bin/bwrap. Install bubblewrap (e.g. sudo apt-get install -y bubblewrap) and retry",
+      {
+        agentId: listed.agent_id,
+        keyTier: listed.key_tier,
+        forwarderPort: endpoint.port,
+      },
+    )
+  }
+
+  const probe = deps.runProbe ?? runProbeDefault
+  const probeRes = await probe(bwrap, [
+    "--ro-bind",
+    "/",
+    "/",
+    "--dev",
+    "/dev",
+    "--proc",
+    "/proc",
+    "--unshare-user",
+    "--unshare-pid",
+    "--unshare-net",
+    "--unshare-ipc",
+    "--unshare-uts",
+    "--new-session",
+    "--die-with-parent",
+    "--tmpfs",
+    "/tmp",
+    "--tmpfs",
+    "/dev/shm",
+    "--tmpfs",
+    "/run",
+    "/usr/bin/true",
+  ])
+  if (probeRes.code !== 0) {
+    return fail(diagnoseLinuxBwrapFailure(probeRes.stderr), {
+      agentId: listed.agent_id,
+      keyTier: listed.key_tier,
+      forwarderPort: endpoint.port,
+    })
+  }
+  return {
+    ok: true,
+    backend,
+    networkBoundary,
+    agentId: listed.agent_id,
+    keyTier: listed.key_tier,
+    forwarderPort: endpoint.port,
+  }
+}

@@ -15,27 +15,36 @@
  */
 import { spawn } from "node:child_process"
 import { constants as fsConstants } from "node:fs"
-import { access, readdir, readFile, stat } from "node:fs/promises"
+import { access, lstat, readdir, readFile, realpath, stat } from "node:fs/promises"
 import { constants } from "node:os"
-import { basename, join } from "node:path"
+import { basename, dirname, isAbsolute, join } from "node:path"
 import { Console, Context, Effect, Layer, Option, Result } from "effect"
 import packageJson from "../package.json" with { type: "json" }
 import {
+  assertSafeWholeAgentRoBind,
   buildBwrapArgs,
   buildConfinedChildEnv,
   buildConfinementPolicy,
   buildSeatbeltArgs,
   buildSeatbeltProfile,
+  buildWholeAgentChildEnv,
   CONFINEMENT_ACTIVE_ENV,
+  CONFINEMENT_PROFILE_ENV,
   applyLabelToProxyUrl,
+  type BridgeTargetHost,
   type ConfinementMode,
   extractEnvFileSettings,
+  innerBridgeArg,
+  isWithin,
   materializeCaBundle,
   readConfinementConfig,
   resolveBwrapBinary,
   runConfinementPreflight,
+  runWholeAgentPreflight,
   SEATBELT_BINARY,
+  startHostUdsToTcpBridge,
   validatePwdMatchesCwd,
+  WHOLE_AGENT_BRIDGE_MOUNT_DIR,
 } from "./confinement"
 import {
   endForwarderSession,
@@ -268,13 +277,195 @@ export const prepareEnvFile = (home: string, select: Effect.Effect<string>) =>
     return { path, exists: path === first ? firstExists : yield* trustEnvFile(home, path) }
   })
 
+export type RunConfinementMode = ConfinementMode | "whole-agent"
+
 export interface RunSessionOptions {
   readonly session?: boolean
   readonly isolated?: boolean
   readonly only?: string | undefined
   readonly noCredentials?: boolean
   readonly ttlSeconds?: number | undefined
-  readonly confinement?: ConfinementMode | undefined
+  readonly confinement?: RunConfinementMode | undefined
+}
+
+const isSafeWholeAgentRoBindPath = (
+  candidate: string,
+  realHome: string,
+  realScroDir: string,
+  checkoutRoot: string,
+): boolean => {
+  if (!isAbsolute(candidate) || !isWithin(candidate, realHome)) return false
+  if (isWithin(candidate, checkoutRoot)) return false
+  try {
+    assertSafeWholeAgentRoBind(candidate, realHome, realScroDir)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const resolveCommandOnPath = async (
+  cmd: string,
+  sanitizedPath: string | undefined,
+): Promise<string | undefined> => {
+  if (cmd === "") return undefined
+  if (cmd.includes("/")) return realpath(cmd).catch(() => undefined)
+  if (sanitizedPath === undefined || sanitizedPath === "") return undefined
+  for (const seg of sanitizedPath.split(":")) {
+    if (seg === "" || !isAbsolute(seg)) continue
+    const candidate = join(seg, cmd)
+    const ok = await access(candidate, fsConstants.X_OK).then(
+      () => true,
+      () => false,
+    )
+    if (ok) return realpath(candidate).catch(() => undefined)
+  }
+  return undefined
+}
+
+const findVerifiedPackageRootForScript = async (
+  scriptPath: string,
+  realHome: string,
+  realScroDir: string,
+  checkoutRoot: string,
+): Promise<string | undefined> => {
+  let cursor = dirname(scriptPath)
+  for (let depth = 0; depth < 6; depth++) {
+    if (!isSafeWholeAgentRoBindPath(cursor, realHome, realScroDir, checkoutRoot)) return undefined
+    const hasLock = await stat(join(cursor, "bun.lock")).then(
+      (s) => s.isFile(),
+      () => false,
+    )
+    if (hasLock) {
+      const hasPkg = await stat(join(cursor, "package.json")).then(
+        (s) => s.isFile(),
+        () => false,
+      )
+      return hasPkg ? cursor : undefined
+    }
+    const parent = dirname(cursor)
+    if (parent === cursor || parent === realHome || parent === "/") return undefined
+    cursor = parent
+  }
+  return undefined
+}
+
+const collectWholeAgentExecAndBinds = async (input: {
+  readonly selfArgv: ReadonlyArray<string>
+  readonly command: ReadonlyArray<string>
+  readonly sanitizedPath: string | undefined
+  readonly realHome: string
+  readonly realScroDir: string
+  readonly checkoutRoot: string
+}): Promise<{
+  readonly extraRoBinds: ReadonlyArray<string>
+  readonly dirRoBinds: ReadonlyArray<string>
+  readonly resolvedSelfArgv: ReadonlyArray<string>
+  readonly resolvedCommand: ReadonlyArray<string>
+}> => {
+  const binds = new Set<string>()
+  const dirBinds = new Set<string>()
+  const resolvedSelfArgv = [...input.selfArgv]
+  const resolvedCommand = [...input.command]
+
+  const addFileBind = async (filePath: string): Promise<boolean> => {
+    const isFileEntry = await stat(filePath).then(
+      (s) => s.isFile(),
+      () => false,
+    )
+    if (!isFileEntry) return false
+    if (!isSafeWholeAgentRoBindPath(filePath, input.realHome, input.realScroDir, input.checkoutRoot)) {
+      return false
+    }
+    binds.add(filePath)
+    return true
+  }
+
+  const execBin = input.selfArgv[0]
+  if (execBin !== undefined && execBin !== "") {
+    const resolvedExec = await resolveCommandOnPath(execBin, input.sanitizedPath)
+    if (resolvedExec !== undefined) {
+      if (isWithin(resolvedExec, input.realHome) && !isWithin(resolvedExec, input.checkoutRoot)) {
+        if (await addFileBind(resolvedExec)) {
+          resolvedSelfArgv[0] = resolvedExec
+        }
+      } else {
+        resolvedSelfArgv[0] = resolvedExec
+      }
+    }
+  }
+
+  const scriptIdx = input.selfArgv.findIndex((arg, idx) => idx > 0 && !arg.startsWith("-"))
+  if (scriptIdx !== -1) {
+    const scriptArg = input.selfArgv[scriptIdx] ?? ""
+    const resolvedScript = scriptArg === "" ? undefined : await realpath(scriptArg).catch(() => undefined)
+    if (resolvedScript !== undefined && isWithin(resolvedScript, input.realHome) && !isWithin(resolvedScript, input.checkoutRoot)) {
+      const pkgRoot = await findVerifiedPackageRootForScript(
+        resolvedScript,
+        input.realHome,
+        input.realScroDir,
+        input.checkoutRoot,
+      )
+      if (pkgRoot !== undefined) {
+        binds.add(pkgRoot)
+        dirBinds.add(pkgRoot)
+        resolvedSelfArgv[scriptIdx] = resolvedScript
+      } else if (await addFileBind(resolvedScript)) {
+        resolvedSelfArgv[scriptIdx] = resolvedScript
+      }
+    }
+  }
+
+  const targetCmd = input.command[0]
+  if (targetCmd !== undefined && targetCmd !== "") {
+    const resolvedTarget = await resolveCommandOnPath(targetCmd, input.sanitizedPath)
+    if (resolvedTarget !== undefined) {
+      if (isWithin(resolvedTarget, input.realHome) && !isWithin(resolvedTarget, input.checkoutRoot)) {
+        if (await addFileBind(resolvedTarget)) {
+          resolvedCommand[0] = resolvedTarget
+        }
+      } else if (targetCmd.includes("/")) {
+        resolvedCommand[0] = resolvedTarget
+      }
+    }
+  }
+
+  return {
+    extraRoBinds: [...binds],
+    dirRoBinds: [...dirBinds],
+    resolvedSelfArgv,
+    resolvedCommand,
+  }
+}
+
+const filterHostHomePathSegments = (
+  rawPath: string | undefined,
+  realHome: string,
+  dirRoBinds: ReadonlyArray<string>,
+): string | undefined => {
+  if (rawPath === undefined || rawPath === "") return undefined
+  const kept = rawPath.split(":").filter((seg) => {
+    if (seg === "") return false
+    if (!isWithin(seg, realHome)) return true
+    return dirRoBinds.some((d) => seg === d || isWithin(seg, d))
+  })
+  return kept.length === 0 ? undefined : kept.join(":")
+}
+
+/**
+ * Detects whether this process is executing inside an active whole-agent
+ * sandbox by checking both `SCRO_CONFINEMENT_PROFILE=whole-agent` and the
+ * presence of the read-only bridge Unix socket (`/run/scro-bridge/proxy.sock`).
+ */
+export const detectActiveWholeAgentSession = async (
+  machine: { readonly env: Readonly<Record<string, string>> },
+  bridgeSocketPath = `${WHOLE_AGENT_BRIDGE_MOUNT_DIR}/proxy.sock`,
+): Promise<boolean> => {
+  if (machine.env[CONFINEMENT_PROFILE_ENV] === "whole-agent") return true
+  return lstat(bridgeSocketPath).then(
+    (st) => st.isSocket(),
+    () => false,
+  )
 }
 
 const errorCodeOf = (error: unknown): string | undefined =>
@@ -416,6 +607,19 @@ export const runWithEnvFile = (
           reason: "scro: cannot disable confinement from inside an active sandbox",
         } satisfies RunOutcome
       }
+      const inWholeAgent = yield* Effect.promise(() => detectActiveWholeAgentSession(machine))
+      if (inWholeAgent && sessionOptions?.confinement === "sandbox") {
+        return {
+          _tag: "Refused",
+          reason: "scro: cannot downgrade whole-agent confinement to sandbox from inside an active sandbox",
+        } satisfies RunOutcome
+      }
+      if (!inWholeAgent && sessionOptions?.confinement === "whole-agent") {
+        return {
+          _tag: "Refused",
+          reason: "scro: cannot enter whole-agent confinement from inside an active sandbox",
+        } satisfies RunOutcome
+      }
       if (wantsNewSession || (lowerAgent !== undefined && inheritedParsed?.agentId !== lowerAgent)) {
         return {
           _tag: "Refused",
@@ -429,6 +633,7 @@ export const runWithEnvFile = (
       const childEnv: Record<string, string> = {
         ...machine.env,
         [CONFINEMENT_ACTIVE_ENV]: "1",
+        ...(inWholeAgent ? { [CONFINEMENT_PROFILE_ENV]: "whole-agent" } : {}),
       }
       if (inheritedProxy !== undefined && effectiveLabel !== undefined) {
         const labeled = applyLabelToProxyUrl(inheritedProxy, effectiveLabel)
@@ -478,7 +683,7 @@ export const runWithEnvFile = (
     const { path, exists } = setup.success
     if (!exists) return { _tag: "Refused", reason: noEnvFile(path, machine.home, named) } satisfies RunOutcome
 
-    let effectiveConfinement: ConfinementMode
+    let effectiveConfinement: RunConfinementMode
     if (sessionOptions?.confinement !== undefined) {
       effectiveConfinement = sessionOptions.confinement
     } else {
@@ -492,6 +697,269 @@ export const runWithEnvFile = (
         return { _tag: "Refused", reason: cfg.failure } satisfies RunOutcome
       }
       effectiveConfinement = cfg.success.mode
+    }
+
+    if (effectiveConfinement === "whole-agent") {
+      if (process.platform !== "linux") {
+        return {
+          _tag: "Refused",
+          reason:
+            "scro: whole-agent confinement is currently supported on Linux only; macOS Seatbelt profile is not yet qualified",
+        } satisfies RunOutcome
+      }
+      if (!inInheritedSession) {
+        const self = yield* SelfCommand
+        const refresh = yield* runLoaded(machine.home, path, [...self.argv, "setup", "env", "--from-run"], {
+          name: "scro run",
+          env: { ...machine.env, [envFileLoaded]: "1" },
+          quiet: true,
+          killAfterMillis: refreshKillMillis,
+        })
+        for (const line of refresh.stderr.split("\n").filter((l) => l !== "")) yield* Console.error(escapeTerminal(line))
+      }
+      const envText = yield* readEnvFile(path)
+      if (envText === undefined) {
+        return { _tag: "Refused", reason: noEnvFile(path, machine.home, named) } satisfies RunOutcome
+      }
+      const realHomeRes = yield* Effect.result(
+        Effect.tryPromise({
+          try: () => realpath(machine.home),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      )
+      if (Result.isFailure(realHomeRes)) {
+        return { _tag: "Refused", reason: `scro: cannot resolve HOME (${machine.home}): ${realHomeRes.failure}` } satisfies RunOutcome
+      }
+      const realHome = realHomeRes.success
+      const extracted = extractEnvFileSettings(envText, realHome, machine.env)
+      const mintEndpoint = inInheritedSession ? inheritedParsed : parseForwarderProxyUrl(extracted.proxyUrl)
+      if (mintEndpoint === undefined) {
+        return {
+          _tag: "Refused",
+          reason:
+            "scro: whole-agent confinement requires a key-bound token forwarder (bearer env-file tokens are not supported). Run sudo scro setup forwarder --enroll --user NAME --vault URL",
+        } satisfies RunOutcome
+      }
+      const preflight = yield* Effect.promise(() =>
+        runWholeAgentPreflight({
+          home: machine.home,
+          env: machine.env,
+          ...(lowerAgent === undefined ? {} : { agent: lowerAgent }),
+          endpoint: mintEndpoint,
+        }),
+      )
+      if (!preflight.ok) {
+        return {
+          _tag: "Refused",
+          reason: preflight.reason ?? "scro: whole-agent confinement preflight failed",
+        } satisfies RunOutcome
+      }
+
+      const pwdCheck = yield* Effect.result(
+        Effect.try({
+          try: () => validatePwdMatchesCwd(machine.env["PWD"], machine.cwd),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      )
+      if (Result.isFailure(pwdCheck)) {
+        return { _tag: "Refused", reason: pwdCheck.failure } satisfies RunOutcome
+      }
+      const realCwd = pwdCheck.success
+
+      const caBundleRes = yield* Effect.result(
+        Effect.tryPromise({
+          try: () => materializeCaBundle(realHome),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      )
+      if (Result.isFailure(caBundleRes)) {
+        return { _tag: "Refused", reason: caBundleRes.failure } satisfies RunOutcome
+      }
+      const caBundlePath = caBundleRes.success
+
+      const mode: "init" | "fork" | "spawn" =
+        sessionOptions?.isolated === true ? "spawn" : mintEndpoint.isSession ? "fork" : "init"
+      const mintedRes = yield* Effect.result(
+        Effect.tryPromise({
+          try: () =>
+            mintForwarderSession(mintEndpoint, {
+              mode,
+              ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
+              ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
+              ...(sessionOptions?.ttlSeconds === undefined ? {} : { ttlSeconds: sessionOptions.ttlSeconds }),
+            }),
+          catch: (err) => (err instanceof Error ? err.message : String(err)),
+        }),
+      )
+      if (Result.isFailure(mintedRes)) {
+        return { _tag: "Refused", reason: `could not start whole-agent confinement session: ${mintedRes.failure}` } satisfies RunOutcome
+      }
+      const minted = mintedRes.success
+      const revokeSession = Effect.promise(() =>
+        endForwarderSession({ ...mintEndpoint, secret: minted.secret }, {}).catch(() => 0),
+      )
+
+      const self = yield* SelfCommand
+      return yield* Effect.gen(function* () {
+        const bridgeEndpoint = parseForwarderProxyUrl(minted.proxy_url)
+        if (bridgeEndpoint === undefined) {
+          return {
+            _tag: "Refused",
+            reason: "scro: forwarder returned an invalid session proxy URL for whole-agent bridge",
+          } satisfies RunOutcome
+        }
+        if (bridgeEndpoint.host !== "127.0.0.1" && bridgeEndpoint.host !== "::1") {
+          return {
+            _tag: "Refused",
+            reason: `scro: whole-agent bridge requires a loopback forwarder host, got ${bridgeEndpoint.host}`,
+          } satisfies RunOutcome
+        }
+        const targetHost: BridgeTargetHost = bridgeEndpoint.host
+        const bridgeRes = yield* Effect.result(
+          Effect.tryPromise({
+            try: () => startHostUdsToTcpBridge(targetHost, bridgeEndpoint.port),
+            catch: (error) => (error instanceof Error ? error.message : String(error)),
+          }),
+        )
+        if (Result.isFailure(bridgeRes)) {
+          return { _tag: "Refused", reason: bridgeRes.failure } satisfies RunOutcome
+        }
+        const bridge = bridgeRes.success
+
+        return yield* Effect.gen(function* () {
+          const bwrap = yield* Effect.promise(() => resolveBwrapBinary())
+          if (bwrap === undefined) {
+            return {
+              _tag: "Refused",
+              reason: "scro: whole-agent confinement requires a root-owned bubblewrap binary at /usr/bin/bwrap or /bin/bwrap",
+            } satisfies RunOutcome
+          }
+          const certsDirExists = yield* Effect.promise(() =>
+            stat(join(machine.home, ".config", "scro", "certs")).then(
+              (s) => s.isDirectory() || s.isSymbolicLink(),
+              () => false,
+            ),
+          )
+          const bridgeSocketPath = `${WHOLE_AGENT_BRIDGE_MOUNT_DIR}/proxy.sock`
+          const basePolicyRes = yield* Effect.result(
+            Effect.tryPromise({
+              try: () =>
+                buildConfinementPolicy({
+                  home: machine.home,
+                  cwd: realCwd,
+                  backend: "linux-bwrap",
+                  profile: "whole-agent",
+                  bridgePort: bridgeEndpoint.port,
+                  bridgeSocketPath,
+                  refuseUnsafeCwd: true,
+                }),
+              catch: (error) => (error instanceof Error ? error.message : String(error)),
+            }),
+          )
+          if (Result.isFailure(basePolicyRes)) {
+            return { _tag: "Refused", reason: basePolicyRes.failure } satisfies RunOutcome
+          }
+          const basePolicy = basePolicyRes.success
+
+          const childEnvRes = yield* Effect.result(
+            Effect.try({
+              try: () =>
+                buildWholeAgentChildEnv({
+                  parentEnv: machine.env,
+                  extracted,
+                  sessionProxyUrl: minted.proxy_url,
+                  realHome: basePolicy.realHome,
+                  realCwd: basePolicy.realCwd,
+                  caBundlePath,
+                  ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
+                  certsDirExists,
+                  writableRoots: basePolicy.writableRoots,
+                }),
+              catch: (error) => (error instanceof Error ? error.message : String(error)),
+            }),
+          )
+          if (Result.isFailure(childEnvRes)) {
+            return { _tag: "Refused", reason: childEnvRes.failure } satisfies RunOutcome
+          }
+          const childEnv = childEnvRes.success
+
+          const { extraRoBinds, dirRoBinds, resolvedSelfArgv, resolvedCommand } = yield* Effect.promise(() =>
+            collectWholeAgentExecAndBinds({
+              selfArgv: self.argv,
+              command,
+              sanitizedPath: childEnv["PATH"],
+              realHome: basePolicy.realHome,
+              realScroDir: basePolicy.realScroDir,
+              checkoutRoot: basePolicy.gitLayout.checkoutRoot,
+            }),
+          )
+
+          const filteredPath = filterHostHomePathSegments(childEnv["PATH"], basePolicy.realHome, dirRoBinds)
+          if (filteredPath === undefined) delete childEnv["PATH"]
+          else childEnv["PATH"] = filteredPath
+
+          const policyRes =
+            extraRoBinds.length === 0
+              ? basePolicyRes
+              : yield* Effect.result(
+                  Effect.tryPromise({
+                    try: () =>
+                      buildConfinementPolicy({
+                        home: machine.home,
+                        cwd: realCwd,
+                        backend: "linux-bwrap",
+                        profile: "whole-agent",
+                        bridgePort: bridgeEndpoint.port,
+                        bridgeSocketPath,
+                        extraRoBinds,
+                        refuseUnsafeCwd: true,
+                      }),
+                    catch: (error) => (error instanceof Error ? error.message : String(error)),
+                  }),
+                )
+          if (Result.isFailure(policyRes)) {
+            return { _tag: "Refused", reason: policyRes.failure } satisfies RunOutcome
+          }
+
+          yield* Effect.promise(() =>
+            bestEffortEnrollMcpHosts({
+              home: machine.home,
+              cwd: machine.cwd,
+              env: childEnv,
+              rawProxy: minted.proxy_url,
+            }),
+          )
+
+          const innerCommand = [
+            ...resolvedSelfArgv,
+            innerBridgeArg,
+            "--socket",
+            bridgeSocketPath,
+            "--",
+            ...resolvedCommand,
+          ]
+          const bwrapArgsRes = yield* Effect.result(
+            Effect.tryPromise({
+              try: () =>
+                buildBwrapArgs({
+                  home: machine.home,
+                  cwd: realCwd,
+                  command: innerCommand,
+                  policy: policyRes.success,
+                  profile: "whole-agent",
+                  bridgeSocketDir: bridge.socketDir,
+                  extraRoBinds,
+                }),
+              catch: (error) => (error instanceof Error ? error.message : String(error)),
+            }),
+          )
+          if (Result.isFailure(bwrapArgsRes)) {
+            return { _tag: "Refused", reason: bwrapArgsRes.failure } satisfies RunOutcome
+          }
+          const code = yield* spawnInherited(bwrap, bwrapArgsRes.success, childEnv)
+          return { _tag: "Exited", code } satisfies RunOutcome
+        }).pipe(Effect.ensuring(Effect.promise(() => bridge.close())))
+      }).pipe(Effect.ensuring(revokeSession))
     }
 
     if (effectiveConfinement === "sandbox") {
