@@ -10050,12 +10050,12 @@
         "ceremony": "approval",
         "request_id": "req_PPPPPPPPPPPPPPPPPPPPPP",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":true,\"credential\":\"example-key\",\"headers\":\"content-type: text/plain\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"POST\",\"path\":\"/v1/widgets/fixture\",\"query\":\"mode=preview\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"POST api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":true,\"credential\":\"example-key\",\"headers\":\"content-type: text/plain\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"POST\",\"path\":\"/v1/widgets/fixture\",\"query\":\"mode=preview\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"POST request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"POST api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
           "nonce": "Ji00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4-rx-P8"
         },
         "view": [
           {
-            "title": "API request",
+            "title": "POST request",
             "items": [
               {
                 "label": "Host",
@@ -10111,11 +10111,11 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "1HGtyIXXSW-etefktrbBzCQdKFpE3w0KLsCzlXTlALU",
+      "challenge": "VAr4PSwKBjNZB-HIN29_vq09_aaKeAdja_mKN3mreUA",
       "rows": [
         {
           "doc": "change",
-          "section": "API request",
+          "section": "POST request",
           "label": "Host",
           "ref": "/facts/2/value",
           "style": "code",
@@ -10123,7 +10123,7 @@
         },
         {
           "doc": "change",
-          "section": "API request",
+          "section": "POST request",
           "label": "Path",
           "ref": "/facts/3/value",
           "style": "code",
@@ -10131,7 +10131,7 @@
         },
         {
           "doc": "change",
-          "section": "API request",
+          "section": "POST request",
           "label": "Not shown here",
           "ref": "/facts/4/value",
           "style": "plain",
@@ -10139,7 +10139,7 @@
         },
         {
           "doc": "change",
-          "section": "API request",
+          "section": "POST request",
           "label": "URL as sent",
           "ref": "/request/sentUrl",
           "style": "code",
@@ -10287,7 +10287,7 @@
           "label": "/facts/0/value",
           "ref": "/facts/0/value",
           "style": "code",
-          "value": "API request"
+          "value": "POST request"
         },
         {
           "doc": "change",
@@ -10437,12 +10437,12 @@
         "ceremony": "approval",
         "request_id": "req_DDDDDDDDDDDDDDDDDDDDDD",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":true,\"credential\":\"example-key\",\"headers\":\"content-type: text/plain\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v1/widgets/fixture\",\"query\":\"mode=preview\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":true,\"credential\":\"example-key\",\"headers\":\"content-type: text/plain\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v1/widgets/fixture\",\"query\":\"mode=preview\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"DELETE request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
           "nonce": "RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N_m7fT7AgkQFx4"
         },
         "view": [
           {
-            "title": "API request",
+            "title": "DELETE request",
             "items": [
               {
                 "label": "Host",
@@ -10498,11 +10498,11 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "jofU9mJ9B7aZZ09F-mdNt_Plgvv8ayJ-kJKZrRKVG68",
+      "challenge": "V2KXczuT71aYckAClBUQgoqFY_lJnmOW3wli26O3l-A",
       "rows": [
         {
           "doc": "change",
-          "section": "API request",
+          "section": "DELETE request",
           "label": "Host",
           "ref": "/facts/2/value",
           "style": "code",
@@ -10510,7 +10510,7 @@
         },
         {
           "doc": "change",
-          "section": "API request",
+          "section": "DELETE request",
           "label": "Path",
           "ref": "/facts/3/value",
           "style": "code",
@@ -10518,7 +10518,7 @@
         },
         {
           "doc": "change",
-          "section": "API request",
+          "section": "DELETE request",
           "label": "Not shown here",
           "ref": "/facts/4/value",
           "style": "plain",
@@ -10526,7 +10526,7 @@
         },
         {
           "doc": "change",
-          "section": "API request",
+          "section": "DELETE request",
           "label": "URL as sent",
           "ref": "/request/sentUrl",
           "style": "code",
@@ -10674,7 +10674,7 @@
           "label": "/facts/0/value",
           "ref": "/facts/0/value",
           "style": "code",
-          "value": "API request"
+          "value": "DELETE request"
         },
         {
           "doc": "change",
@@ -10824,12 +10824,12 @@
         "ceremony": "approval",
         "request_id": "req_GGGGGGGGGGGGGGGGGGGGGG",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":false,\"credential\":\"example-key\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:ask_rule\",\"label\":\"Ask rule\",\"value\":\"DELETE api.example.test/v2/instances/*\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v2/instances/i-1\",\"url\":\"https://api.example.test/v2/instances/i-1\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":false,\"credential\":\"example-key\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"DELETE request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:ask_rule\",\"label\":\"Ask rule\",\"value\":\"DELETE api.example.test/v2/instances/*\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v2/instances/i-1\",\"url\":\"https://api.example.test/v2/instances/i-1\"},\"version\":3}",
           "nonce": "ZGtyeYCHjpWco6qxuL_GzdTb4unw9_4FDBMaISgvNj0"
         },
         "view": [
           {
-            "title": "API request",
+            "title": "DELETE request",
             "items": [
               {
                 "label": "Host",
@@ -11010,11 +11010,11 @@
         }
       },
       "grant": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"limit\":{\"minutes\":30,\"uses\":5},\"method\":\"DELETE\",\"path\":\"/v2/instances/*\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"rulePattern\"}",
-      "challenge": "eiN6keXJRIT1Be8zW99bhIsaHe0ivdK3mvsp1cFwcnc",
+      "challenge": "4XbaDp9V8r6Kpm4cR1_vcH1WIsBXffl_yUbzo3ZQtzw",
       "rows": [
         {
           "doc": "change",
-          "section": "API request",
+          "section": "DELETE request",
           "label": "Host",
           "ref": "/facts/2/value",
           "style": "code",
@@ -11022,7 +11022,7 @@
         },
         {
           "doc": "change",
-          "section": "API request",
+          "section": "DELETE request",
           "label": "Path",
           "ref": "/facts/3/value",
           "style": "code",
@@ -11030,7 +11030,7 @@
         },
         {
           "doc": "change",
-          "section": "API request",
+          "section": "DELETE request",
           "label": "Ask rule",
           "ref": "/facts/4/value",
           "style": "code",
@@ -11178,7 +11178,7 @@
           "label": "/facts/0/value",
           "ref": "/facts/0/value",
           "style": "code",
-          "value": "API request"
+          "value": "DELETE request"
         },
         {
           "doc": "change",
@@ -11408,12 +11408,12 @@
         "ceremony": "approval",
         "request_id": "req_GGGGGGGGGGGGGGGGGGGGGG",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":false,\"credential\":\"example-key\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:ask_rule\",\"label\":\"Ask rule\",\"value\":\"DELETE api.example.test/v2/instances/*\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v2/instances/i-1\",\"url\":\"https://api.example.test/v2/instances/i-1\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":false,\"credential\":\"example-key\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"DELETE request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:ask_rule\",\"label\":\"Ask rule\",\"value\":\"DELETE api.example.test/v2/instances/*\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v2/instances/i-1\",\"url\":\"https://api.example.test/v2/instances/i-1\"},\"version\":3}",
           "nonce": "ZGtyeYCHjpWco6qxuL_GzdTb4unw9_4FDBMaISgvNj0"
         },
         "view": [
           {
-            "title": "API request",
+            "title": "DELETE request",
             "items": [
               {
                 "label": "Host",
@@ -11594,11 +11594,11 @@
         }
       },
       "grant": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"limit\":{\"minutes\":30,\"uses\":5},\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"exact\"}",
-      "challenge": "EDPWcfKgS15GYTX-BLevi3v63bwAs0Pgjo4ZQLwwWNw",
+      "challenge": "CA0P3rlpVfYhZ-Sr6Tgm9dO3yrIjB7BCYTllJiNfXkU",
       "rows": [
         {
           "doc": "change",
-          "section": "API request",
+          "section": "DELETE request",
           "label": "Host",
           "ref": "/facts/2/value",
           "style": "code",
@@ -11606,7 +11606,7 @@
         },
         {
           "doc": "change",
-          "section": "API request",
+          "section": "DELETE request",
           "label": "Path",
           "ref": "/facts/3/value",
           "style": "code",
@@ -11614,7 +11614,7 @@
         },
         {
           "doc": "change",
-          "section": "API request",
+          "section": "DELETE request",
           "label": "Ask rule",
           "ref": "/facts/4/value",
           "style": "code",
@@ -11762,7 +11762,7 @@
           "label": "/facts/0/value",
           "ref": "/facts/0/value",
           "style": "code",
-          "value": "API request"
+          "value": "DELETE request"
         },
         {
           "doc": "change",
