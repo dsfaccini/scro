@@ -195,20 +195,27 @@ const refreshCopy = async (home: string, dir: string, install: Install | undefin
  */
 export const refreshSkillDirs = async (home: string, dirs: ReadonlyArray<string>, built: BuiltSkill = builtSkill): Promise<ReadonlyArray<string>> => {
   const installs = await readInstalls(home)
-  const due = [...new Set(dirs)].filter((dir) => {
+  const uniqueDirs = [...new Set(dirs)]
+  const linkedFlags = await Promise.all(uniqueDirs.map((dir) => isLinkedDir(dir)))
+  const isLinked = new Map(uniqueDirs.map((dir, i) => [dir, linkedFlags[i] ?? false]))
+  const seenRealDirs = new Set<string>()
+  const isDue = (dir: string) => {
     const install = installs[dir]
     return install?.cli === undefined || isNewerVersion(built.version, install.cli)
-  })
+  }
   const lines: Array<string> = []
-  for (const dir of due) {
-    // A link to another of `dirs` follows that copy.
-    if (await isLinkedDir(dir)) {
+  // Check non-symlink directories first so a link to another of `dirs` follows the real copy,
+  // then deduplicate symlinked directories by canonical target so dual links do not cancel each other out.
+  for (const pass of [false, true]) {
+    for (const dir of uniqueDirs) {
+      if ((isLinked.get(dir) ?? false) !== pass) continue
       const target = await realpath(dir).catch(() => undefined)
-      const others = await Promise.all(dirs.filter((other) => other !== dir).map((other) => realpath(other).catch(() => undefined)))
-      if (target !== undefined && others.includes(target)) continue
+      if (target !== undefined && seenRealDirs.has(target)) continue
+      if (target !== undefined) seenRealDirs.add(target)
+      if (!isDue(dir)) continue
+      const line = await refreshCopy(home, dir, installs[dir], built)
+      if (line !== undefined) lines.push(line)
     }
-    const line = await refreshCopy(home, dir, installs[dir], built)
-    if (line !== undefined) lines.push(line)
   }
   return lines
 }
