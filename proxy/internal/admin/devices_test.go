@@ -5780,3 +5780,82 @@ func TestDeviceListPendingAttemptsAndNoticeDestination(t *testing.T) {
 		t.Fatalf("expired devE must be hidden even before sweep, got %d %+v", code, list["pending_attempts"])
 	}
 }
+
+func TestBundleFinishCommitOpPurposeAndAbortAllowlist(t *testing.T) {
+	e := newR21Env(t, nil)
+	sr := e.doAtomicR21Setup()
+	e.unlockVault(sr)
+	pkID := devices.EncodeB64u(sr.passkey.ID)
+
+	for _, opKind := range []string{"bundle_template.finish", "bundle_activate.finish", "bundle_remove.finish"} {
+		t.Run(opKind, func(t *testing.T) {
+			payloadSHA := devices.SHA256Hex([]byte(`{"op":"` + opKind + `"}`))
+			cerID := devices.RandomB16()
+			authID, bodySHA, vb := e.issueRelayAuth(sr.vaultID, opKind, cerID, sr.deviceKey, sr.passkey, nil)
+
+			mkReq := func(commitClass string, relayName any, purpose string) []byte {
+				m := map[string]any{
+					"vault_id":                  sr.vaultID,
+					"enforcement_generation":    "1",
+					"commit_id":                 devices.RandomB16(),
+					"commit_class":              commitClass,
+					"op_kind":                   opKind,
+					"relay_name":                relayName,
+					"auth_id":                   authID,
+					"ceremony_id":               cerID,
+					"device_id":                 sr.deviceKey.deviceID,
+					"device_revocation_version": "1",
+					"global_signout_epoch":      "1",
+					"passkey_id":                pkID,
+					"purpose":                   purpose,
+					"body_sha256":               bodySHA,
+					"payload_sha256":            payloadSHA,
+					"expires_at":                devices.FormatUtcSeconds(e.clock.Now().Add(time.Hour)),
+				}
+				if vb != nil {
+					m["vault_binding_id"] = *vb
+				}
+				b, _ := json.Marshal(m)
+				return b
+			}
+
+			// Mismatched relay_name, nil relay_name, wrong purpose, and wrong commit_class all fail 400 before consuming auth.
+			if code, _ := e.h.SeamCommitAuthorize(mkReq(devices.CommitClassHistoricDecision, "policy.finish", "relay.finish:"+opKind)); code != http.StatusBadRequest {
+				t.Fatalf("%s wrong relay_name expected 400, got %d", opKind, code)
+			}
+			if code, _ := e.h.SeamCommitAuthorize(mkReq(devices.CommitClassHistoricDecision, nil, "relay.finish:"+opKind)); code != http.StatusBadRequest {
+				t.Fatalf("%s nil relay_name expected 400, got %d", opKind, code)
+			}
+			if code, _ := e.h.SeamCommitAuthorize(mkReq(devices.CommitClassHistoricDecision, opKind, "relay.finish:policy.finish")); code != http.StatusBadRequest {
+				t.Fatalf("%s wrong purpose expected 400, got %d", opKind, code)
+			}
+			if code, _ := e.h.SeamCommitAuthorize(mkReq(devices.CommitClassLivePublication, opKind, "relay.finish:"+opKind)); code != http.StatusBadRequest {
+				t.Fatalf("%s wrong commit_class expected 400, got %d", opKind, code)
+			}
+
+			// Valid enforced commit-authorize succeeds.
+			if code, resp := e.h.SeamCommitAuthorize(mkReq(devices.CommitClassHistoricDecision, opKind, "relay.finish:"+opKind)); code != http.StatusOK {
+				t.Fatalf("%s valid enforced commit-authorize expected 200, got %d %+v", opKind, code, resp)
+			}
+
+			// Abort allowlist accepts historic_decision and rejects live_publication.
+			mkAbort := func(commitClass string) []byte {
+				b, _ := json.Marshal(map[string]any{
+					"vault_id":                    sr.vaultID,
+					"commit_id":                   devices.RandomB16(),
+					"commit_class":                commitClass,
+					"op_kind":                     opKind,
+					"expected_current_generation": "1",
+					"request_nonce":               devices.RandomB16(),
+				})
+				return b
+			}
+			if code, _ := e.h.SeamCommitAbortIfAbsent(mkAbort(devices.CommitClassLivePublication)); code != http.StatusBadRequest {
+				t.Fatalf("%s abort wrong commit_class expected 400, got %d", opKind, code)
+			}
+			if code, resp := e.h.SeamCommitAbortIfAbsent(mkAbort(devices.CommitClassHistoricDecision)); code != http.StatusOK {
+				t.Fatalf("%s abort valid commit_class expected 200, got %d %+v", opKind, code, resp)
+			}
+		})
+	}
+}

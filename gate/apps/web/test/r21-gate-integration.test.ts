@@ -69,6 +69,7 @@ import { ApprovalStore } from "../src/server/approvals/store"
 import { syncVaultBlocks } from "../src/server/approvals/vault-blocks"
 import { authorize } from "../src/server/authorize/authorize"
 import { makeAccountCheckStore } from "../src/server/aws/account-checks"
+import { GrantBundles } from "../src/server/bundles/store"
 import { WebConfig } from "../src/server/config"
 import { sha256Base64Url } from "../src/server/crypto"
 import {
@@ -20557,5 +20558,325 @@ describe("R21 Gate integration preparation against real Go scro-proxy (7a39bf4c 
       }
     },
     45_000,
+  )
+
+  it(
+    "enforced-mode bundle_template.finish and bundle_activate.finish authorize through real Proxy, guard validatePrepareInTx, refuse concurrent removal, and recover Phase 3->4 crashes",
+    async () => {
+      let proxyCommitAuthCalls = 0
+      let failAfterCommitAuthorize = false
+      let ackCalls = 0
+      const makeWrapper = (base: Context.Service.Shape<typeof DeviceAuthority>) => ({
+        ...base,
+        commitAuthorize: (input: Parameters<typeof base.commitAuthorize>[0]) =>
+          Effect.gen(function* () {
+            proxyCommitAuthCalls++
+            const res = yield* base.commitAuthorize(input)
+            if (failAfterCommitAuthorize) {
+              failAfterCommitAuthorize = false
+              return yield* new DeviceAuthorityError({
+                status: 503,
+                code: "simulated_phase3_4_crash",
+                message: "simulated crash after proxy commitAuthorize",
+                transient: true,
+              })
+            }
+            return res
+          }),
+        commitAcked: (input: Parameters<typeof base.commitAcked>[0]) =>
+          Effect.gen(function* () {
+            ackCalls++
+            return yield* base.commitAcked(input)
+          }),
+      })
+      const stack = await startRealStack({ deviceAuthorityWrapper: makeWrapper })
+      try {
+        // Sign an initial policy with an ask rule so bundle members are eligible.
+        const polBase = defaultPolicy(["octo"])
+        const polWithAsk = {
+          ...polBase,
+          rules: [...polBase.rules, { action: "label.add" as const, repo: "octo/hello", when: { label: "bug" }, mode: "ask" as const }],
+        }
+        const polDraftId = await stack.runtime.runPromise(
+          Effect.flatMap(PolicyDrafts, (drafts) =>
+            drafts.create({ gate: "github", base: null, policy: polWithAsk, proposal: null }),
+          ),
+        )
+        const polBeginRes = await stack.vaultRelayBegin("/v1/relay/policy.begin", { draft_id: polDraftId })
+        expect(polBeginRes.status).toBe(200)
+        const polBegin = Schema.decodeUnknownSync(
+          Schema.Struct({
+            ceremony_id: Schema.String,
+            model: Schema.Struct({ signed: Schema.Struct({ change: Schema.String }) }),
+          }),
+        )(await polBeginRes.json())
+        const polChallenge = b64u(createHash("sha256").update(polBegin.model.signed.change, "utf8").digest())
+        const polAssert = await stack.authenticator.get({
+          challenge: polChallenge,
+          rpId: "vault.example",
+          allowCredentials: [{ id: stack.passkeyId, type: "public-key" }],
+        })
+        const polFinBody = Buffer.from(
+          JSON.stringify({ ceremony_id: polBegin.ceremony_id, confirm_loosening: true, assertion: polAssert }),
+          "utf8",
+        )
+        const polFinRes = await fetch(`${stack.adminUrl}/v1/relay/policy.finish`, {
+          method: "POST",
+          headers: {
+            origin: vaultOrigin,
+            "content-type": "application/json",
+            "x-scro-device-proof": makeCeremonyProofHeader({
+              key: stack.deviceKey,
+              purpose: "relay.finish:policy.finish",
+              vaultId: stack.vaultId,
+              scopeDigestB32: polChallenge,
+              rawBodyBytes: polFinBody,
+              timestampS: String(Math.floor(Date.now() / 1000)),
+              requestNonce: b64u(randomBytes(16)),
+            }),
+          },
+          body: polFinBody,
+        })
+        expect(polFinRes.status).toBe(200)
+
+        const relayFinish = async (opKind: string, change: string, bodyObj: Record<string, unknown>) => {
+          const digest = b64u(createHash("sha256").update(change, "utf8").digest())
+          const assertion = await stack.authenticator.get({
+            challenge: digest,
+            rpId: "vault.example",
+            allowCredentials: [{ id: stack.passkeyId, type: "public-key" }],
+          })
+          const rawBody = Buffer.from(JSON.stringify({ ...bodyObj, assertion }), "utf8")
+          return fetch(`${stack.adminUrl}/v1/relay/${opKind}`, {
+            method: "POST",
+            headers: {
+              origin: vaultOrigin,
+              "content-type": "application/json",
+              "x-scro-device-proof": makeCeremonyProofHeader({
+                key: stack.deviceKey,
+                purpose: `relay.finish:${opKind}`,
+                vaultId: stack.vaultId,
+                scopeDigestB32: digest,
+                rawBodyBytes: rawBody,
+                timestampS: String(Math.floor(Date.now() / 1000)),
+                requestNonce: b64u(randomBytes(16)),
+              }),
+            },
+            body: rawBody,
+          })
+        }
+
+        const labelMember = {
+          memberKey: "m0",
+          gate: "github",
+          action: "label.add",
+          scope: { action: "label.add", repo: "octo/hello", wholeRepo: false, targets: { label: "bug" } },
+          defaultLimit: { minutes: 30, uses: 5 },
+          maxLimit: { minutes: 60, uses: 10 },
+          highImpact: false,
+        }
+
+        const createProp = (name: string) =>
+          stack.runtime.runPromise(
+            Effect.flatMap(GrantBundles, (b) =>
+              b.createProposal({
+                name,
+                baseVersion: null,
+                agentId: "laptop",
+                instanceId: null,
+                displayHint: "enforced test",
+                description: null,
+                allowedAgents: ["laptop"],
+                members: [labelMember],
+                highImpact: false,
+              }),
+            ),
+          )
+
+        const BundleBeginSchema = Schema.Struct({
+          ceremony_id: Schema.String,
+          model: Schema.Struct({ signed: Schema.Struct({ change: Schema.String, nonce: Schema.String }) }),
+        })
+
+        // --- 1. bundle_template.finish: validatePrepareInTx refuses non-pending proposal before Proxy commit ---
+        const staleProp = await createProp("enforced-stale")
+        const staleTplBeginRes = await stack.vaultRelayBegin("/v1/relay/bundle_template.begin", { proposal_id: staleProp.id })
+        expect(staleTplBeginRes.status).toBe(200)
+        const staleTplBegin = Schema.decodeUnknownSync(BundleBeginSchema)(await staleTplBeginRes.json())
+        await stack.runtime.runPromise(Effect.flatMap(GrantBundles, (b) => b.rejectProposal(staleProp.id)))
+        proxyCommitAuthCalls = 0
+        const staleTplFin = await relayFinish("bundle_template.finish", staleTplBegin.model.signed.change, {
+          ceremony_id: staleTplBegin.ceremony_id,
+          confirm_loosening: true,
+          confirm_high_impact: true,
+        })
+        expect(staleTplFin.status).toBe(409)
+        expect(proxyCommitAuthCalls).toBe(0)
+
+        // --- 2. bundle_template.finish: Phase 3->4 crash recovery replays redo & acks once ---
+        const prop1 = await createProp("enforced-ops")
+        const tpl1BeginRes = await stack.vaultRelayBegin("/v1/relay/bundle_template.begin", { proposal_id: prop1.id })
+        expect(tpl1BeginRes.status).toBe(200)
+        const tpl1Begin = Schema.decodeUnknownSync(BundleBeginSchema)(await tpl1BeginRes.json())
+        failAfterCommitAuthorize = true
+        proxyCommitAuthCalls = 0
+        const tpl1CrashRes = await relayFinish("bundle_template.finish", tpl1Begin.model.signed.change, {
+          ceremony_id: tpl1Begin.ceremony_id,
+          confirm_loosening: true,
+          confirm_high_impact: true,
+        })
+        expect(tpl1CrashRes.status).toBe(503)
+        expect(proxyCommitAuthCalls).toBe(1)
+
+        // Concurrent remove/reject refused while bundle_template:enforced-ops is reserved.
+        expect(
+          await stack.runtime.runPromise(
+            Effect.flatMap(GrantBundles, (b) =>
+              b.rejectProposal(prop1.id).pipe(Effect.match({ onFailure: (e) => e.code, onSuccess: () => "ok" })),
+            ),
+          ),
+        ).toBe("not_pending")
+
+        ackCalls = 0
+        await stack.restartGateRuntime({ fencePollEvery: "60 seconds", deviceAuthorityWrapper: makeWrapper })
+        expect(ackCalls).toBe(1)
+        const savedV1 = await stack.runtime.runPromise(
+          Effect.flatMap(GrantBundles, (b) => b.findTemplateVersion("enforced-ops", 1)),
+        )
+        expect(Option.isSome(savedV1)).toBe(true)
+        if (Option.isNone(savedV1)) throw new Error("expected enforced-ops v1")
+        // Second restart is idempotent (0 acks).
+        ackCalls = 0
+        await stack.restartGateRuntime({ fencePollEvery: "60 seconds", deviceAuthorityWrapper: makeWrapper })
+        expect(ackCalls).toBe(0)
+
+        // --- 3. bundle_template.finish: happy path (v2) ---
+        const prop2 = await stack.runtime.runPromise(
+          Effect.flatMap(GrantBundles, (b) =>
+            b.createProposal({
+              name: "enforced-ops-happy",
+              baseVersion: null,
+              agentId: "laptop",
+              instanceId: null,
+              displayHint: null,
+              description: null,
+              allowedAgents: ["laptop"],
+              members: [labelMember],
+              highImpact: false,
+            }),
+          ),
+        )
+        const tpl2BeginRes = await stack.vaultRelayBegin("/v1/relay/bundle_template.begin", { proposal_id: prop2.id })
+        expect(tpl2BeginRes.status).toBe(200)
+        const tpl2Begin = Schema.decodeUnknownSync(BundleBeginSchema)(await tpl2BeginRes.json())
+        proxyCommitAuthCalls = 0
+        const tpl2Fin = await relayFinish("bundle_template.finish", tpl2Begin.model.signed.change, {
+          ceremony_id: tpl2Begin.ceremony_id,
+          confirm_loosening: true,
+          confirm_high_impact: true,
+        })
+        expect(tpl2Fin.status).toBe(200)
+        expect(proxyCommitAuthCalls).toBe(1)
+
+        // --- 4. bundle_activate.finish: validatePrepareInTx refuses non-pending activation before Proxy commit ---
+        const createAct = () =>
+          stack.runtime.runPromise(
+            Effect.flatMap(GrantBundles, (b) =>
+              b.createActivation({
+                templateName: savedV1.value.name,
+                templateVersion: savedV1.value.version,
+                templateDigest: savedV1.value.templateDigest,
+                agentId: "laptop",
+                instanceId: null,
+                groupId: null,
+                displayHint: null,
+                members: [
+                  {
+                    memberKey: labelMember.memberKey,
+                    gate: labelMember.gate,
+                    action: labelMember.action,
+                    disposition: "mint",
+                    scope: { ...labelMember.scope, agentId: "laptop", limit: labelMember.defaultLimit },
+                    limit: labelMember.defaultLimit,
+                    highImpact: false,
+                  },
+                ],
+                highImpact: false,
+              }),
+            ),
+          )
+
+        const staleAct = await createAct()
+        const staleActBeginRes = await stack.vaultRelayBegin("/v1/relay/bundle_activate.begin", { activation_id: staleAct.id })
+        expect(staleActBeginRes.status).toBe(200)
+        const staleActBegin = Schema.decodeUnknownSync(BundleBeginSchema)(await staleActBeginRes.json())
+        await stack.runtime.runPromise(Effect.flatMap(GrantBundles, (b) => b.denyActivation(staleAct.id)))
+        proxyCommitAuthCalls = 0
+        const staleActFin = await relayFinish("bundle_activate.finish", staleActBegin.model.signed.change, {
+          ceremony_id: staleActBegin.ceremony_id,
+          confirm_high_impact: true,
+        })
+        expect(staleActFin.status).toBe(409)
+        expect(proxyCommitAuthCalls).toBe(0)
+
+        // --- 5. bundle_activate.finish: Phase 3->4 crash refuses concurrent removeTemplate and replays redo once ---
+        const act1 = await createAct()
+        const act1BeginRes = await stack.vaultRelayBegin("/v1/relay/bundle_activate.begin", { activation_id: act1.id })
+        expect(act1BeginRes.status).toBe(200)
+        const act1Begin = Schema.decodeUnknownSync(BundleBeginSchema)(await act1BeginRes.json())
+        failAfterCommitAuthorize = true
+        proxyCommitAuthCalls = 0
+        const act1CrashRes = await relayFinish("bundle_activate.finish", act1Begin.model.signed.change, {
+          ceremony_id: act1Begin.ceremony_id,
+          confirm_high_impact: true,
+        })
+        expect(act1CrashRes.status).toBe(503)
+        expect(proxyCommitAuthCalls).toBe(1)
+
+        // Concurrent removeTemplate is refused while bundle_activate:<id> is reserved.
+        expect(
+          await stack.runtime.runPromise(
+            Effect.flatMap(GrantBundles, (b) =>
+              b
+                .removeTemplate({ name: "enforced-ops", version: 1, removedBy: stack.passkeyId, now: Date.now() })
+                .pipe(Effect.match({ onFailure: (e) => e.code, onSuccess: () => "ok" })),
+            ),
+          ),
+        ).toBe("not_pending")
+
+        ackCalls = 0
+        await stack.restartGateRuntime({ fencePollEvery: "60 seconds", deviceAuthorityWrapper: makeWrapper })
+        expect(ackCalls).toBe(1)
+        const act1After = await stack.runtime.runPromise(
+          Effect.flatMap(GrantBundles, (b) => b.findActivation(act1.id)),
+        )
+        expect(Option.isSome(act1After) ? act1After.value.status : null).toBe("active")
+        const act1Grants = await stack.runtime.runPromise(
+          Effect.flatMap(GrantBundles, (b) => b.memberGrantsFor(act1.id)),
+        )
+        expect(act1Grants).toHaveLength(1)
+
+        // Second restart is idempotent (0 acks).
+        ackCalls = 0
+        await stack.restartGateRuntime({ fencePollEvery: "60 seconds", deviceAuthorityWrapper: makeWrapper })
+        expect(ackCalls).toBe(0)
+
+        // --- 6. bundle_activate.finish: happy path ---
+        const act2 = await createAct()
+        const act2BeginRes = await stack.vaultRelayBegin("/v1/relay/bundle_activate.begin", { activation_id: act2.id })
+        expect(act2BeginRes.status).toBe(200)
+        const act2Begin = Schema.decodeUnknownSync(BundleBeginSchema)(await act2BeginRes.json())
+        proxyCommitAuthCalls = 0
+        const act2Fin = await relayFinish("bundle_activate.finish", act2Begin.model.signed.change, {
+          ceremony_id: act2Begin.ceremony_id,
+          confirm_high_impact: true,
+        })
+        expect(act2Fin.status).toBe(200)
+        expect(proxyCommitAuthCalls).toBe(1)
+      } finally {
+        await stack.close()
+      }
+    },
+    60_000,
   )
 })

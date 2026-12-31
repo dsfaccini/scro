@@ -232,7 +232,9 @@ export const withdrawBundleProposal = (call: AgentCall, id: string) =>
   Effect.gen(function* () {
     const bundles = yield* GrantBundles
     yield* bundles.expireOverdue
-    const res = yield* bundles.withdrawProposal(id, call.agentId, call.instanceId ?? null)
+    const res = yield* bundles.withdrawProposal(id, call.agentId, call.instanceId ?? null).pipe(
+      Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+    )
     if (Option.isNone(res)) {
       return yield* new ApiError({ status: 404, message: "No such bundle proposal for this agent." })
     }
@@ -391,7 +393,9 @@ export const withdrawBundleActivation = (call: AgentCall, id: string) =>
   Effect.gen(function* () {
     const bundles = yield* GrantBundles
     yield* bundles.expireOverdue
-    const res = yield* bundles.withdrawActivation(id, call.agentId, call.instanceId ?? null)
+    const res = yield* bundles.withdrawActivation(id, call.agentId, call.instanceId ?? null).pipe(
+      Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+    )
     if (Option.isNone(res)) {
       return yield* new ApiError({ status: 404, message: "No such bundle activation for this agent." })
     }
@@ -442,7 +446,9 @@ export const requestBundleRemoval = (call: AgentCall, name: string) =>
       instanceId,
       displayHint: body.displayHint ?? null,
       reason: body.reason,
-    })
+    }).pipe(
+      Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+    )
     if (Option.isNone(asked)) {
       return yield* new ApiError({
         status: 429,
@@ -470,7 +476,9 @@ export const withdrawBundleRemoval = (call: AgentCall, id: string) =>
   Effect.gen(function* () {
     const bundles = yield* GrantBundles
     yield* bundles.expireOverdue
-    const res = yield* bundles.withdrawRemoval(id, call.agentId, call.instanceId ?? null)
+    const res = yield* bundles.withdrawRemoval(id, call.agentId, call.instanceId ?? null).pipe(
+      Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+    )
     if (Option.isNone(res)) {
       return yield* new ApiError({ status: 404, message: "No such request to remove a bundle template for this agent." })
     }

@@ -52,13 +52,22 @@ import { ActivityReply } from "../../lib/activity-api"
 import { getActivity } from "../activity"
 import { handlerFor } from "../authorize/flow"
 import { sha256Base64Url } from "../crypto"
+import { sha256Hex } from "../device-proof"
 import { createPolicyDraft } from "../policy/handlers"
 import type { ProxyCredential } from "../proxy-credentials"
+import { expectedCommitPurposeForOpKind } from "../proxy-devices"
 import { createGateStartupCallbacks } from "../session-routes"
 import { evaluateScopeMode } from "./floor"
 import { getWaiting } from "../waiting-handlers"
 import { WaitingReply } from "../../lib/waiting-api"
-import { listSavedTemplates, rejectBundleRemoval, removeSavedTemplate, revokeActiveBundle } from "./handlers"
+import {
+  denyBundleActivation,
+  listSavedTemplates,
+  rejectBundleProposal,
+  rejectBundleRemoval,
+  removeSavedTemplate,
+  revokeActiveBundle,
+} from "./handlers"
 import { GrantBundles } from "./store"
 
 const awsFlow = handlerFor(testAwsGate)
@@ -907,6 +916,410 @@ describe("an agent's request to remove a bundle template", () => {
       }
       for (const n of [2, 3, 4, 5]) assert.strictEqual((yield* ask(agent, `ops-${n}`)).status, 201)
       assert.strictEqual((yield* ask(agent, "ops-6")).status, 429)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("refuses non-commit transitions on a removal reserved in pending_commits while commit still succeeds", () =>
+    Effect.gen(function* () {
+      const { browser, phone, approvesOnly, agent } = yield* setupWorld
+      yield* savedTemplate(agent, phone, "ops")
+      const removal = yield* asked(agent, "ops")
+      const sql = yield* SqlClient.SqlClient
+      const now = yield* Clock.currentTimeMillis
+      yield* sql`INSERT INTO pending_commits (
+        commit_id, target_scope, commit_class, op_kind, payload_json, payload_sha256,
+        passkey_id, enforcement_generation, state, created_at, expires_at
+      ) VALUES (
+        ${"cmt_bundle_rm_1"}, ${`bundle_remove:${removal.id}`}, 'historic_decision', 'bundle_remove.finish',
+        '{}', ${"0".repeat(64)}, 'pk_test', 1, 'prepared', ${now}, ${now + 60_000}
+      )`
+
+      // rejectRemoval, withdrawRemoval, and replacing askRemoval all fail closed with 409.
+      assert.strictEqual((yield* browser.post(rejectBundleRemoval, "/api/bundles/removals/reject", { removalId: removal.id })).status, 409)
+      assert.strictEqual((yield* agentCall(agent, "POST", `/v1/agent/bundles/removals/${removal.id}/withdraw`)).status, 409)
+      assert.strictEqual((yield* ask(agent, "ops", undefined, "A different reason")).status, 409)
+      // Asking again with the same reason stays idempotent.
+      const same = yield* ask(agent, "ops")
+      assert.strictEqual(same.status, 200)
+      assert.strictEqual((yield* decode(RemovalResp)(same)).id, removal.id)
+      // expireOverdue skips the reserved removal even after its deadline.
+      yield* TestClock.adjust(Duration.hours(25))
+      assert.strictEqual(yield* statusOf(agent, removal.id), "pending")
+      // Overdue-reserved askRemoval still refuses replacement (409) and keeps same-reason idempotent (200).
+      assert.strictEqual((yield* ask(agent, "ops", undefined, "A different reason after deadline")).status, 409)
+      const sameLate = yield* ask(agent, "ops")
+      assert.strictEqual(sameLate.status, 200)
+      assert.strictEqual((yield* decode(RemovalResp)(sameLate)).id, removal.id)
+
+      // commitRemoval still completes cleanly and transitions the reserved row to 'removed'.
+      const begun = yield* Effect.flatMap(vaultCall("bundle_remove.begin", { removal_id: removal.id }), decode(RemovalBegun))
+      const done = yield* finish(approvesOnly, begun)
+      assert.strictEqual(done.status, 200)
+      assert.strictEqual(yield* statusOf(agent, removal.id), "removed")
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("expires overdue non-reserved removals inside askRemoval without hitting the unique pending index", () =>
+    Effect.gen(function* () {
+      const { phone, agent } = yield* setupWorld
+      yield* savedTemplate(agent, phone, "ops")
+      const first = yield* asked(agent, "ops", undefined, "Old reason")
+      yield* TestClock.adjust(Duration.hours(25))
+      // Call GrantBundles.askRemoval directly without an intervening expireOverdue call.
+      const bundles = yield* GrantBundles
+      const tmplOpt = yield* bundles.findActiveTemplate("ops")
+      assert.isTrue(Option.isSome(tmplOpt))
+      if (Option.isNone(tmplOpt)) return
+      const res = yield* bundles.askRemoval({
+        template: tmplOpt.value,
+        agentId: agent.agentId,
+        instanceId: null,
+        displayHint: "fresh run",
+        reason: "New reason",
+      })
+      assert.isTrue(Option.isSome(res))
+      if (Option.isNone(res)) return
+      assert.isTrue(res.value.created)
+      assert.notStrictEqual(res.value.removal.id, first.id)
+      assert.strictEqual(yield* statusOf(agent, first.id), "expired")
+      assert.strictEqual(yield* statusOf(agent, res.value.removal.id), "pending")
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("expireOverdue skips pending proposals and activations reserved in pending_commits", () =>
+    Effect.gen(function* () {
+      const { phone, agent } = yield* setupWorld
+      yield* savedTemplate(agent, phone, "ops")
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", { name: "next-tpl", members: [labelMember("bug")] })
+      const { proposal } = Schema.decodeUnknownSync(ProposalResp)(propRes.body)
+      const act = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops/requests", {})).body)
+      const sql = yield* SqlClient.SqlClient
+      const now = yield* Clock.currentTimeMillis
+      yield* sql`INSERT INTO pending_commits (
+        commit_id, target_scope, commit_class, op_kind, payload_json, payload_sha256,
+        passkey_id, enforcement_generation, state, created_at, expires_at
+      ) VALUES
+        (${"cmt_bundle_tpl_1"}, ${`bundle_template:next-tpl`}, 'historic_decision', 'bundle_template.finish',
+         '{}', ${"0".repeat(64)}, 'pk_test', 1, 'prepared', ${now}, ${now + 60_000}),
+        (${"cmt_bundle_act_1"}, ${`bundle_activate:${act.id}`}, 'historic_decision', 'bundle_activate.finish',
+         '{}', ${"0".repeat(64)}, 'pk_test', 1, 'prepared', ${now}, ${now + 60_000})`
+
+      const bundles = yield* GrantBundles
+      yield* TestClock.adjust(Duration.hours(25))
+      yield* bundles.expireOverdue
+      const foundProp = yield* bundles.findProposal(proposal.id)
+      const foundAct = yield* bundles.findActivation(act.id)
+      assert.strictEqual(Option.isSome(foundProp) ? foundProp.value.status : null, "pending")
+      assert.strictEqual(Option.isSome(foundAct) ? foundAct.value.status : null, "pending")
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("removing a template expires pending activations, clears Waiting, and refuses staged activation commits", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      const bundles = yield* GrantBundles
+
+      // Path 1: removal via /api/bundles/templates/remove
+      yield* savedTemplate(agent, phone, "ops")
+      const act1 = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops/requests", {})).body)
+      const begun1 = yield* Effect.flatMap(vaultCall("bundle_activate.begin", { activation_id: act1.id }), decode(BundleBegun))
+      assert.strictEqual((yield* browser.post(removeSavedTemplate, "/api/bundles/templates/remove", { name: "ops", version: 1 })).status, 200)
+      const found1 = yield* bundles.findActivation(act1.id)
+      assert.strictEqual(Option.isSome(found1) ? found1.value.status : null, "expired")
+      const wait1 = yield* decode(WaitingReply)(yield* browser.get(getWaiting, "/api/waiting"))
+      assert.lengthOf(wait1.items.filter((i) => i.kind === "bundle_activate"), 0)
+
+      // Finishing a ceremony begun before template removal fails closed with template_stale and mints zero grants.
+      const finishStale = yield* vaultCall("bundle_activate.finish", {
+        ceremony_id: begun1.ceremony_id,
+        confirm_high_impact: true,
+        assertion: yield* tap(phone, sha256Base64Url(begun1.model.signed.change)),
+      })
+      assert.strictEqual(finishStale.status, 409)
+      assert.deepInclude(finishStale.body, { error: "template_stale" })
+      assert.lengthOf(yield* bundles.memberGrantsFor(act1.id), 0)
+
+      // Path 2: removal via bundle_remove.finish
+      yield* savedTemplate(agent, phone, "ops-rm")
+      const act2 = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops-rm/requests", {})).body)
+      const removal = yield* asked(agent, "ops-rm")
+      const begunRm = yield* Effect.flatMap(vaultCall("bundle_remove.begin", { removal_id: removal.id }), decode(RemovalBegun))
+      assert.strictEqual((yield* finish(phone, begunRm)).status, 200)
+      const found2 = yield* bundles.findActivation(act2.id)
+      assert.strictEqual(Option.isSome(found2) ? found2.value.status : null, "expired")
+      const wait2 = yield* decode(WaitingReply)(yield* browser.get(getWaiting, "/api/waiting"))
+      assert.lengthOf(wait2.items.filter((i) => i.kind === "bundle_activate"), 0)
+
+      // Direct commitActivation on a reserved pending activation whose template was removed also fails with template_stale.
+      yield* savedTemplate(agent, phone, "ops-direct")
+      const act3 = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops-direct/requests", {})).body)
+      const sql = yield* SqlClient.SqlClient
+      const now = yield* Clock.currentTimeMillis
+      yield* sql`INSERT INTO pending_commits (
+        commit_id, target_scope, commit_class, op_kind, payload_json, payload_sha256,
+        passkey_id, enforcement_generation, state, created_at, expires_at
+      ) VALUES (
+        ${"cmt_bundle_act_stale"}, ${`bundle_activate:${act3.id}`}, 'historic_decision', 'bundle_activate.finish',
+        '{}', ${"0".repeat(64)}, 'pk_test', 1, 'prepared', ${now}, ${now + 60_000}
+      )`
+      // Direct removeTemplate is now blocked (409) while a pending activation is reserved.
+      assert.strictEqual((yield* browser.post(removeSavedTemplate, "/api/bundles/templates/remove", { name: "ops-direct", version: 1 })).status, 409)
+      // Even if the template row becomes inactive underneath a reserved pending activation, commitActivation fails closed with template_stale.
+      yield* sql`UPDATE grant_bundle_templates SET status = 'removed', removed_at = ${now}, removed_by = 'test' WHERE name = 'ops-direct' AND version = 1`
+      const act3Row = yield* bundles.findActivation(act3.id)
+      assert.strictEqual(Option.isSome(act3Row) ? act3Row.value.status : null, "pending")
+      const directErr = yield* Effect.result(
+        bundles.commitActivation({
+          activationId: act3.id,
+          members: Option.isSome(act3Row) ? act3Row.value.members : [],
+          signer: { alg: -7, credentialId: "pk_test", kind: "unlocks", publicKey: "" },
+          nonce: "AAAAAAAAAAAAAAAAAAAAAA",
+          signature: "{}",
+          now,
+        }),
+      )
+      assert.isTrue(Result.isFailure(directErr))
+      if (Result.isFailure(directErr)) {
+        assert.strictEqual(directErr.failure.code, "template_stale")
+      }
+      assert.lengthOf(yield* bundles.memberGrantsFor(act3.id), 0)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("superseding a template expires pending removals and activations for the superseded version", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      const bundles = yield* GrantBundles
+      yield* savedTemplate(agent, phone, "ops")
+      const pendingAct = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops/requests", {})).body)
+      const pendingRm = yield* asked(agent, "ops")
+      assert.lengthOf(yield* waitingRemovals(browser), 1)
+      const beforeWait = yield* decode(WaitingReply)(yield* browser.get(getWaiting, "/api/waiting"))
+      assert.lengthOf(beforeWait.items.filter((i) => i.kind === "bundle_activate"), 1)
+
+      yield* savedTemplate(agent, phone, "ops", 1)
+
+      const foundAct = yield* bundles.findActivation(pendingAct.id)
+      const foundRm = yield* bundles.findRemoval(pendingRm.id)
+      assert.strictEqual(Option.isSome(foundAct) ? foundAct.value.status : null, "expired")
+      assert.strictEqual(Option.isSome(foundRm) ? foundRm.value.status : null, "expired")
+      const afterWait = yield* decode(WaitingReply)(yield* browser.get(getWaiting, "/api/waiting"))
+      assert.lengthOf(afterWait.items.filter((i) => i.kind === "bundle_activate" || i.kind === "bundle_remove"), 0)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it("maps bundle_template.finish, bundle_activate.finish, and bundle_remove.finish under historic_decision", () => {
+    for (const opKind of ["bundle_template.finish", "bundle_activate.finish", "bundle_remove.finish"] as const) {
+      assert.deepStrictEqual(expectedCommitPurposeForOpKind("historic_decision", opKind), {
+        relayName: opKind,
+        purpose: `relay.finish:${opKind}`,
+        scopedDeny: false,
+      })
+      assert.isUndefined(expectedCommitPurposeForOpKind("live_publication", opKind))
+    }
+  })
+
+  it.effect("guards proposals, activations, template removal, blocks, and inactive-template expiry against pending_commits", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      const bundles = yield* GrantBundles
+      const sql = yield* SqlClient.SqlClient
+      const now = yield* Clock.currentTimeMillis
+      const insertCommit = (commitId: string, scope: string, opKind: string) =>
+        sql`INSERT INTO pending_commits (
+          commit_id, target_scope, commit_class, op_kind, payload_json, payload_sha256,
+          passkey_id, enforcement_generation, state, created_at, expires_at
+        ) VALUES (
+          ${commitId}, ${scope}, 'historic_decision', ${opKind}, '{}', ${"0".repeat(64)},
+          'pk_test', 1, 'prepared', ${now}, ${now + 60_000}
+        )`
+
+      // Proposal reservation guards (withdrawProposal, rejectProposal, removeSavedTemplate, revokeForBlockInTx).
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", { name: "prop-guard", members: [labelMember("bug")] })
+      const { proposal: reservedProp } = Schema.decodeUnknownSync(ProposalResp)(propRes.body)
+      yield* insertCommit("cmt_prop_guard", "bundle_template:prop-guard", "bundle_template.finish")
+      assert.strictEqual((yield* agentCall(agent, "POST", `/v1/agent/bundles/proposals/${reservedProp.id}/withdraw`)).status, 409)
+      assert.strictEqual((yield* browser.post(rejectBundleProposal, "/api/bundles/proposals/reject", { proposalId: reservedProp.id })).status, 409)
+
+      // Active template + activation + removal reservation guards.
+      yield* savedTemplate(agent, phone, "act-guard")
+      const act = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/act-guard/requests", {})).body)
+      yield* insertCommit("cmt_act_guard", `bundle_activate:${act.id}`, "bundle_activate.finish")
+      assert.strictEqual((yield* agentCall(agent, "POST", `/v1/agent/bundles/activations/${act.id}/withdraw`)).status, 409)
+      assert.strictEqual((yield* browser.post(denyBundleActivation, "/api/bundles/activations/deny", { activationId: act.id })).status, 409)
+      // removeSavedTemplate refuses while a pending activation for that template version is reserved.
+      assert.strictEqual((yield* browser.post(removeSavedTemplate, "/api/bundles/templates/remove", { name: "act-guard", version: 1 })).status, 409)
+
+      // removeSavedTemplate also refuses while a bundle_template:<name> commit is reserved.
+      yield* insertCommit("cmt_tpl_guard_live", "bundle_template:act-guard", "bundle_template.finish")
+      assert.strictEqual((yield* browser.post(removeSavedTemplate, "/api/bundles/templates/remove", { name: "act-guard", version: 1 })).status, 409)
+
+      // revokeForBlockInTx skips reserved pending proposal/activation/removal, while still settling unreserved rows.
+      yield* savedTemplate(agent, phone, "blk-unreserved")
+      const unresAct = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/blk-unreserved/requests", {})).body)
+      const rmReserved = yield* asked(agent, "act-guard")
+      const rmUnreserved = yield* asked(agent, "blk-unreserved")
+      yield* insertCommit("cmt_rm_blk", `bundle_remove:${rmReserved.id}`, "bundle_remove.finish")
+
+      yield* bundles.revokeForBlockInTx({ agentId: agent.agentId, instanceId: null, groupId: null, now })
+      assert.strictEqual(Option.isSome(yield* bundles.findProposal(reservedProp.id)) ? (yield* bundles.findProposal(reservedProp.id)).pipe(Option.getOrThrow).status : null, "pending")
+      assert.strictEqual(Option.getOrThrow(yield* bundles.findActivation(act.id)).status, "pending")
+      assert.strictEqual(Option.getOrThrow(yield* bundles.findRemoval(rmReserved.id)).status, "pending")
+      assert.strictEqual(Option.getOrThrow(yield* bundles.findActivation(unresAct.id)).status, "denied")
+      assert.strictEqual(Option.getOrThrow(yield* bundles.findRemoval(rmUnreserved.id)).status, "rejected")
+
+      // expireOverdue expires unreserved pending activations whose template is no longer active, while skipping reserved ones.
+      yield* savedTemplate(agent, phone, "inactive-exp")
+      const actInactive = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/inactive-exp/requests", {})).body)
+      yield* sql`UPDATE grant_bundle_templates SET status = 'removed', removed_at = ${now}, removed_by = 'test' WHERE name = 'inactive-exp' AND version = 1`
+      yield* bundles.expireOverdue
+      assert.strictEqual(Option.getOrThrow(yield* bundles.findActivation(actInactive.id)).status, "expired")
+      assert.strictEqual(Option.getOrThrow(yield* bundles.findActivation(act.id)).status, "pending")
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("bundle_template.finish and bundle_activate.finish historic redo handlers enforce invariants and replay idempotently", () =>
+    Effect.gen(function* () {
+      const { phone, approvesOnly, agent } = yield* setupWorld
+      const bundles = yield* GrantBundles
+      const { applyHistoricRedo } = yield* createGateStartupCallbacks()
+      if (applyHistoricRedo === undefined) return assert.fail("no redo applier")
+
+      // 1. bundle_template.finish redo
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", { name: "redo-ops", members: [labelMember("bug")] })
+      const { proposal } = Schema.decodeUnknownSync(ProposalResp)(propRes.body)
+      const begunTpl = yield* Effect.flatMap(vaultCall("bundle_template.begin", { proposal_id: proposal.id }), decode(BundleBegun))
+      const tplAssertion = yield* tap(phone, sha256Base64Url(begunTpl.model.signed.change))
+      const tplDigest = sha256Hex(begunTpl.model.signed.change)
+      const decidedAt = yield* Clock.currentTimeMillis
+      const tplPayload = JSON.stringify({
+        change: begunTpl.model.signed.change,
+        decided_at: decidedAt,
+        name: "redo-ops",
+        nonce: begunTpl.model.signed.nonce,
+        proposal_id: proposal.id,
+        signature: JSON.stringify(tplAssertion),
+        signer: { alg: -7, credential_id: tplAssertion.id, kind: "unlocks", public_key: "" },
+        template_digest: tplDigest,
+        version: 1,
+      })
+      const tplEntry = {
+        commit_id: "cmt_tpl_redo_1",
+        commit_seq: "1",
+        commit_class: "historic_decision",
+        committed_fence_seq: "1",
+        enforcement_generation: "1",
+        op_kind: "bundle_template.finish",
+        passkey_id: tplAssertion.id,
+        device_id: null,
+        payload_sha256: null,
+        redo_payload_json: tplPayload,
+      } as const
+
+      // Rejects approves-only signer, mismatched digest, mismatched proposal_id, and mismatched nonce.
+      const approvesOnlyTpl = JSON.stringify({
+        ...JSON.parse(tplPayload),
+        signer: { alg: -7, credential_id: tplAssertion.id, kind: "approves only", public_key: "" },
+      })
+      assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...tplEntry, redo_payload_json: approvesOnlyTpl }))))
+      const badDigestTpl = JSON.stringify({ ...JSON.parse(tplPayload), template_digest: "0".repeat(64) })
+      assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...tplEntry, redo_payload_json: badDigestTpl }))))
+      const badPropTpl = JSON.stringify({ ...JSON.parse(tplPayload), proposal_id: `bdp_${"Z".repeat(22)}` })
+      assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...tplEntry, redo_payload_json: badPropTpl }))))
+      const badNonceTpl = JSON.stringify({ ...JSON.parse(tplPayload), nonce: "AAAAAAAAAAAAAAAAAAAAAA" })
+      assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...tplEntry, redo_payload_json: badNonceTpl }))))
+      assert.isTrue(Option.isNone(yield* bundles.findTemplateVersion("redo-ops", 1)))
+
+      // Applies once and replays idempotently.
+      const firstTplOut = yield* applyHistoricRedo(tplEntry)
+      if (firstTplOut?.resultJson === undefined || firstTplOut.resultJson === null) return assert.fail("expected redo result")
+      assert.deepStrictEqual(JSON.parse(firstTplOut.resultJson), {
+        ok: true,
+        name: "redo-ops",
+        version: 1,
+        template_digest: tplDigest,
+      })
+      assert.isTrue(Option.isSome(yield* bundles.findTemplateVersion("redo-ops", 1)))
+      const secondTplOut = yield* applyHistoricRedo(tplEntry)
+      if (secondTplOut?.resultJson === undefined || secondTplOut.resultJson === null) return assert.fail("expected redo result")
+      assert.strictEqual(secondTplOut.resultJson, firstTplOut.resultJson)
+
+      // 2. bundle_activate.finish redo
+      const act = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/redo-ops/requests", {})).body)
+      const begunAct = yield* Effect.flatMap(vaultCall("bundle_activate.begin", { activation_id: act.id }), decode(BundleBegun))
+      const actAssertion = yield* tap(approvesOnly, sha256Base64Url(begunAct.model.signed.change))
+      const actDecidedAt = yield* Clock.currentTimeMillis
+      const actPayload = JSON.stringify({
+        activation_id: act.id,
+        change: begunAct.model.signed.change,
+        decided_at: actDecidedAt,
+        nonce: begunAct.model.signed.nonce,
+        policy_snapshots: [],
+        signature: JSON.stringify(actAssertion),
+        signer: { alg: -7, credential_id: actAssertion.id, kind: "approves only", public_key: "" },
+        template_digest: tplDigest,
+        template_name: "redo-ops",
+        template_version: 1,
+      })
+      const actEntry = {
+        commit_id: "cmt_act_redo_1",
+        commit_seq: "2",
+        commit_class: "historic_decision",
+        committed_fence_seq: "2",
+        enforcement_generation: "1",
+        op_kind: "bundle_activate.finish",
+        passkey_id: actAssertion.id,
+        device_id: null,
+        payload_sha256: null,
+        redo_payload_json: actPayload,
+      } as const
+
+      // Rejects signer mismatch and tampered activation_id / nonce / template_digest.
+      assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...actEntry, passkey_id: "someone-else" }))))
+      assert.isTrue(
+        Result.isFailure(
+          yield* Effect.result(
+            applyHistoricRedo({
+              ...actEntry,
+              redo_payload_json: JSON.stringify({ ...JSON.parse(actPayload), activation_id: `bda_${"Z".repeat(22)}` }),
+            }),
+          ),
+        ),
+      )
+      assert.isTrue(
+        Result.isFailure(
+          yield* Effect.result(
+            applyHistoricRedo({
+              ...actEntry,
+              redo_payload_json: JSON.stringify({ ...JSON.parse(actPayload), template_digest: "0".repeat(64) }),
+            }),
+          ),
+        ),
+      )
+
+      // Refuses to mint grants if the template was removed before redo replay.
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`UPDATE grant_bundle_templates SET status = 'removed', removed_at = ${actDecidedAt}, removed_by = 'test' WHERE name = 'redo-ops' AND version = 1`
+      assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo(actEntry))))
+      assert.lengthOf(yield* bundles.memberGrantsFor(act.id), 0)
+
+      // Restore template to active, apply once, and verify idempotent replay.
+      yield* sql`UPDATE grant_bundle_templates SET status = 'active', removed_at = NULL, removed_by = NULL WHERE name = 'redo-ops' AND version = 1`
+      const firstActOut = yield* applyHistoricRedo(actEntry)
+      if (firstActOut?.resultJson === undefined || firstActOut.resultJson === null) return assert.fail("expected redo result")
+      const firstActJson = Schema.decodeUnknownSync(
+        Schema.Struct({
+          ok: Schema.Literal(true),
+          activation_id: Schema.String,
+          grant_ids: Schema.Array(Schema.String),
+          already_allowed_count: Schema.Int,
+        }),
+      )(JSON.parse(firstActOut.resultJson))
+      assert.strictEqual(firstActJson.activation_id, act.id)
+      assert.lengthOf(firstActJson.grant_ids, 1)
+      const secondActOut = yield* applyHistoricRedo(actEntry)
+      if (secondActOut?.resultJson === undefined || secondActOut.resultJson === null) return assert.fail("expected redo result")
+      assert.strictEqual(secondActOut.resultJson, firstActOut.resultJson)
     }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
   )
 })
