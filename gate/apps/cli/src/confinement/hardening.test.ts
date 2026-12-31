@@ -188,18 +188,19 @@ describe("PATH sanitization", () => {
     await mkdir(safeDir, { mode: 0o755 })
     await chmod(safeDir, 0o755)
 
-    // HOLD 3: nonexistent dirs under /tmp and under a world-writable ancestor (e.g. stickyWorldWritable)
+    // Nonexistent dirs under /tmp and under a world-writable ancestor (e.g. stickyWorldWritable)
     const futureTmpBin = "/tmp/scro-future-nonexistent-bin/sub"
     const futureWorldWritableChild = join(stickyWorldWritable, "future-bin")
 
+    // Check mode & workspace filtering independently of whether os.tmpdir() lives under /tmp:
+    // groupWritable (0775) and safeDir (0755) are kept; worldWritable (0777), stickyWorldWritable (01777),
+    // children under a world-writable ancestor, checkoutBin, and malformed entries are dropped.
     const raw = [
       "",
       ".",
       "relative/bin",
       "/usr/../tmp",
       checkoutBin,
-      tmpBin,
-      futureTmpBin,
       futureWorldWritableChild,
       groupWritable,
       worldWritable,
@@ -211,9 +212,12 @@ describe("PATH sanitization", () => {
       "/usr/bin",
     ].join(":")
 
-    // HOLD 1: groupWritable (0775) is kept; worldWritable (0777) and stickyWorldWritable (01777) are dropped.
-    const sanitized = sanitizePathForSandbox(raw, [checkout, "/tmp", "/private/tmp"])
-    expect(sanitized).toBe([groupWritable, safeDir, "/usr/bin", "/bin"].join(":"))
+    expect(sanitizePathForSandbox(raw, [checkout])).toBe([groupWritable, safeDir, "/usr/bin", "/bin"].join(":"))
+
+    // Existing and nonexistent directories under /tmp are dropped when /tmp is a writable root.
+    expect(
+      sanitizePathForSandbox([tmpBin, futureTmpBin, "/usr/bin", "/bin"].join(":"), [checkout, "/tmp", "/private/tmp"]),
+    ).toBe("/usr/bin:/bin")
     expect(sanitizePathForSandbox(undefined, [checkout])).toBe("")
   })
 })

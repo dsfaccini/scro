@@ -78,7 +78,7 @@ describe("ConfinementPolicy IR and shared evaluators", () => {
     expect(profile).toContain('(deny network-outbound (remote ip "localhost:49100"))')
     expect(profile).not.toContain('(deny network-outbound (remote ip "localhost:49101"))')
 
-    // HOLD 4: tokens-store denied unconditionally even when absent
+    // tokens-store is denied unconditionally even when absent
     const absentTokensDir = join(home, "absent-tokens")
     const absentTokensProfile = await buildSeatbeltProfile({
       home,
@@ -88,7 +88,7 @@ describe("ConfinementPolicy IR and shared evaluators", () => {
     })
     expect(absentTokensProfile).toContain(`(deny file-read* file-write* (subpath "${absentTokensDir}"))`)
 
-    // HOLD 2: Darwin writableRoots never includes realHome or / when running from $HOME
+    // Darwin writableRoots never includes realHome or / when running from $HOME
     const homePolicy = await buildConfinementPolicy({
       home,
       cwd: home,
@@ -217,7 +217,7 @@ describe("ConfinementPolicy IR and shared evaluators", () => {
       allowed: false,
     })
 
-    // HOLD 4: scro-ca symlink pointing outside realScroDir gets explicit deny file-write*
+    // scro-ca symlink pointing outside realScroDir gets explicit deny file-write*
     const outsideCa = join(home, "outside-ca.pem")
     await writeFile(outsideCa, "outside-ca\n")
     await rm(join(scroDir, "ca.pem"))
@@ -275,7 +275,7 @@ describe("ConfinementPolicy IR and shared evaluators", () => {
     expect(args).toContain(await realpath(wtRepo))
     expect(args).toContain(await realpath(join(mainRepo, ".git")))
 
-    // HOLD 4: absent hooksPath under /tmp (outside workspace roots and temp HOME) gets masked read-only in bwrap
+    // absent hooksPath under /tmp (outside workspace roots and temp HOME) gets masked read-only in bwrap
     const extHooksParent = await mkdtemp("/tmp/scro-bwrap-exthooks-")
     tempDirs.push(extHooksParent)
     const absentExtHooks = join(extHooksParent, "nested", "hooks")

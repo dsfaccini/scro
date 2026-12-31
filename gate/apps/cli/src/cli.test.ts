@@ -1525,7 +1525,7 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
       assert.strictEqual(parsedCa.allowed, true)
       assert.strictEqual(parsedCa.category, "scro-ca")
 
-      // HOLD 5: nonexistent relative paths containing '/' auto-detect as path (not host)
+      // nonexistent relative paths containing '/' auto-detect as path (not host)
       const relPathJson = yield* runCli(
         { url, machine: machine.layer() },
         "forwarder",
