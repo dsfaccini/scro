@@ -368,10 +368,18 @@ func (r *Redactor) redactPrefixWithSteps(data []byte, cut int, dst []byte, steps
 		cursor = c.end
 	}
 	pushCand := func(c matchSpan) {
-		if head > 0 && len(cands) == cap(cands) {
-			rem := copy(cands, cands[head:])
-			cands = cands[:rem]
-			head = 0
+		if len(cands) == cap(cands) {
+			if head >= cap(cands)/2 {
+				rem := copy(cands, cands[head:])
+				cands = cands[:rem]
+				head = 0
+			} else if head > 0 {
+				rem := len(cands) - head
+				next := make([]matchSpan, rem, cap(cands)*2)
+				copy(next, cands[head:])
+				cands = next
+				head = 0
+			}
 		}
 		cands = append(cands, c)
 	}

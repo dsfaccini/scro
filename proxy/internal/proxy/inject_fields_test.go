@@ -401,8 +401,11 @@ func TestRedactorBudgetWaitUnblocksOnLockStopAndTimeout(t *testing.T) {
 		go func() {
 			done <- h.get("/repos/o/r", nil)
 		}()
-		// Allow request to enter wait on budget, then close the unlock window.
-		time.Sleep(50 * time.Millisecond)
+		waitCtx, cancelWait := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancelWait()
+		if !h.proxy.redactors.WaitForWaiters(waitCtx, 1) {
+			t.Fatal("request did not park on redactor budget")
+		}
 		h.state.mu.Lock()
 		h.state.unlocked = false
 		h.state.mu.Unlock()
@@ -438,7 +441,11 @@ func TestRedactorBudgetWaitUnblocksOnLockStopAndTimeout(t *testing.T) {
 			_, _, err := h.proxy.compileRedactor(context.Background(), redact.Spec{Seeds: [][]byte{[]byte("sk-stop-test-1234")}}, nil)
 			done <- err
 		}()
-		time.Sleep(50 * time.Millisecond)
+		waitCtx, cancelWait := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancelWait()
+		if !h.proxy.redactors.WaitForWaiters(waitCtx, 1) {
+			t.Fatal("compileRedactor did not park on redactor budget")
+		}
 		h.proxy.Close()
 
 		select {

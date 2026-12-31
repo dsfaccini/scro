@@ -37,10 +37,12 @@ func (r *Redactor) MemoryBytes() int64 {
 type Budget struct {
 	size int64
 
-	mu    sync.Mutex
-	free  int64
-	high  int64
-	freed chan struct{}
+	mu          sync.Mutex
+	free        int64
+	high        int64
+	freed       chan struct{}
+	waiters     int
+	waitChanged chan struct{}
 }
 
 // NewBudget returns a Budget holding maxBytes. If maxBytes <= 0,
@@ -50,10 +52,30 @@ func NewBudget(maxBytes int64) *Budget {
 		maxBytes = DefaultBudgetBytes
 	}
 	return &Budget{
-		size:  maxBytes,
-		free:  maxBytes,
-		freed: make(chan struct{}),
+		size:        maxBytes,
+		free:        maxBytes,
+		freed:       make(chan struct{}),
+		waitChanged: make(chan struct{}),
 	}
+}
+
+// WaitForWaiters blocks until at least n callers are parked waiting on b or
+// ctx ends.
+func (b *Budget) WaitForWaiters(ctx context.Context, n int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for b.waiters < n {
+		ch := b.waitChanged
+		b.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			b.mu.Lock()
+			return false
+		}
+		b.mu.Lock()
+	}
+	return true
 }
 
 // Size returns the Budget's configured total capacity in bytes.
@@ -172,12 +194,16 @@ func (b *Budget) take(ctx context.Context, n int64) error {
 	defer b.mu.Unlock()
 	for b.free < n {
 		freed := b.freed
+		b.waiters++
+		close(b.waitChanged)
+		b.waitChanged = make(chan struct{})
 		b.mu.Unlock()
 		select {
 		case <-freed:
 		case <-ctx.Done():
 		}
 		b.mu.Lock()
+		b.waiters--
 		if ctx.Err() != nil {
 			return ErrBudgetExceeded
 		}

@@ -1009,32 +1009,34 @@ func TestCandDequeCompactsInPlaceAndAllSkippedDerivedIsEmpty(t *testing.T) {
 			emptyRed.Empty(), emptyRed.MaxPatternLen(), emptyRed.LineSafe())
 	}
 
-	// Long overlapping run where candidates remain active across the whole input.
-	// With compaction, cands stays bounded by ~4096 entries instead of growing
-	// to len(input) (200_000 * 16 B = 3.2 MiB, > 6 MiB across slice doublings).
-	const n = 200_000
-	pLong := strings.Repeat("a", 2048) + "B"
-	red := New(Spec{Literals: [][]byte{[]byte("a"), []byte(pLong)}}, []byte("X"))
-	defer red.Clear()
-	in := bytes.Repeat([]byte("a"), n)
+	// Long overlapping runs where candidates remain active across the whole input.
+	// With amortized O(1) compaction, cands stays bounded to ~2x the active
+	// window and avoids O(n * maxLen) memmove shifts.
+	for _, windowLen := range []int{2048, 8192} {
+		const n = 200_000
+		pLong := strings.Repeat("a", windowLen) + "B"
+		red := New(Spec{Literals: [][]byte{[]byte("a"), []byte(pLong)}}, []byte("X"))
+		in := bytes.Repeat([]byte("a"), n)
 
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
 
-	steps := 0
-	out, matched, _ := red.redactPrefixWithSteps(in, len(in), nil, &steps)
-	runtime.ReadMemStats(&after)
+		steps := 0
+		out, matched, _ := red.redactPrefixWithSteps(in, len(in), nil, &steps)
+		runtime.ReadMemStats(&after)
+		red.Clear()
 
-	if !matched || len(out) != n {
-		t.Fatalf("unexpected result: matched=%v len=%d want %d", matched, len(out), n)
+		if !matched || len(out) != n {
+			t.Fatalf("window=%d: unexpected result: matched=%v len=%d want %d", windowLen, matched, len(out), n)
+		}
+		if steps > n {
+			t.Fatalf("window=%d: steps=%d > len(in)=%d", windowLen, steps, n)
+		}
+		alloc := after.TotalAlloc - before.TotalAlloc
+		if alloc > 2<<20 {
+			t.Fatalf("window=%d: TotalAlloc = %d bytes (> 2 MiB), candidate deque likely grew linearly with input", windowLen, alloc)
+		}
+		t.Logf("200k overlapping 'a' run (window=%d): steps=%d alloc=%d bytes", windowLen, steps, alloc)
 	}
-	if steps > n {
-		t.Fatalf("steps=%d > len(in)=%d", steps, n)
-	}
-	alloc := after.TotalAlloc - before.TotalAlloc
-	if alloc > 2<<20 {
-		t.Fatalf("TotalAlloc = %d bytes (> 2 MiB), candidate deque likely grew linearly with input", alloc)
-	}
-	t.Logf("200k overlapping 'a' run: steps=%d alloc=%d bytes", steps, alloc)
 }
