@@ -8,8 +8,8 @@
  *   with a new integer id. A failed lookup gets no grant.
  * - `namePrefix`: `server.create` for names matching a strict `[a-z0-9-]`
  *   prefix (length 3..59, ending with `-`, non-empty suffix up to total length
- *   63), pinning the canonical create body HMAC with only top-level `name`
- *   excluded, plus paired delete authority enforced strictly by tracked server
+ *   63), pinning the HMAC of the canonical create body without the server name
+ *   (`canonicalBodyWithoutName`), plus paired delete authority enforced strictly by tracked server
  *   IDs in SQLite (`hetzner_grant_servers`). This pure module NEVER authorizes
  *   `server.delete` for a `namePrefix` grant.
  * - `teardown`: only the delete of the one server the approved create makes.
@@ -80,7 +80,7 @@ export const HetznerGrantScope = Schema.Struct({
   location: Schema.optionalKey(Schema.NonEmptyString),
   /** For `width: "namePrefix"`: whether `location` came from `location` or `datacenter`. */
   locationKind: Schema.optionalKey(HetznerLocationKind),
-  /** For `width: "namePrefix"`: HMAC of the canonical create body with only top-level `name` excluded. */
+  /** For `width: "namePrefix"`: HMAC of the canonical create body without the server name (`canonicalBodyWithoutName`). */
   bodyNoNameHmac: Schema.optionalKey(Sha256Hex),
   /** For `width: "teardown"`: the action that deletes what the approved create made. */
   deletes: Schema.optionalKey(HetznerActionNameSchema),
@@ -185,7 +185,7 @@ export const hetznerGrantScopeOf = (options: {
   readonly limit: GrantLimit
   /** The approved request's body HMAC, which an exact create grant pins; none gets a create no grant. */
   readonly bodyHmac: string | undefined
-  /** For `width: "namePrefix"`: the approved body HMAC with only top-level `name` excluded. */
+  /** For `width: "namePrefix"`: the approved body HMAC without the server name. */
   readonly bodyNoNameHmac?: string | undefined
   /** For `width: "namePrefix"`: the person-confirmed prefix; defaults to `proposeHetznerPrefix(action.server)`. */
   readonly prefix?: string | undefined

@@ -13,6 +13,10 @@
 - Creating (`POST /v1/servers`) and deleting (`DELETE /v1/servers/{id}`) a
   server each ask by the server's name; the person can grant repeated creates
   or deletes of that server name or stop asking for it while a test loop
-  creates and deletes it. A create's approval page also offers the delete of the
+  creates and deletes it. For a loop that gives each server a new name, the
+  person can grant creates by name prefix, such as `preview-*`: only the name
+  may change, in `name` and where `user_data` repeats it as a whole word. Use
+  names of at least 6 characters, such as `preview-1`; any other change to
+  the body asks again. A create's approval page also offers the delete of the
   one server it makes, once. Renaming a server (`PUT /v1/servers/{id}` changing
   `name`) asks with no grant.

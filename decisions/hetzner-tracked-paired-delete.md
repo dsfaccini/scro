@@ -27,9 +27,10 @@ Guardrails enforced by the gate and proxy:
    counted separately from create `grants.used`. Exhausting create uses
    stops new creates while tracked deletes stay usable until deleted,
    revoked, or expired.
-5. **Body pin excluding only `name`.** `canonicalBodyWithoutName`
-   serializes the RFC 8785 create body with only top-level `name` excluded
-   (nested `name` fields stay pinned) and binds it by keyed HMAC-SHA256.
+5. **Body pin excluding only the server name.** `canonicalBodyWithoutName`
+   serializes the RFC 8785 create body without top-level `name` and its
+   whole-word copies in `user_data` (C-hetzner-grant-pins-body; nested
+   `name` fields stay pinned) and binds it by keyed HMAC-SHA256.
    Duplicate JSON keys are rejected at classification. Prefixes require
    `[a-z0-9-]`, length `3..59`, ending in `-`; suffixes keep total names
    at or under `63` characters. The approval page proposes the server name
