@@ -199,8 +199,12 @@ export const withdrawAuditExport = (call: AgentCall, id: string) =>
     return agentJson(toStatusReply(origin, record))
   })
 
-/** Allowed query params on `/data`; any scope-override param is rejected with 400. */
-const allowedDataParams = new Set(["cursor", "limit"])
+/**
+ * Allowed query params on `/data`; any scope-override param is rejected with 400.
+ * The CLI adds `nonce` to every signed call so that equal calls in one second
+ * carry different signatures. The handler never reads it.
+ */
+const allowedDataParams = new Set(["cursor", "limit", "nonce"])
 
 /** `GET /v1/agent/audit-exports/:id/data[?cursor=…&limit=…]`: collects one page (exact creator only). */
 export const getAuditExportData = (call: AgentCall, id: string) =>

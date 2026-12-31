@@ -669,7 +669,7 @@ describe("gh and git through the proxy process and the gate process", () => {
     expectVaultedOnly(stack.github.since(mark))
   })
 
-  it("20. git: a release/* push offers only an exact branch grant and lets a follow-up commit on that branch through (C-github-grant-scoping)", async () => {
+  it("20. git: a new release/* branch's first push offers no grant, its next push only an exact branch grant that lets a follow-up commit through (C-github-grant-scoping, C-grants-cover-their-request)", async () => {
     const work = join(stack.agent.home, "widgets-release")
     expect((await stack.agent.git(["clone", "--quiet", `https://github.com/${repo}.git`, work])).code).toBe(0)
     const bare = join(stack.github.gitRoot, `${repo}.git`)
@@ -681,31 +681,46 @@ describe("gh and git through the proxy process and the gate process", () => {
     const pushes = () => stack.github.since(mark).filter((r) => r.host === "github.com" && r.path.endsWith("/git-receive-pack"))
     const pushTo = (branch: string) => stack.agent.git(["-C", work, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`])
 
+    // GitHub has no release/e2e to compare with yet, so scro cannot tell whether this push changes a sensitive path.
+    const creating = pushTo("release/e2e")
+    const creation = await nextApproval()
+    expect((await approvalDetail(stack.browser, creation.id)).grantWidths).toEqual([])
+    await approveOnce(stack.browser, stack.phone, creation.id)
+    const created = await creating
+    expect(created.code, created.stderr).toBe(0)
+    expect(await revParse(bare, "refs/heads/release/e2e")).toBe(head)
+
+    /** Commits `file` and pushes it to a feature branch first, so GitHub can compare release/e2e with it for sensitive paths. */
+    const stage = async (file: string) => {
+      writeFileSync(join(work, file), "More release notes\n")
+      expect((await stack.agent.git(["-C", work, "add", file])).code).toBe(0)
+      expect((await stack.agent.git(["-C", work, "commit", "--quiet", "-m", `Add ${file}`])).code).toBe(0)
+      const staged = await pushTo("e2e-release-stage")
+      expect(staged.code, staged.stderr).toBe(0)
+      return (await stack.agent.git(["-C", work, "rev-parse", "HEAD"])).stdout.trim()
+    }
+
+    const head2 = await stage("notes-2.md")
+    const before = pushes().length
     const pushing = pushTo("release/e2e")
     const approval = await nextApproval()
     const intent = Result.getOrThrow(parseIntent(approval.intent))
     expect(intent.actions.map((a) => [a.action, a.mode, a.targets.branch])).toEqual([["git.push", "ask", "release/e2e"]])
     expect((await approvalDetail(stack.browser, approval.id)).grantWidths).toEqual(["exact"])
-    expect(pushes()).toHaveLength(0)
+    expect(pushes()).toHaveLength(before)
     await approveOnce(stack.browser, stack.phone, approval.id, { width: "exact", limit: { minutes: 60, uses: 10 } })
     const first = await pushing
     expect(first.code, first.stderr).toBe(0)
-    expect(await revParse(bare, "refs/heads/release/e2e")).toBe(head)
+    expect(await revParse(bare, "refs/heads/release/e2e")).toBe(head2)
     expect((await approvalDetail(stack.browser, approval.id)).grant?.text).toBe(
       `git.push in ${repo}: branch release/e2e; still asks: force pushes, pushes that change CI, build or dependency files`,
     )
 
-    // Push the follow-up commit to a feature branch first so GitHub can compare release/e2e...head2 for sensitive paths.
-    writeFileSync(join(work, "notes-2.md"), "More release notes\n")
-    expect((await stack.agent.git(["-C", work, "add", "notes-2.md"])).code).toBe(0)
-    expect((await stack.agent.git(["-C", work, "commit", "--quiet", "-m", "Add more release notes"])).code).toBe(0)
-    const head2 = (await stack.agent.git(["-C", work, "rev-parse", "HEAD"])).stdout.trim()
-    const staged = await pushTo("e2e-release-stage")
-    expect(staged.code, staged.stderr).toBe(0)
+    const head3 = await stage("notes-3.md")
     const next = await pushTo("release/e2e")
     expect(next.code, next.stderr).toBe(0)
-    expect(await revParse(bare, "refs/heads/release/e2e")).toBe(head2)
-    expect(pushes()).toHaveLength(3)
+    expect(await revParse(bare, "refs/heads/release/e2e")).toBe(head3)
+    expect(pushes()).toHaveLength(5)
     expectVaultedOnly(stack.github.since(mark))
   })
 

@@ -2161,7 +2161,9 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
               const inactivityDue =
                 nowMs >= inactivityDeadlineMs - idleWindowMillis &&
                 nowMs < inactivityDeadlineMs &&
-                (row.lapse_noticed_at === null || row.lapse_noticed_at < row.seen_at)
+                (row.enforcement_generation >= 1
+                  ? row.lapse_noticed_at === null
+                  : row.lapse_noticed_at === null || row.lapse_noticed_at < row.seen_at)
               const relayDue =
                 nowMs >= relayDeadlineMs - relayWindowMillis &&
                 nowMs < relayDeadlineMs &&
@@ -2199,9 +2201,15 @@ export class SignedNoticeStore extends Context.Service<SignedNoticeStore, Signed
                          AND session_hash = ${sessionHash}
                          AND notice_version = 1
                          AND status = 'active'
-                         AND seen_at = ${seenAt}
                          AND passkey_gone_at IS NULL
-                         AND (lapse_noticed_at IS NULL OR lapse_noticed_at < seen_at)`
+                         AND (
+                           (enforcement_generation >= 1 AND lapse_noticed_at IS NULL)
+                           OR (
+                             enforcement_generation < 1
+                             AND seen_at = ${seenAt}
+                             AND (lapse_noticed_at IS NULL OR lapse_noticed_at < seen_at)
+                           )
+                         )`
           }
           if (reason === "relay" || reason === "both") {
             yield* sql`UPDATE push_subscriptions

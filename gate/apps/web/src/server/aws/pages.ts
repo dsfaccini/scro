@@ -44,6 +44,7 @@ import {
   awsRuleReach,
   awsRuleWarnings,
   awsScopeAxesForAction,
+  awsShownTargets,
   awsStopAskingDrafts,
   type AwsTargetKind,
   awsTargetKinds,
@@ -130,7 +131,9 @@ export const awsGrantText = (scope: AwsGrantScope): string => {
         ],
   )
   const under = scope.keyPrefix === undefined ? "" : `, any key under ${scope.keyPrefix}`
-  return `${scope.action} (${scope.operation}) in ${scope.account}: ${targets.length === 0 ? "no target" : targets.join(", ")}${under}`
+  const operation = effectiveMatchers(scope).operationMatch === "upload" ? "any upload call" : scope.operation
+  const settings = scope.facts.settings === undefined ? "" : ", with the same settings"
+  return `${scope.action} (${operation}) in ${scope.account}: ${targets.length === 0 ? "no target" : targets.join(", ")}${under}${settings}`
 }
 
 const isWidth = Schema.is(AwsGrantWidth)
@@ -190,7 +193,7 @@ const pluralKindWord = (kind: AwsTargetKind): string => {
   return word === "VPC" ? "VPCs" : `${word}s`
 }
 
-const factsParts = (action: AwsActionName, facts: AwsActionFacts): Sentence => {
+const factsParts = (action: AwsActionName, facts: AwsActionFacts, reach: "request" | "grant" = "request"): Sentence => {
   const notes: Array<string> = []
   if (facts.decrypts === true) notes.push("with decryption")
   if (facts.parameterVersion !== undefined) notes.push(`version ${facts.parameterVersion}`)
@@ -201,6 +204,7 @@ const factsParts = (action: AwsActionName, facts: AwsActionFacts): Sentence => {
   if (facts.bypassesGovernance === true) notes.push("bypassing governance retention")
   if (facts.recursive === true) notes.push("recursively")
   if (facts.dryRun === true) notes.push("dry run")
+  if (reach === "grant" && facts.settings !== undefined) notes.push("same settings")
   return notes.length === 0 ? [] : [{ kind: "word", text: " (" }, fact(notes.join(", ")), { kind: "word", text: ")" }]
 }
 
@@ -307,10 +311,15 @@ const scopeSentence = (intent: AwsIntent, scope: AwsGrantScope): { readonly part
     parts: [
       ...operationSentence({
         action: scope.action,
-        operation: titleWords(title),
+        operation:
+          effectiveMatchers(scope).operationMatch !== "upload"
+            ? titleWords(title)
+            : scope.facts.createsOnly === true
+              ? "create an object"
+              : "upload or replace an object",
         target,
       }),
-      ...factsParts(scope.action, scope.facts),
+      ...factsParts(scope.action, scope.facts, "grant"),
     ],
   }
 }
@@ -456,7 +465,7 @@ const requestSentence = (intent: AwsIntent): Sentence | undefined => {
         rest: [...outputParts, ...accountRest, ...factsParts(only.action, only.facts)],
       })
     }
-    const target = formatTargetsPhrase(only.targets, credentialAccount, undefined)
+    const target = formatTargetsPhrase(awsShownTargets(intent, intent.actions.indexOf(only)), credentialAccount, undefined)
     const extraFacts = factsParts(only.action, only.facts)
     if (target !== undefined) {
       return [

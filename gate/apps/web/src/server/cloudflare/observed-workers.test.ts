@@ -66,9 +66,25 @@ describe("the Workers scro has seen", () => {
       assert.strictEqual((yield* approve(browser, phone, web)).status, 200)
       assert.deepStrictEqual(yield* known, ["worker/web"])
       assert.deepStrictEqual(yield* offered(browser, api), [["worker/web", false]])
-      // A delete names one Worker only.
-      const gone = yield* ask("old", { method: "DELETE" })
-      assert.isUndefined(yield* offered(browser, gone))
+      // A Worker that waits to be deleted is offered beside another delete only.
+      const old = yield* ask("old", { method: "DELETE" })
+      assert.deepStrictEqual(yield* offered(browser, old), [["worker/web", false]])
+      yield* ask("older", { method: "DELETE" })
+      assert.deepStrictEqual(yield* offered(browser, old), [["worker/older", true], ["worker/web", false]])
+      assert.deepStrictEqual(yield* offered(browser, api), [["worker/web", false]])
+    }).pipe(Effect.provide(layer())),
+  )
+
+  it.effect("go in one delete that lets each named Worker's through, and none of them is offered after", () =>
+    Effect.gen(function* () {
+      const { browser, phone } = yield* signedIn
+      const old = yield* ask("old", { method: "DELETE" })
+      const older = yield* ask("older", { method: "DELETE" })
+      assert.strictEqual((yield* choose(browser, old, ["worker/older"])).status, 200)
+      assert.strictEqual((yield* approve(browser, phone, old, { minutes: 15, uses: 5, width: "anyOperation" })).status, 200)
+      assert.strictEqual((yield* approvalDetail(browser, older)).status, "settled")
+      assert.strictEqual((yield* decide("older", { method: "DELETE" })).decision, "allow")
+      assert.deepStrictEqual(yield* known, [])
     }).pipe(Effect.provide(layer())),
   )
 

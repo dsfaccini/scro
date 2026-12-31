@@ -177,3 +177,21 @@ func TestAskRulesRouteToGenericGate(t *testing.T) {
 		t.Fatalf("pre-upgrade deny = %d, gateCalls=%d", status, len(gateCalls))
 	}
 }
+
+func TestAgentCredentialsIncludesRouteAskRuleCredentials(t *testing.T) {
+	t.Parallel()
+	tok := store.Token{
+		AgentID:     "laptop",
+		Credentials: []string{"gh-1", "custom-ask", "custom-allow-only", "mcp-1"},
+	}
+	creds := []store.Credential{
+		{ID: "gh-1", Gate: "github"},
+		{ID: "custom-ask", Ask: []allowlist.Rule{{Host: "api.example.com", Methods: []string{"DELETE"}, Path: "/v2/instances/*"}}},
+		{ID: "custom-allow-only", Allow: []allowlist.Rule{{Host: "api.example.com", Methods: []string{"GET"}, Path: "/v2/**"}}},
+		{ID: "mcp-1", Gate: "mcp"},
+		{ID: "other-ask", Ask: []allowlist.Rule{{Host: "api.other.com", Methods: []string{"DELETE"}, Path: "/v1/*"}}},
+	}
+	if got, want := AgentCredentials(tok, creds), "github:gh-1,mcp:mcp-1,route:custom-ask"; got != want {
+		t.Fatalf("AgentCredentials = %q, want %q", got, want)
+	}
+}

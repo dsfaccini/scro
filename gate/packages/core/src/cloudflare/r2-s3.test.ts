@@ -238,7 +238,10 @@ describe("the approval", () => {
       assert.deepStrictEqual(titles, ["Create R2 object", "Start R2 upload", "Upload R2 part", "Complete R2 upload", "Abort R2 upload"])
     }).pipe(Effect.runPromise))
 
-  it("keeps the request hash for a retry, so other bytes ask again", () => assert.isUndefined(cloudflareRetryRequest(authorize(partOf(1)))))
+  it("keeps the headers and the body of a retry, so other bytes ask again", () => {
+    const call = authorize(partOf(1))
+    assert.deepStrictEqual(cloudflareRetryRequest(call), { headers: call.headers, body: undefined })
+  })
 
   it("holds an abort to the upload the person approved", () => {
     assert.isUndefined(cloudflareRecheckDifference([cloudflareSignedAction(only(abort))], [only(abort)]))

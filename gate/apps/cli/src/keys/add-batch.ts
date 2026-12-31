@@ -23,8 +23,10 @@ import {
   noTokenText,
   offerMillis,
   olderProxyMessage,
+  r2Preset,
   say,
   Stopped,
+  validateOfferAccount,
   validateOfferGate,
   whileLocked,
 } from "./add-key"
@@ -70,6 +72,7 @@ const FileEntry = Schema.Struct({
   env: Texts,
   folder: Schema.optionalKey(Schema.String),
   region: Texts,
+  account: Schema.optionalKey(Schema.String),
   allow: Texts,
   drop_deny: Texts,
   host: Texts,
@@ -112,6 +115,13 @@ const readEntry = (raw: FileEntry, value: number, at: string) =>
     if (label === "") return yield* usage(`${at} has an empty label`)
     const gateProblem = validateOfferGate(raw.preset, raw.gate)
     if (gateProblem !== undefined) return yield* usage(`${at}: ${gateProblem}`)
+    const accountProblem = validateOfferAccount({
+      preset: raw.preset,
+      account: raw.account === undefined ? [] : [raw.account],
+      region: raw.region ?? [],
+      style: "member",
+    })
+    if (accountProblem !== undefined) return yield* usage(`${at}: ${accountProblem}`)
     const custom = raw.preset === "custom"
     const strays: ReadonlyArray<readonly [string, ReadonlyArray<string> | undefined]> = custom
       ? [["region", raw.region], ["drop_deny", raw.drop_deny]]
@@ -132,7 +142,7 @@ const readEntry = (raw: FileEntry, value: number, at: string) =>
       label,
       folder: raw.folder ?? "",
       for: unique((raw.for ?? []).map((name) => name.toLowerCase())),
-      regions: raw.region ?? [],
+      regions: raw.preset === r2Preset ? (raw.account === undefined ? [] : [raw.account]) : (raw.region ?? []),
       allow: yield* rules(`${at}: allow`, raw.allow ?? []),
       dropDeny: yield* rules(`${at}: drop_deny`, raw.drop_deny ?? []),
       env: unique(raw.env ?? []),
@@ -153,7 +163,7 @@ export const parseBatch = (text: string) =>
     const { credentials } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(BatchFile), { onExcessProperty: "error" })(text).pipe(
       Effect.mapError(() =>
         usage(
-          'the file must be JSON of the form {"credentials": [{"preset": …, "label": …}, …]}, with only the members preset, label, key_name, for, env, folder, region, allow, drop_deny, host, inject, ask, deny and gate',
+          'the file must be JSON of the form {"credentials": [{"preset": …, "label": …}, …]}, with only the members preset, label, key_name, for, env, folder, region, account, allow, drop_deny, host, inject, ask, deny and gate',
         ),
       ),
     )

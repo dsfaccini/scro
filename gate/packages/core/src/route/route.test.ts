@@ -171,10 +171,19 @@ describe("generic route gate", () => {
       })
       assert.strictEqual(routeIntentSummary(intent), "DELETE api.example.com/v1/items/9")
       const sections = routePresenter.approval(intent)
+      assert.strictEqual(sections[0]?.title, "DELETE request")
       assert.strictEqual(sections[0]?.items.find((i) => i.label === "Host")?.style, "code")
       assert.strictEqual(sections[0]?.items.find((i) => i.label === "Path")?.style, "code")
       const stored = { ...intent, facts: intent.facts.map((fact) => fact.key === "route:title" ? { ...fact, value: routeIntentSummary(intent) } : fact) }
-      assert.strictEqual(routePresenter.approval(stored)[0]?.title, "API request")
+      assert.strictEqual(routePresenter.approval(stored)[0]?.title, "DELETE request")
+      assert.strictEqual(
+        routePresenter.approval({ ...intent, request: { ...intent.request, method: "get" } })[0]?.title,
+        "GET request",
+      )
+      assert.strictEqual(
+        routePresenter.approval({ ...intent, request: { ...intent.request, method: "BAD METHOD\n" } })[0]?.title,
+        "API request",
+      )
     }),
   )
 

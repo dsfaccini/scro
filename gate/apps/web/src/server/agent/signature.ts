@@ -13,7 +13,8 @@
  *
  * `X-Scro-Agent-Addr` carries the agent addr (proxy D114), and
  * `X-Scro-Agent-Credentials` carries the calling token's stored gated
- * credentials as sorted, unique `gate:id` pairs joined by `,`.
+ * credentials (plus `route:id` for ungated credentials with ask rules) as
+ * sorted, unique `gate:id` pairs joined by `,`.
  * A call without either header is refused.
  *
  * A call from an ephemeral token also carries `X-Scro-Instance-Id`, its
@@ -52,7 +53,7 @@ const agentIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 /** One `gate:credential_id` entry in `X-Scro-Agent-Credentials`. */
 const agentCredentialsPattern = /^(?:[a-z][a-z0-9]{0,31}:[a-z0-9][a-z0-9._-]{0,63}(?:,[a-z][a-z0-9]{0,31}:[a-z0-9][a-z0-9._-]{0,63})*)?$/
 
-/** One stored credential with a gate that the calling capability token holds. */
+/** One stored credential with a gate (or `route` for an ungated credential with ask rules) that the calling capability token holds. */
 export interface AgentCredential {
   readonly gate: string
   readonly id: string
@@ -101,7 +102,7 @@ export interface AgentCall {
   readonly instanceId?: string
   /** The agent connection's peer IP the proxy process signed. */
   readonly agentAddr: string
-  /** The calling capability token's stored credentials that carry a gate. */
+  /** The calling capability token's stored credentials that carry a gate, plus `route` entries for ungated credentials with ask rules. */
   readonly credentials: ReadonlyArray<AgentCredential>
   readonly method: string
   readonly url: URL

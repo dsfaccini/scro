@@ -22,6 +22,7 @@ import { plainPath, readPath } from "../aws/read/url"
 import { decodeUtf8 } from "../github/classify/json"
 import { type CanonicalJsonError, canonicalJson } from "../intent"
 import type { HetznerActionName } from "./actions"
+import { proposeHetznerPrefix } from "./grant"
 
 export { hasDuplicateJsonKeys }
 
@@ -47,7 +48,7 @@ export class HetznerResolver extends Context.Service<
     readonly selfAddresses: Effect.Effect<ReadonlyArray<string>>
     /**
      * Keyed HMAC-SHA256 over the SHA-256 of the canonical `POST /v1/servers`
-     * JSON body with only the top-level `name` key excluded. Absent in tests
+     * JSON body without the server name (`canonicalBodyWithoutName`). Absent in tests
      * that do not wire a seam secret; `namePrefix` grants fail closed when absent.
      */
     readonly hmacBodyWithoutName?: (canonicalWithoutName: string) => Effect.Effect<string>
@@ -79,7 +80,7 @@ export interface HetznerServerCreateInfo {
   readonly location?: string
   readonly locationKind?: "location" | "datacenter"
   readonly sshKeys: ReadonlyArray<string>
-  /** Keyed HMAC of the canonical create body with only top-level `name` excluded. */
+  /** Keyed HMAC of the canonical create body without the server name (`canonicalBodyWithoutName`). */
   readonly bodyNoNameHmac?: string
   /** The body members whose values the fields above hold. */
   readonly shown: ReadonlyArray<string>
@@ -160,17 +161,43 @@ const HetznerServerResponse = Schema.Struct({
   }),
 })
 
+/** Shorter names, such as `ci-1`, can equal unrelated text in `user_data`, so they stay pinned there. */
+export const hetznerUserDataNameMinLength = 6
+
 /**
- * Canonical RFC 8785 form of a `POST /v1/servers` JSON object with only the
- * top-level `name` member excluded. Nested `name` fields are preserved.
+ * `userData` split at each whole occurrence of `name`, or `undefined` when it
+ * has none or the name is too short or forms no prefix. An occurrence next to
+ * an ASCII letter, digit or hyphen belongs to a longer identifier, so it stays
+ * in its segment: `preview-1` does not match inside `preview-10`.
+ */
+const userDataSegments = (name: string, userData: string): ReadonlyArray<string> | undefined => {
+  if (name.length < hetznerUserDataNameMinLength || proposeHetznerPrefix(name) === undefined) return undefined
+  // A name that forms a prefix holds only `[a-z0-9-]`, so it needs no escaping.
+  const segments = userData.split(new RegExp(`(?<![A-Za-z0-9-])${name}(?![A-Za-z0-9-])`))
+  return segments.length > 1 ? segments : undefined
+}
+
+/**
+ * Canonical RFC 8785 form of a `POST /v1/servers` JSON object without the
+ * server name: the top-level `name` member is excluded, and a `user_data`
+ * string that repeats the name is split there. Nested `name` fields are preserved.
+ *
+ * A split body is the array `[members without user_data, segments]`, and any
+ * other body is an object. No text in `user_data` can therefore stand in for
+ * an occurrence of the name.
  */
 export const canonicalBodyWithoutName = (body: Readonly<Record<string, unknown>>): Result.Result<string, CanonicalJsonError> => {
   const rest: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(body)) {
     if (key === "name") continue
-    rest[key] = value
+    Object.defineProperty(rest, key, { value, enumerable: true, writable: true, configurable: true })
   }
-  return canonicalJson(rest)
+  const name = Object.hasOwn(body, "name") ? body["name"] : undefined
+  const userData = Object.hasOwn(body, "user_data") ? body["user_data"] : undefined
+  const segments = typeof name === "string" && typeof userData === "string" ? userDataSegments(name, userData) : undefined
+  if (segments === undefined) return canonicalJson(rest)
+  delete rest["user_data"]
+  return canonicalJson([rest, segments])
 }
 
 // PUT /v1/servers/{id} accepts {"name"?: string, "labels"?: object}.

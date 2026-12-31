@@ -9,8 +9,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
+import { callFingerprint } from "../approval"
 import type { AuthorizeRequest } from "../authorize-request"
-import { utf8 } from "../digest"
 import { canonicalJson } from "../intent"
 import { asJson, resolvePointer } from "../render-model"
 import { titleWords } from "../sentence"
@@ -340,7 +340,7 @@ describe("grants", () => {
         const [a] = yield* actionsOf(authorize(target))
         if (a === undefined) return assert.fail(`no action for ${label}`)
         assert.strictEqual(a.resource, wantResource, label)
-        assert.deepStrictEqual(cloudflareGrantWidthsFor(a), ["exact", "anyOperation"], label)
+        assert.deepStrictEqual(cloudflareGrantWidthsFor(a), ["exact", "anyOperation", ...(wantResource.startsWith("ruleset") ? ["anyInZone" as const] : [])], label)
         const exact = grantOf(a, "exact")
         assert.strictEqual(exact.scope.targets.resource, wantResource, label)
         assert.deepStrictEqual(yield* covered(exact, authorize(target)), [{ id: "g1", count: 1 }], label)
@@ -407,8 +407,9 @@ describe("grants", () => {
       assert.deepStrictEqual(cloudflareGrantWidthsFor(patchRename), ["exact"])
 
       // dns.record_delete anyOperation pins before.type ("A") and does not cover a TXT delete at the same name.
-      const anyDeleteA = grantOf(deleteA, "anyOperation")
-      assert.strictEqual(anyDeleteA.scope.targets.recordType, "A")
+      // No approval offers it, since it reaches only the same record again; a bundle may hold it.
+      assert.notInclude(cloudflareGrantWidthsFor(deleteA), "anyOperation")
+      const anyDeleteA: CloudflareGrant = { ...anyA, scope: { ...anyA.scope, action: "dns.record_delete" } }
       const txtDeleteResolver = fakeCloudflare((url) => {
         if (url === `${api}/zones/${zone}`) return zoneAnswer
         if (url === `${api}/zones/${zone}/dns_records/${recordId}`) {
@@ -970,13 +971,59 @@ describe("the retry request", () => {
     assert.notStrictEqual(digest(upload("----formdata-undici-0222", "jwt-2", "export default { x: 1 }")), first)
   })
 
-  it("keeps body_sha256 for a cut body and a body with nothing to take out", () => {
-    assert.strictEqual(cloudflareRetryRequest({ ...upload("b1", "j", "c"), body_truncated: true }), undefined)
-    assert.strictEqual(cloudflareRetryRequest(real("kv.write")), undefined)
-    const sent: Sent = { method: "POST", url: `${A}/d1/database`, body: { name: "app-db" } }
-    assert.strictEqual(cloudflareRetryRequest(authorize(sent)), undefined)
-    assert.strictEqual(utf8("x").length, 1)
+  const create = (body: string, headers: Readonly<Record<string, string>> = {}) =>
+    authorize({ method: "POST", url: `${A}/d1/database`, body, headers: { "content-type": "application/json", ...headers } })
+  const sha = (n: number) => String(n).repeat(64)
+  const print = (call: AuthorizeRequest) => callFingerprint(call, "cloudflare-main", cloudflareRetryRequest(call), new Uint8Array(32))
+
+  it("keeps body_sha256 for a body it cannot read whole as strict JSON or a form", () => {
+    const cut = { ...create('{ "name": "app-db" }'), body_truncated: true }
+    for (const call of [cut, { ...upload("b1", "j", "c"), body_truncated: true }, real("kv.write"), create('{"name":'), create('{"name":"a","name":"b"}'), create('{"n":9007199254740993}'), real("worker.delete")]) {
+      assert.deepStrictEqual(cloudflareRetryRequest(call), { headers: call.headers, body: undefined })
+    }
   })
+
+  it.effect("ignores the client's run headers in any case, on JSON, a form and a body it cannot read", () =>
+    Effect.gen(function* () {
+      const bodies = [create('{"name":"app-db"}'), upload("b1", "j", "c"), real("kv.write"), { ...create('{"name":"app-db"}'), body_truncated: true }]
+      for (const call of bodies) {
+        const run = (headers: Readonly<Record<string, string>>) => print({ ...call, headers: { ...call.headers, ...headers } })
+        const first = yield* run({ "user-agent": "wrangler/4.1", "wrangler-session-id": "a" })
+        assert.strictEqual(yield* run({ "User-Agent": "wrangler/4.2", "Wrangler-Session-Id": "b" }), first)
+        assert.strictEqual(yield* run({}), first)
+      }
+    }),
+  )
+
+  it.effect("reads JSON whatever its key order and whitespace, and tells every key and value apart", () =>
+    Effect.gen(function* () {
+      const record = (body: string) => authorize({ method: "POST", url: `${Z}/dns_records`, body, headers: { "content-type": "application/json" } })
+      const first = record('{"name":"app-db","data":{"a":1,"b":[1,2]}}')
+      const print1 = yield* print({ ...first, body_sha256: sha(1) })
+      assert.strictEqual(yield* print({ ...record('{ "data": { "b": [1, 2], "a": 1 },\n "name": "app-db" }'), body_sha256: sha(2) }), print1)
+      for (const other of ['{"name":"app-dc","data":{"a":1,"b":[1,2]}}', '{"name":"app-db","data":{"a":1,"b":[2,1]}}', '{"name":"app-db","data":{"a":"1","b":[1,2]}}', '{"name":"app-db","tags":{"a":1,"b":[1,2]}}']) {
+        assert.notStrictEqual(yield* print({ ...record(other), body_sha256: sha(2) }), print1, other)
+      }
+      // A cut body or one that is not strict JSON is never rewritten: its own digest stands.
+      for (const kept of [{ ...first, body_truncated: true }, record('{"name":"a","name":"b"}')]) {
+        assert.notStrictEqual(yield* print({ ...kept, body_sha256: sha(1) }), yield* print({ ...kept, body_sha256: sha(2) }))
+      }
+    }),
+  )
+
+  it.effect("keeps every other header, the credential, the method and the URL", () =>
+    Effect.gen(function* () {
+      const base = create('{"name":"app-db"}', { "if-match": '"1"', "cf-r2-jurisdiction": "eu", "x-custom": "1", "x-auth-email": "a@example.com", authorization: "Bearer a", "content-length": "17", "content-md5": "a", "if-none-match": "a" })
+      const first = yield* print(base)
+      for (const name of Object.keys(base.headers)) {
+        const value = name === "content-type" ? "application/json; charset=utf-8" : `${base.headers[name]}2`
+        assert.notStrictEqual(yield* print({ ...base, headers: { ...base.headers, [name]: value } }), first, name)
+      }
+      assert.notStrictEqual(yield* print({ ...base, url: `${base.url}?x=1` }), first)
+      assert.notStrictEqual(yield* callFingerprint(base, "cloudflare-other", cloudflareRetryRequest(base), new Uint8Array(32)), first)
+      assert.notStrictEqual(yield* print({ ...base, method: "PUT" }), first)
+    }),
+  )
 })
 
 describe("anyResource grant width and per-width caps", () => {

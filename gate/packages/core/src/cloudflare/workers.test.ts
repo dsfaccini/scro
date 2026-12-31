@@ -15,7 +15,7 @@ import { cloudflareDefaultPolicy, type CloudflarePolicy, evaluateCloudflare } fr
 import { cloudflareAskedAction, cloudflareGrantOffer, cloudflarePresenter } from "./present"
 import { A, account, api, authorize, envelope, fakeCloudflare, form, formHeaders, metadata, module, Z, zone, zoneAnswer } from "./requests.fixture"
 import { cloudflarePolicyEnds, cloudflareSelectable, cloudflareStopAskingFor } from "./stop-asking"
-import { cloudflareSeveralWorkersActions, cloudflareWorkerDimension, cloudflareWorkerPrefixSamples, withCloudflareWorkerRules } from "./workers"
+import { cloudflareWorkerDimension, cloudflareWorkerPrefixSamples, withCloudflareWorkerRules } from "./workers"
 
 const deploy = (script: string, inAccount = A) =>
   authorize({ method: "PUT", url: `${inAccount}/workers/scripts/${script}`, body: form([metadata({ main_module: "index.js", bindings: [] }), module]), headers: formHeaders })
@@ -80,7 +80,7 @@ describe("a Cloudflare grant of several Workers", () => {
       assert.isFalse(decodes({ ...scope, resources: ["worker/api", "worker/\u0430pi"] }), "a look-alike")
       assert.isFalse(decodes({ ...scope, resources: Array.from({ length: maxSelectedValues + 1 }, (_, i) => `worker/w${String(i).padStart(2, "0")}`) }), "too many")
       assert.isFalse(decodes({ ...scope, targets: { ...scope.targets, resource: "worker/api" } }), "both")
-      assert.isFalse(decodes({ ...scope, action: "worker.delete" }), "a delete")
+      assert.isFalse(decodes({ ...scope, action: "worker.preview" }), "another action")
       assert.isFalse(decodes({ ...scope, width: "anyResource" }), "another width")
     }),
   )
@@ -146,7 +146,7 @@ describe("a Cloudflare grant of several Workers", () => {
 })
 
 describe("the Workers a request may also name", () => {
-  it.effect("are those the policy asks about, on a deploy and never on a delete", () =>
+  it.effect("are those the policy asks about, on a deploy and on a delete", () =>
     Effect.gen(function* () {
       const policy = withRules([
         { action: "worker.deploy", account, resource: "worker/locked", mode: "deny" },
@@ -154,7 +154,8 @@ describe("the Workers a request may also name", () => {
       ])
       const known = ["worker/web", "worker/api", "worker/locked", "worker/free", "worker/*", "d1/x"]
       assert.deepStrictEqual(cloudflareSelectable(policy, yield* intentOf(policy, deploy("api")), known), ["worker/web"])
-      assert.deepStrictEqual(cloudflareSelectable(policy, yield* intentOf(policy, remove("api")), known), [])
+      assert.deepStrictEqual(cloudflareSelectable(policy, yield* intentOf(policy, remove("api")), known), ["worker/free", "worker/locked", "worker/web"])
+      assert.deepStrictEqual(cloudflareSelectable(withRules([{ action: "worker.delete", account, resource: "worker/web", mode: "deny" }]), yield* intentOf(policy, remove("api")), known), ["worker/free", "worker/locked"])
     }),
   )
 
@@ -203,8 +204,27 @@ describe("the Workers a request may also name", () => {
       { action: "worker.deploy", account, resource: "worker/api", mode: "allow" },
       { action: "worker.deploy", account, resource: "worker/web", mode: "allow" },
     ])
-    assert.notInclude([...cloudflareSeveralWorkersActions], "worker.delete")
   })
+
+  it.effect("delete together in one grant that names each, and covers no other", () =>
+    Effect.gen(function* () {
+      const intent = yield* intentOf(cloudflareDefaultPolicy, remove("api"))
+      const scope = scopeOf(yield* actionOf(remove("api")), ["worker/web"])
+      assert.deepStrictEqual(scope.resources, ["worker/api", "worker/web"])
+      const covers = (action: Effect.Success<ReturnType<typeof actionOf>>) => cloudflareGrantCovers(cloudflareDefaultPolicy, { id: "g", scope, createdAt: now, used: 0 }, { agentId: "laptop", action, now })
+      assert.deepStrictEqual([covers(yield* actionOf(remove("api"))), covers(yield* actionOf(remove("web"))), covers(yield* actionOf(remove("docs"))), covers(yield* actionOf(deploy("web")))], [true, true, false, false])
+      const offer = cloudflareGrantOffer(cloudflareDefaultPolicy, intent, ["worker/web"])
+      assert.strictEqual(offer?.choices.find((c) => c.width === "anyOperation")?.label, "Delete the Workers api and web")
+      // Signed deletes leave no name behind, and a waiting delete is offered beside another delete only.
+      assert.deepStrictEqual(cloudflareWorkerDimension.ofScope(scope), [])
+      assert.deepStrictEqual(cloudflareWorkerDimension.ofPolicy(withRules([{ action: "worker.delete", account, resource: "worker/old", mode: "allow" }])), [])
+      const [deleting, deploying] = [yield* intentOf(cloudflareDefaultPolicy, remove("web")), yield* intentOf(cloudflareDefaultPolicy, deploy("web"))]
+      const { ofWaiting } = cloudflareWorkerDimension
+      assert.deepStrictEqual(ofWaiting?.(deleting, intent), [{ partition: account, value: "worker/web" }])
+      assert.deepStrictEqual(ofWaiting?.(deploying, intent), [])
+      assert.deepStrictEqual(ofWaiting?.(deleting, deploying), [])
+    }),
+  )
 })
 
 describe("a Cloudflare grant of a bundle member", () => {

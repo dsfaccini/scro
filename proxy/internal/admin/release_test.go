@@ -235,6 +235,37 @@ func TestCustomRequestDecideAndKindCheck(t *testing.T) {
 	status, resp := e.act(add, first.cred, nil, map[string]any{"sealed": sealed, "request": delReqID})
 	wantError(t, "adding with a delete request id", status, resp, 404, "not_found")
 
+	// Passing a mismatched host, rule, or preset id fails closed with 400 and leaves the custom request open.
+	wrongRuleAllow := []allowlist.Rule{{Host: "api.example.com", Methods: []string{"POST"}, Path: "/v1/app-*"}}
+	wrongHostAllow := []allowlist.Rule{{Host: "other.example.com", Methods: []string{"GET"}, Path: "/v1/app-*"}}
+	wrongHostInject := []store.Injection{{Host: "other.example.com", Scheme: store.SchemeBearer}}
+	for name, bad := range map[string]struct {
+		id     string
+		allow  []allowlist.Rule
+		inject []store.Injection
+	}{
+		"wrong preset id": {id: "openai-c1234567", allow: allow, inject: inject},
+		"wrong rule":      {id: "custom-w1234567", allow: wrongRuleAllow, inject: inject},
+		"wrong host":      {id: "custom-h1234567", allow: wrongHostAllow, inject: wrongHostInject},
+	} {
+		be, bc, err := vault.SealToKey(e.sealKey(), vault.AddInfo(bad.id), []byte("example-secret-mismatch-0123"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bsum := vault.SealedSHA256(be, bc)
+		badAdd := map[string]any{
+			"kind": admin.KindCredentialAdd, "id": bad.id, "sealed_sha256": hex.EncodeToString(bsum[:]),
+			"allow": bad.allow, "deny": []allowlist.Rule{}, "inject": bad.inject, "gate": "", "group": "",
+			"env": []string{"EXAMPLE_API_KEY"}, "placeholder": "scro-" + bad.id, "label": "Mismatch",
+		}
+		badSealed := map[string]any{"enc": webauthn.Base64URL(be), "ciphertext": webauthn.Base64URL(bc)}
+		status, resp = e.act(badAdd, first.cred, nil, map[string]any{"sealed": badSealed, "request": reqID})
+		wantError(t, name, status, resp, 400, "bad_request")
+		if st, view := e.do("GET", path, nil); st != 200 || view["answered"] != false || view["decided"] != false {
+			t.Fatalf("%s unexpectedly changed custom request: %d %v", name, st, view)
+		}
+	}
+
 	// Storing for no tokens still decides the custom request, freeing its slot and stopping later rejection.
 	e.mustAct(add, first.cred, nil, map[string]any{"sealed": sealed, "request": reqID})
 	if status, view := e.do("GET", path, nil); status != 200 || view["answered"] != true || view["decided"] != true {

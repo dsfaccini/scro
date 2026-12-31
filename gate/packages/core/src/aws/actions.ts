@@ -261,24 +261,44 @@ export const awsActions: Readonly<Record<AwsActionName, AwsActionMeta>> = {
     "Deleting S3 objects or changing retention can lose data, so grants stay capped at 1 h and 20 uses.",
   ),
   "ec2.data_read": loophole(
-    ask("Read EC2 data whose output can hold secrets: instance passwords, user data, VPN keys, client configs, console output or presigned URLs"),
+    ask(
+      "Read EC2 data whose output can hold secrets: instance passwords, user data, VPN keys, client configs, console output or presigned URLs",
+      hour20,
+      "EC2 data can hold credentials usable outside scro, so grants stay capped at 1 h and 20 uses.",
+    ),
     valueRisk,
     "Avoid storing secrets in user data or instance consoles, and scope the rule only to specific non-sensitive operations or instances.",
   ),
-  "ec2.instance_write": ask("Launch, start, stop, reboot, terminate or modify EC2 instances, fleets or launch templates"),
+  "ec2.instance_write": ask(
+    "Launch, start, stop, reboot, terminate or modify EC2 instances, fleets or launch templates",
+    min15_10,
+    "Each repeat can launch or stop paid instances, so grants stay capped at 15 min and 10 uses.",
+  ),
   "ec2.network_write": loophole(
-    ask("Create, change or delete EC2 security groups, rules, VPCs, subnets, route tables, interfaces or Elastic IPs"),
+    ask(
+      "Create, change or delete EC2 security groups, rules, VPCs, subnets, route tables, interfaces or Elastic IPs",
+      min15_10,
+      "Network changes decide what can reach an instance, so grants stay capped at 15 min and 10 uses.",
+    ),
     "Opening ingress to 0.0.0.0/0 or ::/0 exposes instances directly to the internet, outside scro.",
     "Restrict ingress CIDRs to specific private subnets or allowlisted addresses instead of 0.0.0.0/0 or ::/0.",
   ),
-  "ec2.storage_write": ask("Create, attach, detach, copy, modify, register or delete EC2 volumes, snapshots or AMIs"),
+  "ec2.storage_write": ask(
+    "Create, attach, detach, copy, modify, register or delete EC2 volumes, snapshots or AMIs",
+    min15_10,
+    "Storage changes can lose data or add cost, so grants stay capped at 15 min and 10 uses.",
+  ),
   "ec2.key_pair_write": ask("Import a public SSH key pair or delete an EC2 key pair"),
   "ec2.key_pair_mint": loophole(
     deny("Create an EC2 key pair, which returns an SSH private key"),
     "The response carries a private SSH key that grants access to instances outside scro.",
     "Generate a key pair locally and call ImportKeyPair with the public key, or use SSM Session Manager.",
   ),
-  "ec2.tag_write": ask("Create or delete tags on EC2 resources"),
+  "ec2.tag_write": ask(
+    "Create or delete tags on EC2 resources",
+    hour20,
+    "IAM policies can depend on tags, so grants stay capped at 1 h and 20 uses.",
+  ),
   "ec2.policy_write": loophole(
     ask("Change EC2 sharing, launch permissions, network interface permissions or public access block settings for AMIs or snapshots"),
     resourcePolicyRisk,
@@ -334,6 +354,15 @@ export const awsHighImpactActions: ReadonlyArray<AwsActionName> = [
 /** Whether an agent's proposal may not make `action` `allow`: a high-impact action, a `deny` row or a locked one. */
 export const isAwsHighImpact = (action: AwsActionName): boolean =>
   awsActions[action].defaultMode === "deny" || awsHighImpactActions.includes(action)
+
+/** The EC2 actions a grant may cover, only for a request whose settings the classifier could pin (`AwsActionFacts.settings`; C-aws-ec2-grant-settings). */
+export const ec2GrantActions: ReadonlyArray<AwsActionName> = [
+  "ec2.data_read",
+  "ec2.instance_write",
+  "ec2.network_write",
+  "ec2.storage_write",
+  "ec2.tag_write",
+]
 
 /** The policy rows, where every permission-management operation lands (§2). */
 export const policyRows: ReadonlyArray<AwsActionName> = [

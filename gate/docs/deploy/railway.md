@@ -100,7 +100,7 @@ From the root of a scro checkout of the release, with the Railway CLI
 logged in:
 
 ```sh
-SCRO_VERSION=v0.12.1
+SCRO_VERSION=v0.14.0
 git clone --branch "$SCRO_VERSION" https://github.com/dsfaccini/scro ~/scro
 cd ~/scro
 ```

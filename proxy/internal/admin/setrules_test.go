@@ -288,6 +288,25 @@ func TestSetRulesGate(t *testing.T) {
 	if c, _ := e.store.Credential(custom); c.Gate != "cloudflare" || c.Group != "" {
 		t.Fatalf("%s after set_rules: gate %q, group %q", custom, c.Gate, c.Group)
 	}
+	// A credential whose gated host lives only in ask rules gains the gate too.
+	const askOnlyID = "custom-askgate1"
+	askCT, _ := vault.SealCredential(vaultKey, askOnlyID, []byte("sk-ask-gate"))
+	askSum := sha256.Sum256(askCT)
+	e.mustAct(map[string]any{"kind": admin.KindCredentialPut, "id": askOnlyID, "ciphertext_sha256": hex.EncodeToString(askSum[:]),
+		"allow": example, "deny": []allowlist.Rule{}, "inject": exampleBearer, "gate": "", "group": "", "env": []string{}},
+		first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(askCT)})
+	badAskGate := setRules(askOnlyID, []allowlist.Rule{}, []allowlist.Rule{}, gh0.Inject)
+	badAskGate["ask"] = gh0.Allow
+	badAskGate["gate"] = "cloudflare"
+	status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": badAskGate})
+	wantError(t, "ask-only wrong gate", status, resp, 400, "bad_request")
+	goodAskGate := setRules(askOnlyID, []allowlist.Rule{}, []allowlist.Rule{}, gh0.Inject)
+	goodAskGate["ask"] = gh0.Allow
+	goodAskGate["gate"] = "github"
+	e.mustAct(goodAskGate, first.cred, nil, nil)
+	if c, _ := e.store.Credential(askOnlyID); c.Gate != "github" {
+		t.Fatalf("%s after ask-only set_rules: gate %q, want github", askOnlyID, c.Gate)
+	}
 }
 
 // TestSetRulesLlmGate (C366, C-llm-gate): an ungated Tier-1 credential

@@ -13,6 +13,7 @@ import {
   unshownLimit,
   unshownNameLength,
   unshownProblem,
+  wholeBody,
   type ViewItem,
   type ViewSection,
 } from "@scro/core"
@@ -342,8 +343,20 @@ export function GateApprovalDeciding({
   const chips = (detail.targetChips ?? []).filter((chip) => chip.tone === "warning")
   const contextLines = detail.context
   const isGroupedCloudflare = detail.gate === "cloudflare" && contextLines !== undefined && contextLines.length > 0
-  const hasUploadCut = isGroupedCloudflare && contextLines.some((line) => line.label === "Upload cut")
-  const filteredIntentFacts = hasUploadCut ? intentFacts.filter((f) => f.key !== unshownKey) : intentFacts
+  const truncatedUploadMessage = "Part of this upload was too large for scro to read. The code may reach more than is listed."
+  const isWarnOrDangerLine = (line: { readonly tone: "info" | "warning" | "danger" }): boolean =>
+    line.tone === "warning" || line.tone === "danger"
+  const hasUploadCut =
+    isGroupedCloudflare &&
+    contextLines.some(
+      (line) =>
+        line.label === "Upload cut" &&
+        isWarnOrDangerLine(line) &&
+        line.text === truncatedUploadMessage,
+    )
+  const filteredIntentFacts = hasUploadCut
+    ? intentFacts.filter((f) => !(f.key === unshownKey && f.value === wholeBody))
+    : intentFacts
   const contextToneByKey = new Map<string, "info" | "warning" | "danger">(
     (contextLines ?? []).map((line) => [`${line.label}\0${line.text}`, line.tone]),
   )
@@ -375,6 +388,64 @@ export function GateApprovalDeciding({
     label.startsWith("Withheld by policy")
   const findingItems = rest.filter((section) => section.findings).flatMap((section) => section.items)
   const legacyLoopholes = findingItems.filter((resolved) => resolved.factKey?.startsWith("loophole:") === true)
+  const renderedContextLines = isGroupedCloudflare ? contextLines.filter((line) => !skippedContextLine(line.label)) : []
+  const elevatedStoreBindingRe =
+    /^(?:The code can reach the|The code keeps the live Worker's) (?:"(?:hyperdrive|ai_search_namespace|ai_search|agent_memory|ai)"|Hyperdrive|AI Search namespace|AI Search|AI|Agent Memory)(?:\s|$)/i
+  const isStoreBindingLabel = (label: string): boolean =>
+    label === "Finding: Store binding" || label === "Finding: Kept store binding"
+  const isElevatedStoreBinding = (label: string, val: string): boolean =>
+    isStoreBindingLabel(label) && (elevatedStoreBindingRe.test(val) || elevatedStoreBindingRe.test(revealInvisible(val)))
+  const isSecretBindingLabel = (label: string): boolean =>
+    label === "Finding: Secret binding" || label === "Finding: Kept secret binding"
+  const matchesRenderedContext = (label: string, rawVal: string): boolean => {
+    const revLabel = revealInvisible(label)
+    const revVal = revealInvisible(rawVal)
+    return renderedContextLines.some(
+      (line) => (line.label === label || line.label === revLabel) && (line.text === rawVal || line.text === revVal),
+    )
+  }
+  const nonFallbackFindings = isGroupedCloudflare
+    ? findingItems.filter(
+        (found) => found.factKey?.startsWith("loophole:") !== true && !matchesRenderedContext(found.item.label, valueText(found.value)),
+      )
+    : []
+  const routineStoreCount = nonFallbackFindings.filter(
+    (found) => isStoreBindingLabel(found.item.label) && !isElevatedStoreBinding(found.item.label, valueText(found.value)),
+  ).length
+  const elevatedStoreCount = nonFallbackFindings.filter((found) =>
+    isElevatedStoreBinding(found.item.label, valueText(found.value)),
+  ).length
+  const secretBindingCount = nonFallbackFindings.filter((found) => isSecretBindingLabel(found.item.label)).length
+  const hasCountMatch = (label: string, pattern: RegExp, requireWarn: boolean, expected: number, allowGreater: boolean): boolean =>
+    isGroupedCloudflare &&
+    expected > 0 &&
+    contextLines.some((line) => {
+      if (line.label !== label) return false
+      if (requireWarn && !isWarnOrDangerLine(line)) return false
+      const match = pattern.exec(line.text)
+      if (match?.[1] === undefined) return false
+      const count = Number(match[1])
+      return allowGreater ? count >= expected : count === expected
+    })
+  const hasGroupedStores = hasCountMatch("Stores", /^The code can reach ([1-9]\d*) stores?: /, false, routineStoreCount, false)
+  const hasGroupedElevated = hasCountMatch(
+    "Hyperdrive & AI",
+    /^The code can use ([1-9]\d*) elevated bindings?: /,
+    true,
+    elevatedStoreCount,
+    true,
+  )
+  const hasGroupedSecrets = hasCountMatch("Secrets", /^The code can read ([1-9]\d*) secrets?: /, true, secretBindingCount, false)
+  const unshownCloudflareFindings = isGroupedCloudflare
+    ? nonFallbackFindings.filter((found) => {
+        const rawVal = valueText(found.value)
+        if (isElevatedStoreBinding(found.item.label, rawVal)) return !hasGroupedElevated
+        if (isStoreBindingLabel(found.item.label)) return !hasGroupedStores
+        if (isSecretBindingLabel(found.item.label)) return !hasGroupedSecrets
+        if (found.item.label === "Finding: Bindings not read") return !hasUploadCut
+        return true
+      })
+    : []
   const primaryPreviewOf = (items: ReadonlyArray<ResolvedItem>): string | undefined => {
     const promptItem = items.find((resolved) => resolved.factKey === "llm:latest-user" || resolved.item.ref.startsWith("/agentText/"))
     if (promptItem === undefined) return undefined
@@ -404,14 +475,21 @@ export function GateApprovalDeciding({
           {Result.isSuccess(intent) && <UnshownNotice facts={filteredIntentFacts} includePayloadCaveats={!caveatsInsidePayload} />}
           {isGroupedCloudflare
             ? [
-                ...contextLines
-                  .filter((line) => !skippedContextLine(line.label))
-                  .map((line, i) => (
-                    <AskNote key={`ctx:${i}:${line.label}`} tone={line.tone}>
-                      <span className="visually-hidden">{revealInvisible(line.label)}: </span>
-                      {revealInvisible(line.text)}
+                ...renderedContextLines.map((line, i) => (
+                  <AskNote key={`ctx:${i}:${line.label}`} tone={line.tone}>
+                    <span className="visually-hidden">{revealInvisible(line.label)}: </span>
+                    {revealInvisible(line.text)}
+                  </AskNote>
+                )),
+                ...unshownCloudflareFindings.map((found) => {
+                  const tone = toneForFinding(found.item.label, valueText(found.value))
+                  return (
+                    <AskNote key={found.item.ref} tone={tone}>
+                      <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>
+                      <ItemValue {...values} {...found} />
                     </AskNote>
-                  )),
+                  )
+                }),
                 ...legacyLoopholes.map((found) => (
                   <AskNote key={found.item.ref} tone="warning">
                     <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>

@@ -76,7 +76,7 @@ and repeats:
 - A locked action, an action whose `grantCap` is `none`
   (`scro policy actions --gate GATE --json`), such as GitHub's `tag.push`,
   `release.publish` and `workflow.dispatch`, and an action the policy denies
-  cannot join, nor can `llm` and PostgreSQL actions. scro refuses the proposal,
+  cannot join, nor can `llm`, PostgreSQL and generic gate actions. scro refuses the proposal,
   exit 3, and names each.
 - `--allow-sensitive` drops the sensitive-file exclusion, and marks the
   template high-impact. Pass it only when the task changes such files, and say
