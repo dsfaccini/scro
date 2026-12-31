@@ -310,11 +310,52 @@ const declaredOf = (models: ReadonlyArray<AwsServiceModel>): Declared => {
 
 const headerTokenPattern = /^[a-z0-9!#$%&'*+.^_`|~-]+$/
 
-const hasCborMediaType = (value: string): boolean =>
-  value.split(",").some((part) => {
-    const media = (part.split(";", 1)[0] ?? "").trim().toLowerCase()
+/**
+ * Splits an HTTP media-range header value on unquoted commas per RFC 9110
+ * §12.5.1 and §5.6.4, respecting backslash escapes inside quoted strings.
+ * Returns `undefined` if a quoted string is unclosed or ends with a dangling
+ * escape backslash.
+ */
+const splitMediaRanges = (value: string): ReadonlyArray<string> | undefined => {
+  const parts: Array<string> = []
+  let start = 0
+  let inQuote = false
+  let escaped = false
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    if (inQuote) {
+      if (escaped) {
+        escaped = false
+      } else if (c === 0x5c /* \\ */) {
+        escaped = true
+      } else if (c === 0x22 /* " */) {
+        inQuote = false
+      }
+      continue
+    }
+    if (c === 0x22 /* " */) {
+      inQuote = true
+    } else if (c === 0x2c /* , */) {
+      parts.push(value.slice(start, i))
+      start = i + 1
+    }
+  }
+  if (inQuote || escaped) return undefined
+  parts.push(value.slice(start))
+  return parts
+}
+
+const hasCborMediaType = (value: string): boolean => {
+  const parts = splitMediaRanges(value)
+  if (parts === undefined) return true
+  return parts.some((part) => {
+    const semi = part.indexOf(";")
+    const rawMedia = semi === -1 ? part : part.slice(0, semi)
+    if (rawMedia.includes('"')) return true
+    const media = rawMedia.replace(/^[ \t]+|[ \t]+$/g, "").toLowerCase()
     return media === "application/cbor" || media.endsWith("+cbor")
   })
+}
 
 const isPrintableAscii = (value: string): boolean => {
   for (let i = 0; i < value.length; i++) {

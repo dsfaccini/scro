@@ -147,13 +147,58 @@ func headerValues(h http.Header, lower string) []string {
 	return out
 }
 
+// splitMediaRanges splits an HTTP media-range header value on unquoted commas
+// per RFC 9110 §12.5.1 and §5.6.4, respecting backslash escapes inside quoted
+// strings. ok is false if a quoted string is unclosed or ends with a dangling
+// escape backslash.
+func splitMediaRanges(value string) ([]string, bool) {
+	var parts []string
+	start := 0
+	inQuote := false
+	escaped := false
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if inQuote {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inQuote = false
+			}
+			continue
+		}
+		if c == '"' {
+			inQuote = true
+		} else if c == ',' {
+			parts = append(parts, value[start:i])
+			start = i + 1
+		}
+	}
+	if inQuote || escaped {
+		return nil, false
+	}
+	parts = append(parts, value[start:])
+	return parts, true
+}
+
 // hasCBORMediaType reports whether any value in values names application/cbor
-// or a +cbor structured syntax media type (case-insensitive), checking each
-// comma-separated media range and ignoring parameters after ';'.
+// or a +cbor structured syntax media type (case-insensitive), splitting media
+// ranges on unquoted commas per RFC 9110 §12.5.1 / §5.6.4 and ignoring
+// parameters after ';'. Malformed quoting (unclosed quote, dangling backslash
+// escape, or a quote in the media-type portion before ';') fails closed by
+// returning true.
 func hasCBORMediaType(values []string) bool {
 	for _, v := range values {
-		for _, part := range strings.Split(v, ",") {
+		parts, ok := splitMediaRanges(v)
+		if !ok {
+			return true
+		}
+		for _, part := range parts {
 			mt, _, _ := strings.Cut(part, ";")
+			if strings.ContainsRune(mt, '"') {
+				return true
+			}
 			mt = strings.ToLower(strings.Trim(mt, " \t"))
 			if mt == "application/cbor" || strings.HasSuffix(mt, "+cbor") {
 				return true

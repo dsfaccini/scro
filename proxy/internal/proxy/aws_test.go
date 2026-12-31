@@ -219,6 +219,11 @@ func checkAWSRefusal(t *testing.T, host string, r result, kind refusal) {
 		t.Fatalf("status %d, want %d (%q)", r.status, spec.status, r.body)
 	}
 	want := strings.SplitN(spec.reason, "{route}", 2)[0]
+	if kind == refAWSProtocol {
+		if row, ok := sigv4.Lookup(host); ok {
+			want = strings.TrimPrefix(awsProtocolMessage(row), "scro: ")
+		}
+	}
 	code := "AccessDenied"
 	if spec.status >= 500 {
 		code = "ServiceUnavailable"
@@ -750,6 +755,85 @@ func TestAWSRefusalsRPCPath(t *testing.T) {
 			checkAWSRefusal(t, c.host, h.awsDo(c.host, c.req), refAWSProtocol)
 			if len(h.authorizeCalls()) != 0 || len(h.hits()) != 0 || h.state.opens != 0 {
 				t.Fatal("the gate, upstream or the vault was reached")
+			}
+		})
+	}
+}
+
+// TestAWSProtocolRefusalMessages verifies that refAWSProtocol advises / only
+// for RPC protocols (query, EC2, json) and advises keeping the REST operation
+// path (without advising /) for REST protocols (REST-XML, REST-JSON).
+func TestAWSProtocolRefusalMessages(t *testing.T) {
+	t.Parallel()
+	const bedrockHost = "bedrock.us-east-1.amazonaws.com"
+	for name, c := range map[string]struct {
+		host     string
+		req      string
+		wantText string
+		wantRoot bool
+	}{
+		"IAM RPC advises root path": {
+			host:     awsIAM,
+			req:      "POST / HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\nContent-Length: 0\r\n\r\n",
+			wantText: "scro: " + refusals[refAWSProtocol].reason,
+			wantRoot: true,
+		},
+		"Secrets Manager RPC advises root path": {
+			host:     awsSecrets,
+			req:      "POST / HTTP/1.1\r\nHost: {host}\r\nSmithy-Protocol: rpc-v2-cbor\r\nContent-Length: 2\r\n\r\n{}",
+			wantText: "scro: " + refusals[refAWSProtocol].reason,
+			wantRoot: true,
+		},
+		"S3 GetObject REST-XML preserves operation path": {
+			host:     awsS3,
+			req:      "GET /my-bucket/object HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\n\r\n",
+			wantText: "scro: " + awsProtocolRESTReason,
+			wantRoot: false,
+		},
+		"Bedrock ListFoundationModels REST-JSON preserves operation path": {
+			host:     bedrockHost,
+			req:      "GET /foundation-models HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\n\r\n",
+			wantText: "scro: " + awsProtocolRESTReason,
+			wantRoot: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			addAWS(h)
+			if c.host == bedrockHost {
+				addSigV4(h, "aws-bedrock", bedrockHost)
+			}
+			r := h.awsDo(c.host, c.req)
+			checkAWSRefusal(t, c.host, r, refAWSProtocol)
+			var gotMsg string
+			switch c.host {
+			case awsIAM:
+				if !strings.Contains(r.body, "<Message>"+xmlText(c.wantText)+"</Message>") {
+					t.Fatalf("unexpected query message: %q", r.body)
+				}
+				gotMsg = c.wantText
+			case awsS3:
+				if !strings.Contains(r.body, "<Message>"+xmlText(c.wantText)+"</Message>") {
+					t.Fatalf("unexpected rest-xml message: %q", r.body)
+				}
+				gotMsg = c.wantText
+			default:
+				var body struct {
+					Message string `json:"message"`
+				}
+				if err := json.Unmarshal([]byte(r.body), &body); err != nil {
+					t.Fatalf("decode json body %q: %v", r.body, err)
+				}
+				if body.Message != c.wantText {
+					t.Fatalf("message = %q, want %q", body.Message, c.wantText)
+				}
+				gotMsg = body.Message
+			}
+			if c.wantRoot != strings.Contains(gotMsg, "on /") {
+				t.Fatalf("message %q: contains 'on /' = %v, want %v", gotMsg, strings.Contains(gotMsg, "on /"), c.wantRoot)
+			}
+			if !c.wantRoot && !strings.Contains(gotMsg, "REST operation path") {
+				t.Fatalf("REST message %q does not advise preserving the REST operation path", gotMsg)
 			}
 		})
 	}

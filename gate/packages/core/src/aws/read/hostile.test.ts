@@ -209,6 +209,14 @@ const corpus: ReadonlyArray<readonly [name: string, call: ReadableCall, code: st
   ["accept application/cbor on query", headers(captured("iam GetRole"), { accept: "application/cbor" }), "unsupported-protocol"],
   ["accept +cbor on json", headers(captured("secretsmanager GetSecretValue"), { accept: "application/json, application/vnd.foo+cbor;q=0.8" }), "unsupported-protocol"],
   ["accept application/cbor on s3", headers(captured("s3 GetObject"), { accept: "APPLICATION/CBOR" }), "unsupported-protocol"],
+  ["accept escaped backslash then cbor media range", headers(captured("s3 GetObject"), { accept: 'application/json; profile="a\\\\", application/cbor' }), "unsupported-protocol"],
+  ["accept quoted comma then +cbor media range", headers(captured("s3 GetObject"), { accept: 'application/json; profile="a,b", application/vnd.amazon+cbor' }), "unsupported-protocol"],
+  ["accept unclosed quote fails closed", headers(captured("s3 GetObject"), { accept: 'application/json; profile="unclosed' }), "unsupported-protocol"],
+  ["accept trailing backslash in quote fails closed", headers(captured("s3 GetObject"), { accept: 'application/json; profile="trailing\\' }), "unsupported-protocol"],
+  ["accept quoted media type fails closed", headers(captured("s3 GetObject"), { accept: '"application/cbor"' }), "unsupported-protocol"],
+  ["content-type unclosed quote off s3 fails closed", headers(captured("bedrock-runtime Converse"), { "content-type": 'application/json; profile="unclosed' }), "unsupported-protocol"],
+  ["content-type quoted comma with cbor on bedrock is content-type not unsupported-protocol", headers(captured("bedrock-runtime Converse"), { "content-type": 'application/json; profile="a,application/cbor"' }), "content-type"],
+  ["content-type quoted comma with cbor on iam is content-type not unsupported-protocol", headers(captured("iam GetRole"), { "content-type": 'application/json; profile="a,application/cbor"' }), "content-type"],
   ["content-type application/cbor on query", headers(captured("iam GetRole"), { "content-type": "application/cbor" }), "unsupported-protocol"],
   ["content-type +cbor on json", headers(captured("secretsmanager GetSecretValue"), { "content-type": "application/vnd.aws+cbor" }), "unsupported-protocol"],
   ["content-type application/cbor on rest-json", headers(captured("bedrock-runtime Converse"), { "content-type": "application/cbor" }), "unsupported-protocol"],
@@ -354,6 +362,19 @@ describe("hostile requests are Unclassified with their rule's code", () => {
   it("allows rest-json application/json; charset=utf-8 content-type", () => {
     const c = readOk(headers(captured("bedrock-runtime Converse"), { "content-type": "application/json; charset=utf-8" }))
     assert.strictEqual(c.operation.name, "Converse")
+  })
+
+  it("allows quoted media-type parameters mentioning cbor across RFC 9110 escapes", () => {
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: 'application/json; profile="a,application/cbor"' })), "ok:GetObject")
+    assert.strictEqual(
+      outcome(headers(captured("bedrock ListFoundationModels"), { accept: 'application/json; profile="a,application/cbor"' })),
+      "ok:ListFoundationModels",
+    )
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: 'application/json; profile="a\\"b,application/cbor"' })), "ok:GetObject")
+    assert.strictEqual(
+      outcome(headers(captured("s3 GetObject"), { accept: 'application/json; profile="a\\\\\\",application/cbor"' })),
+      "ok:GetObject",
+    )
   })
 
   it("allows an S3 object key shaped like an RPC v2 path with CBOR content-type", () => {
