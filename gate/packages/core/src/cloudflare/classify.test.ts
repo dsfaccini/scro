@@ -257,13 +257,13 @@ describe("targets", () => {
       method: "PUT",
       url: `${A}/workers/scripts/api/routes`,
       body: [
-        { pattern: "api.example.com/*", zone_id: zone, zone_name: "evil.com" },
+        { pattern: "api.example.com/*", zone_id: zone, zone_name: "Example.COM." },
         { pattern: "www.example.com/*", zone_id: zone },
       ],
     })
     assert.deepStrictEqual(
-      [routesWithZoneId.action, routesWithZoneId.zoneId, routesWithZoneId.zone, routesWithZoneId.unresolved, routesWithZoneId.unknown, routesWithZoneId.lookups],
-      ["worker.route_write", zone, undefined, ["zone"], [], [{ kind: "zone", zoneId: zone }]],
+      [routesWithZoneId.action, routesWithZoneId.zoneId, routesWithZoneId.zone, routesWithZoneId.unresolved, routesWithZoneId.unknown, routesWithZoneId.lookups, routesWithZoneId.routeZoneNames, routesWithZoneId.routeHosts],
+      ["worker.route_write", zone, undefined, ["zone"], [], [{ kind: "zone", zoneId: zone }], ["example.com"], ["api.example.com", "www.example.com"]],
     )
     const changeset = only({
       method: "POST",
@@ -284,18 +284,43 @@ describe("targets", () => {
     })
     assert.deepStrictEqual([domainUpdate.zoneId, domainUpdate.unresolved, domainUpdate.lookups], [zone, ["zone"], [{ kind: "zone", zoneId: zone }]])
 
-    // Conflicting or partial zone_ids fail closed with no lookup.
+    // Conflicting, partial, or invalid zone_ids fail closed with bad-value so they cannot downgrade to unknown: ["zone"].
     const otherZone = "1".repeat(32)
     for (const body of [
       [{ pattern: "a.example.com/*", zone_id: zone }, { pattern: "b.other.com/*", zone_id: otherZone }],
       [{ pattern: "a.example.com/*", zone_id: zone }, { pattern: "b.other.com/*" }],
       [{ pattern: "a.example.com/*", zone_id: "../bad" }],
+      [{ pattern: "a.example.com/*", zone_id: "" }],
       [{ pattern: "a.example.com/*", zone_id: "a".repeat(256) }],
-      [],
+      [{ pattern: "a.example.com/*", zone_id: zone, zone_name: "" }],
+      [{ pattern: "a.example.com/*", zone_id: zone, zone_name: "bad/zone" }],
+      [{ pattern: "a.example.com/*", zone_id: zone, zone_name: "example.com" }, { pattern: "b.other.com/*", zone_id: zone, zone_name: "other.com" }],
+      [{ pattern: "victim.com/*", zone_id: zone, zone_name: "example.com" }],
+      [{ pattern: "victim.com/*", zone_name: "example.com" }],
+      [{ pattern: "*example.com/*", zone_name: "example.com" }],
+      [{ pattern: "example.com@victim.com/*", zone_name: "example.com" }],
+      [{ pattern: `${"a".repeat(260)}.example.com/*`, zone_name: "example.com" }],
+      [{ pattern: "api.example.com/*", zone_name: "a".repeat(254) }],
+      [{ pattern: "", zone_id: zone }],
     ]) {
-      const a = only({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body })
-      assert.deepStrictEqual([a.zoneId, a.zone, a.unknown, a.lookups], [undefined, undefined, ["zone"], []], JSON.stringify(body))
+      assert.strictEqual(refused({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body }), "bad-value", JSON.stringify(body))
     }
+    assert.strictEqual(
+      refused({ method: "PUT", url: `${A}/workers/domains`, body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone, zone_name: "" } }),
+      "bad-value",
+    )
+    assert.strictEqual(
+      refused({ method: "PUT", url: `${A}/workers/domains`, body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone, zone_name: "bad/zone" } }),
+      "bad-value",
+    )
+    assert.strictEqual(
+      refused({ method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: [{ hostname: "victim.com", zone_name: "example.com" }] } }),
+      "bad-value",
+    )
+    assert.strictEqual(
+      refused({ method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: ["scro.dev"] } }),
+      "bad-value",
+    )
 
     // Consistent zone_name (without zone_id) is display text only and stays unknown.
     const byName = only({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "api.example.com/*", zone_name: "Example.COM." }] })
@@ -303,16 +328,11 @@ describe("targets", () => {
     const wildcardByName = only({ method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "*.example.com/*", zone_name: "example.com" }] })
     assert.deepStrictEqual([wildcardByName.zone, wildcardByName.unknown], ["example.com", ["zone"]])
 
-    // Spoofed/mismatched zone_name, hostname-only, missing, oversized, or non-object bodies fail closed.
+    // Valid entries without zone_id/zone_name or without host/entries keep zone unknown with no lookup.
     for (const sent of [
-      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "victim.com/*", zone_name: "example.com" }] },
-      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "*example.com/*", zone_name: "example.com" }] },
-      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "example.com@victim.com/*", zone_name: "example.com" }] },
+      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [] },
       { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: ["api.example.com/*"] },
-      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: `${"a".repeat(260)}.example.com/*`, zone_name: "example.com" }] },
-      { method: "PUT", url: `${A}/workers/scripts/api/routes`, body: [{ pattern: "api.example.com/*", zone_name: "a".repeat(254) }] },
       { method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: [{ hostname: "scro.dev" }] } },
-      { method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: [{ hostname: "victim.com", zone_name: "example.com" }] } },
       { method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: { origins: [] } },
       { method: "PUT", url: `${A}/workers/scripts/api/domains/records`, body: {} },
       { method: "PUT", url: `${A}/workers/domains`, body: { id: "dom-1", zone_name: "example.com" } },

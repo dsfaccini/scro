@@ -689,7 +689,7 @@ Authorization: Bearer {seam secret}
   `query` must be in the gate's `SCRO_PROXY_GATE_{ID}_FETCH_QUERIES` (gate D44).
   The proxy process does not parse GraphQL and does not check variables.
 - A `GET` path must match the gate's `SCRO_PROXY_GATE_{ID}_FETCH_PATHS`
-  (segment globs). An empty list refuses every `GET`. The globs match the path alone,
+  (path globs). An empty list refuses every `GET`. The globs match the path alone,
   so a `GET` URL carries no query string, not even a bare `?`: the proxy
   process answers `403` "a fetch GET URL carries no query string" (proxy
   D116), but for the S3 shape, the lookups of the gates `googleworkspace` and

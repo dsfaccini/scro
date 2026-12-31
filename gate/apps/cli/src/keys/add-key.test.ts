@@ -450,6 +450,8 @@ describe("scro add-key", () => {
           [["typesafe", "--host", "api.typesafe.ai"], /--host, --inject, --field, --ask and --deny go with scro key add custom/],
           [["typesafe", "--ask", "DELETE api.typesafe.ai/v1/**"], /--host, --inject, --field, --ask and --deny go with scro key add custom/],
           [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--ask", "not-a-rule", "--inject", "bearer"], /--ask takes a rule/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/v1/a**", "--inject", "bearer"], /--allow: "\*\*" must be a whole segment/],
+          [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--deny", "GET a.example.com/a*%2fb", "--inject", "bearer"], /--deny: path contains a forbidden character/],
           [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--ask", "* GET a.example.com/v1/**", "--inject", "bearer"], /--ask takes a rule/],
           [["custom", "--host", "a.example.com", "--allow", "GET a.example.com/**", "--ask", "123 a.example.com/v1/**", "--inject", "bearer"], /--ask takes a rule/],
         ] as const) {

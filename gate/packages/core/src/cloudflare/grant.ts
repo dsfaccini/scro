@@ -489,7 +489,7 @@ const namesZoneOnly = (action: CloudflareActionName, held: CloudflareTargets): b
   action === "worker.route_write" && held.zoneId === undefined && held.zone !== undefined && held.zone !== unknownText && held.account !== undefined
 
 const sameKeys = (action: CloudflareActionName, keys: ReadonlyArray<CloudflareSignedKey>, held: CloudflareTargets, asked: CloudflareTargets): boolean =>
-  keys.every((k) => held[k] === asked[k] || (k === "zoneId" && namesZoneOnly(action, held)))
+  keys.every((k) => held[k] === asked[k] || (k === "zoneId" && namesZoneOnly(action, held) && asked.zoneId !== undefined))
 
 const sameTargets = (action: CloudflareActionName, held: CloudflareTargets, asked: CloudflareTargets): boolean => sameKeys(action, cloudflareSignedKeys, held, asked)
 

@@ -1211,16 +1211,22 @@ export function askRuleShadowsAllow(a, r) {
     if (m === "*") return askMethods.has("*");
     return askMethods.has("*") || askMethods.has(m) || (m === "HEAD" && askMethods.has("GET"));
   });
-  if (!methodsCovered) return false;
-  const aSegs = segments(a.path);
+  return methodsCovered && pathCovers(a.path, r.path);
+}
+
+// pathCovers reports whether a deny or ask rule's path a matches every path
+// that rule path b matches. A "*" in b stands for any text, so only a "*" in a
+// takes it.
+function pathCovers(a, b) {
+  const aSegs = segments(a);
   const aRest = aSegs[aSegs.length - 1] === "**";
   if (aRest) aSegs.pop();
-  const rSegs = segments(r.path);
-  const rRest = rSegs[rSegs.length - 1] === "**";
-  if (rRest) rSegs.pop();
-  if (!aRest && rRest) return false;
-  if (aRest ? rSegs.length < aSegs.length : rSegs.length !== aSegs.length) return false;
-  return aSegs.every((p, i) => p === "*" || (rSegs[i] !== "*" && segmentMatches(p, rSegs[i], true)));
+  const bSegs = segments(b);
+  const bRest = bSegs[bSegs.length - 1] === "**";
+  if (bRest) bSegs.pop();
+  if (!aRest && bRest) return false;
+  if (aRest ? bSegs.length < aSegs.length : bSegs.length !== aSegs.length) return false;
+  return aSegs.every((p, i) => segmentMatches(p, bSegs[i], true));
 }
 
 // presetAskUpdateRules builds the credential.set_rules payload for applying
@@ -1259,17 +1265,65 @@ export const RULE_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "O
 // is none of RULE_METHODS in any case, or null.
 export const unknownMethod = (words) => words.find((m) => !RULE_METHODS.includes(m.toUpperCase())) || null;
 
+const FORBIDDEN_PATH_CHARS = new Set(["%", "\\", "?", "#", ";"]);
+
+// rulePathError says why path is not a valid path glob (allowlist.Validate),
+// or returns null: "*" may stand anywhere in a segment, "**" only as the
+// whole final segment.
+export function rulePathError(path) {
+  if (typeof path !== "string" || !path.startsWith("/")) return 'path must start with "/"';
+  if (path === "/") return null;
+  const segs = path.slice(1).split("/");
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (s === "") return "path must not contain empty segments or a trailing slash";
+    if (s === "." || s === "..") return "path must not contain dot segments";
+    if (s === "**") {
+      if (i !== segs.length - 1) return '"**" is allowed only as the final segment';
+    } else if (s.includes("**")) {
+      return '"**" must be a whole segment';
+    }
+    for (let j = 0; j < s.length; j++) {
+      const code = s.charCodeAt(j);
+      const ch = s[j];
+      if (code <= 0x20 || code >= 0x7f || FORBIDDEN_PATH_CHARS.has(ch)) {
+        return `path contains a forbidden character ${JSON.stringify(ch)}`;
+      }
+    }
+  }
+  return null;
+}
+
 const ruleHost = (host) => String(host).toLowerCase().replace(/:443$/, "");
 const segments = (path) => path.split("/").filter(Boolean);
 
+// globMatches reports whether pattern, each "*" of which takes zero or more
+// characters, takes all of s, as allowlist.globMatches does: without
+// backtracking.
+export function globMatches(pattern, s) {
+  const parts = pattern.split("*");
+  if (parts.length === 1) return pattern === s;
+  const first = parts.shift();
+  const last = parts.pop();
+  if (s.length < first.length + last.length || !s.startsWith(first) || !s.endsWith(last)) return false;
+  const end = s.length - last.length;
+  let at = first.length;
+  for (const part of parts) {
+    const i = s.indexOf(part, at);
+    if (i < 0 || i + part.length > end) return false;
+    at = i + part.length;
+  }
+  return true;
+}
+
 // segmentMatches compares one path segment as allowlist.segmentMatches does:
-// "*" takes any segment and a literal itself in any case; a strict (deny or
-// ask) literal also takes itself followed by ".suffix" or ":suffix" (D31,
-// D146).
+// "*" takes any segment and any other pattern what its glob takes, in any
+// case; a strict (deny or ask) pattern also takes that followed by ".suffix"
+// or ":suffix" (D31, D146).
 function segmentMatches(pattern, seg, strict) {
   const p = pattern.toLowerCase();
   const s = seg.toLowerCase();
-  return pattern === "*" || p === s || (strict && s.length > p.length && (s[p.length] === "." || s[p.length] === ":") && s.startsWith(p));
+  return pattern === "*" || globMatches(p, s) || (strict && (globMatches(`${p}.*`, s) || globMatches(`${p}:*`, s)));
 }
 
 // methodMatches compares as allowlist.methodMatches does: SOCKET_METHOD takes
@@ -1310,13 +1364,14 @@ export function rulesAllow(rules, req) {
 
 // routeRequests are requests that stand for every request on route, a
 // method, host and path pattern whose "*" segments take any segment, before
-// rules: each "*" takes in turn every literal segment a rule holds at its
-// place, and "*" itself, which no literal takes.
+// rules: each "*" takes in turn every segment a rule holds at its place, and
+// "*" itself, which no literal takes. A held glob such as "app-*" stands for
+// every segment it takes: only a rule that takes all of them takes it.
 function routeRequests(rules, route) {
   const held = [...(rules.allow || []), ...(rules.ask || []), ...(rules.deny || [])].map((r) => segments(r.path));
   let paths = [[]];
   segments(route.path).forEach((seg, i) => {
-    const choices = seg === "*" ? [...new Set([...held.map((p) => p[i]).filter((s) => s && !s.includes("*")), "*"])] : [seg];
+    const choices = seg === "*" ? [...new Set([...held.map((p) => p[i]).filter((s) => s && s !== "**"), "*"])] : [seg];
     paths = paths.flatMap((p) => choices.map((c) => [...p, c]));
   });
   return paths.map((p) => ({ ...route, path: `/${p.join("/")}` }));
@@ -1356,12 +1411,17 @@ export function mintNoteWarnings(presets, rules, stored = null) {
   return allowedMintNotes(presets, rules).filter((n) => !had.has(noteKey(n))).map(mintNoteText);
 }
 
+// hasSegmentGlob reports whether rule path has a "*" beside other characters.
+const hasSegmentGlob = (path) => segments(path).some((s) => s.includes("*") && s !== "*" && s !== "**");
+
 // presetSocketUpdate returns {preset, rules, sockets} for stored credential c,
 // which keeps the rules it was stored with (C317), when an ungated preset
 // carries WebSockets on its hosts: c's rules plus the preset's socket routes
 // on c's hosts, and in place of each deny rule of c that the preset lacks and
 // that refuses one of those routes or the route of a mint note other than an
-// unbounded one, the preset's deny rules under its path. sockets is whether
+// unbounded one, the preset's deny rules under its path. A deny rule with
+// a glob such as "app-*" stays: the person wrote it, and no preset rule
+// replaces the rest of what it refuses. sockets is whether
 // it adds a socket route. null when that changes nothing. The person applies
 // the rules with credential.set_rules.
 export function presetSocketUpdate(presets, c) {
@@ -1372,7 +1432,7 @@ export function presetSocketUpdate(presets, c) {
     if (!sockets.length) continue;
     const opened = [...sockets.map((r) => ({ method: "GET", host: r.host, path: r.path, socket: true })), ...(p.mint_notes || []).filter((n) => n.kind !== "unbounded")];
     const inPreset = new Set(p.deny.map(ruleKey));
-    const refusesOpened = (d) => !inPreset.has(ruleKey(d)) && opened.some((route) => routeRequests({ deny: [d] }, route).some((req) => ruleMatches(d, req, true)));
+    const refusesOpened = (d) => !inPreset.has(ruleKey(d)) && !hasSegmentGlob(d.path) && opened.some((route) => routeRequests({ deny: [d] }, route).some((req) => ruleMatches(d, req, true)));
     const under = (d, r) => ruleHost(d.host) === ruleHost(r.host) && d.path.endsWith("/**") && r.path.startsWith(d.path.slice(0, -2));
     const have = new Set([...c.allow, ...c.deny].map(ruleKey));
     const added = sockets.filter((r) => !have.has(ruleKey(r)));

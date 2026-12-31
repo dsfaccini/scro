@@ -549,7 +549,7 @@
         <details id="rules-details">
           <summary>Edit hosts and rules</summary>
           <div class="rules-editor">
-            <p class="hint">One rule per line: the methods (<code>*</code> for any), a space, then host and path. In a path, <code>*</code> is one segment and a final <code>**</code> is everything below.</p>
+            <p class="hint">One rule per line: the methods (<code>*</code> for any), a space, then host and path. In a path, <code>*</code> is one segment, <code>app-*</code> is one that starts with <code>app-</code>, and a final <code>**</code> is everything below.</p>
             <div class="field">
               <label for="cred-allow">Allow rules</label>
               <textarea id="cred-allow" name="allow" rows="4" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="GET POST api.example.com/v1/**" aria-describedby="cred-allow-hint cred-allow-error"></textarea>
@@ -965,7 +965,7 @@
       <div class="draft-note" id="rules-draft-note" role="status" hidden></div>
       <p id="rules-lede"></p>
       <div id="rules-proposal" class="rules-proposal" hidden></div>
-      <p class="hint">One rule per line: the methods (<code>*</code> for any), a space, then host and path. In a path, <code>*</code> is one segment and a final <code>**</code> is everything below.</p>
+      <p class="hint">One rule per line: the methods (<code>*</code> for any), a space, then host and path. In a path, <code>*</code> is one segment, <code>app-*</code> is one that starts with <code>app-</code>, and a final <code>**</code> is everything below.</p>
       <div class="field">
         <label for="rules-allow">Allow rules</label>
         <textarea id="rules-allow" name="allow" rows="4" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="rules-allow-hint rules-allow-error"></textarea>

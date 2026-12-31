@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
-  mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow,
-  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
+  mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow, globMatches,
+  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulePathError, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
   unknownMethod, upgradeRules, wipe,
 } from "./assets/dotenv.js";
 
@@ -1085,6 +1085,9 @@ test("presetAskUpdateRules removes allow rules shadowed by preset ask rules and 
   assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/vm-1" }, { methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
   assert.equal(askRuleShadowsAllow({ methods: [], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: ["WEBSOCKET"], host: "api.vultr.com", path: "/v2/instances/*" }), false);
   assert.equal(askRuleShadowsAllow({ methods: ["DELETE"], host: "api.vultr.com", path: "/v2/instances/*" }, { methods: [], host: "api.vultr.com", path: "/v2/instances/*" }), false);
+  const covers = (a, b) => askRuleShadowsAllow({ methods: ["*"], host: "a.example", path: a }, { methods: ["GET"], host: "a.example", path: b });
+  for (const [a, b] of [["/app-*", "/app-*"], ["/app-*", "/app-b*"], ["/a*", "/a*b"], ["/*", "/app-*"], ["/app-*", "/app-x"], ["/app-*/**", "/app-b*/x/**"]]) assert.equal(covers(a, b), true, `${a} ${b}`);
+  for (const [a, b] of [["/app-b*", "/app-*"], ["/app-*", "/*"], ["/a*b", "/a*"], ["/app-x", "/app-*"], ["/app-*", "/app-*/**"]]) assert.equal(covers(a, b), false, `${a} ${b}`);
 });
 
 // ---- the routes rules open (docs/design/websocket.md §3, §8.3) ----
@@ -1195,6 +1198,55 @@ test("mintNoteWarnings: a rules change warns of each mint note its rules open th
   assert.equal(mintNoteWarnings(served, { ...noTokens, ask: [anyRule("generativelanguage.googleapis.com", "/v1beta/auth_tokens")] }, gemini).length, 1);
 });
 
+test("mintNoteWarnings reads a glob within a segment as the routes it takes", () => {
+  const note = (path) => [{ mint_notes: [{ kind: "unbounded", method: "POST", host: "a.example", path }] }];
+  const rules = (allow, deny = []) => ({ allow: [{ host: "a.example", methods: ["*"], path: allow }], deny: deny.map((path) => ({ host: "a.example", methods: ["*"], path })) });
+  const warns = (path, ...r) => mintNoteWarnings(note(path), rules(...r)).length === 1;
+  assert.equal(warns("/v1/tokens", "/v1/tok*"), true);
+  assert.equal(warns("/v1/tokens", "/v1/app*"), false);
+  assert.equal(warns("/v1/tokens", "/v1/**", ["/v1/tok*"]), false);
+  assert.equal(warns("/v1/tokens/*", "/v1/tokens/app-*"), true);
+  assert.equal(warns("/v1/tokens/*", "/v1/tokens/app-*", ["/v1/tokens/app-b*"]), true);
+  assert.equal(warns("/v1/tokens/*", "/v1/tokens/app-*", ["/v1/tokens/a*"]), false);
+});
+
+test("globMatches never backtracks", () => {
+  const long = "a".repeat(1 << 14);
+  assert.equal(globMatches(`${"a*".repeat(1000)}b`, long), false);
+  assert.equal(globMatches(`${"*a".repeat(1000)}*b`, `${long}b`), true);
+});
+
+test("rulePathError matches allowlist.Validate path glob rules", () => {
+  for (const ok of ["/", "/**", "/v1/**", "/v1/*", "/wait-for-git*", "/*.tgz", "/pre*post", "/a*b*c/**"]) {
+    assert.equal(rulePathError(ok), null, ok);
+  }
+  for (const [bad, pattern] of [
+    ["", /start with "\/"/],
+    ["v1/items", /start with "\/"/],
+    ["/v1/", /empty segments or a trailing slash/],
+    ["/v1//items", /empty segments or a trailing slash/],
+    ["/v1/./items", /dot segments/],
+    ["/a*/../b", /dot segments/],
+    ["/v1/**/items", /only as the final segment/],
+    ["/a**", /"\*\*" must be a whole segment/],
+    ["/**b", /"\*\*" must be a whole segment/],
+    ["/a**b", /"\*\*" must be a whole segment/],
+    ["/***", /"\*\*" must be a whole segment/],
+    ["/a*b**", /"\*\*" must be a whole segment/],
+    ["/a*%2fb", /forbidden character/],
+    ["/a*%2Fb", /forbidden character/],
+    ["/a*\\b", /forbidden character/],
+    ["/a*\x00b", /forbidden character/],
+    ["/a*?q=1", /forbidden character/],
+    ["/a*#frag", /forbidden character/],
+    ["/a*;p", /forbidden character/],
+    ["/a* b", /forbidden character/],
+    ["/a*\u00e9", /forbidden character/],
+  ]) {
+    assert.match(rulePathError(bad) ?? "", pattern, bad);
+  }
+});
+
 test("presetSocketUpdate gives a credential stored before its preset carried WebSockets the preset's rules, and clears once applied", () => {
   const lines = { openai: 3, xai: 2, deepinfra: 0, elevenlabs: 4, gemini: 0 };
   for (const [name, c] of Object.entries(BEFORE)) {
@@ -1235,6 +1287,10 @@ test("presetSocketUpdate keeps what the person changed, and leaves a credential 
   const own = anyRule("api.openai.com", "/v1/files/**");
   const update = presetSocketUpdate(served, { ...BEFORE.openai, deny: [...BEFORE.openai.deny, own] });
   assert.ok(update.rules.deny.some((r) => r.path === own.path));
+  // A deny glob within a segment stays, though it refuses a socket route.
+  const glob = anyRule("api.openai.com", "/v1/re*");
+  assert.ok(presetSocketUpdate(served, { ...BEFORE.openai, deny: [...BEFORE.openai.deny, glob] }).rules.deny.some((r) => r.path === glob.path));
+  assert.equal(presetSocketUpdate(served, { ...servedPreset("openai"), gate: "", deny: [...servedPreset("openai").deny, glob] }), null);
   // Socket routes added by hand behind the deny rule that refuses them: the update swaps that rule.
   const handmade = { ...BEFORE.openai, allow: servedPreset("openai").allow };
   sameRules(presetSocketUpdate(served, handmade).rules.deny, servedPreset("openai").deny);
