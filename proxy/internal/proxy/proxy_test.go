@@ -1684,8 +1684,10 @@ func TestScrubReaderAcrossReads(t *testing.T) {
 	t.Parallel()
 	secret := []byte("ghp_abcdefghijklmnop")
 	in := "start " + string(secret) + " middle " + string(secret) + string(secret) + " end ghp_abc"
+	red := newRedactor(secret)
+	defer red.Clear()
 	for _, size := range []int{1, 2, 3, 7, 1 << 10} {
-		r := newScrubReader(&chunkReader{data: []byte(in), size: size}, secret)
+		r := newScrubReader(&chunkReader{data: []byte(in), size: size}, red)
 		out, err := io.ReadAll(r)
 		if err != nil {
 			t.Fatal(err)

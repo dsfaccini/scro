@@ -51,6 +51,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/allowlist` | Rule type and request matching. Pure. |
 | `internal/ca` | Proxy CA load or create, leaf certificate minting and cache. |
 | `internal/proxy` | Proxy listener, machine token and ephemeral token check, `<agent_id>+<label>` local session label parsing, MITM, blind tunnel, network guard, injection, scrub, the mint guard, the lifetime cap's check, the SIP call check, the E2B sandbox-create check, deny notes in refusals, carried sockets, the agent host's intake, key and `/v1/oidc/exchange` routes. |
+| `internal/redact` | Streaming, multi-encoding, leftmost-longest Aho-Corasick secret redactor with deterministic zeroing. Pure. |
 | `internal/jwttrust` | Inbound cloud job verification (`RS256`, `ES256`, `EdDSA`), OIDC/WAG JWKS discovery and cache, single-use `jti` replay cache, setup-time trust checks, and the in-memory ephemeral token store cleared on lock, restart, trust change or expiry (`docs/design/jwt-trust.md`). |
 | `internal/gate` | Client for the gate process: the authorize call (`docs/seam.md` §1), which leaves a request record, and the relay (§5). |
 | `internal/requests` | The request records of the authorize calls: an in-memory table, bounded, 1 h plus the gate timeout per record. Pure. |
@@ -360,13 +361,21 @@ For each HTTP request inside a terminated connection:
    §8). An answer with status `206` or a `Content-Range` gets the `403` too,
    marker or none (C64). On the S3 rows the transport asks for no encoding
    and decodes none, so the proxy relays the bytes S3 sends (C63).
-9. **Scrub.** Replace any occurrence of the plaintext credential, and of the
-   value the injection sent (`token …`, `Bearer …`, the Basic base64 value;
-   for `fields`, each secret field, each placement that sends one, and their
-   JSON-escaped, base64 (for Basic) and URL-encoded forms, as the common
-   encoders write them;
-   for `sigv4`, the signature, the secret access key and the access key id), in
-   response headers and body with `[scro:redacted]`. A response body
+9. **Scrub.** Replace any leftmost-longest occurrence of the plaintext
+   credential, of the value the injection sent (`token …`, `Bearer …`,
+   `Key …`, `FlyV1 …` and each macaroon, the Basic `{name}:{secret}` pair and
+   its base64 value; for `fields`, each secret field, each placement that
+   sends one, and their language-specific URL, JSON and base64 literal forms;
+   for `sigv4`, the signature, the secret access key and the access key id),
+   and — for any seed of at least 8 bytes — its percent-encoded (RFC 3986,
+   query, and path, upper- and lowercase hex), 3-alignment standard and URL-safe
+   base64 (trimmed boundary-invariant cores plus standalone offset-0 padded and
+   unpadded forms, with `\/` JSON-escaped slash variants), and JSON-escaped
+   forms in response headers, transport errors, and body with `[scro:redacted]`.
+   Both the proxy listener and `/v1/fetch` compile one `internal/redact`
+   Aho-Corasick automaton per request (or WebSocket upgrade), zero its tables
+   on teardown, and fail closed by discarding any buffered tail on non-EOF
+   stream errors. A response body
    that still carries a `Content-Encoding` after the transport → `502`: the
    scrub cannot read it (D84). The one exception is the `2xx` answer to an
    S3 object read: its encoded body is the stored object, relayed as S3 sent
@@ -377,10 +386,14 @@ For each HTTP request inside a terminated connection:
    caught.
    The body streams: each upstream read is scrubbed and flushed to the client
    at once, as a chunk. The scrub holds back only the bytes after the read's
-   last `\n`, at most the longest wire form less one byte: no credential wire
-   form contains `\n`, so no occurrence spans one (a secret that does keeps the
-   fixed count). A server-sent event therefore leaves whole as it arrives
-   (D141). The upstream response headers may take up to 10 minutes (D142).
+   last `\n`, at most the longest compiled pattern less one byte, when no
+   pattern contains `\n` (a secret that contains `\n`, such as a PEM private
+   key, disables early newline release and keeps the full fixed holdback).
+   The holdback length depends only on compiled pattern lengths and newline
+   positions (never on prefix-match state against incoming bytes), so chunk
+   sizes and timing cannot probe for a secret prefix, and server-sent events
+   leave whole as they arrive (D141). The upstream response headers may take up
+   to 10 minutes (D142).
 
 **Client gone.** From the moment the body is read until the response is written,
 the proxy watches the agent connection. A client that closes it cancels the
@@ -2752,7 +2765,9 @@ Authorization: Bearer {seam secret}
   `retry-after`, `x-amz-request-id`, `x-amzn-errortype`, `x-amzn-requestid`,
   `x-github-request-id` and `x-ratelimit-*`, lowercase, repeated
   fields joined with `, `. The body is at most 8 MiB after decompression, else
-  `502`. The secret and the injected wire forms are scrubbed from both. An
+  `502`. The secret, the injected wire forms, and their multi-encoding variants
+  are scrubbed from both with `internal/redact`, using the same Aho-Corasick
+  rules as step 9 ("Scrub"). An
   upstream response that still carries a `Content-Encoding` → `502`.
 - The mint guard applies to fetch answers on the IAM, STS and SSM rows: an
   answer with status `206` or a `Content-Range`, or whose body carries a

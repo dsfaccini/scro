@@ -11,47 +11,57 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
-// attach puts c's secret on r per inj and returns what a response is scrubbed
-// of, longest first, which the caller clears. On an error r carries no
-// credential and must not be sent.
-func attach(r *http.Request, c store.Credential, inj store.Injection, secret []byte, now time.Time) ([][]byte, error) {
+// attach puts c's secret on r per inj and returns the owned slices to clear on
+// teardown and the redact.Spec to compile for response scrubbing. On an error
+// r carries no credential and must not be sent.
+func attach(r *http.Request, c store.Credential, inj store.Injection, secret []byte, now time.Time) ([][]byte, redact.Spec, error) {
 	if inj.Scheme == store.SchemeFields {
 		return injectFields(r, c, inj, secret)
 	}
 	signature, err := Inject(r, inj, secret, now)
 	if err != nil {
-		return nil, err
+		return nil, redact.Spec{}, err
 	}
-	return longestFirst(WireForms(inj, secret, signature)), nil
+	forms, spec := WireSpec(inj, secret, signature)
+	return forms, spec, nil
 }
 
 // injectFields attaches c's fields to r by inj's placements. Like Inject, it
 // first removes every client credential: Authorization, Proxy-Authorization,
 // Cookie, and each header and query parameter a placement fills.
-func injectFields(r *http.Request, c store.Credential, inj store.Injection, secret []byte) ([][]byte, error) {
+func injectFields(r *http.Request, c store.Credential, inj store.Injection, secret []byte) ([][]byte, redact.Spec, error) {
 	for _, name := range append([]string{"Authorization", "Proxy-Authorization", "Cookie"}, inj.Headers()...) {
 		r.Header.Del(name)
 	}
 	if len(inj.Place) == 0 {
-		return nil, errors.New("fields injection needs a placement")
+		return nil, redact.Spec{}, errors.New("fields injection needs a placement")
 	}
 	values, err := store.FieldValues(c, secret)
 	if err != nil {
-		return nil, err
+		return nil, redact.Spec{}, err
 	}
 	header := map[string]string{}
 	query := r.URL.RawQuery
-	var forms [][]byte
+	var seeds [][]byte
+	var literals [][]byte
+	ok := false
+	defer func() {
+		if !ok {
+			clearAll(seeds)
+			clearAll(literals)
+		}
+	}()
 	for _, p := range inj.Place {
 		value, err := p.Render(values)
 		if err != nil {
-			return nil, err
+			return nil, redact.Spec{}, err
 		}
 		if !validHeaderValue([]byte(value)) {
-			return nil, errors.New("a placement's value is not a valid header value")
+			return nil, redact.Spec{}, errors.New("a placement's value is not a valid header value")
 		}
 		secretPlaced := slices.ContainsFunc(c.Fields, func(f store.Field) bool {
 			return f.Kind == store.FieldSecret && slices.Contains(p.Refs(), f.Name)
@@ -59,35 +69,40 @@ func injectFields(r *http.Request, c store.Credential, inj store.Injection, secr
 		switch p.In {
 		case store.PlaceHeader:
 			if !validHeaderName(p.Name) {
-				return nil, errors.New("a header placement needs a valid header name")
+				return nil, redact.Spec{}, errors.New("a header placement needs a valid header name")
 			}
 			header[p.Name] = value
 		case store.PlaceBasic:
 			header["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(value))
 			if secretPlaced {
-				forms = append(forms, base64Forms(value)...)
+				literals = append(literals, base64Forms(value)...)
 			}
 		case store.PlaceQuery:
 			if query, err = setQuery(query, p.Name, value); err != nil {
-				return nil, err
+				return nil, redact.Spec{}, err
 			}
 		default:
-			return nil, errors.New("unknown placement")
+			return nil, redact.Spec{}, errors.New("unknown placement")
 		}
 		if secretPlaced {
-			forms = append(forms, textForms(value)...)
+			seeds = append(seeds, []byte(value))
+			literals = append(literals, textForms(value)...)
 		}
 	}
 	for _, f := range c.Fields {
 		if f.Kind == store.FieldSecret {
-			forms = append(forms, textForms(values[f.Name])...)
+			v := values[f.Name]
+			seeds = append(seeds, []byte(v))
+			literals = append(literals, textForms(v)...)
 		}
 	}
 	for name, value := range header {
 		r.Header.Set(name, value)
 	}
 	r.URL.RawQuery = query
-	return longestFirst(forms), nil
+	forms := longestFirst(append(slices.Clone(seeds), literals...))
+	ok = true
+	return forms, redact.Spec{Seeds: seeds, Literals: literals}, nil
 }
 
 // setQuery returns query without any parameter called name, in any case, and

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -728,10 +729,12 @@ func TestSocketPumpMemory(t *testing.T) {
 	}
 	secret := []byte("sk-0123456789abcdefghijklmnopqrstuvwxyz")
 	forms := longestFirst([][]byte{append([]byte("Bearer "), secret...), secret})
+	red := newRedactor(forms...)
+	defer red.Clear()
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	if _, err := socketPump(forms, nil).Run(bytes.NewReader(src.Bytes()), wsframe.NewWriter(io.Discard)); !errors.Is(err, io.EOF) {
+	if _, err := socketPump(red, nil).Run(bytes.NewReader(src.Bytes()), wsframe.NewWriter(io.Discard)); !errors.Is(err, io.EOF) {
 		t.Fatal(err)
 	}
 	runtime.ReadMemStats(&after)
@@ -743,7 +746,7 @@ func TestSocketPumpMemory(t *testing.T) {
 	src.Write(wsframetest.EncodeMessage(wsframe.OpText, []byte("first"), 0, false))
 	src.Write(wsframetest.EncodeMessage(wsframe.OpText, append([]byte("key "), secret...), 3, false))
 	var out bytes.Buffer
-	socketPump(forms, nil).Run(bytes.NewReader(src.Bytes()), wsframe.NewWriter(&out))
+	socketPump(red, nil).Run(bytes.NewReader(src.Bytes()), wsframe.NewWriter(&out))
 	rd := wsframetest.NewReader(bufio.NewReader(&out), false)
 	for _, want := range []string{"first", "key " + Redacted} {
 		if m, err := rd.Next(); err != nil || string(m.Payload) != want {
@@ -763,7 +766,9 @@ func TestSocketSecretSplitAcrossMessagesNotCaught(t *testing.T) {
 	var src, out bytes.Buffer
 	src.Write(wsframetest.EncodeMessage(wsframe.OpText, append([]byte("a "), secret[:half]...), 0, false))
 	src.Write(wsframetest.EncodeMessage(wsframe.OpText, secret[half:], 0, false))
-	socketPump([][]byte{secret}, nil).Run(bytes.NewReader(src.Bytes()), wsframe.NewWriter(&out))
+	red := newRedactor(secret)
+	defer red.Clear()
+	socketPump(red, nil).Run(bytes.NewReader(src.Bytes()), wsframe.NewWriter(&out))
 	rd := wsframetest.NewReader(bufio.NewReader(&out), false)
 	for _, want := range []string{"a " + string(secret[:half]), string(secret[half:])} {
 		if m, err := rd.Next(); err != nil || string(m.Payload) != want {
@@ -1135,4 +1140,51 @@ func TestSocketCarriesKeyScheme(t *testing.T) {
 	c.send(t, wsframe.OpClose, nil)
 	<-ended
 	h.waitClosed(closed)
+}
+
+// TestSocketMultiEncodingDataAndControlFrames verifies that percent-encoded
+// and 3-alignment base64 secrets are scrubbed in both fragmented data frames
+// and control frames.
+func TestSocketMultiEncodingDataAndControlFrames(t *testing.T) {
+	t.Parallel()
+	secret := []byte("sk-ws-ab/cd+ef 12345")
+	red := newRedactor(secret)
+	defer red.Clear()
+
+	qUpper := "sk-ws-ab%2Fcd%2Bef%2012345"
+	qLower := "sk-ws-ab%2fcd%2bef%2012345"
+	b64Off1 := base64.StdEncoding.EncodeToString(append([]byte{0x5A}, secret...))
+	b64Off2 := base64.StdEncoding.EncodeToString(append([]byte{0x5A, 0x5B}, secret...))
+	core1 := base64.RawStdEncoding.EncodeToString(append([]byte{0x5A}, secret...))
+	core1 = core1[2 : len(core1)-1]
+	if (1+len(secret))%3 == 0 {
+		core1 = base64.RawStdEncoding.EncodeToString(append([]byte{0x5A}, secret...))[2:]
+	}
+
+	var src, out bytes.Buffer
+	// Fragmented data message carrying offset-1 base64 split mid-token.
+	mid := len(b64Off1) / 2
+	src.Write(wsframetest.Encode(wsframetest.Frame{Fin: false, Op: wsframe.OpText, Payload: []byte("a=" + b64Off1[:mid])}))
+	src.Write(wsframetest.Encode(wsframetest.Frame{Fin: true, Op: wsframe.OpContinuation, Payload: []byte(b64Off1[mid:])}))
+	// Control frame (Ping) carrying lowercase percent-encoded secret.
+	src.Write(wsframetest.Encode(wsframetest.Frame{Fin: true, Op: wsframe.OpPing, Payload: []byte("p=" + qLower)}))
+	// Data frame carrying uppercase percent-encoded and offset-2 base64 secrets.
+	src.Write(wsframetest.EncodeMessage(wsframe.OpText, []byte(qUpper+" "+b64Off2), 0, false))
+
+	if _, err := socketPump(red, nil).Run(bytes.NewReader(src.Bytes()), wsframe.NewWriter(&out)); !errors.Is(err, io.EOF) {
+		t.Fatalf("pump error = %v, want EOF", err)
+	}
+	rd := wsframetest.NewReader(bufio.NewReader(&out), false)
+	m1, err := rd.Next()
+	if err != nil || !strings.Contains(string(m1.Payload), Redacted) || strings.Contains(string(m1.Payload), core1) {
+		t.Fatalf("msg1 = %q (err=%v)", m1.Payload, err)
+	}
+	m2, err := rd.Next()
+	if err != nil || m2.Op != wsframe.OpPing || string(m2.Payload) != "p="+Redacted {
+		t.Fatalf("ping = %v %q (err=%v)", m2.Op, m2.Payload, err)
+	}
+	m3, err := rd.Next()
+	if err != nil || strings.Contains(string(m3.Payload), qUpper) || strings.Count(string(m3.Payload), Redacted) != 2 {
+		t.Fatalf("msg3 = %q (err=%v)", m3.Payload, err)
+	}
 }
