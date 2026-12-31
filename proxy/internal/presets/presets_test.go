@@ -197,14 +197,14 @@ func TestSecretPage(t *testing.T) {
 		}
 	}
 	for _, p := range All() {
-		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "google-search-console", "azure", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user", "fishaudio", "scaleway", "meta", "npm", "pypi", "testpypi", "crates-io"}, p.Name) && p.SecretPage != "" {
+		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "google-search-console", "azure", "cloudflare", "cloudflare-r2", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user", "fishaudio", "scaleway", "meta", "npm", "pypi", "testpypi", "crates-io"}, p.Name) && p.SecretPage != "" {
 			t.Errorf("%s has a secret page", p.Name)
 		}
 	}
 }
 
 // TestGates pins each preset's gate (C4): GitHub's is github, AWS's is aws,
-// Google Cloud's is gcp, Google Workspace's is googleworkspace, Azure's is azure, Cloudflare's is cloudflare, both Railway presets'
+// Google Cloud's is gcp, Google Workspace's is googleworkspace, Azure's is azure, both Cloudflare presets' is cloudflare, both Railway presets'
 // is railway, Fly.io's is fly, both Slack presets' is slack, ss-broker's is ssbroker, no other preset has one, every gate is a gate id, and a host belongs to one
 // gate at most but Google's token host, so a host never names a gate and no gate at once.
 func TestGates(t *testing.T) {
@@ -213,7 +213,7 @@ func TestGates(t *testing.T) {
 		if err := store.ValidateGate(p.Gate); err != nil {
 			t.Errorf("%s gate %q: %v", p.Name, p.Gate, err)
 		}
-		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "azure": "azure", "cloudflare": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "ss-broker": "ssbroker", "polar": "polar", "mcp": "mcp"}[p.Name]
+		want := map[string]string{"github": "github", "aws": "aws", "gcp": "gcp", "google-workspace": "googleworkspace", "azure": "azure", "cloudflare": "cloudflare", "cloudflare-r2": "cloudflare", "railway": "railway", "railway-project": "railway", "fly": "fly", "hetzner-cloud": "hetzner", "slack": "slack", "slack-user": "slack", "ss-broker": "ssbroker", "polar": "polar", "mcp": "mcp"}[p.Name]
 		if p.Gate != want {
 			t.Errorf("%s gate = %q, want %q", p.Name, p.Gate, want)
 		}
@@ -294,9 +294,10 @@ func TestPresetEnv(t *testing.T) {
 		"tinify":                "TINIFY_KEY",
 		"pinecone":              "PINECONE_API_KEY",
 
-		"elevenlabs": "ELEVENLABS_API_KEY",
-		"cloudflare": "CF_API_TOKEN CLOUDFLARE_API_TOKEN",
-		"tailscale":  "TS_API_KEY",
+		"elevenlabs":    "ELEVENLABS_API_KEY",
+		"cloudflare":    "CF_API_TOKEN CLOUDFLARE_API_TOKEN",
+		"cloudflare-r2": "R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY",
+		"tailscale":     "TS_API_KEY",
 
 		"hetzner-cloud": "HCLOUD_TOKEN",
 
@@ -661,5 +662,15 @@ func TestPresetNamesPinned(t *testing.T) {
 	}
 	if err := json.Unmarshal(raw, &pinned); err != nil || !slices.Equal(pinned.Names, names) {
 		t.Fatalf("%s = %v, want %v (go test -run TestPresetNamesPinned -update rewrites it)", presetNamesPath, pinned.Names, names)
+	}
+}
+
+// The vault page reads each list of GET /v1/presets as an array, and a nil
+// slice is null in JSON.
+func TestNoPresetListIsNil(t *testing.T) {
+	for _, p := range All() {
+		if p.Allow == nil || p.Deny == nil || p.Inject == nil || p.Env == nil {
+			t.Errorf("%s: a nil list: allow %t, deny %t, inject %t, env %t", p.Name, p.Allow == nil, p.Deny == nil, p.Inject == nil, p.Env == nil)
+		}
 	}
 }

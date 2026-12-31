@@ -128,9 +128,12 @@ type headerSet struct {
 // with one (C5). On api.cloudflare.com (onCloudflare) a credential with the
 // gate cloudflare or none sends Cloudflare's declared headers instead, since
 // dropping one changes what the request does (docs/design/cloudflare.md §7.6).
-// On registry.npmjs.org (onNPM) one without a gate sends npm's.
-func extraHeaders(gate string, onCloudflare, onNPM bool) headerSet {
+// On an R2 S3 host (onR2) it sends R2's declared headers (§7.8). On
+// registry.npmjs.org (onNPM) one without a gate sends npm's.
+func extraHeaders(gate string, onCloudflare, onR2, onNPM bool) headerSet {
 	switch {
+	case onR2:
+		return headerSet{names: sigv4.R2DeclaredNames, prefixes: sigv4.R2DeclaredPrefixes}
 	case onNPM && gate == "":
 		return headerSet{names: npm.DeclaredNames}
 	case onCloudflare && (gate == "" || gate == cloudflare.Gate):
@@ -399,7 +402,7 @@ func signSigV4(r *http.Request, secret []byte, now time.Time) (string, error) {
 	for _, name := range []string{"X-Amz-Date", "X-Amz-Security-Token", "X-Amz-Content-Sha256"} {
 		r.Header.Del(name)
 	}
-	key, err := sigv4.ParseSecret(secret)
+	key, err := sigv4.ParseSecretOn(r.URL.Host, secret)
 	if err != nil {
 		return "", err
 	}
@@ -431,8 +434,12 @@ func signSigV4(r *http.Request, secret []byte, now time.Time) (string, error) {
 }
 
 // bodySHA256 is hex(SHA-256) of the body r sends, read through GetBody so r
-// still sends all of it.
+// still sends all of it. A streamed body that checks its own digest is signed
+// by that digest: it never ends upstream unless its bytes hash to it.
 func bodySHA256(r *http.Request) (string, error) {
+	if b, ok := r.Body.(*streamedBody); ok && b.digest != nil {
+		return b.digest.sum, nil
+	}
 	h := sha256.New()
 	if r.Body != nil && r.Body != http.NoBody {
 		if r.GetBody == nil {

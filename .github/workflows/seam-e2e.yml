@@ -173,6 +173,7 @@ on:
       - proxy/internal/admin/jwt_trust.go
       - proxy/internal/admin/assets/**
       - proxy/internal/presets/aws.go
+      - proxy/internal/presets/cloudflarer2.go
       - proxy/internal/presets/gcp.go
       - proxy/internal/presets/googleworkspace.go
       - proxy/internal/presets/services.go
@@ -234,7 +235,7 @@ jobs:
             needs_chromium: false
           - shard: cloud-a
             files: "src/fly.test.ts src/cloudflare.test.ts src/pg-named-ops.test.ts src/intake.test.ts src/mcp-harnesses.test.ts"
-            needs_uv: false
+            needs_uv: true
             needs_cf: true
             needs_chromium: false
           - shard: cloud-b
@@ -288,7 +289,7 @@ jobs:
             sudo apt-get install -y -q --no-install-recommends "${missing[@]}"
           fi
           /usr/bin/gh --version
-      # The fake AWS, fake Google, and Slack Python SDK clients use uv.
+      # The fake AWS, Cloudflare R2 boto3, fake Google, and Slack Python SDK clients use uv.
       - uses: astral-sh/setup-uv@v10.3.0
         if: matrix.needs_uv
         with:

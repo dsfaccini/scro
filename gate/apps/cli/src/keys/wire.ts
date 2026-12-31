@@ -100,7 +100,7 @@ export const ReplaceCheckReply = Schema.Struct({
   id: Schema.String,
   preset: Schema.String,
   label: Schema.String,
-  secret_kind: Schema.Literals(["secret", "aws", "gcp", "google-workspace", "azure", "fly", "fields"]),
+  secret_kind: Schema.Literals(["secret", "aws", "r2", "gcp", "google-workspace", "azure", "fly", "fields"]),
   /** With `secret_kind` `fields`: the names of the secret fields the new key holds. */
   secret_fields: Schema.optionalKey(Schema.Array(Schema.String)),
 })

@@ -613,7 +613,8 @@ lowercase hex characters as ASCII, so the gate computes `body_hmac` from the
 authorize call alone, past 64 KiB too. A body can hold a secret, as
 `PutParameter`'s `Value` does, and a plain SHA-256 lets anyone who reads it
 test guesses at that secret offline; the gate and the record keep
-`body_hmac` in its place. A streamed call's `body_hmac` is over `-`, as its
+`body_hmac` in its place, except for the SHA-256 an agent declares for a
+streamed R2 upload, a header the record keeps (C-r2-s3-uploads). A streamed call's `body_hmac` is over `-`, as its
 request hash.
 Vectors: `docs/testdata/body_hmac.json`.
 
@@ -630,7 +631,8 @@ table, `status` is 400 to 599, or 200 in exactly one of two shapes, so that
 not null, only the AWS shapes below pass; for a call of the gate `gcp`
 or `googleworkspace`, only Google's error object (`docs/seam.md` §1); for a call of the gate
 `azure`, only Azure's error object (`docs/seam.md` §1); for a call of the gate
-`cloudflare`, only Cloudflare's envelope below; for a call of the gate
+`cloudflare`, only Cloudflare's envelope below, or on an R2 S3 host the AWS
+rest-xml shape; for a call of the gate
 `railway`, only the Railway shape of its route below; for a call of the
 gate `fly`, only the Fly shape of its route below; for a call of the gate
 `hetzner`, only the Hetzner Cloud envelope below; for a call of the gate
@@ -714,7 +716,9 @@ the AWS gate's `answers.ts` must produce only bodies it accepts.
 
 Cloudflare, for a call of the gate `cloudflare` (`internal/gate`
 `checkCloudflareDeny`), and for every refusal the proxy process itself writes
-on `api.cloudflare.com` (`internal/cloudflare` `ErrorBody`):
+on `api.cloudflare.com` (`internal/cloudflare` `ErrorBody`). A call to an R2
+S3 host takes the AWS rest-xml shape above instead (`checkAWSDeny`), and so
+does each refusal there. Elsewhere:
 
 - A deny's `status` is 400 to 499 but not 429, never 200; a refusal keeps
   its own status, a `503` among them. `content_type` is `application/json`.

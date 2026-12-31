@@ -84,6 +84,8 @@ export const CloudflareIntentAction = Schema.Struct({
   /** `{kind}/{name}`; absent: unknown; `""`: the operation names none. */
   resource: Schema.optionalKey(Schema.String),
   object: Schema.optionalKey(Schema.String),
+  /** An R2 multipart upload's id. */
+  upload: Schema.optionalKey(Schema.String),
   key: Schema.optionalKey(Schema.String),
   keys: Schema.optionalKey(Schema.Struct({ count: Schema.Int, first: Schema.Array(Schema.String) })),
   /** A DNS record as the body sets it. */
@@ -456,6 +458,15 @@ const previewBody = (call: AuthorizeRequest): BodyPreview => {
   return emptyPreview
 }
 
+/**
+ * The part and the SHA-256 of a call on an R2 S3 host. The digest stands for
+ * a streamed body, which the gate never reads: the body HMAC covers none.
+ */
+const uploadFacts = ({ upload }: CloudflareClassification): ReadonlyArray<IntentFact> => [
+  ...(upload?.part === undefined ? [] : [{ key: "cloudflare:preview:part", label: "Part", value: upload.part, code: false }]),
+  ...(upload?.sha256 === undefined ? [] : [{ key: "cloudflare:preview:sha256", label: "SHA-256", value: upload.sha256, code: true }]),
+]
+
 /** The facts a Cloudflare approval signs, from the call classified again and what the lookups read. */
 export const cloudflareFacts = (
   classification: CloudflareClassification,
@@ -465,6 +476,7 @@ export const cloudflareFacts = (
   const previewLimit = call === undefined ? bodyPreviewLimitOf("cloudflare") : effectiveBodyPreviewLimit(call)
   return [
     { key: "cloudflare:operation", label: "Cloudflare operation", value: classification.operationId, code: true },
+    ...uploadFacts(classification),
     ...(call === undefined ? [] : previewBody(call).facts),
     ...[...classification.findings.map((finding) => findingText(finding, previewLimit)), ...actions.flatMap((a) => keptFindings(a.kept ?? []))].map(
       ({ label, text }, i): IntentFact => ({ key: `finding:${i}:${label}`, label: `Finding: ${label}`, value: boundText(text, 4096), code: false }),
@@ -475,6 +487,7 @@ export const cloudflareFacts = (
 const recordFields = ["name", "type", "content", "proxied"]
 
 const unshownBody = (call: AuthorizeRequest, classification: CloudflareClassification, preview: BodyPreview): Unshown => {
+  if (classification.upload !== undefined) return classification.upload.body === "none" ? [] : wholeBody
   const read = caught(() => readRequest(call))
   if (Result.isFailure(read)) return wholeBody
   const { body, match } = read.success
@@ -606,6 +619,7 @@ export const cloudflareIntentActionOf = (action: CloudflareCallAction, mode: Mod
     ...(action.zone === undefined ? {} : { zone: action.zone }),
     ...(action.resource === undefined ? {} : { resource: action.resource }),
     ...(action.object === undefined ? {} : { object: action.object }),
+    ...(action.upload === undefined ? {} : { upload: action.upload }),
     ...(action.key === undefined ? {} : { key: action.key }),
     ...(action.keys === undefined ? {} : { keys: action.keys }),
     ...(action.record === undefined ? {} : { record: recordShown(action.record) }),
@@ -673,6 +687,7 @@ export const cloudflareIntentAction = (intent: CloudflareIntent, index: number):
     zone: a.zone,
     resource: a.resource,
     ...(a.object === undefined ? {} : { object: a.object }),
+    ...(a.upload === undefined ? {} : { upload: a.upload }),
     ...(a.key === undefined ? {} : { key: a.key }),
     ...(a.keys === undefined ? {} : { keys: a.keys }),
     ...(a.record === undefined ? {} : { record: a.record }),

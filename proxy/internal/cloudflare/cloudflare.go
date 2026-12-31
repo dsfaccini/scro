@@ -114,6 +114,22 @@ func Check(method string, u *url.URL, h http.Header) (Refusal, string) {
 	return RefNone, ""
 }
 
+// CheckR2 returns the refusal for a request with header h on an account's R2
+// S3 host, and the header it refuses, or RefNone. No cf-*, tus-* or upload-*
+// header is declared there (docs/design/cloudflare.md §7.8).
+func CheckR2(h http.Header) (Refusal, string) {
+	for key := range h {
+		name := strings.ToLower(key)
+		switch {
+		case slices.Contains(R2KeyNames, name):
+			return RefR2Key, name
+		case slices.ContainsFunc(RefusedPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }):
+			return RefHeader, name
+		}
+	}
+	return RefNone, ""
+}
+
 const (
 	// CodeDenied is the error code of every scro refusal and deny on Host but
 	// an ask refusal. Cloudflare's OpenAPI at the pin uses it nowhere, and

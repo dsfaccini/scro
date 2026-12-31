@@ -11,6 +11,12 @@ import (
 
 // TestGateRules checks the three refusals of C4 over two gates, which the
 // built-in presets do not have yet.
+// An account's R2 S3 hosts, of the default and the eu jurisdiction.
+const (
+	r2Host   = "023e105f4ecef8ad9ca31a8372d0c353.r2.cloudflarestorage.com"
+	r2EUHost = "023e105f4ecef8ad9ca31a8372d0c353.eu.r2.cloudflarestorage.com"
+)
+
 func TestGateRules(t *testing.T) {
 	t.Parallel()
 	g := gateRules{
@@ -86,6 +92,7 @@ func TestPresetGates(t *testing.T) {
 		"api.polar.sh:443":      "polar", "sandbox-api.polar.sh:443": "",
 		"slack.com:443": "slack", "files.slack.com:443": "slack", "www.slack.com:443": "",
 		"mcp.cloudflare.com:443": "", "mcp.railway.com:443": "", "mcp.fly.io:443": "", "api.githubcopilot.com:443": "",
+		r2Host + ":443": "cloudflare", r2EUHost + ":443": "cloudflare",
 		"my-bucket.s3.amazonaws.com:443": "aws", "iam.amazonaws.com:8443": "", "bedrock-runtime.us-east-1.api.aws:443": "", "api.openai.com:443": "",
 	} {
 		if gate, _ := presetGates.gateOf(h); gate != want {
@@ -140,6 +147,12 @@ func TestCheckSigV4(t *testing.T) {
 		"no sigv4, no table host":    {inj("api.openai.com", "bearer"), "", ""},
 		"bearer on a table host":     {inj("bedrock-runtime.us-east-1.amazonaws.com", "bearer"), "aws", "its injection must be sigv4"},
 		"header on an S3 host":       {inj("s3.amazonaws.com", "header"), "aws", "its injection must be sigv4"},
+		"sigv4 on R2 hosts":          {inj(r2Host, "sigv4", r2EUHost, "sigv4"), "cloudflare", ""},
+		"bearer on an R2 host":       {inj(r2Host, "bearer"), "cloudflare", "its injection must be sigv4"},
+		"an R2 host with gate aws":   {inj(r2Host, "sigv4"), "aws", "an R2 S3 host takes gate cloudflare"},
+		"an R2 host with no gate":    {inj(r2Host, "sigv4"), "", "an R2 S3 host takes gate cloudflare"},
+		"R2 and api.cloudflare.com":  {inj(r2Host, "sigv4", "api.cloudflare.com", "bearer"), "cloudflare", "must be sigv4"},
+		"an R2 bucket's own host":    {inj("uploads."+r2Host, "sigv4"), "cloudflare", "only on a host of the sigv4 host table"},
 		"sigv4 off the table":        {inj("bedrock-runtime-fips.us-east-1.amazonaws.com", "sigv4"), "aws", "only on a host of the sigv4 host table"},
 		"sigv4 on another port":      {inj("iam.amazonaws.com:8443", "sigv4"), "aws", "only on a host of the sigv4 host table"},
 		"sigv4 on a gate's host":     {inj("api.github.com", "sigv4"), "github", "only on a host of the sigv4 host table"},

@@ -320,7 +320,8 @@ person picks one under "Where scro applies":
   - The S3-compatible services each sit on a per-account or per-region host,
     such as `{account}.r2.cloudflarestorage.com`.
   - The allowlist has no wildcard hosts (D166), and the SigV4 signer signs
-    only the sigv4 host table (C33).
+    only the sigv4 host table (C33) and
+    R2's S3 hosts (C-r2-s3-uploads).
 
 ## Steps
 

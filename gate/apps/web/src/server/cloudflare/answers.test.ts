@@ -136,6 +136,19 @@ describe("the deny answer", () => {
     assert.deepStrictEqual([body.errors[0], body.messages], [{ code: 9403, message: "scro: denied x: the policy denies it" }, []])
   })
 
+  it("answers in S3's XML on an R2 S3 host, with the approval and its wait step", () => {
+    const onR2 = { ...request, method: "PUT", url: `https://${"0a".repeat(16)}.eu.r2.cloudflarestorage.com/assets/a.bin` }
+    const waiting = cloudflareDenyAnswer(onR2, { status: 503, message: `scro: r2.object_create <a&b> is waiting\nApprove it.`, documentationUrl: `${origin}/approvals/${approval}`, origin, pendingApproval: true })
+    assert.deepStrictEqual(waiting, {
+      decision: "deny",
+      status: 403,
+      content_type: "application/xml",
+      body: `<Error><Code>ScroApprovalPending</Code><Message>scro: r2.object_create &lt;a&amp;b&gt; is waiting (approval ${approval}); run scro approval wait ${approval}, then send the request again\nApprove it.</Message><RequestId>req_1</RequestId></Error>`,
+    })
+    const denied = cloudflareDenyAnswer(onR2, { status: 403, message: "scro: denied it", documentationUrl: `${origin}/approvals`, origin, pendingApproval: false })
+    assert.strictEqual(denied.body, "<Error><Code>AccessDenied</Code><Message>scro: denied it</Message><RequestId>req_1</RequestId></Error>")
+  })
+
   it("answers the flow's 409, 429 and 5xx as 403, and keeps another 4xx", () => {
     assert.deepStrictEqual([400, 403, 404, 409, 413, 429, 500, 502, 503].map(cloudflareStatus), [400, 403, 404, 403, 413, 403, 403, 403, 403])
     for (const status of [409, 429, 503]) {

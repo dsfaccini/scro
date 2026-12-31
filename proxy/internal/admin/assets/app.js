@@ -7,12 +7,12 @@ import { qrMatrix, qrPath } from "./qr.js";
 import * as rm from "./render-model.js";
 import { addKeyFlow, admissionDisplayMessage, changeCredentialsFlow, createStartupRetryController, deviceEnrollFlow, deviceReviewFlow, handoffFlow, IllegalTransition, isTransientAdmissionError } from "./ui-flows.js";
 import {
-  anyHost, askMember, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup,
+  ACCOUNT, anyHost, askMember, AWS_ENV, AZURE_ROOT_MAX, BUCKET, GATEWAY_PRESET, GIT_CREDENTIAL_LINES, GOOGLE_ROOT_MAX, LOCATION, REGION, VAULT, checkAzureRoot, checkGoogleRoot, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup,
   gatewayKeyHost, gatewayPlaceholder, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
   presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, rulePathError, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
-  STORE_CHOICE_GATES, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, unknownMethod, upgradeRules, wipe,
+  STORE_CHOICE_GATES, offersStoreChoice, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, unknownMethod, upgradeRules, wipe,
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
 
@@ -2954,10 +2954,11 @@ function keyCheckRow(res) {
 async function addCredential(form, { id, label, secret, rules, gate, group, env, placeholder }) {
   if (!status.seal_key) throw new PageError("vault_locked", "storing a credential needs an unlocked vault");
   const picked = agentsPicked($("cred-agents-list"));
-  const letAgents = form.store_choice instanceof RadioNodeList && form.store_choice.value === "allow";
   const sealed = await v.sealForAdd(v.fromB64u(status.seal_key), id, secret);
   const sealedBody = { enc: v.b64u(sealed.enc), ciphertext: v.b64u(sealed.ciphertext) };
   const presetName = presetsOf({ ...rules, placeholder })[0]?.name || CUSTOM_PRESET;
+  const choiceAllowed = offersStoreChoice(gate, presetName);
+  const letAgents = choiceAllowed && form.store_choice instanceof RadioNodeList && form.store_choice.value === "allow";
   const check = presetName === CUSTOM_PRESET
     ? { status: "not_checked", summary: "Not checked." }
     : await checkSealedKey({ preset: presetName, id, sealed: sealedBody, env });
@@ -2977,7 +2978,7 @@ async function addCredential(form, { id, label, secret, rules, gate, group, env,
   clearDraft(credentialDraft);
   $("credential-dialog").close();
   const named = label ? `${id} (${label})` : id;
-  const alreadyAllows = gate === "cloudflare" && cloudflarePolicyAllows(check && check.cloudflare_policy);
+  const alreadyAllows = choiceAllowed && gate === "cloudflare" && cloudflarePolicyAllows(check && check.cloudflare_policy);
   const next = !alreadyAllows && letAgents ? storeChoiceNext(gate, id) : null;
   const policyNote = alreadyAllows
     ? ` ${cloudflarePolicyStatusText(check.cloudflare_policy)}`
@@ -3011,8 +3012,8 @@ function addAction({ id, sealed_sha256, allow, ask, deny, inject, fields, gate, 
 // Cloudflare, when the gate confirms the active policy already allows actions
 // on the account, it shows that state and a link to narrow rules instead of
 // offering a no-op sign choice. null for another gate, or with no UI origin.
-function storeChoiceField(gate, name, onPick, { policy = null, selected = "ask" } = {}) {
-  if (!STORE_CHOICE_GATES.has(gate) || !status || !status.ui_origin) return null;
+function storeChoiceField(gate, name, onPick, { policy = null, selected = "ask", preset = "" } = {}) {
+  if (!offersStoreChoice(gate, preset) || !status || !status.ui_origin) return null;
   const option = (value, text, extra = {}) => h("label", { class: "check choice" },
     h("input", { type: "radio", name, value, checked: value === selected, onchange: () => onPick && onPick(value), ...extra }), h("span", null, text));
   if (gate === "mcp") {
@@ -3053,11 +3054,12 @@ let credChoiceCheckSeq = 0;
 
 // showStoreChoice puts the choice for gate on the credential form, or hides
 // its place.
-function showStoreChoice(gate, policy = null) {
-  credChoicePolicy = gate === "cloudflare" ? policy : null;
+function showStoreChoice(gate, policy = null, preset = credentialChoice) {
+  const allowed = offersStoreChoice(gate, preset);
+  credChoicePolicy = allowed && gate === "cloudflare" ? policy : null;
   const form = $("credential-form");
   const selected = form && form.store_choice instanceof RadioNodeList && form.store_choice.value === "allow" ? "allow" : "ask";
-  const field = storeChoiceField(gate, "store_choice", null, { policy: credChoicePolicy, selected });
+  const field = storeChoiceField(gate, "store_choice", null, { policy: credChoicePolicy, selected, preset });
   fill($("cred-choice"), field).hidden = !field;
 }
 
@@ -3382,13 +3384,24 @@ const SERVICE_TITLES = {
 const serviceTitle = (svc) => SERVICE_TITLES[svc] ?? svc;
 
 // keyPairPreset reports whether p's secret is a key pair, {access key
-// id}:{secret access key}, which the form takes as two fields: the preset aws
-// (proxy docs/design/aws-proxy.md §6).
-const keyPairPreset = (p) => Boolean(p) && p.name === "aws";
-// LONG_TERM_KEY_ID is a long-term AWS access key id (C31), as the proxy
-// process checks it once the secret opens (sigv4.ParseSecret).
-const LONG_TERM_KEY_ID = /^AKIA[A-Za-z0-9_]{12,124}$/;
-const SECRET_ACCESS_KEY = /^[!-~]{1,128}$/;
+// id}:{secret access key}, which the form takes as two fields: the presets aws
+// (proxy docs/design/aws-proxy.md §6) and cloudflare-r2.
+const keyPairPreset = (p) => Boolean(p) && Object.hasOwn(KEY_PAIRS, p.name);
+// KEY_PAIRS are the shapes of each key pair preset's two parts, as the proxy
+// process checks them once the secret opens (sigv4.ParseSecretOn): for aws a
+// long-term access key id (C31).
+const KEY_PAIRS = {
+  aws: {
+    id: /^AKIA[A-Za-z0-9_]{12,124}$/, idHint: ["A long-term access key ID, which starts ", h("code", null, "AKIA"), "."],
+    idProblem: "A long-term access key ID is AKIA and 12 to 124 more letters, digits or '_'.",
+    key: /^[!-~]{1,128}$/, keyProblem: "the secret access key is 1 to 128 printable characters with no space",
+  },
+  "cloudflare-r2": {
+    id: /^[0-9a-f]{32}$/, idHint: ["From the R2 API token's page, under S3 clients."],
+    idProblem: "An R2 access key ID is 32 letters a-f and digits.",
+    key: /^[0-9a-f]{64}$/, keyProblem: "an R2 secret access key is 64 letters a-f and digits",
+  },
+};
 
 // GOOGLE_ROOT are the members of ROOT_PRESETS the presets gcp and
 // google-workspace share: one field of the form.
@@ -3418,7 +3431,17 @@ const PARAM_REFUSALS = {
   [LOCATION]: "not a Vertex AI location, such as us-central1, us or eu",
   [VAULT]: "not a Key Vault name: 3 to 24 of a-z, 0-9 and '-', starting with a letter",
   [HOST]: "not a host name in lowercase with no port, such as broker-admin.example.com",
+  [ACCOUNT]: "not a Cloudflare account ID: 32 letters a-f and digits",
 };
+
+// ONE_VALUE are the host params whose preset takes exactly one value, in a form
+// field of its own, in place of regions and services.
+const ONE_VALUE = {
+  [HOST]: { field: "host", el: "cred-host", fields: "host-fields", need: "name one host, such as broker-admin.example.com", refusal: "name one admin host" },
+  [ACCOUNT]: { field: "account", el: "cred-account", fields: "account-fields", need: "enter one account ID", refusal: "enter one Cloudflare account ID" },
+};
+const oneValueParam = (p) => Object.keys(ONE_VALUE).find((param) => p && p.host_params && p.host_params[param]) || null;
+const oneValue = (p) => ONE_VALUE[oneValueParam(p)] || null;
 
 // ownFields reports whether the credential form shows fields of p's own.
 const ownFields = (p) => hasTemplates(p) || Boolean(rootPreset(p));
@@ -3443,12 +3466,17 @@ function showTemplateFields(p, values = {}, services = null) {
   credentialTemplate = ownFields(p) ? p : null;
   const pair = keyPairPreset(credentialTemplate);
   const root = rootPreset(credentialTemplate);
-  const byHost = anyHost(credentialTemplate);
-  $("template-fields").hidden = !credentialTemplate || Boolean(root) || byHost;
-  $("host-fields").hidden = !byHost;
-  form.host.required = byHost;
-  form.host.value = (values[HOST] || []).join(" ");
+  const one = oneValue(credentialTemplate);
+  $("template-fields").hidden = !credentialTemplate || Boolean(root) || Boolean(one);
+  for (const [param, f] of Object.entries(ONE_VALUE)) {
+    $(f.fields).hidden = f !== one;
+    form[f.field].required = f === one;
+    form[f.field].value = (values[param] || []).join(" ");
+    form[f.field].removeAttribute("aria-invalid");
+    $(`${f.el}-error`).textContent = "";
+  }
   $("key-pair-fields").hidden = !pair;
+  if (pair) fill($("cred-key-id-hint"), ...KEY_PAIRS[credentialTemplate.name].idHint);
   $("cred-secret-field").hidden = pair || Boolean(root);
   form.secret.required = !pair && !root;
   form.key_id.required = pair;
@@ -3467,10 +3495,10 @@ function showTemplateFields(p, values = {}, services = null) {
     }
     $(`${r.el}-kind`).textContent = "";
   }
-  fill($("cred-services-list"), ...(credentialTemplate && !root && !byHost ? presetServices(p).map((svc) => h("label", { class: "check" },
+  fill($("cred-services-list"), ...(credentialTemplate && !root && !one ? presetServices(p).map((svc) => h("label", { class: "check" },
     h("input", { type: "checkbox", name: "service", value: svc, checked: services === null || services.includes(svc) }),
     h("span", null, serviceTitle(svc)))) : []));
-  for (const [field, error] of [[form.regions, "cred-regions-error"], [form.buckets, "cred-buckets-error"], [form.host, "cred-host-error"], [form.key_id, "cred-key-id-error"],
+  for (const [field, error] of [[form.regions, "cred-regions-error"], [form.buckets, "cred-buckets-error"], [form.key_id, "cred-key-id-error"],
     [form.secret_key, "cred-secret-key-error"], [form.secret, "cred-secret-error"],
     ...Object.values(ROOT_PRESETS).flatMap((r) => [...(r.names ? [[form[r.names], `${r.namesEl}-error`]] : []), [form[r.field], `${r.el}-error`]])]) {
     field.removeAttribute("aria-invalid");
@@ -3490,8 +3518,9 @@ function readTemplateFields() {
   const values = {};
   let bad = null;
   const root = rootPreset(credentialTemplate);
+  const one = oneValue(credentialTemplate);
   const fields = root ? (root.names ? [[root.param, form[root.names], `${root.namesEl}-error`]] : [])
-    : anyHost(credentialTemplate) ? [[HOST, form.host, "cred-host-error"]]
+    : one ? [[oneValueParam(credentialTemplate), form[one.field], `${one.el}-error`]]
       : [[REGION, form.regions, "cred-regions-error"], [BUCKET, form.buckets, "cred-buckets-error"]];
   for (const [param, field, error] of fields) {
     values[param] = words(field.value);
@@ -3501,7 +3530,7 @@ function readTemplateFields() {
     $(error).textContent = message;
     if (refused && !bad) bad = { field, error, message };
   }
-  return { values, services: root || anyHost(credentialTemplate) ? null : pickedServices(), bad };
+  return { values, services: root || one ? null : pickedServices(), bad };
 }
 
 // fillTemplateRules writes the rules the template fields give into the rule
@@ -3526,10 +3555,11 @@ function checkTemplateFields() {
   }
   // A root preset has hosts that are always on, so it needs no name.
   if (rootPreset(credentialTemplate)) return;
-  if (anyHost(credentialTemplate)) {
-    if (t.values[HOST].length === 1) return;
-    markField(form.host, "cred-host-error", "name one host, such as broker-admin.example.com", true);
-    throw new PageError("bad_request", "name one admin host");
+  const one = oneValue(credentialTemplate);
+  if (one) {
+    if (t.values[oneValueParam(credentialTemplate)].length === 1) return;
+    markField(form[one.field], `${one.el}-error`, one.need, true);
+    throw new PageError("bad_request", one.refusal);
   }
   if (!t.values[REGION].length) {
     markField(form.regions, "cred-regions-error", "name at least one region, such as us-east-1", true);
@@ -3544,15 +3574,16 @@ function checkTemplateFields() {
 }
 
 // checkKeyID says next to the access key ID field why the vault would refuse
-// it, before any tap: at once for a temporary ASIA key, and, when complete,
-// for anything but a long-term AKIA key. It returns the message, "" for none.
+// it, before any tap: at once for a temporary AWS key, and, when complete,
+// for anything but the shape KEY_PAIRS gives. It returns the message, "" for none.
 function checkKeyID(complete) {
   const field = $("credential-form").key_id;
   const id = field.value.trim();
+  const shape = KEY_PAIRS[credentialTemplate?.name] || KEY_PAIRS.aws;
   let message = "";
-  if (id.startsWith("ASIA")) message = "This is a temporary access key ID (ASIA…), which expires with its session. The vault stores only long-term keys: create an access key for an IAM user; its ID starts AKIA.";
+  if (shape === KEY_PAIRS.aws && id.startsWith("ASIA")) message = "This is a temporary access key ID (ASIA…), which expires with its session. The vault stores only long-term keys: create an access key for an IAM user; its ID starts AKIA.";
   else if (complete && !id) message = "Paste the access key ID.";
-  else if (complete && !LONG_TERM_KEY_ID.test(id)) message = "A long-term access key ID is AKIA and 12 to 124 more letters, digits or '_'.";
+  else if (complete && !shape.id.test(id)) message = shape.idProblem;
   field.setAttribute("aria-invalid", String(Boolean(message)));
   $("cred-key-id-error").textContent = message;
   return message;
@@ -3568,8 +3599,9 @@ function readKeyPair() {
     throw new PageError("bad_request", problem.replace(/\.$/, "").replace(/^./, (c) => c.toLowerCase()));
   }
   const key = form.secret_key.value.trim();
-  if (!SECRET_ACCESS_KEY.test(key)) {
-    const msg = key ? "the secret access key is 1 to 128 printable characters with no space" : "paste the secret access key";
+  const shape = KEY_PAIRS[credentialTemplate.name];
+  if (!shape.key.test(key)) {
+    const msg = key ? shape.keyProblem : "paste the secret access key";
     markField(form.secret_key, "cred-secret-key-error", msg, true);
     throw new PageError("bad_request", msg);
   }
@@ -3656,7 +3688,7 @@ function renderChoices() {
   const presets = presetMatches(query);
   const sub = (text, mono) => h("span", { class: mono ? "combo-option-sub mono" : "combo-option-sub", translate: mono ? "no" : null }, text);
   const rows = [
-    ...presets.map((p) => [p.name, presetTitle(p), anyHost(p) ? sub("On the admin host you name.") : hasTemplates(p)
+    ...presets.map((p) => [p.name, presetTitle(p), anyHost(p) ? sub("On the admin host you name.") : oneValue(p) ? sub("Uploads over 64 MiB, on one account.") : hasTemplates(p)
       ? sub(`${andList(presetServices(p).map(serviceTitle).filter(Boolean))}${rootPreset(p) ? "." : ", in the regions you pick."}`)
       : sub([...new Set(allowAndAsk(p).map((r) => r.host))].join(", "), true),
       null, () => chooseCredential(p)]),
@@ -3859,6 +3891,7 @@ function saveCredentialDraft() {
     locations: f.locations.value,
     vaults: f.vaults.value,
     host: f.host.value,
+    account: f.account.value,
     services: credentialTemplate ? pickedServices().join(" ") : "",
     agents: credentialReplacing ? "" : agentsPicked($("cred-agents-list")).join(" "),
     ...(!$("cred-llm-optin").hidden && f.llm_gate ? { llm_gate: f.llm_gate.checked } : {}),
@@ -3943,6 +3976,10 @@ const SECRET_PAGE_COPY = {
   cloudflare: {
     label: "Create an account API token on Cloudflare",
     how: "Cloudflare's page opens with the name filled in. Pick the permissions and zones, set Client IP Address Filtering to the scro VM's egress address, create the token, and paste it above.",
+  },
+  "cloudflare-r2": {
+    label: "Create an R2 API token on Cloudflare",
+    how: "Give it Object Read & Write on only the buckets the agent uploads to. Copy the access key ID and the secret access key shown for S3 clients.",
   },
   railway: {
     label: "Create a workspace token on Railway",
@@ -4051,6 +4088,7 @@ function fillCredentialDialog(c) {
       form.locations.value = str(draft.fields.locations);
       form.vaults.value = str(draft.fields.vaults);
       form.host.value = str(draft.fields.host);
+      form.account.value = str(draft.fields.account);
       $("buckets-details").open = Boolean(form.buckets.value);
       const ticked = words(str(draft.fields.services));
       if (ticked.length) for (const box of $("cred-services-list").querySelectorAll("input")) box.checked = ticked.includes(box.value);
@@ -4059,7 +4097,7 @@ function fillCredentialDialog(c) {
   }
   showAgents(c, !c && draft ? words(str(draft.fields.agents)) : []);
   credChoiceCheckSeq++;
-  showStoreChoice(c ? "" : presetGate(credentialChoice));
+  showStoreChoice(c ? "" : presetGate(credentialChoice), null, credentialChoice);
   if (credentialChoice) setChosenText(credentialChoice);
   else setSecretPage(null);
   $("rules-details").open = credentialChoice === "custom";
@@ -4078,7 +4116,10 @@ function focusCredentialDialog(c) {
   const form = $("credential-form");
   if (form.hidden) {
     if (matchMedia("(pointer: fine)").matches) focusChooser();
-  } else if (anyHost(credentialTemplate)) focusOnFine(form.host.value ? form.secret : form.host);
+  } else if (oneValue(credentialTemplate)) {
+    const first = form[oneValue(credentialTemplate).field];
+    focusOnFine(first.value ? secretInput(form) : first);
+  }
   else if (credentialTemplate && !rootPreset(credentialTemplate) && !c && !form.regions.value) focusOnFine(form.regions);
   else focusOnFine(secretInput(form));
 }
@@ -4138,11 +4179,11 @@ function chooseCredential(p) {
   setChosenText(credentialChoice);
   showAgents(null);
   credChoiceCheckSeq++;
-  showStoreChoice(p ? p.gate || "" : "");
+  showStoreChoice(p ? p.gate || "" : "", null, p ? p.name : "");
   $("rules-details").open = !p;
   showCredentialStep("form");
   saveCredentialDraft();
-  (!p ? form.label : anyHost(p) ? form.host : hasTemplates(p) && !rootPreset(p) ? form.regions : secretInput(form)).focus();
+  (!p ? form.label : oneValue(p) ? form[oneValue(p).field] : hasTemplates(p) && !rootPreset(p) ? form.regions : secretInput(form)).focus();
 }
 
 // ---- the .env import ----
@@ -9844,9 +9885,9 @@ function renderKeyChoice(k) {
   if (!box) return;
   const field = storeChoiceField(k.preset.gate, "key-choice", (value) => {
     k.choice = value;
-  }, { policy: k.cfPolicy || null, selected: k.choice === "allow" ? "allow" : "ask" });
+  }, { policy: k.cfPolicy || null, selected: k.choice === "allow" ? "allow" : "ask", preset: k.preset.name });
   fill(box, field).hidden = !field;
-  if (k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy)) {
+  if (offersStoreChoice(k.preset.gate, k.preset.name) && k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy)) {
     k.choice = "ask";
   }
 }
@@ -9867,14 +9908,15 @@ async function runKeyCheck(k) {
     : { offer: k.offer.offer_id };
   const res = await checkSealedKey(body);
   if (!ak || ak.data !== k) return;
-  if (k.preset.gate === "cloudflare") {
+  const hasCfStoreChoice = offersStoreChoice(k.preset.gate, k.preset.name) && k.preset.gate === "cloudflare";
+  if (hasCfStoreChoice) {
     k.cfPolicy = res && res.cloudflare_policy ? res.cloudflare_policy : null;
   }
-  if (ak.state === "done" && k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy)) {
+  if (ak.state === "done" && hasCfStoreChoice && cloudflarePolicyAllows(k.cfPolicy)) {
     ADD_KEY_VIEWS.done(k);
     return;
   }
-  if (ak.state === "ready" && k.preset.gate === "cloudflare") renderKeyChoice(k);
+  if (ak.state === "ready" && hasCfStoreChoice) renderKeyChoice(k);
   // The answer shows in every state that keeps the box, such as at the passkey
   // prompt: a cancelled prompt runs no new check.
   if (!box.isConnected) return;
@@ -10204,6 +10246,7 @@ function renderKeyReady(k) {
     rootPreset(k.preset)?.field === "google_root" ? factList(googleOfferFacts(o)) : null,
     k.preset.name === "azure" ? [factList(azureOfferFacts(o)), h("p", { class: "hint" }, AZURE_ROLE_ADVICE)] : null,
     anyHost(k.preset) ? factList([["Admin host", mono(o.regions[0] || "")]]) : null,
+    oneValueParam(k.preset) === ACCOUNT ? factList([["Account ID", mono(o.regions[0] || "")]]) : null,
     o.mcp_oauth && o.mcp_oauth.cross_site_token_endpoint
       ? h("p", { class: "banner warn", id: "key-oauth-cross-site", role: "alert" },
           h("strong", null, "Cross-site token endpoint. "),
@@ -10237,10 +10280,10 @@ function renderKeyReady(k) {
       : h("p", { class: "hint" }, setCredentialsOn() ? "No machines yet: store the key, then add a machine for it." : "Changing a machine's credentials is off on this proxy process, so this stores the key alone; add a machine for it after."),
     h("div", { class: "field" }, h("label", { for: "key-label" }, "Label"), label,
       h("p", { class: "hint", id: "key-label-hint" }, "Shown beside the credential id, ", mono(k.id), ", on this page.")),
-    h("div", { id: "key-choice", hidden: !STORE_CHOICE_GATES.has(k.preset.gate) || !status || !status.ui_origin },
+    h("div", { id: "key-choice", hidden: !offersStoreChoice(k.preset.gate, k.preset.name) || !status || !status.ui_origin },
       storeChoiceField(k.preset.gate, "key-choice", (value) => {
         k.choice = value;
-      }, { policy: k.cfPolicy || null, selected: k.choice === "allow" ? "allow" : "ask" })),
+      }, { policy: k.cfPolicy || null, selected: k.choice === "allow" ? "allow" : "ask", preset: k.preset.name })),
     h("details", { class: "more", open: Boolean(k.folder) }, h("summary", null, "More: folder"),
       h("div", { class: "field" }, h("label", { for: "key-folder" }, "Folder"), folder)),
     foldDialog("key-signed", "Everything the passkey signs", h("div", { id: "key-fold-rows" })),
@@ -10361,7 +10404,7 @@ const ADD_KEY_VIEWS = {
     if (from === "reading" || from === "waitingForKey") renderKeyReady(k);
     else if (from === "prompting") {
       showKeyBusy(k, false, unlocksPrompt());
-      if (k.preset.gate === "cloudflare") renderKeyChoice(k);
+      if (offersStoreChoice(k.preset.gate, k.preset.name) && k.preset.gate === "cloudflare") renderKeyChoice(k);
     }
   },
   prompting: (k) => showKeyBusy(k, true, "Follow your device's passkey prompt."),
@@ -10389,8 +10432,9 @@ const ADD_KEY_VIEWS = {
       return;
     }
     const env = keyAction(k).env;
-    const alreadyAllows = k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy);
-    const next = !alreadyAllows && k.choice === "allow" ? storeChoiceNext(k.preset.gate, id) : null;
+    const choiceAllowed = offersStoreChoice(k.preset.gate, k.preset.name);
+    const alreadyAllows = choiceAllowed && k.preset.gate === "cloudflare" && cloudflarePolicyAllows(k.cfPolicy);
+    const next = !alreadyAllows && choiceAllowed && k.choice === "allow" ? storeChoiceNext(k.preset.gate, id) : null;
     const alreadyAllowsNote = alreadyAllows ? cloudflarePolicyStatusText(k.cfPolicy) : null;
     const oauthReturn = safeOAuthReturnHref(k.res && k.res.redirect_url);
     fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
@@ -10964,7 +11008,7 @@ const shellWord = (s) => (/^[A-Za-z0-9_.,:/@%+=-]+$/.test(s) ? s : `'${s.replace
 // label the person typed; LABEL until they type one, since add-key needs a
 // label.
 const addKeyCommand = (p, r, label) =>
-  [`scro key add ${p.name}`, ...(anyHost(p) ? ["--host HOST"] : []), `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
+  [`scro key add ${p.name}`, ...(anyHost(p) ? ["--host HOST"] : oneValueParam(p) === ACCOUNT ? ["--account ACCOUNT_ID"] : []), `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
 
 // rejectKeyRequest ends a change, custom or delete request. It needs no tap: nothing changes.
 const rejectKeyRequest = (id) => api("DELETE", `/v1/credential-requests/${id}`);
@@ -17928,7 +17972,7 @@ function init() {
     const field = $("rules-form")[f];
     if (field) field.addEventListener("input", () => markField(field, `rules-${f}-error`, ""));
   }
-  for (const f of ["regions", "buckets", "locations", "vaults", "host"]) $("credential-form")[f].addEventListener("input", fillTemplateRules);
+  for (const f of ["regions", "buckets", "locations", "vaults", ...Object.values(ONE_VALUE).map((o) => o.field)]) $("credential-form")[f].addEventListener("input", fillTemplateRules);
   // Two presets share the Google root's field, so the chosen preset checks it.
   for (const { field: name, el } of [GOOGLE_ROOT, ROOT_PRESETS.azure]) {
     const field = $("credential-form")[name];

@@ -54,6 +54,9 @@ An older proxy process says capability token where these rows say machine token.
 | `does not fit this host` | The proxy is set up wrong. Tell the person the message. |
 | `header the proxy process does not forward to Cloudflare` | Send the Cloudflare request without that header. When `cf` or Wrangler sent the header itself, tell the person the message and the command. |
 | `takes a request Content-Encoding through the proxy process only on an R2 object upload` | Send the Cloudflare request body unencoded. |
+| `an R2 S3 host takes only a credential` | Ask for the R2 key pair: `scro key request cloudflare-r2`. |
+| `does not match the SHA-256 the request declares` | The file changed while it uploaded, or the digest is wrong. Send the part again with the SHA-256 of its bytes. |
+| `goes to R2 only with a Content-Length and its SHA-256` | Upload in parts of at most 64 MiB, or set `payload_signing_enabled` (`references/cloudflare.md`). |
 | `R2 access key header` | The proxy never forwards R2's S3 keys. Hand the step to the person. |
 | `carries no WebSocket` | scro does not carry this WebSocket. Use the service's HTTP API, or hand the step to the person. |
 | `not a WebSocket handshake` | Fix what the message names in your client, or use another WebSocket client. |

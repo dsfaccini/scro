@@ -1066,6 +1066,13 @@ cloudflare r2.lifecycle_write
   anywhere.scopeDetail: Covers changing any R2 lifecycle rule (which can delete objects).
   PUT /accounts/{account_id}/r2/buckets/{bucket_name}/lifecycle
 
+cloudflare r2.object_create
+  says: create any one object in
+  chip: create objects (joins:" in")
+  scopeDetail: Covers creating any object at a key that holds none.
+  POST /{bucket}/{object_key+}?uploadId on the R2 S3 host
+  PUT /{bucket}/{object_key+} on the R2 S3 host
+
 cloudflare r2.object_delete
   says: delete any object from
   says: delete any R2 object
@@ -1084,6 +1091,24 @@ cloudflare r2.object_write
   anywhere.chip: write R2 objects
   anywhere.scopeDetail: Covers putting or replacing any R2 object.
   PUT /accounts/{account_id}/r2/buckets/{bucket_name}/objects/{object_key+}
+
+cloudflare r2.upload_abort
+  says: abort any upload to
+  chip: abort uploads (joins:" to")
+  scopeDetail: Covers aborting any started upload.
+  DELETE /{bucket}/{object_key+}?uploadId on the R2 S3 host
+
+cloudflare r2.upload_part
+  says: upload any part to
+  chip: upload parts (joins:" to")
+  scopeDetail: Covers every part of this one upload, whatever its bytes.
+  PUT /{bucket}/{object_key+}?partNumber&uploadId on the R2 S3 host
+
+cloudflare r2.upload_start
+  says: start any upload to
+  chip: start uploads (joins:" to")
+  scopeDetail: Covers starting any multipart upload.
+  POST /{bucket}/{object_key+}?uploads on the R2 S3 host
 
 cloudflare secret.read
   says: read any configuration that holds a secret of

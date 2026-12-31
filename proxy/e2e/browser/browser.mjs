@@ -4029,6 +4029,68 @@ checks.brokerReplace = { host: await page.inputValue("#cred-host"), focused: awa
 expect("Broker preset: Replace keeps the Admin host field filled and focuses the secret", checks.brokerReplace.host === "broker-admin.example.com" && checks.brokerReplace.focused === "cred-secret", checks.brokerReplace);
 await page.keyboard.press("Escape");
 
+// ---- the preset cloudflare-r2: one account ID and the S3 key pair ----
+const R2_ACCOUNT = "0a".repeat(16);
+await page.click('#nav a[href="#credentials"]');
+await page.click("#credential-add");
+await page.fill("#credential-search", "r2");
+await page.waitForSelector("#credential-choices [data-choice=cloudflare-r2]");
+await page.click("#credential-choices [data-choice=cloudflare-r2]");
+await page.waitForSelector("#credential-form:not([hidden]) #account-fields:not([hidden])");
+checks.r2Form = await page.evaluate(() => ({
+  focused: document.activeElement && document.activeElement.id,
+  hidden: ["template-fields", "host-fields", "cred-secret-field", "google-root-fields", "location-fields", "vault-fields", "cred-choice"].every((id) => document.getElementById(id).hidden),
+  pair: !document.getElementById("key-pair-fields").hidden,
+  gate: document.getElementById("cred-gate").textContent,
+}));
+expect("R2 preset: the account ID first, then the key pair, gate cloudflare, and no Cloudflare store choice", checks.r2Form.focused === "cred-account" && checks.r2Form.hidden
+  && checks.r2Form.pair && checks.r2Form.gate === "cloudflare", checks.r2Form);
+await page.fill("#cred-account", "not-an-account");
+checks.r2Refused = (await text("#cred-account-error"))[0];
+expect("R2 preset: a value that is no account ID is refused next to its field", /not a Cloudflare account ID/.test(checks.r2Refused), checks.r2Refused);
+await page.fill("#cred-account", R2_ACCOUNT);
+await back("#credential-dialog");
+await page.click('#credential-drafts button:has-text("Resume adding a credential")');
+await page.waitForSelector("#credential-form:not([hidden]) #account-fields:not([hidden])");
+checks.r2Draft = await page.inputValue("#cred-account");
+expect("R2 preset: a resumed draft keeps the account ID", checks.r2Draft === R2_ACCOUNT, checks.r2Draft);
+await page.fill("#credential-form [name=key_id]", "1b".repeat(16));
+await page.fill("#credential-form [name=secret_key]", "2c".repeat(32));
+checks.r2Rules = (await page.inputValue("#cred-allow")).split("\n");
+expect("R2 preset: the account fills its three S3 hosts", JSON.stringify(checks.r2Rules)
+  === JSON.stringify(["", ".eu", ".fedramp"].map((j) => `* ${R2_ACCOUNT}${j}.r2.cloudflarestorage.com/**`)), checks.r2Rules);
+await capture("credential-cloudflare-r2");
+const r2Id = await page.inputValue("#cred-id");
+await page.click("#credential-form button[type=submit]");
+await page.waitForSelector("#tap[open] .tap-body");
+await page.click("#tap-approve");
+await page.waitForSelector("#notice:not([hidden]) button", { timeout: 15000 });
+const r2Stored = await storedCredential(r2Id);
+expect("R2 preset: stored with gate cloudflare, signing on the account's hosts alone", assigned("cloudflare-r2").test(r2Id) && r2Stored && r2Stored.gate === "cloudflare"
+  && r2Stored.inject.length === 3 && r2Stored.inject.every((i) => i.scheme === "sigv4" && i.host.startsWith(R2_ACCOUNT))
+  && JSON.stringify(r2Stored["env"]) === JSON.stringify(["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"]), [r2Stored, await text("#error")]);
+await page.keyboard.press("Escape");
+await rowAction(credRow(r2Id), "Edit secret");
+await page.waitForSelector("#credential-form:not([hidden]) #account-fields:not([hidden])");
+checks.r2Replace = {
+  account: await page.inputValue("#cred-account"),
+  focused: await page.evaluate(() => document.activeElement && document.activeElement.id),
+  choiceHidden: await page.evaluate(() => document.getElementById("cred-choice").hidden),
+};
+expect("R2 preset: Replace keeps the Account ID filled, focuses the key ID, and hides the store choice",
+  checks.r2Replace.account === R2_ACCOUNT && checks.r2Replace.focused === "cred-key-id" && checks.r2Replace.choiceHidden, checks.r2Replace);
+await page.keyboard.press("Escape");
+const r2Offer = await sendOffer("cloudflare-r2", `${"1b".repeat(16)}:${"2c".repeat(32)}`, { regions: [R2_ACCOUNT], for: [] });
+await openLink(`#offer=${r2Offer.id}`);
+await keyAt("ready");
+checks.r2Offer = await page.evaluate(() => ({
+  choiceHidden: document.getElementById("key-choice").hidden,
+  text: document.getElementById("key-main").textContent,
+}));
+expect("R2 preset: CLI offer shows Account ID and hides Cloudflare store choice",
+  checks.r2Offer.choiceHidden && checks.r2Offer.text.includes(R2_ACCOUNT), checks.r2Offer);
+await back("#key-view");
+
 // ---- the preset azure: the service principal's JSON field, Key Vault names ----
 const AZURE_CLIENT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 await page.click('#nav a[href="#credentials"]');

@@ -64,7 +64,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/admin` | Vault listener: JSON API, the relay, the request record read, the assertion check, passkey offers, the intake's changes, read and seal, `credential.add`, `credential.add_many`, the credential offer and request reads, a batch offer's reject, embedded vault page. Keeps the passkey list as last verified. |
 | `internal/fetch` | Fetch listener: `/v1/fetch`, with the AWS gate's fetch shapes, `/v1/passkeys`, `/v1/vault-state`, `/v1/credentials`, `/v1/token-expiries`, `/v1/notices` and `/v1/counters`. |
 | `internal/counters` | The closed lists of telemetry's counters and the counts kept in memory since the start (`docs/seam.md`, "Counter read"). |
-| `internal/sigv4` | The sigv4 host table, the AWS SigV4 signer with S3's rules, the AWS gate's declared headers, the refusals before the gate (`Check`) with the `aws-chunked` and reserved bucket suffix checks, the parse of an AWS key pair, the mint guard's markers, the object read check and the read-through fetch's floor (`docs/design/aws-proxy.md` §3 to §6, §8, §9). The proxy listener runs the checks before the gate, `Inject` signs with the signer, and `config` and `internal/fetch` check the floor. Pure. |
+| `internal/sigv4` | The sigv4 host table, the AWS SigV4 signer with S3's rules, the AWS gate's declared headers, the refusals before the gate (`Check`) with the `aws-chunked` and reserved bucket suffix checks, the parse of an AWS key pair, the mint guard's markers, the object read check and the read-through fetch's floor (`docs/design/aws-proxy.md` §3 to §6, §8, §9); and, apart from that table, the R2 S3 hosts, their key pair, declared headers and digest (`LookupR2`, `docs/design/cloudflare.md` §7.8). The proxy listener runs the checks before the gate, `Inject` signs with the signer, and `config` and `internal/fetch` check the floor. Pure. |
 | `internal/cloudflare` | What the proxy process knows of `api.cloudflare.com`: the declared headers, the checks before the gate (`Check`) and Cloudflare's v4 error envelope (`ErrorBody`), `docs/design/cloudflare.md` §7. Pure. |
 | `internal/railway` | What the proxy process knows of `backboard.railway.com`: its GraphQL path and `railway up`'s upload route (`UpRoute`), the envelopes the Railway CLI prints (`ErrorBody`, `UpErrorBody`) and the phrases it misreads (`Misread`), and the gate `railway`'s fetch budget and rate limit floor (`Pause`), `docs/design/railway.md` §7, §8.3. Pure. |
 | `internal/workspace` | What the proxy process knows of Google Workspace: the hosts and the paths a credential attaches on (`Attaches`), the routes it refuses whatever they carry (`CheckRoute`), the gate's two read-through lookups (`Lookup`), the declared headers, and the mail preview the gate decides a message by (`ParseMail`, `docs/seam.md` §1 "Mail preview"). Pure. |
@@ -81,7 +81,7 @@ gh / git / curl ──HTTPS_PROXY──▶ proxy listener ──credential attac
 | `internal/lifetimecap` | The lifetime cap table: the routes that mint a client secret whose JSON body names its lifetime (`Lookup`), and the check that the body asks for at most the cap (`Check`), `docs/design/websocket.md` §8.1. Pure. |
 | `internal/sipcall` | The SIP call table: the routes whose JSON body may ask the provider to place a phone call over SIP (`Lookup`), and the check that the body names a transport the provider documents as other than SIP (`Check`), `docs/design/websocket.md` §8.4. Pure. |
 | `internal/wsframe` | The provider's half of a carried socket: reads its RFC 6455 frames, refuses the shapes `docs/design/websocket.md` §5 names, scrubs each message and writes it to the client as frames of at most 32 KiB (`Pump`), and writes the proxy process's own close frame (`Writer`). Pure. |
-| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `google-workspace`'s `googleworkspace`, `azure`'s `azure`, `cloudflare`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`, `polar`'s `polar`, `ss-broker`'s `ssbroker`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
+| `internal/presets` | Allowlist and injection templates per service: GitHub, AWS, OpenAI, Anthropic, Gemini and the rest, each with its title and the gate its credentials carry (GitHub's `github`, the preset `aws`'s `aws`, `gcp`'s `gcp`, `google-workspace`'s `googleworkspace`, `azure`'s `azure`, `cloudflare`'s and `cloudflare-r2`'s `cloudflare`, both Railway presets' `railway`, `fly`'s `fly`, `hetzner-cloud`'s `hetzner`, both Slack presets' `slack`, `polar`'s `polar`, `ss-broker`'s `ssbroker`; the others none). The setup lines builder the intake and `/v1/setup-lines` share, pinned with the vault page's by `docs/testdata/setup_lines.json`. |
 | `internal/azure` | What the proxy process knows about Azure: the host and audience table, the Azure root (`ParseRoot`), the exchange for Entra access tokens, held in memory only, the answer at `login.microsoftonline.com`, the checks before the gate, the gate's fetch paths and the mint guard. |
 | `internal/testing/softpasskey` | Software authenticator with PRF. Tests only. |
 | `internal/testing/brokeradmin` | Admin API client that does what the vault page does, with `softpasskey`. Tests and testkit only. |
@@ -162,7 +162,8 @@ For each HTTP request inside a terminated connection:
    nothing of a body for 2 minutes gets `408` (C-recheck-before-attach).
    **Stream route.** A request on a row of the stream route table
    (`internal/streamroute`), a registry blob upload's `PATCH` or `PUT` on
-   `registry.fly.io` with a gated credential, is the exception: the proxy
+   `registry.fly.io` with a gated credential, or an R2 object `PUT` on an R2 S3
+   host that declares its length and SHA-256, is the exception: the proxy
    asks the gate at step 6 before it reads the body, with `body_streamed`,
    and on `allow` streams the body upstream as it arrives, with no 64 MiB cap
    and no room in the body budget; after `Expect: 100-continue` it answers
@@ -313,7 +314,8 @@ For each HTTP request inside a terminated connection:
    carries the row's `signing` and takes only the AWS deny shapes, a call of
    the gates `gcp` and `googleworkspace` only Google's error object, one of
    the gate `azure` only Azure's error object, one of the gate
-   `cloudflare` only Cloudflare's envelope, one of the gate `railway`
+   `cloudflare` only Cloudflare's envelope, or on an R2 S3 host the AWS
+   rest-xml shape, one of the gate `railway`
    only the shape the Railway CLI prints on its route, one of the gate
    `fly` only the shape flyctl prints on its route, one of the gate
    `hetzner` only Hetzner Cloud's v1 error envelope, one of the gate
@@ -415,7 +417,8 @@ every refusal is Google's error object with the reason `SCRO_DENIED`
 (`docs/design/google-cloud.md` §3). On a host of the Azure host table every
 refusal is Azure's error object with the code `ScroDenied`, and on
 `login.microsoftonline.com` it is OAuth's `{"error","error_description"}`,
-which MSAL prints. On `api.cloudflare.com` every refusal is
+which MSAL prints. On an R2 S3 host every refusal is S3's error XML, as on an
+AWS rest-xml host. On `api.cloudflare.com` every refusal is
 Cloudflare's v4 envelope with the code `9403`, which Wrangler and `cf` print
 (`docs/formats.md` "Deny shapes", C346). On `backboard.railway.com` a refusal
 of `railway up`'s upload, `POST /project/*/environment/*/up`, is `400` with
@@ -503,7 +506,7 @@ log adds the internal detail without header values.
 | 403 | the URL carries query authentication (X-Amz-Signature or another X-Amz-* signing parameter, or SigV2's Signature, AWSAccessKeyId or another of its parameters); send the request without a presigned URL, and the proxy process signs it |
 | 400 | the body is framed as aws-chunked (Content-Encoding aws-chunked, X-Amz-Trailer, X-Amz-Decoded-Content-Length or a STREAMING- X-Amz-Content-Sha256), which the proxy process never signs; set AWS_REQUEST_CHECKSUM_CALCULATION=when_required and pass no ChecksumAlgorithm |
 | 400 | this AWS host takes no request Content-Encoding; send the body unencoded |
-| 400 | the request carries an x-amz-* or x-amzn-bedrock-* header the AWS gate does not declare; send the request without it |
+| 400 | the request carries an x-amz-* or x-amzn-bedrock-* header the gate does not declare; send the request without it |
 | 400 | the request names an S3 bucket whose name ends with a suffix S3 reserves for access point aliases, Object Lambda aliases, Multi-Region Access Points, directory buckets or table buckets, which the proxy process does not reach; address a general-purpose bucket by its own name |
 | 400 | this AWS host takes no query string, not even a bare ?; send every parameter in the body |
 | 400 | the request path, query or a header value has no single canonical form for AWS signing (an empty or dot segment, a trailing /, an S3 path not in UriEncode form, a raw + or a stray % in the query, a byte outside printable ASCII); send the request in normal form |
@@ -551,6 +554,9 @@ log adds the internal detail without header values.
 | 403 | the response held a credential in its member {member}, so the proxy process withheld it; read only the fields you need with az graph query, and to get a key call the resource's own operation that returns it, such as list keys, which asks the person |
 | 400 | the request carries a cf-*, tus-* or upload-* header the proxy process does not forward to Cloudflare; send the request without it |
 | 400 | the request carries an R2 access key header (r2-access-key-id or r2-secret-access-key), a secret the proxy process never forwards; this route is not available through the proxy process |
+| 403 | the matching credential does not fit this host: an R2 S3 host takes only a credential with the gate cloudflare and sigv4 injections; ask the person to add the preset cloudflare-r2 |
+| 400 | the body does not match the SHA-256 the request declares, so the proxy process ended the upload before R2 had all of it; send the part again with the SHA-256 of its bytes |
+| 413 | a body over the proxy process's limit goes to R2 only with a Content-Length and its SHA-256 in x-amz-content-sha256; set payload_signing_enabled = true under s3 in the AWS config, or upload in smaller parts |
 | 400 | api.cloudflare.com takes a request Content-Encoding through the proxy process only on an R2 object upload; send the body unencoded |
 | 403 | several Railway credentials match {route}, and the request picks none of them: the proxy process takes the one whose placeholder the request carries, a project token's in the project-access-token header and a workspace or account token's as the bearer, and for a request with neither header the one named RAILWAY_TOKEN, else the one named RAILWAY_API_TOKEN; the railway CLI sends RAILWAY_TOKEN in project-access-token when it is set, else RAILWAY_API_TOKEN as the bearer, so set RAILWAY_TOKEN to a project token's placeholder, or unset it and set RAILWAY_API_TOKEN to a workspace or account token's, and give a token the name of its kind with scro key names |
 | 403 | no rule allows a WebSocket on {route}; ask the person whether the token should open WebSockets on this route |
@@ -669,6 +675,12 @@ and Wrangler's preview session token, whose value the request record
 redacts. Any other `cf-*`, `tus-*` or `upload-*` header, an R2 key header
 and a `content-encoding` on any request but an R2 object put → `400`.
 
+On an R2 S3 host the credential sends the names of
+`docs/testdata/r2_headers.json` and the prefix `x-amz-meta-`. Any other
+`x-amz-*` header but the ones the proxy replaces or drops, any `cf-*`, `tus-*`
+or `upload-*` header, and an R2 key header → `400`
+(`docs/design/cloudflare.md` §7.8).
+
 On `registry.npmjs.org` a credential without a gate sends npm's declared
 headers instead of the provider headers (`internal/npm` `DeclaredNames`):
 `npm-otp`, the one-time password of the account's second factor, whose value
@@ -697,7 +709,7 @@ Each credential has one injection per credentialed host:
 | `header` | `{name}: {secret}` |
 | `fields` | A credential with fields only: each of its placements puts credential fields in a header, in `Authorization: Basic` or in a query parameter (`formats.md`, "Credential fields"). The request's own `Authorization`, `Proxy-Authorization` and `Cookie`, and every header and query parameter a placement fills, are dropped first; a parameter name counts in any case, and a query that hides one behind a bad escape or a `;` is refused (`could not be attached`). A carried socket takes no injection with a query placement. |
 | `google_oauth` | `Authorization: Bearer {access token}`: the secret is a Google root, which the proxy process exchanges for an access token at Google and never sends to the host. Only on a host of the Google host table (`docs/design/google-cloud.md`), Google Workspace, Google Search Console (`searchconsole.googleapis.com`), and their shared token host. |
-| `sigv4` | `Authorization: AWS4-HMAC-SHA256 …` and `X-Amz-Date`, plus `X-Amz-Content-Sha256` on S3: the request signed as sent, after the gate's `allow`, with the client's `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256` dropped. It signs every header sent but `User-Agent`, the URL as sent and the SHA-256 of the body, at one reading of the proxy process's clock (`docs/design/aws-proxy.md` §4, §5, C51). The secret is `{access key id}:{secret access key}`, a long-term `AKIA` key (C33). Only on a host of the sigv4 host table; the read-through fetch refuses it until the AWS fetch is built (C51). |
+| `sigv4` | `Authorization: AWS4-HMAC-SHA256 …` and `X-Amz-Date`, plus `X-Amz-Content-Sha256` on S3: the request signed as sent, after the gate's `allow`, with the client's `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256` dropped. It signs every header sent but `User-Agent`, the URL as sent and the SHA-256 of the body, at one reading of the proxy process's clock (`docs/design/aws-proxy.md` §4, §5, C51). The secret is `{access key id}:{secret access key}`, a long-term `AKIA` key (C33). Only on a host of the sigv4 host table, or on an R2 S3 host, where the region is `auto` and the secret is an R2 API token's key pair (`docs/design/cloudflare.md` §7.8); the read-through fetch refuses it until the AWS fetch is built (C51). |
 
 The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 `basic` with name `x-access-token` on `github.com` for git smart HTTP.
@@ -745,6 +757,7 @@ The GitHub preset uses `token` on `api.github.com` and `uploads.github.com`, and
 | `google-search-console` | `searchconsole.googleapis.com` | `google_oauth` | `GET` `/webmasters/v3/sites/**`; `POST` `/webmasters/v3/sites/*/searchAnalytics/query`, `/v1/urlInspection/index:inspect`; ask on `PUT` `DELETE` `/webmasters/v3/sites/*`, `/webmasters/v3/sites/*/sitemaps/*` | none |
 | | `oauth2.googleapis.com` | `google_oauth` | `POST` `/token`, which the proxy process answers itself | none |
 | `cloudflare` | `api.cloudflare.com` | `bearer` | `/client/v4/**` | `/client/v4/` + `POST` `user/tokens`, `accounts/*/tokens`; `PUT` `user/tokens/*`, `accounts/*/tokens/*`, `user/tokens/*/value`, `accounts/*/tokens/*/value`; `PUT` `DELETE` `memberships/*`; `PATCH` `user`; `POST` `accounts/*/oauth_clients`, `accounts/*/oauth_clients/*/rotate_secret`, `accounts/*/stream/keys`, `accounts/*/artifacts/namespaces/*/tokens`, `accounts/*/magic/ipsec_tunnels/psk`, `accounts/*/magic/ipsec_tunnels/*/psk_generate`, `accounts/*/mnm/vpc-flows/token`, `zones/*/client_certificates`; `POST` `PUT` `PATCH` `accounts/*/members/**`, `accounts/*/access/service_tokens/**`, `zones/*/access/service_tokens/**`; `POST` `PUT` `PATCH` `DELETE` `accounts/*/roles/**`, `accounts/*/iam/**`, `user/invites/**`, `organizations/**`, `accounts/*/billing/**`, `accounts/*/subscriptions/**`, `user/billing/**`, `accounts/*/ai-gateway/billing/topup/config`; `accounts/*/client-secret`, `accounts/*/ai-gateway/billing/topup`; `POST` `accounts/*/pay-invoice`, `accounts/*/bulk/subscriptions`; `POST` `PUT` `DELETE` `zones/*/subscription`, `zones/*/subscriptions`, `user/subscriptions`, `user/subscriptions/*`; `DELETE` `accounts/*/ai-gateway/billing/spending-limit`; `accounts/*/r2/temp-access-credentials`, `accounts/*/cfd_tunnel/*/token`, `accounts/*/cfd_tunnel/*/management`, `accounts/*/warp_connector/*/token`, `accounts/*/images/v1/keys/**`, `accounts/*/devices/override_codes`, `accounts/*/devices/*/override_codes`, `accounts/*/devices/registrations/*/override_codes`, `zones/*/logpush/edge/jobs`; `GET` `POST` `PUT` `PATCH` `accounts/*/builds/workers/*/deploy_hooks/**` |
+| `cloudflare-r2` | `{a}.r2.cloudflarestorage.com`, `{a}.eu.r2.cloudflarestorage.com`, `{a}.fedramp.r2.cloudflarestorage.com` | `sigv4` | `/**` | none: the gate takes five upload requests and refuses the rest |
 | `hetzner-cloud` | `api.hetzner.cloud` | `bearer` | `/v1/**` | `/v1/servers/*/actions/` + `reset_password`, `request_console`, `enable_rescue`, `rebuild`, `create_image`, `enable_backup` |
 | `tailscale` | `api.tailscale.com` | `bearer` | `/api/v2/**` | `/api/v2/` + `DELETE` `device/*`, `tailnet/*`; `POST` `tailnet/*/keys`, `tailnet/*/acl`, `users/**`, `tailnet/*/posture/integrations`; `PUT` `DELETE` `tailnet/*/keys/*`; `PATCH` `tailnet/*/settings`; `PATCH` `DELETE` `posture/integrations/*`; `device/*/expire`, `device/*/authorized`, `device/*/tags`, `device/*/key`, `device/*/attributes/*`, `tailnet/*/device-attributes`, `oauth/**`, `tailnet/*/user-invites`, `user-invites/**`, `device/*/device-invites`, `device-invites/**`, `tailnet/*/oauth-apps/**`, `organizations/**`, `tailnet/*/contacts/*/**`, `tailnet/*/webhooks`, `webhooks/**`, `tailnet/*/logging/*/stream`, `tailnet/*/aws-external-id/**` |
 | `railway` | `backboard.railway.com` | `bearer` | `POST` `/graphql/v2`, `/project/*/environment/*/up` | none |
@@ -815,7 +828,8 @@ allowed paths. The LLM
 presets have no gate (D144, D156, C4). Of the service presets
 `cloudflare` has one, the gate `cloudflare`, so its deny rules are the floor:
 the routes the gate locks or denies, while it decides reads and removals
-(C355, `docs/design/cloudflare.md` §7.2). Both Railway presets carry the gate
+(C355, `docs/design/cloudflare.md` §7.2). `cloudflare-r2` carries the same
+gate (§7.8 there). Both Railway presets carry the gate
 `railway`, and their floor is their two allow rules: Railway's GraphQL API
 carries reads, secret reads, deploys and credential mints on one path, so no
 deny rule tells them apart, and the gate decides inside both, while the
@@ -940,6 +954,11 @@ preset `aws` for every host of the sigv4 host table. S3 path style comes from
 `scro setup aws` on the machine, not a setup line (`docs/deploy.md`,
 "Running the preset `aws`").
 
+The preset `cloudflare-r2` (`internal/presets/cloudflarer2.go`) holds host
+templates too: `{a}`, a Cloudflare account ID, in its three S3 hosts. Its setup
+lines are `AWS_CA_BUNDLE="$SSL_CERT_FILE"`,
+`AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and `R2_ACCOUNT_ID={a}`.
+
 The Hugging Face hub is read-only (D137, D157). A download of a Xet or LFS file
 answers `302` to a URL signed for that file on a CDN host; the client follows
 it through a blind tunnel. `huggingface_hub` with `hf_xet` first asks for a Xet
@@ -974,6 +993,8 @@ SDK) and `CO_API_KEY` (pydantic-ai), `openrouter` `OPENROUTER_API_KEY`,
 `TAVILY_API_KEY`, `tinify` `TINIFY_KEY` (its README; the SDK reads none),
 `pinecone` `PINECONE_API_KEY`, `elevenlabs` `ELEVENLABS_API_KEY`,
 `cloudflare` `CF_API_TOKEN` and `CLOUDFLARE_API_TOKEN` (wrangler),
+`cloudflare-r2` `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`, apart from the
+AWS CLI's names so that an AWS credential keeps those,
 `hetzner-cloud` `HCLOUD_TOKEN` (hcloud), `tailscale` `TS_API_KEY`,
 `azure` `AZURE_CLIENT_SECRET` (azure-identity; `scro setup azure` logs `az`
 in with it), `railway` `RAILWAY_API_TOKEN` and `railway-project` `RAILWAY_TOKEN` (the
@@ -1420,7 +1441,7 @@ credential offers and credential requests in memory only.
   points the person to `scro key replace <id>` before reading a key. A `check`
   carrying `{replace}` verifies that the credential id is stored (`404
   not_found` otherwise) and answers `200 {id, preset, label, secret_kind}`
-  (`aws`, `gcp`, `google-workspace`, `azure`, `fly`, or `secret`). The box records the sender's machine name, token id and label
+  (`aws`, `gcp`, `google-workspace`, `azure`, `fly`, `r2`, or `secret`). The box records the sender's machine name, token id and label
   and agent addr, and answers `201 {offer_id, code, for, expires_at,
   answers}`. At most 8 wait (`409 offers_full`); an id sent before → `409
   offer_exists`. A batch offer (`scro key add-batch`, C-batch-key-add) is
@@ -1599,14 +1620,15 @@ credential offers and credential requests in memory only.
   (`api.example.com header X-App-Key <- app_key`, `basic user:password`,
   `query key <- app_key`). A query placement needs the second confirmation.
   The credential carries the preset's
-  gate: `github` for the GitHub preset, `aws` for the preset `aws`, none for
-  the others (C4, D144). A preset with `host_params` adds its fields: for
+  gate: `github` for the GitHub preset, the one its preset names, or none
+  (C4, D144). A preset with `host_params` adds its fields: for
   `aws`, the regions, the services and optional bucket names, which fill the
   rule editor, and the access key ID and secret access key in place of the
   secret, joined with `:` before sealing; an `ASIA` key ID is refused next to
   its field before any tap. For `azure`: the service principal's JSON in place
   of the secret, and optional Key Vault names. For `ss-broker`: the broker's
-  one admin host.
+  one admin host. For `cloudflare-r2`: the account ID, which fills its three
+  hosts, and the access key ID and secret access key.
 - A preset's `secret_page`, an `https` URL, is linked under the secret field in
   a new tab with `noopener noreferrer`. The GitHub preset's opens GitHub's new
   fine-grained token page with the name, the description and write on

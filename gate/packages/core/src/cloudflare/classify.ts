@@ -76,6 +76,7 @@ import {
   refuse,
   stringMember,
 } from "./read"
+import { classifyR2S3, isR2S3Url, type R2S3Upload } from "./r2-s3"
 import { isCloudflareWorker } from "./workers"
 
 export type { CloudflareCall } from "./read"
@@ -156,6 +157,8 @@ export interface CloudflareAction {
   readonly resource: string | undefined
   /** An R2 object's key. */
   readonly object?: string
+  /** The multipart upload id of an R2 upload request that names one (§7.8). */
+  readonly upload?: string
   /** A KV value's key. */
   readonly key?: string
   readonly keys?: CloudflareKeys
@@ -215,6 +218,8 @@ export interface CloudflareClassification extends ClassifiedCall<CloudflareActio
   readonly findings: ReadonlyArray<CloudflareFinding>
   /** Every action's lookups, each once. */
   readonly lookups: ReadonlyArray<CloudflareLookup>
+  /** What a call on an R2 S3 host uploads. */
+  readonly upload?: R2S3Upload
 }
 
 // ---------------------------------------------------------------- tables
@@ -1710,4 +1715,5 @@ const classify = (call: CloudflareCall): CloudflareClassification => {
 }
 
 /** Classifies one call: its operation, its actions with their targets, the findings and the lookups it needs, or why the gate cannot. */
-export const classifyCloudflareCall = (call: CloudflareCall): Result.Result<CloudflareClassification, Unclassified> => caught(() => classify(call))
+export const classifyCloudflareCall = (call: CloudflareCall): Result.Result<CloudflareClassification, Unclassified> => 
+  caught(() => (isR2S3Url(call.url) ? classifyR2S3(call) : classify(call)))

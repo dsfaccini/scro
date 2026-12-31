@@ -14,7 +14,7 @@
  * run`. One stack and one fake for the file; the scenarios run in order, each
  * with the decision its row of §8.5 gives under the default policy.
  */
-import { createHash, X509Certificate } from "node:crypto"
+import { createHash, randomBytes, X509Certificate } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { Schema } from "effect"
@@ -57,6 +57,8 @@ const aroundProxy = (name: Client, args: ReadonlyArray<string>, hosts: ReadonlyA
     `When ${name} ${version} still connects around the proxy, file it with Cloudflare at ${issueTracker[name]}, with the version, the command and that record.`,
   ].join(" ")
 }
+/** boto3, in the uv environment of the fake AWS. */
+const botoProject = join(repoRoot, "..", "proxy", "e2e", "fake-aws")
 const { account, zone, record, kvNamespace, bucket, database, pagesProject, widget } = cloudflareWorld
 
 const Minted = Schema.Struct({ token: Schema.String, id: Schema.String })
@@ -119,6 +121,7 @@ describe("cf and Wrangler through the proxy process and the gate cloudflare to t
   let page: VaultActions
   let failed = false
   let placeholder = ""
+  let r2Placeholder = ""
   /** The agent's capability token line, which marks its processes. */
   let proxyLine = ""
   /** Everything every agent command printed. */
@@ -136,6 +139,7 @@ describe("cf and Wrangler through the proxy process and the gate cloudflare to t
     const [started] = await Promise.all([
       Stack.start({ cloudflare: true }),
       run("bun", ["install", "--frozen-lockfile"], { env: toolEnv(), cwd: clients, timeoutMs: 300_000 }),
+      run("uv", ["sync", "--locked", "--directory", botoProject], { env: toolEnv(), timeoutMs: 300_000 }),
     ])
     stack = started
     if (stack.fakeCloudflare === undefined) throw new Error("the stack started no fake Cloudflare")
@@ -155,7 +159,19 @@ describe("cf and Wrangler through the proxy process and the gate cloudflare to t
     } finally {
       secret.fill(0)
     }
-    const minted = await page.act({ kind: "token.mint", agent_id: cfAgent, credentials: [credential], ttl_s: 3600, source_cidrs: ["127.0.0.1/32"] }, Minted)
+    // Beside it, the R2 API token's S3 key pair, for the one account.
+    const r2 = await page.preset("cloudflare-r2")
+    expect(r2.gate).toBe("cloudflare")
+    const pair = new TextEncoder().encode(`${fake.r2.accessKeyId}:${fake.r2.secretAccessKey}`)
+    let r2Credential = ""
+    try {
+      const added = await page.add(r2, page.fillAccount(r2, account.id), pair, [])
+      r2Credential = added.id
+      r2Placeholder = added.placeholder
+    } finally {
+      pair.fill(0)
+    }
+    const minted = await page.act({ kind: "token.mint", agent_id: cfAgent, credentials: [credential, r2Credential].toSorted(), ttl_s: 3600, source_cidrs: ["127.0.0.1/32"] }, Minted)
     // A host name: Node's fetch refuses a proxy whose host is an IP address, since it sends the host as the TLS server name.
     proxyLine = `https://${cfAgent}:${minted.token}@localhost:${new URL(stack.agent.boot.https_proxy).port}`
 
@@ -164,7 +180,7 @@ describe("cf and Wrangler through the proxy process and the gate cloudflare to t
     const env = await agentRun(["setup", "env", "--connect", "--stdin"], {}, stack.agent.home, `${proxyLine} ca-sha256=${ca}\n`)
     expect(env.code, output(env)).toBe(0)
     const envFile = readFileSync(join(stack.agent.home, ".config", "scro", "env"), "utf8").split("\n")
-    expect(envFile).toEqual(expect.arrayContaining([`export CLOUDFLARE_API_TOKEN=${placeholder}`, `export CF_API_TOKEN=${placeholder}`]))
+    expect(envFile).toEqual(expect.arrayContaining([`export CLOUDFLARE_API_TOKEN=${placeholder}`, `export CF_API_TOKEN=${placeholder}`, `export R2_ACCESS_KEY_ID=${r2Placeholder}`, `export R2_SECRET_ACCESS_KEY=${r2Placeholder}`, `export R2_ACCOUNT_ID=${account.id}`]))
 
     // The Worker: service-worker format, so its wasm module goes in a part before the
     // metadata; static assets; a route on the zone. The Pages site. An object for R2.
@@ -514,7 +530,148 @@ describe("cf and Wrangler through the proxy process and the gate cloudflare to t
     expect(await decisions()).toEqual(before)
   })
 
-  it("p. no API token on the agent side: not in its env file, any file under its home, its processes' environments or command lines, what it printed, a request record, a signed intent or a log", async () => {
+  /** A boto3 script under `scro run`, with `s3`, a client of the account's R2 S3 host that sends each body's SHA-256. */
+  const boto3 = (script: string) =>
+    agentRun([
+      "run",
+      "--",
+      join(botoProject, ".venv", "bin", "python"),
+      "-I",
+      "-c",
+      `import boto3, os
+from botocore.config import Config
+from botocore.exceptions import ClientError
+s3 = boto3.client("s3", region_name="auto", endpoint_url="https://" + os.environ["R2_ACCOUNT_ID"] + ".r2.cloudflarestorage.com",
+    aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"], aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+    config=Config(read_timeout=150, retries={"total_max_attempts": 1}, s3={"payload_signing_enabled": True, "addressing_style": "path"}))
+B = ${JSON.stringify(bucket)}
+${script}`,
+    ])
+  const mib = 1024 * 1024
+  const bigFile = () => join(work(), "big.bin")
+
+  it("p. boto3 puts an object over 64 MiB on the R2 S3 host as three parts: the start asks, one grant covers the parts of that upload, the completion asks; each body streams with its SHA-256 and the proxy process signs", async () => {
+    const mark = fake.requests.length
+    const bytes = randomBytes(145 * mib)
+    writeFileSync(bigFile(), bytes)
+    const uploading = boto3(
+      `at = dict(Bucket=B, Key="nested/big.bin")
+at["UploadId"] = s3.create_multipart_upload(**at)["UploadId"]
+parts = []
+with open(${JSON.stringify(bigFile())}, "rb") as f:
+    while chunk := f.read(${70 * mib}):
+        n = len(parts) + 1
+        parts.append({"PartNumber": n, "ETag": s3.upload_part(**at, PartNumber=n, Body=chunk)["ETag"]})
+s3.complete_multipart_upload(**at, MultipartUpload={"Parts": parts}, IfNoneMatch="*", MpuObjectSize=${145 * mib})`,
+    )
+    const start = await nextApproval()
+    expect(start.intent).toContain("r2.upload_start")
+    expect(start.intent).toContain(`bucket/default/${bucket}`)
+    expect(start.intent).toContain("nested/big.bin")
+    expect(await preselected(start.id)).toBe(null)
+    await approve(start.id)
+    const part = await nextApproval()
+    expect(part.intent).toContain("r2.upload_part")
+    expect(part.intent).toContain(fake.r2.openUploads[0] ?? "no upload")
+    expect(part.intent).toContain(createHash("sha256").update(bytes.subarray(0, 70 * mib)).digest("hex"))
+    const grant = await preselected(part.id)
+    expect([grant?.action, grant?.chosen?.width, grant?.cap]).toEqual(["r2.upload_part", "exact", { minutes: 60, uses: 1000 }])
+    await approve(part.id, { width: "exact", limit: { minutes: grant?.chosen?.minutes ?? 1, uses: grant?.cap.uses ?? 1 } })
+    const complete = await nextApproval()
+    expect(complete.intent).toContain("r2.object_create")
+    await approve(complete.id)
+    const result = await uploading
+    expect(result.code, output(result)).toBe(0)
+    expect(fake.since(mark).map((r) => [r.kind, r.credential])).toEqual([
+      ["r2s3.start", "r2-key"],
+      ["r2s3.part", "r2-key"],
+      ["r2s3.part", "r2-key"],
+      ["r2s3.part", "r2-key"],
+      ["r2s3.complete", "r2-key"],
+    ])
+    expect(fake.r2.objects.get(`${bucket}/nested/big.bin`)?.equals(bytes)).toBe(true)
+  })
+
+  it("q. one PutObject over 64 MiB streams on one approval, and a second at the same key is refused by R2, not replaced", async () => {
+    const put = `s3.put_object(Bucket=B, Key="one.bin", Body=open(${JSON.stringify(bigFile())}, "rb"), IfNoneMatch="*")`
+    const putting = boto3(put)
+    const first = await nextApproval()
+    expect(first.intent).toContain("r2.object_create")
+    await approve(first.id)
+    const result = await putting
+    expect(result.code, output(result)).toBe(0)
+    expect(fake.r2.objects.get(`${bucket}/one.bin`)?.length).toBe(145 * mib)
+    const again = boto3(put.replace("big.bin", "object.txt"))
+    await approve((await nextApproval()).id)
+    const refused = await again
+    expect(output(refused)).toContain("PreconditionFailed")
+    expect(fake.r2.objects.get(`${bucket}/one.bin`)?.length).toBe(145 * mib)
+  })
+
+  it("r. bytes other than the approved digest never become a part or an object, and the upload's abort asks for its own id", async () => {
+    const started = boto3(`print(s3.create_multipart_upload(Bucket=B, Key="bad.bin")["UploadId"])`)
+    await approve((await nextApproval()).id)
+    const id = (await started).stdout.trim()
+    expect(fake.r2.openUploads).toEqual([id])
+    const mark = fake.requests.length
+    const cut = fake.cutShort
+    // curl sends the digest it is told to, over a body with one other byte.
+    const bytes = readFileSync(bigFile())
+    const sum = createHash("sha256").update(bytes).digest("hex")
+    bytes.writeUInt8(bytes.readUInt8(bytes.length - 1) ^ 1, bytes.length - 1)
+    writeFileSync(bigFile(), bytes)
+    const sending = agentRun([
+      "run", "--", "bash", "-c",
+      `curl -sS --http1.1 -T "$1" -H "x-amz-content-sha256: $2" -H "authorization: AWS4-HMAC-SHA256 Credential=$R2_ACCESS_KEY_ID/20260101/auto/s3/aws4_request, SignedHeaders=host, Signature=${"0".repeat(64)}" -w '\n%{http_code}\n' "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com/${bucket}/bad.bin?partNumber=1&uploadId=$3"`,
+      "curl", bigFile(), sum, id,
+    ])
+    const detail = await nextApproval()
+    expect(detail.intent).toContain(sum)
+    await approve(detail.id)
+    const sent = await sending
+    expect(output(sent)).toMatch(/<Error><Code>.*sha-?256/i)
+    expect(output(sent)).toContain("\n400\n")
+    expect(fake.r2.partSizes(id)).toEqual([])
+    expect(fake.cutShort).toBe(cut + 1)
+    expect(fake.since(mark).filter((r) => r.status === 200)).toEqual([])
+    const aborting = boto3(`s3.abort_multipart_upload(Bucket=B, Key="bad.bin", UploadId=${JSON.stringify(id)})`)
+    const abort = await nextApproval()
+    expect(abort.intent).toContain("r2.upload_abort")
+    expect(abort.intent).toContain(id)
+    await approve(abort.id)
+    const aborted = await aborting
+    expect(aborted.code, output(aborted)).toBe(0)
+    expect(fake.r2.openUploads).toEqual([])
+  })
+
+  it("s. a create without If-None-Match, an object delete, a list and a raw R2 key header are refused in S3's error shape; nothing reaches R2", async () => {
+    const mark = fake.requests.length
+    const result = await boto3(
+      `for call in (lambda: s3.put_object(Bucket=B, Key="x", Body=b"x"), lambda: s3.delete_object(Bucket=B, Key="one.bin"), lambda: s3.list_objects_v2(Bucket=B)):
+    try:
+        call()
+        print("ALLOWED")
+    except ClientError as e:
+        print(e.response["Error"]["Code"], e.response["Error"]["Message"])
+def raw_key(request, **_):
+    request.headers["R2-Secret-Access-Key"] = "${"b".repeat(64)}"
+s3.meta.events.register("before-send.s3.PutObject", raw_key)
+try:
+    s3.put_object(Bucket=B, Key="x", Body=b"x", IfNoneMatch="*")
+    print("ALLOWED")
+except ClientError as e:
+    print(e.response["Error"]["Code"], e.response["Error"]["Message"])`,
+    )
+    expect(result.code, output(result)).toBe(0)
+    expect(result.stdout).toContain("needs the header If-None-Match: *")
+    expect(result.stdout).toContain("this deletes an object")
+    expect(result.stdout).toContain("it names no object")
+    expect(result.stdout).toContain("the request carries an R2 access key header")
+    expect(result.stdout).not.toContain("ALLOWED")
+    expect(fake.since(mark)).toEqual([])
+  })
+
+  it("t. no API token on the agent side: not in its env file, any file under its home, its processes' environments or command lines, what it printed, a request record, a signed intent or a log", async () => {
     const token = fake.apiToken
     const files = filesUnder(stack.agent.home)
     expect(files.length).toBeGreaterThan(0)
@@ -530,6 +687,12 @@ describe("cf and Wrangler through the proxy process and the gate cloudflare to t
     expect(intents.filter((i) => i.includes(token)).length).toBe(0)
     const logs = ["proxy.log", "gate.log"].map((f) => readFileSync(join(stack.dir, f), "utf8"))
     expect(logs.filter((log) => log.includes(token)).length).toBe(0)
+    // Nor either half of the R2 key pair.
+    for (const half of [fake.r2.accessKeyId, fake.r2.secretAccessKey]) {
+      expect(files.filter((f) => readFileSync(f, "latin1").includes(half))).toEqual([])
+      expect(heldProcesses.filter((p) => p.cmdline.includes(half) || p.environ.includes(half)).length).toBe(0)
+      expect([...printed, ...records, ...intents, ...logs].filter((text) => text.includes(half)).length).toBe(0)
+    }
     // Every request the fake saw on the API carried the vaulted token; the placeholder never got there.
     expect(fake.kinds("unauthorized")).toEqual([])
   })

@@ -24,7 +24,7 @@ import (
 // (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html),
 // written apart from internal/sigv4's signer, with the key pair keyID and
 // secretKey. The scope's region and signing name come from the sigv4 host
-// table's row for r's Host, never from Authorization, which must name the
+// table's or R2's row for r's Host, never from Authorization, which must name the
 // same; the scope's date and the signed headers come from Authorization, the
 // path and query from the request-target as received: the path encoded once more but on S3,
 // each query name and value decoded and encoded, sorted by name, then value.
@@ -51,6 +51,9 @@ func Check(r *http.Request, body []byte, keyID, secretKey string) error {
 		}
 	}
 	row, ok := sigv4.Lookup(r.Host)
+	if !ok {
+		row, ok = sigv4.LookupR2(r.Host)
+	}
 	if !ok {
 		return fmt.Errorf("host %q is not in the sigv4 host table", r.Host)
 	}

@@ -15,6 +15,10 @@ export const account = "023e105f4ecef8ad9ca31a8372d0c353"
 export const zone = "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c"
 export const A = `${api}/accounts/${account}`
 export const Z = `${api}/zones/${zone}`
+/** The account's R2 S3 host, an upload's id there and a body's digest (§7.8). */
+export const R2 = `https://${account}.r2.cloudflarestorage.com`
+export const uploadId = "AKLmxOUhPyz0123456789_-example.upload~id"
+export const digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 
 export interface Sent {
   readonly method: string
@@ -23,6 +27,8 @@ export interface Sent {
   readonly body?: string | object
   readonly headers?: Readonly<Record<string, string>>
   readonly truncated?: boolean
+  /** A stream route's call, which carries no body. */
+  readonly streamed?: boolean
 }
 
 export const call = (sent: Sent) => {
@@ -33,7 +39,8 @@ export const call = (sent: Sent) => {
     url: sent.url,
     headers: { ...json, ...sent.headers },
     body_b64: Base64Url.encode(utf8(text)),
-    body_truncated: sent.truncated ?? false,
+    body_truncated: sent.streamed ?? sent.truncated ?? false,
+    ...(sent.streamed === true ? { body_streamed: true } : {}),
   }
 }
 
@@ -68,6 +75,10 @@ export const realRequests: ReadonlyArray<readonly [CloudflareActionName, Sent]> 
   ["kv.delete", { method: "DELETE", url: `${A}/storage/kv/namespaces/0f2ac74b498b48028cb68387c421e279/values/greeting` }],
   ["r2.object_write", { method: "PUT", url: `${A}/r2/buckets/assets/objects/img/logo.png`, body: "\u0089PNG", headers: { "content-type": "image/png", "cf-r2-jurisdiction": "eu", "cf-r2-data-catalog-check": "true" } }],
   ["r2.object_delete", { method: "DELETE", url: `${A}/r2/buckets/assets/objects/img/logo.png`, headers: { "cf-r2-data-catalog-check": "true" } }],
+  ["r2.object_create", { method: "POST", url: `${R2}/assets/big/image.iso?uploadId=${uploadId}`, body: "<CompleteMultipartUpload><Part><ETag>e1</ETag><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>", headers: { "if-none-match": "*" } }],
+  ["r2.upload_start", { method: "POST", url: `${R2}/assets/big/image.iso?uploads`, headers: { "content-type": "application/octet-stream", "x-amz-meta-origin": "ci" } }],
+  ["r2.upload_part", { method: "PUT", url: `${R2}/assets/big/image.iso?partNumber=2&uploadId=${uploadId}`, streamed: true, headers: { "x-amz-content-sha256": digest } }],
+  ["r2.upload_abort", { method: "DELETE", url: `${R2}/assets/big/image.iso?uploadId=${uploadId}` }],
   ["r2.bucket_write", { method: "POST", url: `${A}/r2/buckets`, body: { name: "assets", locationHint: "weur" }, headers: { "cf-r2-jurisdiction": "eu" } }],
   ["r2.bucket_delete", { method: "DELETE", url: `${A}/r2/buckets/assets`, headers: { "cf-r2-jurisdiction": "eu" } }],
   ["r2.lifecycle_write", { method: "PUT", url: `${A}/r2/buckets/assets/lifecycle`, body: { rules: [{ id: "expire-tmp", enabled: true, conditions: { prefix: "tmp/" }, deleteObjectsTransition: { condition: { type: "Age", maxAge: 86400 } } }] } }],
@@ -126,7 +137,7 @@ export const authorize = (sent: Sent, candidates: readonly [string, ...Array<str
   agent_addr: "192.0.2.10",
   credential_ids: candidates,
   credential_stamps: Object.fromEntries(candidates.map((c) => [c, stamp])),
-  body_sha256: "0".repeat(64),
+  body_sha256: sent.streamed === true ? "" : "0".repeat(64),
   signing: null,
 })
 

@@ -843,6 +843,8 @@ export const VAULT = "v";
 // HOST is the whole host a person names, dots and all, of the preset
 // ss-broker, which runs on a host of its own.
 export const HOST = "h";
+// ACCOUNT is the Cloudflare account id of the preset cloudflare-r2.
+export const ACCOUNT = "a";
 const GLOBAL_REGION = "us-east-1";
 
 // The bucket name suffixes S3 reserves for another kind of resource, which
@@ -851,9 +853,9 @@ export const RESERVED_BUCKET_SUFFIXES = ["-s3alias", "--ol-s3", ".mrap", "--x-s3
 
 // offerParam is the host param a credential offer's regions fill, as the
 // proxy process's presets.Preset.OfferParam: the preset gcp's location {l},
-// the preset azure's vault name {v}, the preset ss-broker's host {h}, else the
-// preset aws's region {r}.
-export const offerParam = (p) => [LOCATION, VAULT, HOST].find((param) => p && p.host_params && p.host_params[param]) || REGION;
+// the preset azure's vault name {v}, the preset ss-broker's host {h}, the
+// preset cloudflare-r2's account id {a}, else the preset aws's region {r}.
+export const offerParam = (p) => [LOCATION, VAULT, HOST, ACCOUNT].find((param) => p && p.host_params && p.host_params[param]) || REGION;
 
 // paramOf returns the host param a template label names and the literal
 // suffix after it, "" or one that starts with "-"; ["", ""] for a literal label.
@@ -1446,6 +1448,14 @@ export function presetSocketUpdate(presets, c) {
 // STORE_CHOICE_GATES are the gates whose key's store screen offers a
 // store-time policy choice beside the default ask mode (C365).
 export const STORE_CHOICE_GATES = new Set(["cloudflare", "mcp"]);
+
+// offersStoreChoice reports whether a credential of gate (and preset name)
+// offers a store-time policy choice on the vault page. cloudflare-r2 carries
+// gate cloudflare for R2 S3 uploads but holds an S3 key pair rather than an
+// api.cloudflare.com token, so the Cloudflare store-choice flow cannot read its
+// accounts and does not apply to it.
+export const offersStoreChoice = (gate, preset = "") =>
+  STORE_CHOICE_GATES.has(gate) && !(gate === "cloudflare" && preset === "cloudflare-r2");
 
 export const LLM_GATE = "llm";
 

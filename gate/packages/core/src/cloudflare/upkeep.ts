@@ -10,6 +10,7 @@ import { cloudflareOtherSettings, cloudflareSecuritySettings } from "./classify"
 import { handRows } from "./hand-rows"
 import type { CloudflareModel, CloudflareOperation } from "./model"
 import { type CloudflareSplit, operationAction, reviewedSecretAnswer } from "./operation-actions"
+import { r2S3Actions } from "./r2-s3"
 
 type Operations = ReadonlyArray<CloudflareOperation>
 
@@ -138,6 +139,7 @@ export const unreachedActions = (ops: Operations): ReadonlyArray<string> => {
     const target = split === undefined ? undefined : splitTargets[split]
     if (target !== undefined) reached.add(target)
   }
+  for (const action of r2S3Actions) reached.add(action)
   return cloudflareActionNames.filter((a) => !reached.has(a))
 }
 

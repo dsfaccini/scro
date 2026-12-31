@@ -37,6 +37,7 @@ const allowed: Readonly<Record<string, { readonly width: string; readonly decisi
   "cloudflare worker.tail": { width: "anyOperation", decision: "C379" },
   "cloudflare worker.settings_write": { width: "anyOperation", decision: "C519" },
   "cloudflare worker.route_write": { width: "anyOperation", decision: "C519" },
+  "cloudflare r2.upload_part": { width: "exact", decision: "C-r2-s3-uploads" },
   "fly machine.write": { width: "wholeApp", decision: "C435" },
   "fly machine.exec": { width: "anyOperation", decision: "C435" },
   "railway service.deploy": { width: "exact", decision: "C407" },

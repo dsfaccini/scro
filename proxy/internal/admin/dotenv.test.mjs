@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
   mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow, globMatches,
-  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulePathError, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
+  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulePathError, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, offersStoreChoice, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
   unknownMethod, upgradeRules, wipe,
 } from "./assets/dotenv.js";
 
@@ -942,6 +942,10 @@ test("storeChoicePath names the gate app's page for a Cloudflare key only (C365)
   for (const [gate, id] of [["github", "github-k3n9x2ab"], ["aws", "aws-k3n9x2ab"], ["", "custom-k3n9x2ab"], ["cloudflare", "../policy"], ["cloudflare", ""]]) {
     assert.equal(storeChoicePath(gate, id), null, `${gate} ${id}`);
   }
+  assert.equal(offersStoreChoice("cloudflare", "cloudflare"), true);
+  assert.equal(offersStoreChoice("cloudflare", "cloudflare-r2"), false);
+  assert.equal(offersStoreChoice("mcp", "mcp"), true);
+  assert.equal(offersStoreChoice("aws", "aws"), false);
 });
 
 test("Cloudflare store choice policy helpers format allows, asks, account labels, and policy editor links", () => {

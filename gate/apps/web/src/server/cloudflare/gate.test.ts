@@ -7,7 +7,7 @@
 // unreviewable; an unclassified call and several candidates denied.
 import type { AuthorizeRequest, AuthorizeResponse } from "@scro/core"
 import { assert, beforeEach, describe, it } from "@effect/vitest"
-import { cloudflareActions } from "@scro/core/cloudflare"
+import { cloudflareActions, r2S3Actions } from "@scro/core/cloudflare"
 import { Effect, Fiber, Schema } from "effect"
 import { A, form, formHeaders, metadata, module, realRequests, Z } from "../../../../../packages/core/src/cloudflare/requests.fixture"
 import { cloudflareCall, testCloudflare, testCloudflareGate, withCloudflareGate } from "../../../test/cloudflare-gate"
@@ -70,6 +70,12 @@ describe("the Cloudflare gate", () => {
         const what = `${action}: ${sent.method} ${sent.url}`
         if (!locked && defaultMode === "allow") {
           assert.deepStrictEqual(answer.decision === "allow" ? answer.credential_id : answer, "cloudflare-main", what)
+          continue
+        }
+        if (r2S3Actions.has(action)) {
+          if (answer.decision !== "deny") return assert.fail(what)
+          assert.deepStrictEqual([answer.status, answer.pending_approval, answer.content_type], [403, true, "application/xml"], what)
+          assert.include(answer.body, "<Code>ScroApprovalPending</Code>", what)
           continue
         }
         const d = denied(answer)

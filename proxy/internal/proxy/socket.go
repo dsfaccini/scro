@@ -224,7 +224,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	// The hosts whose credentials carry a gate or that the proxy process
 	// serves itself, git, and the pass routes carry no socket.
-	if s.route != routeCredentialed || s.aws != nil || s.gcp != nil || s.workspace || s.googleToken || s.azure != nil || s.azureToken || s.cloudflare || s.railway || s.fly || s.hetzner || s.slack || s.ssbroker || s.polar || s.mcp ||
+	if s.route != routeCredentialed || s.aws != nil || s.gcp != nil || s.workspace || s.googleToken || s.azure != nil || s.azureToken || s.cloudflare || s.r2 != nil || s.railway || s.fly || s.hetzner || s.slack || s.ssbroker || s.polar || s.mcp ||
 		gatedHosts[s.host] != "" || gitRoute(pathOnly(req.RequestURI)) {
 		return p.reject(bw, req, s, refSocketHost, "", &l)
 	}
@@ -261,7 +261,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	if !p.cfg.Vault.Unlocked() {
 		return p.reject(bw, req, s, p.lockedRefusal(), "", &l)
 	}
-	fwd, err := forwarded(req.Header, extraHeaders("", false, s.npm))
+	fwd, err := forwarded(req.Header, extraHeaders("", false, false, s.npm))
 	if err != nil {
 		return p.reject(bw, req, s, headerRefusal(err), "", &l)
 	}

@@ -1827,6 +1827,10 @@ const setupCommand = Command.make("setup").pipe(
   ]),
 )
 
+const r2Preset = "cloudflare-r2"
+/** A Cloudflare account id, as the proxy process's `sigv4.R2AccountPattern`. */
+const r2AccountPattern = /^[0-9a-f]{32}$/
+
 /**
  * The members `scro add-key custom` names beside its allow rules; refuses them on a preset's key,
  * which takes `--env` alone: names that replace its preset's.
@@ -1841,10 +1845,18 @@ const customOffer = (input: {
   readonly deny: ReadonlyArray<string>
   readonly allow: ReadonlyArray<string>
   readonly region: ReadonlyArray<string>
+  readonly account: ReadonlyArray<string>
   readonly dropDeny: ReadonlyArray<string>
 }) =>
   Effect.gen(function* () {
     const usage = (message: string) => new UsageError({ message })
+    if (input.preset === r2Preset) {
+      const [account] = input.account
+      if (account === undefined || input.account.length > 1 || !r2AccountPattern.test(account)) {
+        return yield* usage("scro key add cloudflare-r2 needs one --account: the Cloudflare account ID, 32 lowercase hex digits")
+      }
+      if (input.region.length > 0) return yield* usage("scro key add cloudflare-r2 takes --account, not --region")
+    } else if (input.account.length > 0) return yield* usage("--account goes with scro key add cloudflare-r2")
     if (input.preset === "ss-broker") {
       const [host] = input.host
       if (host === undefined || input.host.length > 1 || !isSsbrokerHost(host.toLowerCase())) {
@@ -2039,6 +2051,11 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         Flag.atLeast(0),
         askedWith("azure", "optional"),
       ),
+      account: Flag.String("account").pipe(
+        Flag.withDescription("For cloudflare-r2, which needs it: the Cloudflare account ID, 32 lowercase hex digits."),
+        Flag.atLeast(0),
+        askedWith(r2Preset, "required"),
+      ),
       host: Flag.String("host").pipe(Flag.withDescription("For custom: a host the key reaches, such as team.example.com. Repeat for several. For ss-broker: the broker's admin host, one."), Flag.atLeast(0), askedWith(["custom", "ss-broker"], "required")),
       allow: Flag.String("allow").pipe(
         Flag.withDescription(
@@ -2080,7 +2097,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
       ),
       deny: Flag.String("deny").pipe(Flag.withDescription("For custom: a deny rule, as the vault page writes rules: METHODS host/path. Repeat for several."), Flag.atLeast(0), askedWith("custom", "optional")),
       stdin: Flag.Boolean("stdin").pipe(
-        Flag.withDescription("Read the key from one line of stdin, not at a hidden prompt; for the preset aws, ACCESS_KEY_ID:SECRET_ACCESS_KEY; with --field, one line for each secret field, in order"),
+        Flag.withDescription("Read the key from one line of stdin, not at a hidden prompt; for the presets aws and cloudflare-r2, ACCESS_KEY_ID:SECRET_ACCESS_KEY; with --field, one line for each secret field, in order"),
         Flag.withDefault(false),
         notAsked,
       ),
@@ -2144,6 +2161,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               ...input.region.flatMap((region) => ["--region", region]),
               ...input.location.flatMap((location) => ["--location", location]),
               ...input.vault.flatMap((vault) => ["--vault", vault]),
+              ...input.account.flatMap((account) => ["--account", account]),
               ...input.allow.flatMap((rule) => ["--allow", rule]),
               ...input.dropDeny.flatMap((rule) => ["--drop-deny", rule]),
               ...input.host.flatMap((host) => ["--host", host]),
@@ -2170,7 +2188,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
               env: custom === undefined ? [...new Set(input.env)].sort() : [],
               folder: input.folder,
               stdin: input.stdin,
-              regions: input.preset === "ss-broker" ? input.host.map((host) => host.toLowerCase()) : file === undefined ? input.region : input.preset === "azure" ? input.vault : input.location,
+              regions: input.preset === r2Preset ? input.account : input.preset === "ss-broker" ? input.host.map((host) => host.toLowerCase()) : file === undefined ? input.region : input.preset === "azure" ? input.vault : input.location,
               allow,
               dropDeny,
               newAgent: input.newAgent,
@@ -2196,6 +2214,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
         description: "A second Gemini key under a name of its own, beside the first key's GEMINI_API_KEY",
       },
       { command: "scro key add aws --label prod --for buildbox --region us-east-1", description: "An AWS access key: the ID, then the secret" },
+      { command: "scro key add cloudflare-r2 --account ACCOUNT_ID --label uploads --for buildbox", description: "An R2 API token's S3 key pair, for uploads over 64 MiB" },
       {
         command: "scro key add gcp ~/.config/gcloud/application_default_credentials.json --label personal --for buildbox --location us-central1",
         description: "A Google root: the file gcloud auth application-default login wrote on this computer",
@@ -2254,7 +2273,7 @@ const keyReplaceCommand = Command.make(
       Argument.optional,
     ),
     stdin: Flag.Boolean("stdin").pipe(
-      Flag.withDescription("Read the replacement secret from stdin instead of a hidden prompt (for aws: ACCESS_KEY_ID:SECRET_ACCESS_KEY; for gcp: the JSON file)"),
+      Flag.withDescription("Read the replacement secret from stdin instead of a hidden prompt (for aws and cloudflare-r2: ACCESS_KEY_ID:SECRET_ACCESS_KEY; for gcp: the JSON file)"),
       Flag.withDefault(false),
     ),
     ...signInFlags,

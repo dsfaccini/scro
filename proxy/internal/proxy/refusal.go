@@ -131,6 +131,9 @@ const (
 	refCloudflareHeader
 	refCloudflareR2Key
 	refCloudflareContentEncoding
+	refR2Credential
+	refR2Digest
+	refR2BodyTooLarge
 	refRailwayCredentials
 	refSocketRoute
 	refSocketHost
@@ -249,6 +252,9 @@ var refusalKinds = map[refusal]string{
 	refAzureMintGuard:             "azure_mint_guard",
 	refCloudflareHeader:           "cloudflare_header",
 	refCloudflareR2Key:            "cloudflare_r2_key",
+	refR2Credential:               "cloudflare_r2_credential",
+	refR2Digest:                   "cloudflare_r2_digest",
+	refR2BodyTooLarge:             "cloudflare_r2_body_too_large",
 	refCloudflareContentEncoding:  "cloudflare_content_encoding",
 	refRailwayCredentials:         "railway_credentials",
 	refSocketRoute:                "socket_route",
@@ -330,7 +336,7 @@ var refusals = map[refusal]refusalSpec{
 	refQueryAuth:                  {http.StatusForbidden, "the URL carries query authentication (X-Amz-Signature or another X-Amz-* signing parameter, or SigV2's Signature, AWSAccessKeyId or another of its parameters); send the request without a presigned URL, and the proxy process signs it", "deny"},
 	refAWSChunked:                 {http.StatusBadRequest, "the body is framed as aws-chunked (Content-Encoding aws-chunked, X-Amz-Trailer, X-Amz-Decoded-Content-Length or a STREAMING- X-Amz-Content-Sha256), which the proxy process never signs; set AWS_REQUEST_CHECKSUM_CALCULATION=when_required and pass no ChecksumAlgorithm", "deny"},
 	refContentEncoding:            {http.StatusBadRequest, "this AWS host takes no request Content-Encoding; send the body unencoded", "deny"},
-	refUndeclaredHeader:           {http.StatusBadRequest, "the request carries an x-amz-* or x-amzn-bedrock-* header the AWS gate does not declare; send the request without it", "deny"},
+	refUndeclaredHeader:           {http.StatusBadRequest, "the request carries an x-amz-* or x-amzn-bedrock-* header the gate does not declare; send the request without it", "deny"},
 	refReservedBucket:             {http.StatusBadRequest, "the request names an S3 bucket whose name ends with a suffix S3 reserves for access point aliases, Object Lambda aliases, Multi-Region Access Points, directory buckets or table buckets, which the proxy process does not reach; address a general-purpose bucket by its own name", "deny"},
 	refQueryString:                {http.StatusBadRequest, "this AWS host takes no query string, not even a bare ?; send every parameter in the body", "deny"},
 	refNoCanonicalForm:            {http.StatusBadRequest, "the request path, query or a header value has no single canonical form for AWS signing (an empty or dot segment, a trailing /, an S3 path not in UriEncode form, a raw + or a stray % in the query, a byte outside printable ASCII); send the request in normal form", "deny"},
@@ -380,6 +386,9 @@ var refusals = map[refusal]refusalSpec{
 	refCloudflareHeader:           {http.StatusBadRequest, "the request carries a cf-*, tus-* or upload-* header the proxy process does not forward to Cloudflare; send the request without it", "deny"},
 	refCloudflareR2Key:            {http.StatusBadRequest, "the request carries an R2 access key header (r2-access-key-id or r2-secret-access-key), a secret the proxy process never forwards; this route is not available through the proxy process", "deny"},
 	refCloudflareContentEncoding:  {http.StatusBadRequest, "api.cloudflare.com takes a request Content-Encoding through the proxy process only on an R2 object upload; send the body unencoded", "deny"},
+	refR2Credential:               {http.StatusForbidden, "the matching credential does not fit this host: an R2 S3 host takes only a credential with the gate cloudflare and sigv4 injections; ask the person to add the preset cloudflare-r2", "deny"},
+	refR2Digest:                   {http.StatusBadRequest, "the body does not match the SHA-256 the request declares, so the proxy process ended the upload before R2 had all of it; send the part again with the SHA-256 of its bytes", "deny"},
+	refR2BodyTooLarge:             {http.StatusRequestEntityTooLarge, "a body over the proxy process's limit goes to R2 only with a Content-Length and its SHA-256 in x-amz-content-sha256; set payload_signing_enabled = true under s3 in the AWS config, or upload in smaller parts", "deny"},
 	refRailwayCredentials:         {http.StatusForbidden, "several Railway credentials match {route}, and the request picks none of them: the proxy process takes the one whose placeholder the request carries, a project token's in the project-access-token header and a workspace or account token's as the bearer, and for a request with neither header the one named RAILWAY_TOKEN, else the one named RAILWAY_API_TOKEN; the railway CLI sends RAILWAY_TOKEN in project-access-token when it is set, else RAILWAY_API_TOKEN as the bearer, so set RAILWAY_TOKEN to a project token's placeholder, or unset it and set RAILWAY_API_TOKEN to a workspace or account token's, and give a token the name of its kind with scro key names", "deny"},
 	// The WebSocket handshake's refusals (docs/design/websocket.md §7). 429,
 	// not 503, over a limit: the websockets library retries a 5xx.
@@ -667,7 +676,8 @@ func (p *Proxy) writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, 
 // azure.CodeDenied, and on Entra's token host OAuth's error shape.
 // On api.cloudflare.com it takes Cloudflare's v4 error envelope with the
 // code cloudflare.CodeDenied, which Wrangler and cf print
-// (docs/design/cloudflare.md §7.4). On backboard.railway.com it takes, on
+// (docs/design/cloudflare.md §7.4), and on an R2 S3 host S3's error shape.
+// On backboard.railway.com it takes, on
 // railway up's upload, status 400 and {"message": …}, the one refusal there
 // whose message the Railway CLI prints, and on any other route GraphQL's
 // error envelope with the code railway.CodeDenied and the refusal's status
@@ -722,6 +732,10 @@ func writeRefusal(bw *bufio.Writer, req *http.Request, kind refusal, msg string,
 	}
 	if s.cloudflare {
 		return writeSimple(bw, req, status, "application/json", cloudflare.ErrorBody(cloudflare.CodeDenied, msg, ""), true)
+	}
+	if s.r2 != nil {
+		contentType, body := awsErrorBody(*s.r2, status, msg)
+		return writeSimple(bw, req, status, contentType, body, true)
 	}
 	if s.npm {
 		return writeSimple(bw, req, status, "application/json", npm.RefusalBody(msg), true)
@@ -799,7 +813,7 @@ func (kind refusal) code() string {
 		return "vault_locked"
 	case refTokenInvalid, refTokenExpired, refEphemeralEnded:
 		return "token_invalid"
-	case refBodyTooLarge, refWorkspaceBodyTooLarge:
+	case refBodyTooLarge, refWorkspaceBodyTooLarge, refR2BodyTooLarge:
 		return "too_large"
 	}
 	switch status := refusals[kind].status; {

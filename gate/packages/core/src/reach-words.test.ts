@@ -14,6 +14,7 @@ import { handRows } from "./cloudflare/hand-rows"
 import { cloudflareModel } from "./cloudflare/models.gen"
 import { operationAction } from "./cloudflare/operation-actions"
 import { azureReachChips, azureReachWords } from "./azure/reach-words"
+import { r2S3Operations, r2S3Template } from "./cloudflare/r2-s3"
 import { cloudflareReachChip, cloudflareReachChips, cloudflareReachPhrase, cloudflareReachWords } from "./cloudflare/reach-words"
 import { machinesRows, mutationRows as flyMutations, registryRows, restRows, webRows } from "./fly/operation-actions"
 import { flyReachChips, flyReachWords } from "./fly/reach-words"
@@ -78,7 +79,9 @@ const reviewed = (
 
 describe("the words of an action", () => {
   it("were read against every operation the tables place in it", async () => {
-    const cloudflare = [...cloudflareModel.operations, ...handRows].map((op): Placed => [`${op.method} ${op.template}`, [operationAction(op).action]])
+    const cloudflare = [...cloudflareModel.operations, ...handRows]
+      .map((op): Placed => [`${op.method} ${op.template}`, [operationAction(op).action]])
+      .concat(Object.values(r2S3Operations).map((op): Placed => [r2S3Template(op), [op.action]]))
     const fly: ReadonlyArray<Placed> = [
       ...Object.entries(machinesRows).map(([id, row]): Placed => [id, [row.action]]),
       ...Object.entries(flyMutations).map(([field, action]): Placed => [`mutation ${field}`, [action]]),

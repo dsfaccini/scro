@@ -46,7 +46,7 @@ func localHint(inject []store.Injection, secret []byte) store.KeyHint {
 	}
 	switch {
 	case has(store.SchemeSigV4):
-		if kp, err := sigv4.ParseSecret(secret); err == nil {
+		if kp, err := sigv4.ParseSecretOn(inject[0].Host, secret); err == nil {
 			return store.KeyHint{ProviderID: string(kp.AccessKeyID())}
 		}
 		return store.KeyHint{}

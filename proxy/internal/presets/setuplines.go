@@ -540,9 +540,10 @@ func (p Preset) ForRegions(regions []string) Preset {
 
 // OfferParam is the host param a credential offer's regions fill: the preset
 // gcp's location {l}, the preset azure's vault name {v}, the preset
-// ss-broker's host {h}, else the preset aws's region {r}.
+// ss-broker's host {h}, the preset cloudflare-r2's account id {a}, else the
+// preset aws's region {r}.
 func (p Preset) OfferParam() string {
-	for _, param := range []string{LocationParam, VaultParam, HostParam} {
+	for _, param := range []string{LocationParam, VaultParam, HostParam, AccountParam} {
 		if _, ok := p.HostParams[param]; ok {
 			return param
 		}

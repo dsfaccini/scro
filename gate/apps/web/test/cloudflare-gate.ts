@@ -89,5 +89,6 @@ export const cloudflareCall = (sent: Sent, options: { readonly agentId?: string;
     }),
     gate: cloudflareGateId,
     credential_stamps: Object.fromEntries(candidates.map((c) => [c, cloudflareStamp])),
+    ...(sent.streamed === true ? { body_b64: "", body_truncated: true, body_sha256: "", body_streamed: true } : {}),
   })
 }

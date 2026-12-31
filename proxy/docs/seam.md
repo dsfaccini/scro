@@ -154,7 +154,12 @@ Content-Type: application/json
   raw upstream bytes). The gate `cloudflare` declares the names of
   `proxy/docs/testdata/cloudflare_headers.json` (`proxy/internal/cloudflare`
   `DeclaredNames`), which a credential with no gate on `api.cloudflare.com`
-  sends too; its `signing` is `null`. One of them,
+  sends too; its `signing` is `null`. On an R2 S3 host it declares the names
+  and the prefix `x-amz-meta-` of `proxy/docs/testdata/r2_headers.json`
+  instead (`proxy/internal/sigv4` `R2DeclaredNames`), where
+  `x-amz-content-sha256` is present only on a streamed call and holds the
+  body's declared SHA-256; `signing` is `null` there too
+  (`docs/design/cloudflare.md` §7.8). One of the former,
   `cf-preview-upload-config-token`, carries a preview session's token: the
   call carries it whole and `request_hash` covers it, and the request record
   keeps it by name only (section 5). The AWS gate declares the names and the
@@ -248,10 +253,13 @@ Content-Type: application/json
   (`Action=…&Version=…`) and the JSON protocols' body, the bytes the agent
   sent. The proxy process parses neither. A body over the gate's preview cap
   (`64 KiB` by default) arrives with `body_truncated: true`.
-- `body_streamed` is `true` exactly for a request on a stream route
-  (`proxy/internal/streamroute`): a registry blob upload's `PATCH` or `PUT`
+- `body_streamed` is `true` exactly for a request on a stream route: on a row
+  of `proxy/internal/streamroute`, a registry blob upload's `PATCH` or `PUT`
   on `registry.fly.io`, `/v2/{app}/blobs/uploads/{upload id}`
-  (`docs/design/fly.md` §7). The proxy process asks before it reads the body
+  (`docs/design/fly.md` §7), or a `PUT` of an object on an R2 S3 host that
+  declares its body's length and SHA-256, whose digest the call carries in
+  `x-amz-content-sha256` and the proxy process checks as the bytes pass
+  (`docs/design/cloudflare.md` §7.8). The proxy process asks before it reads the body
   and on `allow` streams it upstream, with no 64 MiB cap. Such a call carries
   `body_b64` `""`, `body_truncated` `true` and `body_sha256` `""`, and its
   `request_hash` and body HMAC take `-` in place of the body SHA-256. The
@@ -371,7 +379,9 @@ Response, `200 OK` always, at most 1 MiB:
   (`proxy/internal/gate/azuredeny.go`). The vectors are
   `proxy/docs/testdata/azure_denies.json`, which the gate's deny answers must
   match.
-- A deny for a call of the gate `cloudflare` is never status 200. Its
+- A deny for a call of the gate `cloudflare` to an R2 S3 host takes the AWS
+  shape of the rest-xml protocol above, with its rules, though the call's
+  `signing` is `null`. To any other host it is never status 200. Its
   `status` is 400 to 499 but not 429, which Wrangler retries; its
   `content_type` is `application/json`; its `body`, at most 64 KiB of valid
   UTF-8 with no key twice, is Cloudflare's v4 envelope and nothing else:

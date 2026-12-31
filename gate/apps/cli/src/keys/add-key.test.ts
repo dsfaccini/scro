@@ -153,6 +153,29 @@ describe("scro add-key", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("asks cloudflare-r2's two parts, joins them and sends its one --account as its region; refuses any other shape before it reads the key", () =>
+    Effect.gen(function* () {
+      const accountId = "0a".repeat(16)
+      const { r, world, asked } = yield* addKey({ offerResult: storedSecond(["buildbox"]) }, { typed: ["1b".repeat(16), "2c".repeat(32)] }, "cloudflare-r2", "--account", accountId, "--for", "buildbox")
+      assert.strictEqual(r.code, 0, printed(r))
+      assert.deepStrictEqual(asked, ["R2 access key ID (hidden, then Enter)", "R2 secret access key (hidden, then Enter)"])
+      assert.strictEqual(world.opened, `${"1b".repeat(16)}:${"2c".repeat(32)}`)
+      assert.deepStrictEqual([world.offer?.["preset"], world.offer?.["regions"]], ["cloudflare-r2", [accountId]])
+      for (const [args, says] of [
+        [["cloudflare-r2"], /needs one --account/],
+        [["cloudflare-r2", "--account", accountId, "--account", "1b".repeat(16)], /needs one --account/],
+        [["cloudflare-r2", "--account", accountId.toUpperCase()], /needs one --account/],
+        [["cloudflare-r2", "--account", accountId, "--region", "auto"], /takes --account, not --region/],
+        [["cloudflare", "--account", accountId], /--account goes with scro key add cloudflare-r2/],
+      ] as const) {
+        const bad = yield* addKey({}, { typed: ["k"] }, ...args)
+        assert.strictEqual(bad.r.code, 1, args.join(" "))
+        assert.match(bad.r.err.join("\n"), says)
+        assert.deepStrictEqual([bad.asked, bad.world.calls], [[], []])
+      }
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("asks aws's two parts and joins them; with this machine among the agents, it rewrites its env file", () =>
     Effect.gen(function* () {
       const lines = [...githubLines, "export AWS_ACCESS_KEY_ID=scro-aws-k3n9x2ab", "export AWS_SECRET_ACCESS_KEY=scro-aws-k3n9x2ab"]

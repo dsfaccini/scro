@@ -369,7 +369,9 @@ mapped as the other fakes are. It takes only the vaulted API token on the
 API, and on the upload routes only an upload token it minted, so an upload
 that carried the API token fails there as an API call with the placeholder
 does. It records each request, which credential it carried and its own
-answer: `stack.fakeCloudflare.kinds(kind, mark)`.
+answer: `stack.fakeCloudflare.kinds(kind, mark)`. The same listener answers the
+account's R2 S3 host (`fake-r2.ts`), which takes only requests signed with the
+vaulted R2 key pair. boto3 comes from the fake AWS's uv environment.
 
 The clients are `cf` 1.0.0-rc.6 and Wrangler 4.169.0, pinned in
 `e2e/cloudflare-clients/package.json` and its `bun.lock`, a package of its
@@ -379,7 +381,8 @@ there beside the stack's start; nothing installs them globally.
 Before the scenarios, the person pastes the fake's API token into the vault
 page's credential form (`VaultActions.add` of the preset `cloudflare`, which
 names the gate `cloudflare`) and mints a machine token for `e2e-cf-agent`
-that holds only it. The machine runs `scro setup env` with that
+that holds only it and the fake's R2 key pair, stored with the preset
+`cloudflare-r2`. The machine runs `scro setup env` with that
 token's proxy line on `localhost`: Node's fetch sends a proxy's host as the
 TLS server name, and refuses one that is an IP address. Every client runs
 under `scro run`, with Wrangler's metrics and banner and `cf`'s telemetry
@@ -410,7 +413,11 @@ Cloudflare.
 | m | `cf turnstile widgets get` | asks as `secret.read`; denied while held, the widget's secret is in no output and nothing went upstream |
 | n | `cf zero-trust access policies create` | asks as `access.app_write`; approved, one policy |
 | o | `cf user tokens create` | the preset's floor refuses it `403` with code `9403` in Cloudflare's envelope; no gate decision, nothing upstream |
-| p | — | the vaulted API token is in no file under the agent's home, no environment or command line of an agent process while a call held, nothing the agent printed, no request record, no signed intent and no log |
+| p | boto3, 145 MiB in three parts to the R2 S3 host | the start asks as `r2.upload_start`; the first part streams, asks as `r2.upload_part` with an `exact` grant preselected, and the grant covers the other two; the completion asks as `r2.object_create`; the object holds the bytes, and the fake verified each signature |
+| q | boto3 `put_object` of 145 MiB, then again at the same key | each asks as `r2.object_create`; the first streams, the second gets R2's `412` and replaces nothing |
+| r | curl of a part whose last byte differs from its declared SHA-256, then boto3's abort | approved, the proxy process cuts the upload short with `400`, and the fake stores no part; the abort asks as `r2.upload_abort` on that upload id |
+| s | boto3 with no `If-None-Match`, a delete, a list and an R2 key header | each refused in S3's error XML; nothing upstream |
+| t | — | neither the R2 key pair nor the vaulted API token is in any file under the agent's home, any environment or command line of an agent process while a call held, anything the agent printed, any request record, any signed intent or any log |
 
 The D1 export's signed URL points at a second, plain HTTP listener of the
 fake on loopback, as R2's presigned host lies outside scro; the setup lines'

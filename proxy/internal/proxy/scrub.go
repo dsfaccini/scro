@@ -103,7 +103,7 @@ func WireForms(inj store.Injection, secret []byte, signature string) [][]byte {
 		clear(pair)
 		out = append(out, enc)
 	case store.SchemeSigV4:
-		if key, err := sigv4.ParseSecret(secret); err == nil {
+		if key, err := sigv4.ParseSecretOn(inj.Host, secret); err == nil {
 			return longestFirst([][]byte{[]byte(signature), bytes.Clone(key.SecretAccessKey()), bytes.Clone(key.AccessKeyID())})
 		}
 	}

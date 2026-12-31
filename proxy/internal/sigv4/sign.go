@@ -60,7 +60,7 @@ var (
 var ownHeaders = []string{"authorization", "content-length", "host", "x-amz-content-sha256", "x-amz-date", "x-amz-security-token"}
 
 // Sign signs req with key at now, for the region and signing name of the row
-// of the sigv4 host table for req's host (docs/design/aws-proxy.md §4), by
+// of the sigv4 host table, or R2's, for req's host (docs/design/aws-proxy.md §4), by
 // S3's rules on an S3 host (§5). It refuses a host outside the table, a
 // request with no single canonical form, an S3 bucket with a reserved suffix
 // and a header that signals the aws-chunked framing.
@@ -72,9 +72,9 @@ func Sign(req Request, key KeyPair, now time.Time) (Signed, error) {
 	if strings.Contains(u.Host, ":") {
 		return Signed{}, errors.New("sigv4: the URL host must name no port")
 	}
-	row, ok := Lookup(u.Host)
+	row, ok := signingRow(u.Host)
 	if !ok {
-		return Signed{}, errors.New("sigv4: the host is not in the sigv4 host table")
+		return Signed{}, errors.New("sigv4: the host is not in the sigv4 host table and not an R2 host")
 	}
 	if ReservedBucket(u.Host, u.EscapedPath()) {
 		return Signed{}, errors.New("sigv4: the request names an S3 bucket with a reserved suffix, which S3 gives another kind of resource")
@@ -102,7 +102,7 @@ func Sign(req Request, key KeyPair, now time.Time) (Signed, error) {
 	return s, nil
 }
 
-// CheckTarget refuses a URL whose host is outside the sigv4 host table or
+// CheckTarget refuses a URL whose host is outside the sigv4 host table and R2 or
 // whose path and query have no single canonical form for the host's row, as
 // Sign does (docs/design/aws-proxy.md §4, §5): an S3 path not already in
 // UriEncode form among them, and any query on a query, ec2 or json protocol host.
@@ -110,9 +110,9 @@ func CheckTarget(u *url.URL) error {
 	if u == nil {
 		return errors.New("sigv4: no URL")
 	}
-	row, ok := Lookup(u.Host)
+	row, ok := signingRow(u.Host)
 	if !ok {
-		return errors.New("sigv4: the host is not in the sigv4 host table")
+		return errors.New("sigv4: the host is not in the sigv4 host table and not an R2 host")
 	}
 	_, _, err := canonicalTarget(u, row)
 	return err

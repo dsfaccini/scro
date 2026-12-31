@@ -271,6 +271,11 @@ export class VaultActions {
     return dotenv.fillPreset(aws, { r: regions })
   }
 
+  /** The preset cloudflare-r2's host templates, filled as the vault page fills them for `account`. */
+  fillAccount(r2: Preset, account: string): Rules {
+    return dotenv.fillPreset(r2, { [dotenv.ACCOUNT]: [account] })
+  }
+
   /** The preset gcp's host templates, filled as the vault page fills them for the picked `locations`. */
   fillLocations(gcp: Preset, locations: ReadonlyArray<string>): Rules {
     return dotenv.fillPreset(gcp, { [dotenv.LOCATION]: locations })

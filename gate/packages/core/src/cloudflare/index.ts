@@ -218,3 +218,4 @@ export {
   takesSeveralWorkers,
   withCloudflareWorkerRules,
 } from "./workers"
+export { isR2S3Url, r2S3Actions } from "./r2-s3"
