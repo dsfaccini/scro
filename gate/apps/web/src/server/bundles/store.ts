@@ -384,14 +384,14 @@ export class GrantBundles extends Context.Service<
       readonly instanceId: string | null
       readonly displayHint: string | null
       readonly reason: string
-    }) => Effect.Effect<Option.Option<{ readonly removal: BundleRemovalRecord; readonly created: boolean }>>
+    }) => Effect.Effect<Option.Option<{ readonly removal: BundleRemovalRecord; readonly created: boolean }>, BundleConflict>
     readonly findRemoval: (id: string) => Effect.Effect<Option.Option<BundleRemovalRecord>>
     /** The machine session's own request that ended in the removal of a template of this name, for 24 h after it asked. */
     readonly findDoneRemoval: (name: string, agentId: string, instanceId: string | null) => Effect.Effect<Option.Option<BundleRemovalRecord>>
     readonly listPendingRemovals: Effect.Effect<ReadonlyArray<BundleRemovalRecord>>
     readonly listRemovalsByAgent: (agentId: string, instanceId: string | null) => Effect.Effect<ReadonlyArray<BundleRemovalRecord>>
-    readonly withdrawRemoval: (id: string, agentId: string, instanceId: string | null) => Effect.Effect<Option.Option<BundleRemovalRecord>>
-    readonly rejectRemoval: (id: string) => Effect.Effect<boolean>
+    readonly withdrawRemoval: (id: string, agentId: string, instanceId: string | null) => Effect.Effect<Option.Option<BundleRemovalRecord>, BundleConflict>
+    readonly rejectRemoval: (id: string) => Effect.Effect<boolean, BundleConflict>
     /** Removes the template a signed `bundle.remove` names and settles its request, in the caller's transaction. */
     readonly commitRemoval: (input: {
       readonly removalId: string
@@ -500,19 +500,44 @@ export class GrantBundles extends Context.Service<
               FROM grants WHERE bundle_activation_id = ${activationId} ORDER BY id ASC`,
       })
 
+      const hasActivePendingCommitSql = (targetScope: string): Effect.Effect<boolean> =>
+        sql`SELECT 1 AS hit FROM pending_commits
+            WHERE state IN ('prepared', 'staged_unpublished')
+              AND target_scope = ${targetScope}
+            LIMIT 1`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ hit: Schema.Number })))),
+          Effect.map((rows) => rows.length > 0),
+          Effect.orDie,
+        )
+
       const expireOverdue = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
         yield* sql`UPDATE grant_bundle_proposals SET status = 'expired', decided_at = ${now}
-                   WHERE status = 'pending' AND deadline <= ${now}`
+                   WHERE status = 'pending' AND deadline <= ${now}
+                     AND NOT EXISTS (
+                       SELECT 1 FROM pending_commits pc
+                       WHERE pc.state IN ('prepared', 'staged_unpublished')
+                         AND pc.target_scope = 'bundle_template:' || grant_bundle_proposals.name
+                     )`
         yield* sql`UPDATE grant_bundle_activations SET status = 'expired', decided_at = ${now}
-                   WHERE status = 'pending' AND deadline <= ${now}`
+                   WHERE status = 'pending' AND deadline <= ${now}
+                     AND NOT EXISTS (
+                       SELECT 1 FROM pending_commits pc
+                       WHERE pc.state IN ('prepared', 'staged_unpublished')
+                         AND pc.target_scope = 'bundle_activate:' || grant_bundle_activations.id
+                     )`
         // A request ends with the version it names: a newer version is another template.
         yield* sql`UPDATE grant_bundle_removals SET status = 'expired', decided_at = ${now}
                    WHERE status = 'pending' AND (deadline <= ${now} OR NOT EXISTS (
                      SELECT 1 FROM grant_bundle_templates t
                      WHERE t.name = grant_bundle_removals.template_name
                        AND t.version = grant_bundle_removals.template_version AND t.status = 'active'
-                   ))`
+                   ))
+                     AND NOT EXISTS (
+                       SELECT 1 FROM pending_commits pc
+                       WHERE pc.state IN ('prepared', 'staged_unpublished')
+                         AND pc.target_scope = 'bundle_remove:' || grant_bundle_removals.id
+                     )`
         // Close active activations whose minted grants are all expired, used up, or revoked.
         yield* sql`UPDATE grant_bundle_activations SET status = 'ended', ended_at = ${now}, end_reason = COALESCE(end_reason, 'ran-out')
                    WHERE status = 'active' AND NOT EXISTS (
@@ -630,9 +655,22 @@ export class GrantBundles extends Context.Service<
             endedActivations.push(act.id)
             revokedGrants.push(...res.revokedGrantIds)
           }
-          // The version is gone, so every request to remove it got what it asked for.
+          // Expire unreserved pending activations for this version so stale rows leave Waiting.
+          yield* sql`UPDATE grant_bundle_activations SET status = 'expired', decided_at = ${input.now}
+                     WHERE template_name = ${name} AND template_version = ${input.version} AND status = 'pending'
+                       AND NOT EXISTS (
+                         SELECT 1 FROM pending_commits pc
+                         WHERE pc.state IN ('prepared', 'staged_unpublished')
+                           AND pc.target_scope = 'bundle_activate:' || grant_bundle_activations.id
+                       )`.pipe(Effect.orDie)
+          // The version is gone, so every unreserved request to remove it got what it asked for.
           yield* sql`UPDATE grant_bundle_removals SET status = 'removed', decided_at = ${input.now}
-                     WHERE template_name = ${name} AND template_version = ${input.version} AND status = 'pending'`.pipe(Effect.orDie)
+                     WHERE template_name = ${name} AND template_version = ${input.version} AND status = 'pending'
+                       AND NOT EXISTS (
+                         SELECT 1 FROM pending_commits pc
+                         WHERE pc.state IN ('prepared', 'staged_unpublished')
+                           AND pc.target_scope = 'bundle_remove:' || grant_bundle_removals.id
+                       )`.pipe(Effect.orDie)
           yield* audit.record({
             kind: "bundle.template_remove",
             ...(input.signed === undefined
@@ -795,6 +833,20 @@ export class GrantBundles extends Context.Service<
             if (input.baseVersion !== null) {
               yield* sql`UPDATE grant_bundle_templates SET status = 'superseded'
                          WHERE name = ${input.name} AND version = ${input.baseVersion} AND status = 'active'`.pipe(Effect.orDie)
+              yield* sql`UPDATE grant_bundle_removals SET status = 'expired', decided_at = ${input.now}
+                         WHERE template_name = ${input.name} AND template_version = ${input.baseVersion} AND status = 'pending'
+                           AND NOT EXISTS (
+                             SELECT 1 FROM pending_commits pc
+                             WHERE pc.state IN ('prepared', 'staged_unpublished')
+                               AND pc.target_scope = 'bundle_remove:' || grant_bundle_removals.id
+                           )`.pipe(Effect.orDie)
+              yield* sql`UPDATE grant_bundle_activations SET status = 'expired', decided_at = ${input.now}
+                         WHERE template_name = ${input.name} AND template_version = ${input.baseVersion} AND status = 'pending'
+                           AND NOT EXISTS (
+                             SELECT 1 FROM pending_commits pc
+                             WHERE pc.state IN ('prepared', 'staged_unpublished')
+                               AND pc.target_scope = 'bundle_activate:' || grant_bundle_activations.id
+                           )`.pipe(Effect.orDie)
             }
             const allowedAgents = yield* Effect.orDie(Effect.fromResult(canonicalJson(input.allowedAgents)))
             const members = yield* Effect.orDie(Effect.fromResult(canonicalJson(input.members)))
@@ -838,20 +890,48 @@ export class GrantBundles extends Context.Service<
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
             const agentId = input.agentId.toLowerCase()
+            // Expire overdue non-reserved requests for this session inside the same transaction
+            // so crossing the deadline never trips grant_bundle_removals_one_pending.
+            yield* sql`UPDATE grant_bundle_removals SET status = 'expired', decided_at = ${now}
+                       WHERE template_name = ${input.template.name} AND template_version = ${input.template.version}
+                         AND agent_id = ${agentId} AND instance_id IS ${input.instanceId}
+                         AND status = 'pending' AND deadline <= ${now}
+                         AND NOT EXISTS (
+                           SELECT 1 FROM pending_commits pc
+                           WHERE pc.state IN ('prepared', 'staged_unpublished')
+                             AND pc.target_scope = 'bundle_remove:' || grant_bundle_removals.id
+                         )`
             const own = yield* sql`SELECT * FROM grant_bundle_removals WHERE template_name = ${input.template.name}
                 AND template_version = ${input.template.version} AND agent_id = ${agentId} AND instance_id IS ${input.instanceId}
-                AND status IN ('pending', 'rejected') AND deadline > ${now} ORDER BY created_at DESC`.pipe(
+                AND status IN ('pending', 'rejected')
+                AND (
+                  deadline > ${now}
+                  OR (status = 'pending' AND EXISTS (
+                    SELECT 1 FROM pending_commits pc
+                    WHERE pc.state IN ('prepared', 'staged_unpublished')
+                      AND pc.target_scope = 'bundle_remove:' || grant_bundle_removals.id
+                  ))
+                )
+                ORDER BY created_at DESC`.pipe(
               Effect.flatMap(Schema.decodeUnknownEffect(RemovalRows)),
+              Effect.orDie,
             )
             const same = own.find((row) => row.reason === input.reason)
             if (same !== undefined) return Option.some({ removal: toRemoval(same), created: false })
             const replaced = own.find((row) => row.status === "pending")
             if (replaced !== undefined) {
-              yield* sql`UPDATE grant_bundle_removals SET status = 'withdrawn', decided_at = ${now} WHERE id = ${replaced.id}`
+              if (yield* hasActivePendingCommitSql(`bundle_remove:${replaced.id}`)) {
+                return yield* new BundleConflict({
+                  code: "not_pending",
+                  message: "An existing request to remove this bundle template is waiting for a passkey commit to finish.",
+                })
+              }
+              yield* sql`UPDATE grant_bundle_removals SET status = 'withdrawn', decided_at = ${now} WHERE id = ${replaced.id} AND status = 'pending'`
               yield* audit.record({ kind: "bundle.removal_withdraw", agentId, data: { removalId: replaced.id, name: replaced.template_name } })
             }
             const waiting = yield* sql`SELECT count(*) AS n FROM grant_bundle_removals WHERE agent_id = ${agentId} AND status = 'pending'`.pipe(
               Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ n: Schema.Number })))),
+              Effect.orDie,
             )
             if ((waiting[0]?.n ?? 0) >= maxPendingBundleRemovalsPerAgent) return Option.none()
             const id = `bdr_${yield* randomBase64Url(16)}`
@@ -876,7 +956,7 @@ export class GrantBundles extends Context.Service<
               data: { removalId: id, name: row.template_name, version: row.template_version, templateDigest: row.template_digest },
             })
             return Option.some({ removal: toRemoval(row), created: true })
-          }).pipe(sql.withTransaction, Effect.orDie),
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e))),
         findRemoval: (id) => findRemovalSql(id).pipe(Effect.map(Option.map(toRemoval)), Effect.orDie),
         findDoneRemoval: (name, agentId, instanceId) =>
           Effect.gen(function* () {
@@ -905,13 +985,25 @@ export class GrantBundles extends Context.Service<
             const row = found.value
             if (row.agent_id !== agentId.toLowerCase() || row.instance_id !== instanceId) return Option.none()
             if (row.status !== "pending") return Option.some(toRemoval(row))
+            if (yield* hasActivePendingCommitSql(`bundle_remove:${id}`)) {
+              return yield* new BundleConflict({
+                code: "not_pending",
+                message: "This request to remove a bundle template is waiting for a passkey commit to finish.",
+              })
+            }
             const now = yield* Clock.currentTimeMillis
             yield* sql`UPDATE grant_bundle_removals SET status = 'withdrawn', decided_at = ${now} WHERE id = ${id} AND status = 'pending'`.pipe(Effect.orDie)
             yield* audit.record({ kind: "bundle.removal_withdraw", agentId: row.agent_id, data: { removalId: id, name: row.template_name } })
             return Option.some({ ...toRemoval(row), status: "withdrawn" as const, decidedAt: now })
-          }),
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e))),
         rejectRemoval: (id) =>
           Effect.gen(function* () {
+            if (yield* hasActivePendingCommitSql(`bundle_remove:${id}`)) {
+              return yield* new BundleConflict({
+                code: "not_pending",
+                message: "This request to remove a bundle template is waiting for a passkey commit to finish.",
+              })
+            }
             const now = yield* Clock.currentTimeMillis
             const rows = yield* sql`UPDATE grant_bundle_removals SET status = 'rejected', decided_at = ${now}
                                     WHERE id = ${id} AND status = 'pending' RETURNING *`.pipe(
@@ -922,7 +1014,7 @@ export class GrantBundles extends Context.Service<
             if (row === undefined) return false
             yield* audit.record({ kind: "bundle.removal_reject", agentId: row.agent_id, data: { removalId: id, name: row.template_name } })
             return true
-          }),
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e))),
         commitRemoval: (input) =>
           Effect.gen(function* () {
             const rows = yield* sql`UPDATE grant_bundle_removals
@@ -934,6 +1026,23 @@ export class GrantBundles extends Context.Service<
             )
             const row = rows[0]
             if (row === undefined) {
+              const existing = yield* findRemovalSql(input.removalId).pipe(Effect.orDie)
+              if (Option.isSome(existing) && existing.value.status === "expired") {
+                const tmpl = yield* findTemplateVersionSql({
+                  name: existing.value.template_name,
+                  version: existing.value.template_version,
+                }).pipe(Effect.orDie)
+                if (
+                  Option.isNone(tmpl) ||
+                  tmpl.value.status !== "active" ||
+                  tmpl.value.template_digest !== existing.value.template_digest
+                ) {
+                  return yield* new BundleConflict({
+                    code: "template_stale",
+                    message: `Bundle template ${existing.value.template_name} v${existing.value.template_version} was removed or replaced.`,
+                  })
+                }
+              }
               return yield* new BundleConflict({ code: "not_pending", message: "This request to remove a bundle template is no longer pending." })
             }
             if (
@@ -1082,10 +1191,26 @@ export class GrantBundles extends Context.Service<
         commitActivation: (input) =>
           Effect.gen(function* () {
             const found = yield* findActivationSql(input.activationId).pipe(Effect.orDie)
-            if (Option.isNone(found) || found.value.status !== "pending") {
+            if (Option.isNone(found)) {
               return yield* new BundleConflict({ code: "not_pending", message: "This bundle activation request is no longer pending." })
             }
             const act = found.value
+            if (act.status === "pending" || act.status === "expired") {
+              const template = yield* findTemplateVersionSql({ name: act.template_name, version: act.template_version }).pipe(Effect.orDie)
+              if (
+                Option.isNone(template) ||
+                template.value.status !== "active" ||
+                template.value.template_digest !== act.template_digest
+              ) {
+                return yield* new BundleConflict({
+                  code: "template_stale",
+                  message: `Bundle template ${act.template_name} v${act.template_version} was removed or replaced.`,
+                })
+              }
+            }
+            if (act.status !== "pending") {
+              return yield* new BundleConflict({ code: "not_pending", message: "This bundle activation request is no longer pending." })
+            }
             const signerKeyJson = signerRecord(input.signer)
             const membersJson = yield* Effect.orDie(Effect.fromResult(canonicalJson(input.members)))
             const updated = yield* sql`UPDATE grant_bundle_activations
@@ -1148,7 +1273,7 @@ export class GrantBundles extends Context.Service<
               signature: input.signature,
             })
             return grantIds
-          }),
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e))),
         revokeActivation: (input) =>
           revokeActivationInner(
             input.activationId,

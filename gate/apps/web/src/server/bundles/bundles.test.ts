@@ -54,6 +54,7 @@ import { handlerFor } from "../authorize/flow"
 import { sha256Base64Url } from "../crypto"
 import { createPolicyDraft } from "../policy/handlers"
 import type { ProxyCredential } from "../proxy-credentials"
+import { expectedCommitPurposeForOpKind } from "../proxy-devices"
 import { createGateStartupCallbacks } from "../session-routes"
 import { evaluateScopeMode } from "./floor"
 import { getWaiting } from "../waiting-handlers"
@@ -909,6 +910,198 @@ describe("an agent's request to remove a bundle template", () => {
       assert.strictEqual((yield* ask(agent, "ops-6")).status, 429)
     }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
   )
+
+  it.effect("refuses non-commit transitions on a removal reserved in pending_commits while commit still succeeds", () =>
+    Effect.gen(function* () {
+      const { browser, phone, approvesOnly, agent } = yield* setupWorld
+      yield* savedTemplate(agent, phone, "ops")
+      const removal = yield* asked(agent, "ops")
+      const sql = yield* SqlClient.SqlClient
+      const now = yield* Clock.currentTimeMillis
+      yield* sql`INSERT INTO pending_commits (
+        commit_id, target_scope, commit_class, op_kind, payload_json, payload_sha256,
+        passkey_id, enforcement_generation, state, created_at, expires_at
+      ) VALUES (
+        ${"cmt_bundle_rm_1"}, ${`bundle_remove:${removal.id}`}, 'historic_decision', 'bundle_remove.finish',
+        '{}', ${"0".repeat(64)}, 'pk_test', 1, 'prepared', ${now}, ${now + 60_000}
+      )`
+
+      // rejectRemoval, withdrawRemoval, and replacing askRemoval all fail closed with 409.
+      assert.strictEqual((yield* browser.post(rejectBundleRemoval, "/api/bundles/removals/reject", { removalId: removal.id })).status, 409)
+      assert.strictEqual((yield* agentCall(agent, "POST", `/v1/agent/bundles/removals/${removal.id}/withdraw`)).status, 409)
+      assert.strictEqual((yield* ask(agent, "ops", undefined, "A different reason")).status, 409)
+      // Asking again with the same reason stays idempotent.
+      const same = yield* ask(agent, "ops")
+      assert.strictEqual(same.status, 200)
+      assert.strictEqual((yield* decode(RemovalResp)(same)).id, removal.id)
+      // expireOverdue skips the reserved removal even after its deadline.
+      yield* TestClock.adjust(Duration.hours(25))
+      assert.strictEqual(yield* statusOf(agent, removal.id), "pending")
+
+      // commitRemoval still completes cleanly and transitions the reserved row to 'removed'.
+      const begun = yield* Effect.flatMap(vaultCall("bundle_remove.begin", { removal_id: removal.id }), decode(RemovalBegun))
+      const done = yield* finish(approvesOnly, begun)
+      assert.strictEqual(done.status, 200)
+      assert.strictEqual(yield* statusOf(agent, removal.id), "removed")
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("expires overdue non-reserved removals inside askRemoval without hitting the unique pending index", () =>
+    Effect.gen(function* () {
+      const { phone, agent } = yield* setupWorld
+      yield* savedTemplate(agent, phone, "ops")
+      const first = yield* asked(agent, "ops", undefined, "Old reason")
+      yield* TestClock.adjust(Duration.hours(25))
+      // Call GrantBundles.askRemoval directly without an intervening expireOverdue call.
+      const bundles = yield* GrantBundles
+      const tmplOpt = yield* bundles.findActiveTemplate("ops")
+      assert.isTrue(Option.isSome(tmplOpt))
+      if (Option.isNone(tmplOpt)) return
+      const res = yield* bundles.askRemoval({
+        template: tmplOpt.value,
+        agentId: agent.agentId,
+        instanceId: null,
+        displayHint: "fresh run",
+        reason: "New reason",
+      })
+      assert.isTrue(Option.isSome(res))
+      if (Option.isNone(res)) return
+      assert.isTrue(res.value.created)
+      assert.notStrictEqual(res.value.removal.id, first.id)
+      assert.strictEqual(yield* statusOf(agent, first.id), "expired")
+      assert.strictEqual(yield* statusOf(agent, res.value.removal.id), "pending")
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("expireOverdue skips pending proposals and activations reserved in pending_commits", () =>
+    Effect.gen(function* () {
+      const { phone, agent } = yield* setupWorld
+      yield* savedTemplate(agent, phone, "ops")
+      const propRes = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", { name: "next-tpl", members: [labelMember("bug")] })
+      const { proposal } = Schema.decodeUnknownSync(ProposalResp)(propRes.body)
+      const act = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops/requests", {})).body)
+      const sql = yield* SqlClient.SqlClient
+      const now = yield* Clock.currentTimeMillis
+      yield* sql`INSERT INTO pending_commits (
+        commit_id, target_scope, commit_class, op_kind, payload_json, payload_sha256,
+        passkey_id, enforcement_generation, state, created_at, expires_at
+      ) VALUES
+        (${"cmt_bundle_tpl_1"}, ${`bundle_template:next-tpl`}, 'historic_decision', 'bundle_template.finish',
+         '{}', ${"0".repeat(64)}, 'pk_test', 1, 'prepared', ${now}, ${now + 60_000}),
+        (${"cmt_bundle_act_1"}, ${`bundle_activate:${act.id}`}, 'historic_decision', 'bundle_activate.finish',
+         '{}', ${"0".repeat(64)}, 'pk_test', 1, 'prepared', ${now}, ${now + 60_000})`
+
+      const bundles = yield* GrantBundles
+      yield* TestClock.adjust(Duration.hours(25))
+      yield* bundles.expireOverdue
+      const foundProp = yield* bundles.findProposal(proposal.id)
+      const foundAct = yield* bundles.findActivation(act.id)
+      assert.strictEqual(Option.isSome(foundProp) ? foundProp.value.status : null, "pending")
+      assert.strictEqual(Option.isSome(foundAct) ? foundAct.value.status : null, "pending")
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("removing a template expires pending activations, clears Waiting, and refuses staged activation commits", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      const bundles = yield* GrantBundles
+
+      // Path 1: removal via /api/bundles/templates/remove
+      yield* savedTemplate(agent, phone, "ops")
+      const act1 = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops/requests", {})).body)
+      const begun1 = yield* Effect.flatMap(vaultCall("bundle_activate.begin", { activation_id: act1.id }), decode(BundleBegun))
+      assert.strictEqual((yield* browser.post(removeSavedTemplate, "/api/bundles/templates/remove", { name: "ops", version: 1 })).status, 200)
+      const found1 = yield* bundles.findActivation(act1.id)
+      assert.strictEqual(Option.isSome(found1) ? found1.value.status : null, "expired")
+      const wait1 = yield* decode(WaitingReply)(yield* browser.get(getWaiting, "/api/waiting"))
+      assert.lengthOf(wait1.items.filter((i) => i.kind === "bundle_activate"), 0)
+
+      // Finishing a ceremony begun before template removal fails closed with template_stale and mints zero grants.
+      const finishStale = yield* vaultCall("bundle_activate.finish", {
+        ceremony_id: begun1.ceremony_id,
+        confirm_high_impact: true,
+        assertion: yield* tap(phone, sha256Base64Url(begun1.model.signed.change)),
+      })
+      assert.strictEqual(finishStale.status, 409)
+      assert.deepInclude(finishStale.body, { error: "template_stale" })
+      assert.lengthOf(yield* bundles.memberGrantsFor(act1.id), 0)
+
+      // Path 2: removal via bundle_remove.finish
+      yield* savedTemplate(agent, phone, "ops-rm")
+      const act2 = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops-rm/requests", {})).body)
+      const removal = yield* asked(agent, "ops-rm")
+      const begunRm = yield* Effect.flatMap(vaultCall("bundle_remove.begin", { removal_id: removal.id }), decode(RemovalBegun))
+      assert.strictEqual((yield* finish(phone, begunRm)).status, 200)
+      const found2 = yield* bundles.findActivation(act2.id)
+      assert.strictEqual(Option.isSome(found2) ? found2.value.status : null, "expired")
+      const wait2 = yield* decode(WaitingReply)(yield* browser.get(getWaiting, "/api/waiting"))
+      assert.lengthOf(wait2.items.filter((i) => i.kind === "bundle_activate"), 0)
+
+      // Direct commitActivation on a reserved pending activation whose template was removed also fails with template_stale.
+      yield* savedTemplate(agent, phone, "ops-direct")
+      const act3 = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops-direct/requests", {})).body)
+      const sql = yield* SqlClient.SqlClient
+      const now = yield* Clock.currentTimeMillis
+      yield* sql`INSERT INTO pending_commits (
+        commit_id, target_scope, commit_class, op_kind, payload_json, payload_sha256,
+        passkey_id, enforcement_generation, state, created_at, expires_at
+      ) VALUES (
+        ${"cmt_bundle_act_stale"}, ${`bundle_activate:${act3.id}`}, 'historic_decision', 'bundle_activate.finish',
+        '{}', ${"0".repeat(64)}, 'pk_test', 1, 'prepared', ${now}, ${now + 60_000}
+      )`
+      assert.strictEqual((yield* browser.post(removeSavedTemplate, "/api/bundles/templates/remove", { name: "ops-direct", version: 1 })).status, 200)
+      const act3Row = yield* bundles.findActivation(act3.id)
+      assert.strictEqual(Option.isSome(act3Row) ? act3Row.value.status : null, "pending")
+      const directErr = yield* Effect.result(
+        bundles.commitActivation({
+          activationId: act3.id,
+          members: Option.isSome(act3Row) ? act3Row.value.members : [],
+          signer: { alg: -7, credentialId: "pk_test", kind: "unlocks", publicKey: "" },
+          nonce: "AAAAAAAAAAAAAAAAAAAAAA",
+          signature: "{}",
+          now,
+        }),
+      )
+      assert.isTrue(Result.isFailure(directErr))
+      if (Result.isFailure(directErr)) {
+        assert.strictEqual(directErr.failure.code, "template_stale")
+      }
+      assert.lengthOf(yield* bundles.memberGrantsFor(act3.id), 0)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("superseding a template expires pending removals and activations for the superseded version", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      const bundles = yield* GrantBundles
+      yield* savedTemplate(agent, phone, "ops")
+      const pendingAct = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops/requests", {})).body)
+      const pendingRm = yield* asked(agent, "ops")
+      assert.lengthOf(yield* waitingRemovals(browser), 1)
+      const beforeWait = yield* decode(WaitingReply)(yield* browser.get(getWaiting, "/api/waiting"))
+      assert.lengthOf(beforeWait.items.filter((i) => i.kind === "bundle_activate"), 1)
+
+      yield* savedTemplate(agent, phone, "ops", 1)
+
+      const foundAct = yield* bundles.findActivation(pendingAct.id)
+      const foundRm = yield* bundles.findRemoval(pendingRm.id)
+      assert.strictEqual(Option.isSome(foundAct) ? foundAct.value.status : null, "expired")
+      assert.strictEqual(Option.isSome(foundRm) ? foundRm.value.status : null, "expired")
+      const afterWait = yield* decode(WaitingReply)(yield* browser.get(getWaiting, "/api/waiting"))
+      assert.lengthOf(afterWait.items.filter((i) => i.kind === "bundle_activate" || i.kind === "bundle_remove"), 0)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it("maps bundle_template.finish, bundle_activate.finish, and bundle_remove.finish under historic_decision", () => {
+    for (const opKind of ["bundle_template.finish", "bundle_activate.finish", "bundle_remove.finish"] as const) {
+      assert.deepStrictEqual(expectedCommitPurposeForOpKind("historic_decision", opKind), {
+        relayName: opKind,
+        purpose: `relay.finish:${opKind}`,
+        scopedDeny: false,
+      })
+      assert.isUndefined(expectedCommitPurposeForOpKind("live_publication", opKind))
+    }
+  })
 })
 
 describe("Cloudflare members that name a target before it exists", () => {

@@ -130,7 +130,9 @@ export const rejectBundleRemoval = (request: Request) =>
   respond(
     Effect.gen(function* () {
       const { body } = yield* readAuthenticatedJson(RejectRemovalRequest, request)
-      const ok = yield* (yield* GrantBundles).rejectRemoval(body.removalId)
+      const ok = yield* (yield* GrantBundles).rejectRemoval(body.removalId).pipe(
+        Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+      )
       if (!ok) {
         return yield* new ApiError({ status: 409, message: "This request to remove a bundle template is no longer pending." })
       }

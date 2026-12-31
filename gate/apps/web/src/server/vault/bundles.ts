@@ -675,7 +675,16 @@ export const bundleActivateFinish = vaultCall(
           })
           .pipe(
             Effect.catchTag("BundleConflict", (err) =>
-              Effect.fail(vaultError(err.code === "not_pending" ? "not_pending" : "policy_floor_failed", err.message)),
+              Effect.fail(
+                vaultError(
+                  err.code === "not_pending"
+                    ? "not_pending"
+                    : err.code === "template_stale"
+                      ? "template_stale"
+                      : "policy_floor_failed",
+                  err.message,
+                ),
+              ),
             ),
           )
         // C243 replacement isolation: only same (agentId, groupId) grants/approvals.
@@ -734,7 +743,7 @@ export const bundleActivateFinish = vaultCall(
           grant_ids: grantIds,
           already_allowed_count: alreadyAllowedCount,
         }
-      })
+      }).pipe((yield* SqlClient.SqlClient).withTransaction, Effect.catchTag("SqlError", Effect.die))
 
       const result = yield* linearizeRelayFinish({
         relayName: "bundle_activate.finish",
