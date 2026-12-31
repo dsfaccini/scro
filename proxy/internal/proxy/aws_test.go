@@ -697,12 +697,57 @@ func TestAWSRefusalsBeforeGate(t *testing.T) {
 		"if-none-match on IAM":     {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nIf-None-Match: \"e1\"\r\nContent-Length: 0\r\n\r\n", refRangeOrConditional},
 		"if-modified-since on IAM": {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nIf-Modified-Since: Mon, 02 Jan 2006 15:04:05 GMT\r\nContent-Length: 0\r\n\r\n", refRangeOrConditional},
 		"if-unmodified-since":      {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nIf-Unmodified-Since: Mon, 02 Jan 2006 15:04:05 GMT\r\nContent-Length: 0\r\n\r\n", refRangeOrConditional},
+		"smithy-protocol on IAM":   {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nSmithy-Protocol: rpc-v2-cbor\r\nContent-Length: 0\r\n\r\n", refAWSProtocol},
+		"smithy-protocol on S3":    {awsS3, "GET /b/k HTTP/1.1\r\nHost: {host}\r\nSmithy-Protocol: rpc-v2-cbor\r\n\r\n", refAWSProtocol},
+		"smithy-protocol dup":      {awsSecrets, "POST / HTTP/1.1\r\nHost: {host}\r\nSmithy-Protocol: rpc-v2-cbor\r\nsmithy-protocol: rpc-v2-cbor\r\nContent-Length: 2\r\n\r\n{}", refAWSProtocol},
+		"smithy-protocol space":    {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nSmithy-Protocol : rpc-v2-cbor\r\nContent-Length: 0\r\n\r\n", refHeaderName},
+		"x-amzn-target on IAM":     {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nX-Amzn-Target: IAM.ListUsers\r\nContent-Length: 0\r\n\r\n", refUndeclaredHeader},
+		"x-amzn-query-mode on IAM": {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nX-Amzn-Query-Mode: true\r\nContent-Length: 0\r\n\r\n", refUndeclaredHeader},
+		"x-amz-target on IAM":      {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nX-Amz-Target: secretsmanager.GetSecretValue\r\nContent-Length: 0\r\n\r\n", refAWSProtocol},
+		"x-amz-target on S3":       {awsS3, "GET /b/k HTTP/1.1\r\nHost: {host}\r\nX-Amz-Target: secretsmanager.GetSecretValue\r\n\r\n", refAWSProtocol},
+		"Accept cbor on IAM":       {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\nContent-Length: 0\r\n\r\n", refAWSProtocol},
+		"Accept cbor dup on S3":    {awsS3, "GET /b/k HTTP/1.1\r\nHost: {host}\r\nAccept: application/xml\r\nAccept: application/vnd.x+cbor\r\n\r\n", refAWSProtocol},
+		"Content-Type cbor on IAM": {awsIAM, "POST / HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/cbor\r\nContent-Length: 0\r\n\r\n", refAWSProtocol},
+		"Content-Type cbor on BR":  {awsRuntime, "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/cbor\r\nContent-Length: 2\r\n\r\n{}", refAWSProtocol},
+		"Content-Type twice":       {awsSecrets, "POST / HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/x-amz-json-1.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}", refDuplicateHeader},
+		"Content-Encoding twice":   {awsS3, "PUT /b/k HTTP/1.1\r\nHost: {host}\r\nContent-Encoding: gzip\r\nContent-Encoding: br\r\nContent-Length: 0\r\n\r\n", refDuplicateHeader},
+		"Accept twice":             {awsS3, "GET /b/k HTTP/1.1\r\nHost: {host}\r\nAccept: application/xml\r\nAccept: text/xml\r\n\r\n", refDuplicateHeader},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			addAWS(h)
 			checkAWSRefusal(t, c.host, h.awsDo(c.host, c.req), c.kind)
+			if len(h.authorizeCalls()) != 0 || len(h.hits()) != 0 || h.state.opens != 0 {
+				t.Fatal("the gate, upstream or the vault was reached")
+			}
+		})
+	}
+}
+
+// Even when an allow rule is wider than POST /, sigv4.Check refuses non-root
+// RPC paths (such as Smithy RPC v2 /service/<svc>/operation/<op>) before the
+// gate or upstream sees the request.
+func TestAWSRefusalsRPCPath(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ host, req string }{
+		"RPC v2 path on IAM":     {awsIAM, "POST /service/IAM/operation/ListUsers HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n"},
+		"RPC v2 path on Secrets": {awsSecrets, "POST /service/SecretsManager/operation/GetSecretValue HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n\r\n{}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			addAWS(h)
+			h.state.mu.Lock()
+			for i := range h.state.creds {
+				if h.state.creds[i].ID == "aws-main" {
+					h.state.creds[i].Allow = append(h.state.creds[i].Allow,
+						allowlist.Rule{Host: awsIAM, Methods: []string{"POST"}, Path: "/**"},
+						allowlist.Rule{Host: awsSecrets, Methods: []string{"POST"}, Path: "/**"},
+					)
+				}
+			}
+			h.state.mu.Unlock()
+			checkAWSRefusal(t, c.host, h.awsDo(c.host, c.req), refAWSProtocol)
 			if len(h.authorizeCalls()) != 0 || len(h.hits()) != 0 || h.state.opens != 0 {
 				t.Fatal("the gate, upstream or the vault was reached")
 			}

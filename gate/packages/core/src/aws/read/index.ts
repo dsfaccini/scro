@@ -24,7 +24,7 @@ import {
 import type { Unclassified } from "../../gate-module"
 import { fold } from "../../fold"
 import { decodeUtf8, isJsonObject, type JsonValue, parseStrictJson } from "../../github/classify/json"
-import type { AwsOperation, AwsServiceModel, ServiceModelName } from "../model"
+import { acceptedAwsProtocol, type AwsOperation, type AwsServiceModel, type ServiceModelName } from "../model"
 import { awsModels } from "../models.gen"
 import { operationActions } from "../operation-actions"
 import { declaredHeaders } from "../shared-files"
@@ -88,9 +88,14 @@ const truncated = (where: string, call: ReadableCall): never => {
 const formContentTypes = ["application/x-www-form-urlencoded", "application/x-www-form-urlencoded; charset=utf-8"]
 
 /** `query` (IAM, STS) and `ec2` (EC2): `Action=` names the operation, `Version=` the model's `apiVersion`. */
-const readQuery = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, body: Uint8Array, ec2 = false): AwsReadCall => {
+const readQuery = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, body: Uint8Array, declared: Declared, ec2 = false): AwsReadCall => {
   const protocol = ec2 ? "ec2" : "query"
   rpcUrl(url, call.method, protocol)
+  for (const name of Object.keys(call.headers)) {
+    if (declared(name)) {
+      refuse("unknown-member", `${model.serviceModel}: the declared header ${name} is not a member of a ${protocol} protocol operation`)
+    }
+  }
   if (!formContentTypes.includes(call.headers["content-type"] ?? "")) {
     refuse("content-type", `a ${protocol} protocol body is application/x-www-form-urlencoded`)
   }
@@ -124,8 +129,13 @@ const done = (model: AwsServiceModel, op: AwsOperation, members: AwsStruct, skip
 }
 
 /** `json` 1.0 and 1.1 (Secrets Manager, SSM): `x-amz-target` is `{targetPrefix}.{Operation}`. */
-const readJson = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, body: Uint8Array): AwsReadCall => {
+const readJson = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, body: Uint8Array, declared: Declared): AwsReadCall => {
   rpcUrl(url, call.method, "json")
+  for (const name of Object.keys(call.headers)) {
+    if (name !== "x-amz-target" && declared(name)) {
+      refuse("unknown-member", `${model.serviceModel}: the declared header ${name} is not a member of a json protocol operation`)
+    }
+  }
   if (call.headers["content-type"] !== `application/x-amz-json-${model.jsonVersion ?? ""}`) {
     refuse("content-type", `a json protocol body is application/x-amz-json-${model.jsonVersion ?? ""}`)
   }
@@ -169,11 +179,8 @@ const readRestJson = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, 
   const located = locatedMembers(model, op, template, labels, pairs, call.headers, false, declared)
   const shape = inputShape(model, op)
   const contentTypeIsMember = headerMemberNames(model, op).has("content-type")
-  const jsonBody = <A>(read: () => A): A => {
-    if (!contentTypeIsMember && ![undefined, "application/json"].includes(call.headers["content-type"])) {
-      refuse("content-type", `${op.name}: a rest-json body is application/json`)
-    }
-    return read()
+  if (!contentTypeIsMember && !restJsonContentTypes.includes(call.headers["content-type"])) {
+    refuse("content-type", `${op.name}: a rest-json body is application/json`)
   }
   const out: Array<readonly [string, AwsValue]> = [...located]
   let bodyTruncated = false
@@ -191,7 +198,7 @@ const readRestJson = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, 
     } else if (payloadShape.type === "string") {
       return refuse("bad-value", `${op.name}: a string payload on rest-json`)
     } else if (body.length > 0 && !bodyTruncated) {
-      out.push([payload, jsonBody(() => fromJson(model, payloadRef, json(body, op.name), `${op.name}.${payload}`))])
+      out.push([payload, fromJson(model, payloadRef, json(body, op.name), `${op.name}.${payload}`)])
     }
   } else if (body.length > 0) {
     const hasBodyMembers = Object.values(shape?.members ?? {}).some((r) => r.location === undefined)
@@ -200,7 +207,7 @@ const readRestJson = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, 
     }
     const inputName = op.input.shape
     if (!bodyTruncated) {
-      const fields = jsonBody(() => structFromJson(model, inputName, json(body, op.name), op.name, (r) => r.location === undefined))
+      const fields = structFromJson(model, inputName, json(body, op.name), op.name, (r) => r.location === undefined)
       out.push(...Object.entries(fields))
     }
   }
@@ -208,7 +215,17 @@ const readRestJson = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, 
   return bodyTruncated ? { serviceModel: model.serviceModel, operation: op, members, bodyTruncated } : done(model, op, members)
 }
 
+const restJsonContentTypes = [undefined, "application/json", "application/json; charset=utf-8"]
 const xmlContentTypes = [undefined, "application/xml", "text/xml"]
+const s3StringContentTypes = [
+  undefined,
+  "application/json",
+  "application/json; charset=utf-8",
+  "text/plain",
+  "text/plain; charset=utf-8",
+  "application/xml",
+  "text/xml",
+]
 
 /** `rest-xml` (S3): the S3 operation matcher, then labels, query, headers and the XML body of a configuration write. */
 const readS3 = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, body: Uint8Array, declared: Declared): AwsReadCall => {
@@ -225,12 +242,24 @@ const readS3 = (model: AwsServiceModel, call: ReadableCall, url: CallUrl, body: 
   const bodyMembers = payload === undefined && Object.values(shape?.members ?? {}).some((r) => r.location === undefined)
   const readsBody = !streaming && (payload !== undefined || bodyMembers)
   const encoding = call.headers["content-encoding"]
+  if (encoding !== undefined && encoding.toLowerCase().includes("aws-chunked")) {
+    refuse("content-encoding", `${op.name}: aws-chunked content-encoding is refused`)
+  }
   if (encoding !== undefined && (readsBody || !headerMemberNames(model, op).has("content-encoding"))) {
     refuse("content-encoding", `${op.name}: a content-encoding on a body the gate reads, or on an operation without object metadata`)
   }
   if (readsBody && call.body_truncated) truncated(op.name, call)
-  if (readsBody && body.length > 0 && !xmlContentTypes.includes(call.headers["content-type"])) {
-    refuse("content-type", `${op.name}: an S3 configuration body is XML`)
+  const contentTypeIsMember = headerMemberNames(model, op).has("content-type")
+  if (!streaming && !contentTypeIsMember) {
+    const allowed = payloadShape?.type === "string" ? s3StringContentTypes : xmlContentTypes
+    if (!allowed.includes(call.headers["content-type"])) {
+      refuse(
+        "content-type",
+        payloadShape?.type === "string"
+          ? `${op.name}: an S3 string payload takes JSON, plain text, XML or no content-type`
+          : `${op.name}: an S3 non-streaming request takes XML or no content-type`,
+      )
+    }
   }
   if (payload !== undefined && payloadRef !== undefined && payloadShape !== undefined) {
     if (payloadShape.type === "structure" && body.length > 0) {
@@ -274,20 +303,68 @@ const declaredOf = (models: ReadonlyArray<AwsServiceModel>): Declared => {
   if (known !== undefined) return known
   const file = declaredHeaders("", models)
   const names = new Set(file.names)
-  const declared: Declared = (name) => names.has(name) || file.prefixes.some((p) => name.startsWith(p))
+  const declared: Declared = (name) => names.has(name) || file.prefixes.some((p) => name.length > p.length && name.startsWith(p))
   declaredMemo.set(models, declared)
   return declared
+}
+
+const headerTokenPattern = /^[a-z0-9!#$%&'*+.^_`|~-]+$/
+
+const hasCborMediaType = (value: string): boolean =>
+  value.split(",").some((part) => {
+    const media = (part.split(";", 1)[0] ?? "").trim().toLowerCase()
+    return media === "application/cbor" || media.endsWith("+cbor")
+  })
+
+const isPrintableAscii = (value: string): boolean => {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    if (c < 0x20 || c > 0x7e) return false
+  }
+  return true
+}
+
+const validateHeaders = (headers: Readonly<Record<string, string>>, model: AwsServiceModel, declared: Declared): void => {
+  for (const [name, value] of Object.entries(headers)) {
+    if (!headerTokenPattern.test(name)) refuse("bad-header", "a header name is not a lowercase HTTP token")
+    if (name !== "user-agent" && (!isPrintableAscii(value) || value !== value.trim())) {
+      refuse("bad-header", `header ${name} has a value outside printable ASCII or with outer whitespace`)
+    }
+    if (
+      name.startsWith("smithy-protocol") ||
+      name === "x-amzn-target" ||
+      name === "x-amzn-query-mode" ||
+      (name.startsWith("x-amzn-") && !declared(name))
+    ) {
+      refuse("unsupported-protocol", `header ${name} is not supported`)
+    }
+    if (name.startsWith("x-amz-") && !declared(name)) {
+      refuse("unknown-member", `header ${name} is not a declared AWS header`)
+    }
+  }
+  const accept = headers["accept"]
+  if (accept !== undefined && hasCborMediaType(accept)) {
+    refuse("unsupported-protocol", "accept header requests CBOR, which the AWS gate does not support")
+  }
+  const contentType = headers["content-type"]
+  if (contentType !== undefined && model.serviceModel !== "s3" && hasCborMediaType(contentType)) {
+    refuse("unsupported-protocol", "content-type CBOR is not supported off S3")
+  }
 }
 
 const read = (call: ReadableCall, models: ReadonlyArray<AwsServiceModel>): AwsReadCall => {
   const name = call.signing?.service_model
   const model = models.find((m) => m.serviceModel === name)
-  if (model === undefined) return refuse("no-service-model", "the call names no service model the gate vendors")
+  const protocol = model === undefined ? undefined : acceptedAwsProtocol(model.protocols)
+  if (model === undefined || protocol === undefined || call.signing?.service !== model.signingName) {
+    return refuse("no-service-model", "the call names no single-protocol service model the gate vendors")
+  }
+  const declared = declaredOf(models)
+  validateHeaders(call.headers, model, declared)
   const url = parseCallUrl(call.url)
   if (hasQueryAuthentication(url.query)) refuse("query-authentication", "the URL carries query authentication")
-  const protocol = model.protocols[0]
   if (call.headers["x-amz-target"] !== undefined && protocol !== "json") {
-    refuse("x-amz-target", `x-amz-target on a ${protocol ?? ""} protocol call`)
+    refuse("x-amz-target", `x-amz-target on a ${protocol} protocol call`)
   }
   if (call.headers["content-encoding"] !== undefined && model.serviceModel !== "s3") {
     refuse("content-encoding", "a content-encoding off S3: the gate never decodes one")
@@ -295,15 +372,15 @@ const read = (call: ReadableCall, models: ReadonlyArray<AwsServiceModel>): AwsRe
   const body = authorizeRequestBody(call)
   switch (protocol) {
     case "query":
-      return readQuery(model, call, url, body)
+      return readQuery(model, call, url, body, declared)
     case "ec2":
-      return readQuery(model, call, url, body, true)
+      return readQuery(model, call, url, body, declared, true)
     case "json":
-      return readJson(model, call, url, body)
+      return readJson(model, call, url, body, declared)
     case "rest-json":
-      return readRestJson(model, call, url, body, declaredOf(models))
+      return readRestJson(model, call, url, body, declared)
     case "rest-xml":
-      return model.serviceModel === "s3" ? readS3(model, call, url, body, declaredOf(models)) : refuse("no-service-model", "rest-xml is read for S3 only")
+      return model.serviceModel === "s3" ? readS3(model, call, url, body, declared) : refuse("no-service-model", "rest-xml is read for S3 only")
     default:
       return refuse("no-service-model", "the service model's protocol has no reader")
   }
