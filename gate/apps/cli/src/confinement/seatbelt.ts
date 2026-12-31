@@ -11,11 +11,14 @@
  * - write denials on high-value persistence targets, `.git/config*`, and
  *   `<gitHooksDir>`.
  */
+import { dirname } from "node:path"
 import {
   buildConfinementPolicy,
   type ConfinementPolicy,
+  type ConfinementProfile,
   DARWIN_TOKENS_DIR,
   discoverOtherForwarderPorts,
+  isWithin,
   type PolicyLeaseInfo,
 } from "./policy"
 
@@ -29,6 +32,9 @@ export interface SeatbeltProfileInput {
   readonly home: string
   readonly cwd: string
   readonly lease: SeatbeltLeaseInfo
+  readonly profile?: ConfinementProfile
+  readonly sandboxTempDir?: string
+  readonly extraRoBinds?: ReadonlyArray<string>
   readonly extraDeniedPorts?: ReadonlyArray<number>
   readonly tokensDir?: string
   readonly policy?: ConfinementPolicy
@@ -54,8 +60,155 @@ export const assertSafeSbplPath = (path: string): string => {
 export const escapeSbplString = (path: string): string =>
   assertSafeSbplPath(path).replaceAll("\\", "\\\\").replaceAll('"', '\\"')
 
+const collectSafeAncestorMetadataPaths = (policy: ConfinementPolicy): ReadonlyArray<string> => {
+  const ancestors = new Set<string>(["/", "/Users", "/private", "/private/tmp", "/private/var", "/System/Volumes/Data"])
+  const addAncestors = (target: string) => {
+    let cursor = dirname(target)
+    while (true) {
+      ancestors.add(cursor)
+      const parent = dirname(cursor)
+      if (parent === cursor) break
+      cursor = parent
+    }
+  }
+  for (const rule of policy.filesystem) {
+    if (
+      rule.category === "workspace" ||
+      rule.category === "tmp" ||
+      rule.category === "scro-ca" ||
+      rule.category === "scro-secrets" ||
+      (rule.category === "system-ro" && rule.read === "allow")
+    ) {
+      addAncestors(rule.path)
+    }
+  }
+  if (policy.sandboxTempDir !== undefined) addAncestors(policy.sandboxTempDir)
+  return [...ancestors].sort()
+}
+
+const collectProtectedWorkspaceAncestors = (policy: ConfinementPolicy): ReadonlyArray<string> => {
+  const workspaceRoots = policy.filesystem
+    .filter((r) => r.category === "workspace")
+    .map((r) => r.path)
+  const ancestors = new Set<string>()
+  for (const rule of policy.filesystem) {
+    if (
+      rule.write !== "deny" ||
+      (rule.category !== "git-config" && rule.category !== "git-hooks" && rule.category !== "workspace-persistence")
+    ) {
+      continue
+    }
+    let cursor = dirname(rule.path)
+    while (workspaceRoots.some((root) => cursor !== root && isWithin(cursor, root))) {
+      ancestors.add(cursor)
+      const parent = dirname(cursor)
+      if (parent === cursor) break
+      cursor = parent
+    }
+  }
+  return [...ancestors].sort()
+}
+
+/**
+ * Renders a deny-default Seatbelt SBPL profile for macOS whole-agent confinement.
+ * Never emits a blanket `(allow mach-lookup)`.
+ */
+export const renderWholeAgentSeatbeltProfile = (policy: ConfinementPolicy): string => {
+  const lines: Array<string> = [
+    "(version 1)",
+    "(deny default)",
+    '(import "system.sb")',
+    "(allow process-fork)",
+    "(allow process-exec)",
+    '(deny process-exec (literal "/usr/bin/sudo"))',
+    '(deny process-exec (literal "/usr/bin/su"))',
+    "(allow signal (target same-sandbox))",
+    "(allow process-info* (target same-sandbox))",
+    "(allow sysctl-read)",
+    // Override system.sb's syslog socket rule and /cores/ core-dump write rule.
+    "(deny network-outbound)",
+    '(deny file-write* (subpath "/cores"))',
+  ]
+
+  // Network isolation: ONLY the leased loopback port and Unix sockets inside sandboxTempDir.
+  if (policy.network.allowedPort !== undefined) {
+    lines.push(`(allow network-outbound (remote ip "localhost:${policy.network.allowedPort}"))`)
+  }
+  if (policy.sandboxTempDir !== undefined && policy.sandboxTempDir !== "") {
+    const escapedTmp = escapeSbplString(policy.sandboxTempDir)
+    lines.push(`(allow network-bind (local unix-socket (subpath "${escapedTmp}")))`)
+    lines.push(`(allow network-inbound (local unix-socket (subpath "${escapedTmp}")))`)
+    lines.push(`(allow network-outbound (remote unix-socket (subpath "${escapedTmp}")))`)
+  }
+
+  // Allow file-read-metadata on safe ancestor literals so realpath traversal works
+  // without exposing stat on sibling host secrets; buildConfinementPolicy ensures
+  // allowed paths are disjoint from denied host-home secret subpaths.
+  for (const ancestor of collectSafeAncestorMetadataPaths(policy)) {
+    lines.push(`(allow file-read-metadata (literal "${escapeSbplString(ancestor)}"))`)
+  }
+
+  // Filesystem rules emitted in exact IR evaluation order (last match wins).
+  for (const rule of policy.filesystem) {
+    const escaped = escapeSbplString(rule.path)
+    if (rule.category === "other") {
+      continue
+    }
+    if (rule.category === "scro-secrets") {
+      lines.push(`(deny file-read* file-write* (subpath "${escaped}"))`)
+      lines.push(`(allow file-read-metadata (literal "${escaped}"))`)
+      continue
+    }
+    if (rule.category === "scro-ca") {
+      lines.push(`(allow file-read* (${rule.match} "${escaped}"))`)
+      lines.push(`(deny file-write* (${rule.match} "${escaped}"))`)
+      continue
+    }
+    if (rule.category === "tokens-store" || rule.category === "host-home-secret") {
+      lines.push(`(deny file-read* file-write* (${rule.match} "${escaped}"))`)
+      continue
+    }
+    if (rule.read === "deny" && rule.write === "deny") {
+      lines.push(`(deny file-read* file-write* (${rule.match} "${escaped}"))`)
+      continue
+    }
+    if (rule.read === "allow" && rule.write === "allow") {
+      lines.push(`(allow file-read* file-write* (${rule.match} "${escaped}"))`)
+      if (rule.path === "/dev/tty" || rule.path === "/dev/dtracehelper") {
+        lines.push(`(allow file-ioctl (${rule.match} "${escaped}"))`)
+      }
+      if (rule.executable !== false) {
+        lines.push(`(allow file-map-executable (${rule.match} "${escaped}"))`)
+      }
+      continue
+    }
+    if (rule.category === "system-ro" && rule.read === "allow" && rule.write === "deny") {
+      lines.push(`(allow file-read* (${rule.match} "${escaped}"))`)
+      if (rule.executable !== false) {
+        lines.push(`(allow file-map-executable (${rule.match} "${escaped}"))`)
+      }
+      continue
+    }
+    if (rule.write === "deny" && rule.read === "allow") {
+      lines.push(`(deny file-write* (${rule.match} "${escaped}"))`)
+    }
+  }
+
+  // Prevent rename()/rmdir() of workspace ancestor directories containing protected
+  // git-config, git-hooks, or workspace-persistence targets (e.g. .git or tools/hooks)
+  // while keeping sibling files/subdirs such as .git/index and .git/objects writable.
+  for (const dir of collectProtectedWorkspaceAncestors(policy)) {
+    lines.push(`(deny file-write-unlink (literal "${escapeSbplString(dir)}"))`)
+  }
+
+  return `${lines.join("\n")}\n`
+}
+
 /** Renders a Seatbelt SBPL profile string from an already-built `ConfinementPolicy`. */
 export const renderSeatbeltProfile = (policy: ConfinementPolicy): string => {
+  if (policy.profile === "whole-agent") {
+    return renderWholeAgentSeatbeltProfile(policy)
+  }
   const lines: Array<string> = ["(version 1)", "(allow default)"]
 
   for (const denied of policy.network.deniedPorts) {
@@ -100,7 +253,10 @@ export const buildSeatbeltProfile = async (input: SeatbeltProfileInput): Promise
       home: input.home,
       cwd: input.cwd,
       backend: "darwin-seatbelt",
+      profile: input.profile ?? "command",
       lease: input.lease,
+      ...(input.sandboxTempDir === undefined ? {} : { sandboxTempDir: input.sandboxTempDir }),
+      ...(input.extraRoBinds === undefined ? {} : { extraRoBinds: input.extraRoBinds }),
       ...(input.extraDeniedPorts === undefined ? {} : { extraDeniedPorts: input.extraDeniedPorts }),
       ...(input.tokensDir === undefined ? {} : { tokensDir: input.tokensDir }),
     }))
