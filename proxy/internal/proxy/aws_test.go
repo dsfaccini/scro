@@ -246,6 +246,11 @@ func checkAWSRefusal(t *testing.T, host string, r result, kind refusal) {
 			!strings.HasSuffix(r.body, `</Message></Error>`) {
 			t.Fatalf("rest-xml shape: %q %q", ct, r.body)
 		}
+	case "ec2.us-east-1.amazonaws.com":
+		if ct != "text/xml" || !strings.HasPrefix(r.body, `<Response><Errors><Error><Code>`+code+`</Code><Message>scro: `+xmlText(want)) ||
+			!strings.HasSuffix(r.body, `</Message></Error></Errors></Response>`) {
+			t.Fatalf("ec2 shape: %q %q", ct, r.body)
+		}
 	default:
 		wantCT := "application/json"
 		if host == awsSecrets || host == awsSSM {
@@ -766,6 +771,7 @@ func TestAWSRefusalsRPCPath(t *testing.T) {
 func TestAWSProtocolRefusalMessages(t *testing.T) {
 	t.Parallel()
 	const bedrockHost = "bedrock.us-east-1.amazonaws.com"
+	const ec2Host = "ec2.us-east-1.amazonaws.com"
 	for name, c := range map[string]struct {
 		host     string
 		req      string
@@ -774,6 +780,12 @@ func TestAWSProtocolRefusalMessages(t *testing.T) {
 	}{
 		"IAM RPC advises root path": {
 			host:     awsIAM,
+			req:      "POST / HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\nContent-Length: 0\r\n\r\n",
+			wantText: "scro: " + refusals[refAWSProtocol].reason,
+			wantRoot: true,
+		},
+		"EC2 RPC advises root path": {
+			host:     ec2Host,
 			req:      "POST / HTTP/1.1\r\nHost: {host}\r\nAccept: application/cbor\r\nContent-Length: 0\r\n\r\n",
 			wantText: "scro: " + refusals[refAWSProtocol].reason,
 			wantRoot: true,
@@ -800,21 +812,16 @@ func TestAWSProtocolRefusalMessages(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			addAWS(h)
-			if c.host == bedrockHost {
-				addSigV4(h, "aws-bedrock", bedrockHost)
+			if c.host == bedrockHost || c.host == ec2Host {
+				addSigV4(h, "aws-extra", c.host)
 			}
 			r := h.awsDo(c.host, c.req)
 			checkAWSRefusal(t, c.host, r, refAWSProtocol)
 			var gotMsg string
 			switch c.host {
-			case awsIAM:
+			case awsIAM, awsS3, ec2Host:
 				if !strings.Contains(r.body, "<Message>"+xmlText(c.wantText)+"</Message>") {
-					t.Fatalf("unexpected query message: %q", r.body)
-				}
-				gotMsg = c.wantText
-			case awsS3:
-				if !strings.Contains(r.body, "<Message>"+xmlText(c.wantText)+"</Message>") {
-					t.Fatalf("unexpected rest-xml message: %q", r.body)
+					t.Fatalf("unexpected xml message: %q", r.body)
 				}
 				gotMsg = c.wantText
 			default:

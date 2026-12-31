@@ -214,6 +214,16 @@ const corpus: ReadonlyArray<readonly [name: string, call: ReadableCall, code: st
   ["accept unclosed quote fails closed", headers(captured("s3 GetObject"), { accept: 'application/json; profile="unclosed' }), "unsupported-protocol"],
   ["accept trailing backslash in quote fails closed", headers(captured("s3 GetObject"), { accept: 'application/json; profile="trailing\\' }), "unsupported-protocol"],
   ["accept quoted media type fails closed", headers(captured("s3 GetObject"), { accept: '"application/cbor"' }), "unsupported-protocol"],
+  ["accept malformed unquoted quote smuggling refused", headers(captured("s3 GetObject"), { accept: 'application/json; p=x", application/cbor, text/plain; p=y"' }), "unsupported-protocol"],
+  ["accept malformed bare quote param smuggling refused", headers(captured("s3 GetObject"), { accept: 'application/json; ", application/cbor, "' }), "unsupported-protocol"],
+  ["accept malformed adjacent quotes smuggling refused", headers(captured("s3 GetObject"), { accept: 'application/json; p="a""b, application/cbor, q="y' }), "unsupported-protocol"],
+  ["accept malformed escaped quote outside quotes smuggling refused", headers(captured("s3 GetObject"), { accept: 'application/json; p=\\"a, application/cbor, q="' }), "unsupported-protocol"],
+  ["content-type malformed unquoted quote smuggling on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": 'application/json; p=x", application/cbor, text/plain; p=y"' }), "unsupported-protocol"],
+  ["content-type malformed bare quote param smuggling on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": 'application/json; ", application/cbor, "' }), "unsupported-protocol"],
+  ["content-type malformed adjacent quotes smuggling on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": 'application/json; p="a""b, application/cbor, q="y' }), "unsupported-protocol"],
+  ["content-type malformed escaped quote outside quotes smuggling on InvokeModel refused", headers(captured("bedrock-runtime InvokeModel"), { "content-type": 'application/json; p=\\"a, application/cbor, q="' }), "unsupported-protocol"],
+  ["accept empty media type before semicolon fails closed", headers(captured("s3 GetObject"), { accept: "; q=0.8" }), "unsupported-protocol"],
+  ["accept semicolon inside quoted param then cbor refused", headers(captured("s3 GetObject"), { accept: 'application/json; profile="a;b", application/cbor' }), "unsupported-protocol"],
   ["content-type unclosed quote off s3 fails closed", headers(captured("bedrock-runtime Converse"), { "content-type": 'application/json; profile="unclosed' }), "unsupported-protocol"],
   ["content-type quoted comma with cbor on bedrock is content-type not unsupported-protocol", headers(captured("bedrock-runtime Converse"), { "content-type": 'application/json; profile="a,application/cbor"' }), "content-type"],
   ["content-type quoted comma with cbor on iam is content-type not unsupported-protocol", headers(captured("iam GetRole"), { "content-type": 'application/json; profile="a,application/cbor"' }), "content-type"],
@@ -375,6 +385,11 @@ describe("hostile requests are Unclassified with their rule's code", () => {
       outcome(headers(captured("s3 GetObject"), { accept: 'application/json; profile="a\\\\\\",application/cbor"' })),
       "ok:GetObject",
     )
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: ", application/json" })), "ok:GetObject")
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: "application/json," })), "ok:GetObject")
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: "application/json, " })), "bad-header")
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: "application/json; ; q=0.8" })), "ok:GetObject")
+    assert.strictEqual(outcome(headers(captured("s3 GetObject"), { accept: 'application/json; profile="a;b"' })), "ok:GetObject")
   })
 
   it("allows an S3 object key shaped like an RPC v2 path with CBOR content-type", () => {
