@@ -13,9 +13,9 @@ const schemeOf = (pattern: string): string => schemePattern.exec(pattern)?.[0] ?
 
 const withLowerCaseScheme = (uri: string): string => uri.replace(schemePattern, (scheme) => scheme.toLowerCase())
 
-/** `globMatches` with the scheme of both sides in lower case. */
+/** `globMatches` with the scheme of both sides in lower case, only when `uri` carries a `scheme://`. */
 export const uriMatches = (pattern: string, uri: string): boolean =>
-  globMatches(partSchemePattern.test(pattern) ? pattern.toLowerCase() : withLowerCaseScheme(pattern), withLowerCaseScheme(uri))
+  globMatches(partSchemePattern.test(pattern) && schemePattern.test(uri) ? pattern.toLowerCase() : withLowerCaseScheme(pattern), withLowerCaseScheme(uri))
 
 /**
  * `patterns`, and each of them again in every spelling another one gives its

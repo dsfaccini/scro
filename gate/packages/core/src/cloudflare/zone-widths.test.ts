@@ -224,6 +224,7 @@ describe("a scope at a zone width", () => {
         const { [key]: _, ...rest } = s.targets
         assert.isFalse(decodes({ ...s, targets: rest }), `no ${key}`)
         assert.isFalse(decodes({ ...s, targets: { ...s.targets, [key]: "(unknown)" } }), `unknown ${key}`)
+        assert.isFalse(decodes({ ...s, targets: { ...s.targets, [key]: "(none)" } }), `none ${key}`)
       }
       assert.isFalse(decodes({ ...s, targets: { ...s.targets, before: "record/x" } }))
       assert.isFalse(decodes({ ...s, operationId: "x" }))
@@ -251,5 +252,31 @@ describe("a scope at a zone width", () => {
     assert.isTrue(samples.some((s) => s.startsWith("record/pr-prod")))
     assert.isTrue(samples.every((s) => s.startsWith("record/pr-")))
     assert.notInclude(samples, "record/pr-1.example.org")
+
+    // An exact rule outside the zone must still be avoided by the distinguishing wildcard sample,
+    // without being emitted as a sample itself, and rules for unrelated actions are ignored.
+    const avoided = cloudflareZoneWidthSamples(
+      {
+        rules: [
+          { action: "dns.record_write", resource: "record/pr-*", mode: "deny" },
+          { action: "dns.record_write", resource: "record/pr-~", mode: "allow" },
+        ],
+      },
+      { action: "dns.record_write", targets },
+    ) ?? assert.fail("no avoided samples")
+    assert.notInclude(avoided, "record/pr-~")
+    assert.isTrue(avoided.some((s) => s.startsWith("record/pr-")))
+
+    const settingsSamples = cloudflareZoneWidthSamples(
+      {
+        rules: [
+          { action: "zone.settings_write", resource: "setting/brotli", mode: "deny" },
+          { action: "security.write", resource: "setting/ssl", mode: "deny" },
+        ],
+      },
+      { action: "security.write", targets: { account, zoneId: zone, zone: "example.com", resource: "setting/*" } },
+    ) ?? assert.fail("no settings samples")
+    assert.include(settingsSamples, "setting/ssl")
+    assert.notInclude(settingsSamples, "setting/brotli")
   })
 })

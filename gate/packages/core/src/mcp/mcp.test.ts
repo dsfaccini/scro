@@ -534,6 +534,12 @@ describe("mcp core", () => {
       const narrow = { ...prefix, target: "docs://Team/*" }
       assert.isTrue(covers(narrow, yield* readOf("DOCS://Team/a")))
       assert.isFalse(covers(narrow, yield* readOf("DOCS://team/a")))
+      assert.isTrue(mcpGrantContains(prefix, { ...prefix, target: "DOCS://*" }))
+      assert.isTrue(mcpGrantContains({ ...prefix, target: "DOCS://*" }, prefix))
+      assert.isTrue(mcpGrantContains(prefix, narrow))
+      assert.isTrue(mcpGrantContains(narrow, { ...prefix, target: "DOCS://Team/sub/*" }))
+      assert.isFalse(mcpGrantContains(narrow, prefix))
+      assert.isFalse(mcpGrantContains(narrow, { ...prefix, target: "DOCS://team/*" }))
       const exact = scopeOf(yield* readOf("docs://a/b"), "uri")
       assert.isFalse(covers(exact, yield* readOf("DOCS://a/b")))
     }),
@@ -550,6 +556,15 @@ describe("mcp core", () => {
       assert.strictEqual(mode("DOCS://secret/*", "allow"), "allow")
       assert.strictEqual(mode("doc*", "deny"), "deny")
       assert.strictEqual(mode("doc*", "allow"), "ask")
+      // A partial-scheme pattern must not case-fold URIs that carry no `scheme://`.
+      const noScheme = (uri: string) =>
+        Effect.flatMap(classifyMcp(callOf({ rawBody: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri } }) })), ({ actions: readActions }) =>
+          Effect.succeed(evaluateMcp({ ...mcpDefaultPolicy, rules: [...mcpDefaultPolicy.rules, { action: "mcp.resource_read", uri: "DOCS*", mode: "deny" }] }, { agentId: "laptop", actions: readActions }).mode),
+        )
+      assert.strictEqual(yield* noScheme("docs://secret/x"), "deny")
+      assert.strictEqual(yield* noScheme("DOCS"), "deny")
+      assert.strictEqual(yield* noScheme("docs"), "ask")
+      assert.strictEqual(yield* noScheme("docs:secret/x"), "ask")
     }),
   )
 

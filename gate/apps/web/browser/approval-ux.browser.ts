@@ -560,4 +560,77 @@ describe("gate web approval UX", () => {
       await clearRoute(page, readWaiting)
     }
   })
+
+  it("Cloudflare DNS zone widths (recordPrefix and anyInZone) pass phone-width decision screen checks", async () => {
+    const cfPolicy: CloudflarePolicy = {
+      ...cloudflareDefaultPolicy,
+      rules: [...cloudflareDefaultPolicy.rules, { action: "dns.record_delete", account: cloudflareAccount.id, mode: "ask" }],
+    }
+    const zoneId = "023e105f4ecef8ad9ca31a8372d0c354"
+    const recordId = "372e67954025e0ba6aaa6d586b9e0b59"
+    const intent: CloudflareIntent = {
+      version: 3,
+      agentId: "laptop-claude",
+      credential: { id: "cloudflare-main" },
+      request: {
+        method: "DELETE",
+        url: `https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records/${recordId}`,
+        sentUrl: `https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records/${recordId}`,
+        operationId: "dns-records-for-a-zone-delete-dns-record",
+        bodyHmac: "0".repeat(64),
+        bodyTruncated: false,
+      },
+      actions: [
+        {
+          action: "dns.record_delete",
+          mode: "ask",
+          operationId: "dns-records-for-a-zone-delete-dns-record",
+          account: cloudflareAccount.id,
+          zoneId,
+          zone: "example.com",
+          resource: "record/pr-12.example.com",
+          before: { id: recordId, name: "pr-12.example.com", type: "A", content: "198.51.100.4", proxied: true },
+          unknown: [],
+        },
+      ],
+      facts: [{ key: "cloudflare:operation", label: "Cloudflare operation", value: "dns-records-for-a-zone-delete-dns-record", code: true }],
+      agentText: [],
+    }
+    const detail: ApprovalDetail = {
+      ...makeDenseCloudflareDetail("apr_cf_dns_zone", true),
+      intent: Result.getOrThrow(canonicalJson(intent)),
+      summary: cloudflareIntentSummary(intent),
+      parts: cloudflareApprovalPages.requestSentence?.(intent) ?? [],
+      targetChips: cloudflareApprovalPages.targetChips?.(intent) ?? [],
+      view: cloudflarePresenter.approval(intent),
+      context: cloudflareApprovalContext(cfPolicy, intent, null),
+      options: cloudflareApprovalPages.options(cfPolicy, intent),
+    }
+    const read = /\/api\/approval\?id=apr_cf_dns_zone/
+    await setRoute(page, read, (route) => route.fulfill({ json: detail }))
+    try {
+      await page.setViewportSize(phone)
+      await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+      await page.goto(`${origin}/approvals/${detail.id}`)
+      await page.getByRole("button", { name: "Review and approve", exact: true }).waitFor()
+      await page.evaluate(() => document.fonts.ready)
+
+      await pickWord(page, "How long", /^for /)
+      await pickWord(page, "On what", /any DNS name starting with pr-/)
+      assert.deepStrictEqual(await checkDecisionScreen(page), [])
+      assert.isTrue((await checkNoHorizontalOverflow(page)).ok)
+      assert.deepStrictEqual(await checkNoTextOverlap(page), { ok: true, failures: [] })
+      assert.deepStrictEqual(await checkNoNestedInteractive(page), [])
+      assert.deepStrictEqual((await checkTouchTargets(page, { minSize: 43.5 })).failures, [])
+
+      await pickWord(page, "On what", /any DNS record in zone example\.com/)
+      assert.deepStrictEqual(await checkDecisionScreen(page), [])
+      assert.isTrue((await checkNoHorizontalOverflow(page)).ok)
+      assert.deepStrictEqual(await checkNoTextOverlap(page), { ok: true, failures: [] })
+      assert.deepStrictEqual(await checkNoNestedInteractive(page), [])
+      assert.deepStrictEqual((await checkTouchTargets(page, { minSize: 43.5 })).failures, [])
+    } finally {
+      await clearRoute(page, read)
+    }
+  })
 })

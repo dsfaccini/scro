@@ -11,9 +11,10 @@
  * A scope at either width pins the account, the zone id and the zone's name.
  */
 import { globMatches, sampleGlobCells } from "../pattern"
+import { actionPatternMatches } from "../policy"
 import type { CloudflareActionName } from "./actions"
 import type { CloudflareTargets } from "./grant"
-import type { CloudflarePolicy } from "./policy"
+import { cloudflareOtherAction, type CloudflarePolicy } from "./policy"
 import { unknownText } from "./recheck"
 
 /** The members of a grant scope the zone widths read. */
@@ -80,7 +81,7 @@ export const zoneWidthIssue = (scope: ZoneScope): string | undefined => {
   if (!isCloudflareZoneWidth(width)) return undefined
   const dns = isDnsRecordAction(action)
   if (width === "recordPrefix" ? !dns : !dns && action !== "security.write") return `${action} gets no ${width} grant`
-  const pinned = (value: string | undefined) => value !== undefined && value !== unknownText
+  const pinned = (value: string | undefined) => value !== undefined && value !== unknownText && value !== "(none)"
   if (!pinned(targets.account) || !pinned(targets.zoneId) || !pinned(targets.zone)) return `a ${width} grant must pin targets.account, zoneId and zone`
   if (dns ? !pinned(targets.recordType) : targets.recordType !== undefined) return dns ? `a ${width} grant of ${action} must pin targets.recordType` : `a ${width} grant of ${action} has no targets.recordType`
   if (Object.keys(targets).some((key) => !pinnedKeys.has(key))) return `a ${width} grant must pin only targets.account, zoneId, zone, resource and, on DNS records, recordType`
@@ -101,11 +102,13 @@ const namesRecordOutside = (resource: string, zone: string | undefined): boolean
 export const cloudflareZoneWidthSamples = (policy: Pick<CloudflarePolicy, "rules">, scope: Pick<ZoneScope, "action" | "targets">): ReadonlyArray<string> | undefined => {
   const { resource: held, zone } = scope.targets
   if (held === undefined) return undefined
-  const narrower = policy.rules.flatMap(({ resource }) => {
-    if (resource === undefined || !globMatches(held, resource)) return []
-    return resource.endsWith("*") || (!namesRecordOutside(resource, zone) && zoneWildcardCovers(scope.action, held, resource, zone)) ? [resource] : []
-  })
-  const samples = sampleGlobCells([held, ...narrower])?.flatMap((cell) => (cell.isOther === true ? [] : [cell.value]))
+  const coveredExact = (resource: string): boolean => !namesRecordOutside(resource, zone) && zoneWildcardCovers(scope.action, held, resource, zone)
+  const narrower = policy.rules.flatMap(({ action, resource }) =>
+    resource !== undefined && actionPatternMatches(cloudflareOtherAction, action, scope.action, undefined) && globMatches(held, resource) ? [resource] : [],
+  )
+  const samples = sampleGlobCells([held, ...narrower])?.flatMap((cell) =>
+    cell.isOther === true || (!cell.label.endsWith("*") && !coveredExact(cell.label)) ? [] : [cell.value],
+  )
   return samples === undefined || samples.length === 0 ? undefined : samples
 }
 

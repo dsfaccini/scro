@@ -50,8 +50,8 @@ export const mcpGrantContains = (a: McpGrantScope, b: McpGrantScope): boolean =>
   if (!grantGroupContains(a.groupId, b.groupId)) return false
   if (a.action !== b.action || a.credential !== b.credential) return false
   if (a.schemaSha256 !== undefined && a.schemaSha256 !== b.schemaSha256) return false
+  if (a.width === "uriPrefix" && (b.width === "uriPrefix" || b.width === "uri")) return uriMatches(a.target, b.target)
   if (a.width === b.width) return a.target === b.target
-  if (a.width === "uriPrefix" && b.width === "uri") return uriMatches(a.target, b.target)
   return false
 }
 

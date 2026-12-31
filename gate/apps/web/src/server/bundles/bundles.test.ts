@@ -1394,6 +1394,7 @@ describe("Cloudflare members that name a target before it exists", () => {
     assert.strictEqual(modeOf(prefix), "ask")
     assert.strictEqual(modeOf(prefix, { ...deny, resource: "record/pr-prod.example.com" }), "deny")
     assert.strictEqual(modeOf(prefix, { ...deny, resource: "record/pr-prod*" }), "deny")
+    assert.strictEqual(modeOf(prefix, { ...deny, resource: "record/pr-*" }, { action: "dns.record_delete", resource: "record/pr-~", mode: "allow" }), "deny")
     assert.strictEqual(modeOf(prefix, { ...deny, resource: "record/api.example.com" }), "ask")
     assert.strictEqual(modeOf(prefix, { ...deny, resource: "record/pr-prod*", zone: "example.org" }), "ask")
     assert.strictEqual(modeOf(prefix, { ...deny, when: { recordType: "TXT" } }), "ask")
