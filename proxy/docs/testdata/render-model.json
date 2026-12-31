@@ -9912,7 +9912,7 @@
         "ceremony": "approval",
         "request_id": "req_PPPPPPPPPPPPPPPPPPPPPP",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"host\":\"api.example.test\",\"method\":\"POST\",\"path\":\"/v1/widgets/fixture\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"POST api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":true,\"credential\":\"example-key\",\"headers\":\"content-type: text/plain\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"POST\",\"path\":\"/v1/widgets/fixture\",\"query\":\"mode=preview\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"POST api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
           "nonce": "Ji00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4-rx-P8"
         },
         "view": [
@@ -9973,7 +9973,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "y4DMkmhzDVoLoT5GGWtAVKRzwzHox_MDvGaoOpxDilo",
+      "challenge": "1HGtyIXXSW-etefktrbBzCQdKFpE3w0KLsCzlXTlALU",
       "rows": [
         {
           "doc": "change",
@@ -10050,10 +10050,42 @@
         {
           "doc": "change",
           "section": "Also signed",
+          "label": "/actions/0/targets/body",
+          "ref": "/actions/0/targets/body",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/credential",
+          "ref": "/actions/0/targets/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/headers",
+          "ref": "/actions/0/targets/headers",
+          "style": "code",
+          "value": "content-type: text/plain"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
           "label": "/actions/0/targets/host",
           "ref": "/actions/0/targets/host",
           "style": "code",
           "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/kind",
+          "ref": "/actions/0/targets/kind",
+          "style": "code",
+          "value": "generic"
         },
         {
           "doc": "change",
@@ -10070,6 +10102,14 @@
           "ref": "/actions/0/targets/path",
           "style": "code",
           "value": "/v1/widgets/fixture"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/query",
+          "ref": "/actions/0/targets/query",
+          "style": "code",
+          "value": "mode=preview"
         },
         {
           "doc": "change",
@@ -10259,7 +10299,7 @@
         "ceremony": "approval",
         "request_id": "req_DDDDDDDDDDDDDDDDDDDDDD",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"host\":\"api.example.test\",\"method\":\"DELETE\",\"path\":\"/v1/widgets/fixture\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":true,\"credential\":\"example-key\",\"headers\":\"content-type: text/plain\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v1/widgets/fixture\",\"query\":\"mode=preview\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
           "nonce": "RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N_m7fT7AgkQFx4"
         },
         "view": [
@@ -10320,7 +10360,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "6pnxpz977maoUn3mMxG_s0PeoYvptlp079QQ6PNam1s",
+      "challenge": "jofU9mJ9B7aZZ09F-mdNt_Plgvv8ayJ-kJKZrRKVG68",
       "rows": [
         {
           "doc": "change",
@@ -10397,10 +10437,42 @@
         {
           "doc": "change",
           "section": "Also signed",
+          "label": "/actions/0/targets/body",
+          "ref": "/actions/0/targets/body",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/credential",
+          "ref": "/actions/0/targets/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/headers",
+          "ref": "/actions/0/targets/headers",
+          "style": "code",
+          "value": "content-type: text/plain"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
           "label": "/actions/0/targets/host",
           "ref": "/actions/0/targets/host",
           "style": "code",
           "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/kind",
+          "ref": "/actions/0/targets/kind",
+          "style": "code",
+          "value": "generic"
         },
         {
           "doc": "change",
@@ -10417,6 +10489,14 @@
           "ref": "/actions/0/targets/path",
           "style": "code",
           "value": "/v1/widgets/fixture"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/query",
+          "ref": "/actions/0/targets/query",
+          "style": "code",
+          "value": "mode=preview"
         },
         {
           "doc": "change",
@@ -10593,6 +10673,1174 @@
           "ref": "/version",
           "style": "code",
           "value": "3"
+        }
+      ]
+    },
+    {
+      "name": "route-approval-grant-pattern",
+      "note": "DELETE held by an ask rule: the page picks the rulePattern width, whose label names the method, the host and the rule's path pattern, tone warning.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": "route",
+        "ceremony": "approval",
+        "request_id": "req_GGGGGGGGGGGGGGGGGGGGGG",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":false,\"credential\":\"example-key\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:ask_rule\",\"label\":\"Ask rule\",\"value\":\"DELETE api.example.test/v2/instances/*\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v2/instances/i-1\",\"url\":\"https://api.example.test/v2/instances/i-1\"},\"version\":3}",
+          "nonce": "ZGtyeYCHjpWco6qxuL_GzdTb4unw9_4FDBMaISgvNj0"
+        },
+        "view": [
+          {
+            "title": "API request",
+            "items": [
+              {
+                "label": "Host",
+                "ref": "/facts/2/value",
+                "style": "code"
+              },
+              {
+                "label": "Path",
+                "ref": "/facts/3/value",
+                "style": "code"
+              },
+              {
+                "label": "Ask rule",
+                "ref": "/facts/4/value",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "label": "Machine name",
+                "ref": "/agentId",
+                "style": "code"
+              },
+              {
+                "label": "Credential",
+                "ref": "/credential/id",
+                "style": "code"
+              },
+              {
+                "label": "Method",
+                "ref": "/request/method",
+                "style": "code"
+              },
+              {
+                "label": "URL as sent",
+                "ref": "/request/sentUrl",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [],
+        "grant": {
+          "action": "route.call",
+          "cap": {
+            "minutes": 60,
+            "uses": 10
+          },
+          "choices": [
+            {
+              "width": "exact",
+              "label": "Send DELETE api.example.test/v2/instances/i-1",
+              "tone": "warning",
+              "scope": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"exact\"}",
+              "view": [
+                {
+                  "label": "Method",
+                  "ref": "/method",
+                  "style": "code"
+                },
+                {
+                  "label": "Host",
+                  "ref": "/host",
+                  "style": "code"
+                },
+                {
+                  "label": "Path",
+                  "ref": "/path",
+                  "style": "code"
+                },
+                {
+                  "label": "Credential",
+                  "ref": "/credential",
+                  "style": "code"
+                },
+                {
+                  "label": "Ask rule",
+                  "ref": "/rule",
+                  "style": "code"
+                },
+                {
+                  "label": "Machine name",
+                  "ref": "/agentId",
+                  "style": "code"
+                },
+                {
+                  "label": "Action",
+                  "ref": "/action",
+                  "style": "code"
+                },
+                {
+                  "label": "Width",
+                  "ref": "/width",
+                  "style": "code"
+                },
+                {
+                  "label": "Minutes",
+                  "ref": "/limit/minutes",
+                  "style": "plain"
+                },
+                {
+                  "label": "Uses",
+                  "ref": "/limit/uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "rulePattern",
+              "label": "Send DELETE api.example.test/v2/instances/*",
+              "tone": "warning",
+              "scope": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"method\":\"DELETE\",\"path\":\"/v2/instances/*\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"rulePattern\"}",
+              "view": [
+                {
+                  "label": "Method",
+                  "ref": "/method",
+                  "style": "code"
+                },
+                {
+                  "label": "Host",
+                  "ref": "/host",
+                  "style": "code"
+                },
+                {
+                  "label": "Any path matching",
+                  "ref": "/path",
+                  "style": "code"
+                },
+                {
+                  "label": "Credential",
+                  "ref": "/credential",
+                  "style": "code"
+                },
+                {
+                  "label": "Ask rule",
+                  "ref": "/rule",
+                  "style": "code"
+                },
+                {
+                  "label": "Machine name",
+                  "ref": "/agentId",
+                  "style": "code"
+                },
+                {
+                  "label": "Action",
+                  "ref": "/action",
+                  "style": "code"
+                },
+                {
+                  "label": "Width",
+                  "ref": "/width",
+                  "style": "code"
+                },
+                {
+                  "label": "Minutes",
+                  "ref": "/limit/minutes",
+                  "style": "plain"
+                },
+                {
+                  "label": "Uses",
+                  "ref": "/limit/uses",
+                  "style": "plain"
+                }
+              ]
+            }
+          ],
+          "chosen": null
+        }
+      },
+      "grant_choice": {
+        "width": "rulePattern",
+        "limit": {
+          "minutes": 30,
+          "uses": 5
+        }
+      },
+      "grant": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"limit\":{\"minutes\":30,\"uses\":5},\"method\":\"DELETE\",\"path\":\"/v2/instances/*\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"rulePattern\"}",
+      "challenge": "eiN6keXJRIT1Be8zW99bhIsaHe0ivdK3mvsp1cFwcnc",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Host",
+          "ref": "/facts/2/value",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Path",
+          "ref": "/facts/3/value",
+          "style": "code",
+          "value": "/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Ask rule",
+          "ref": "/facts/4/value",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Credential",
+          "ref": "/credential/id",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Method",
+          "ref": "/request/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "URL as sent",
+          "ref": "/request/sentUrl",
+          "style": "code",
+          "value": "https://api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/action",
+          "ref": "/actions/0/action",
+          "style": "code",
+          "value": "route.call"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/mode",
+          "ref": "/actions/0/mode",
+          "style": "code",
+          "value": "ask"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/body",
+          "ref": "/actions/0/targets/body",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/credential",
+          "ref": "/actions/0/targets/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/host",
+          "ref": "/actions/0/targets/host",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/kind",
+          "ref": "/actions/0/targets/kind",
+          "style": "code",
+          "value": "generic"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/method",
+          "ref": "/actions/0/targets/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/path",
+          "ref": "/actions/0/targets/path",
+          "style": "code",
+          "value": "/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/rule",
+          "ref": "/actions/0/targets/rule",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/agentText",
+          "ref": "/agentText",
+          "style": "code",
+          "value": "[]"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/code",
+          "ref": "/facts/0/code",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/key",
+          "ref": "/facts/0/key",
+          "style": "code",
+          "value": "route:title"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/label",
+          "ref": "/facts/0/label",
+          "style": "code",
+          "value": "Action"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/value",
+          "ref": "/facts/0/value",
+          "style": "code",
+          "value": "API request"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/code",
+          "ref": "/facts/1/code",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/key",
+          "ref": "/facts/1/key",
+          "style": "code",
+          "value": "route:summary"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/label",
+          "ref": "/facts/1/label",
+          "style": "code",
+          "value": "Summary"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/value",
+          "ref": "/facts/1/value",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/code",
+          "ref": "/facts/2/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/key",
+          "ref": "/facts/2/key",
+          "style": "code",
+          "value": "route:host"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/label",
+          "ref": "/facts/2/label",
+          "style": "code",
+          "value": "Host"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/code",
+          "ref": "/facts/3/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/key",
+          "ref": "/facts/3/key",
+          "style": "code",
+          "value": "route:path"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/label",
+          "ref": "/facts/3/label",
+          "style": "code",
+          "value": "Path"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/code",
+          "ref": "/facts/4/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/key",
+          "ref": "/facts/4/key",
+          "style": "code",
+          "value": "route:ask_rule"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/label",
+          "ref": "/facts/4/label",
+          "style": "code",
+          "value": "Ask rule"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/bodyHmac",
+          "ref": "/request/bodyHmac",
+          "style": "code",
+          "value": "9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/bodyTruncated",
+          "ref": "/request/bodyTruncated",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/url",
+          "ref": "/request/url",
+          "style": "code",
+          "value": "https://api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/version",
+          "ref": "/version",
+          "style": "code",
+          "value": "3"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Method",
+          "ref": "/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Host",
+          "ref": "/host",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Any path matching",
+          "ref": "/path",
+          "style": "code",
+          "value": "/v2/instances/*"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Credential",
+          "ref": "/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Ask rule",
+          "ref": "/rule",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Action",
+          "ref": "/action",
+          "style": "code",
+          "value": "route.call"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Width",
+          "ref": "/width",
+          "style": "code",
+          "value": "rulePattern"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Minutes",
+          "ref": "/limit/minutes",
+          "style": "plain",
+          "value": "30"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Uses",
+          "ref": "/limit/uses",
+          "style": "plain",
+          "value": "5"
+        }
+      ]
+    },
+    {
+      "name": "route-approval-grant-exact",
+      "note": "The same DELETE with the exact width.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": "route",
+        "ceremony": "approval",
+        "request_id": "req_GGGGGGGGGGGGGGGGGGGGGG",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":false,\"credential\":\"example-key\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:ask_rule\",\"label\":\"Ask rule\",\"value\":\"DELETE api.example.test/v2/instances/*\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v2/instances/i-1\",\"url\":\"https://api.example.test/v2/instances/i-1\"},\"version\":3}",
+          "nonce": "ZGtyeYCHjpWco6qxuL_GzdTb4unw9_4FDBMaISgvNj0"
+        },
+        "view": [
+          {
+            "title": "API request",
+            "items": [
+              {
+                "label": "Host",
+                "ref": "/facts/2/value",
+                "style": "code"
+              },
+              {
+                "label": "Path",
+                "ref": "/facts/3/value",
+                "style": "code"
+              },
+              {
+                "label": "Ask rule",
+                "ref": "/facts/4/value",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "label": "Machine name",
+                "ref": "/agentId",
+                "style": "code"
+              },
+              {
+                "label": "Credential",
+                "ref": "/credential/id",
+                "style": "code"
+              },
+              {
+                "label": "Method",
+                "ref": "/request/method",
+                "style": "code"
+              },
+              {
+                "label": "URL as sent",
+                "ref": "/request/sentUrl",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [],
+        "grant": {
+          "action": "route.call",
+          "cap": {
+            "minutes": 60,
+            "uses": 10
+          },
+          "choices": [
+            {
+              "width": "exact",
+              "label": "Send DELETE api.example.test/v2/instances/i-1",
+              "tone": "warning",
+              "scope": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"exact\"}",
+              "view": [
+                {
+                  "label": "Method",
+                  "ref": "/method",
+                  "style": "code"
+                },
+                {
+                  "label": "Host",
+                  "ref": "/host",
+                  "style": "code"
+                },
+                {
+                  "label": "Path",
+                  "ref": "/path",
+                  "style": "code"
+                },
+                {
+                  "label": "Credential",
+                  "ref": "/credential",
+                  "style": "code"
+                },
+                {
+                  "label": "Ask rule",
+                  "ref": "/rule",
+                  "style": "code"
+                },
+                {
+                  "label": "Machine name",
+                  "ref": "/agentId",
+                  "style": "code"
+                },
+                {
+                  "label": "Action",
+                  "ref": "/action",
+                  "style": "code"
+                },
+                {
+                  "label": "Width",
+                  "ref": "/width",
+                  "style": "code"
+                },
+                {
+                  "label": "Minutes",
+                  "ref": "/limit/minutes",
+                  "style": "plain"
+                },
+                {
+                  "label": "Uses",
+                  "ref": "/limit/uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "rulePattern",
+              "label": "Send DELETE api.example.test/v2/instances/*",
+              "tone": "warning",
+              "scope": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"method\":\"DELETE\",\"path\":\"/v2/instances/*\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"rulePattern\"}",
+              "view": [
+                {
+                  "label": "Method",
+                  "ref": "/method",
+                  "style": "code"
+                },
+                {
+                  "label": "Host",
+                  "ref": "/host",
+                  "style": "code"
+                },
+                {
+                  "label": "Any path matching",
+                  "ref": "/path",
+                  "style": "code"
+                },
+                {
+                  "label": "Credential",
+                  "ref": "/credential",
+                  "style": "code"
+                },
+                {
+                  "label": "Ask rule",
+                  "ref": "/rule",
+                  "style": "code"
+                },
+                {
+                  "label": "Machine name",
+                  "ref": "/agentId",
+                  "style": "code"
+                },
+                {
+                  "label": "Action",
+                  "ref": "/action",
+                  "style": "code"
+                },
+                {
+                  "label": "Width",
+                  "ref": "/width",
+                  "style": "code"
+                },
+                {
+                  "label": "Minutes",
+                  "ref": "/limit/minutes",
+                  "style": "plain"
+                },
+                {
+                  "label": "Uses",
+                  "ref": "/limit/uses",
+                  "style": "plain"
+                }
+              ]
+            }
+          ],
+          "chosen": null
+        }
+      },
+      "grant_choice": {
+        "width": "exact",
+        "limit": {
+          "minutes": 30,
+          "uses": 5
+        }
+      },
+      "grant": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"limit\":{\"minutes\":30,\"uses\":5},\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"exact\"}",
+      "challenge": "EDPWcfKgS15GYTX-BLevi3v63bwAs0Pgjo4ZQLwwWNw",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Host",
+          "ref": "/facts/2/value",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Path",
+          "ref": "/facts/3/value",
+          "style": "code",
+          "value": "/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Ask rule",
+          "ref": "/facts/4/value",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Credential",
+          "ref": "/credential/id",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Method",
+          "ref": "/request/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "URL as sent",
+          "ref": "/request/sentUrl",
+          "style": "code",
+          "value": "https://api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/action",
+          "ref": "/actions/0/action",
+          "style": "code",
+          "value": "route.call"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/mode",
+          "ref": "/actions/0/mode",
+          "style": "code",
+          "value": "ask"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/body",
+          "ref": "/actions/0/targets/body",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/credential",
+          "ref": "/actions/0/targets/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/host",
+          "ref": "/actions/0/targets/host",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/kind",
+          "ref": "/actions/0/targets/kind",
+          "style": "code",
+          "value": "generic"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/method",
+          "ref": "/actions/0/targets/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/path",
+          "ref": "/actions/0/targets/path",
+          "style": "code",
+          "value": "/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/rule",
+          "ref": "/actions/0/targets/rule",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/agentText",
+          "ref": "/agentText",
+          "style": "code",
+          "value": "[]"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/code",
+          "ref": "/facts/0/code",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/key",
+          "ref": "/facts/0/key",
+          "style": "code",
+          "value": "route:title"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/label",
+          "ref": "/facts/0/label",
+          "style": "code",
+          "value": "Action"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/value",
+          "ref": "/facts/0/value",
+          "style": "code",
+          "value": "API request"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/code",
+          "ref": "/facts/1/code",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/key",
+          "ref": "/facts/1/key",
+          "style": "code",
+          "value": "route:summary"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/label",
+          "ref": "/facts/1/label",
+          "style": "code",
+          "value": "Summary"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/value",
+          "ref": "/facts/1/value",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/code",
+          "ref": "/facts/2/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/key",
+          "ref": "/facts/2/key",
+          "style": "code",
+          "value": "route:host"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/label",
+          "ref": "/facts/2/label",
+          "style": "code",
+          "value": "Host"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/code",
+          "ref": "/facts/3/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/key",
+          "ref": "/facts/3/key",
+          "style": "code",
+          "value": "route:path"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/label",
+          "ref": "/facts/3/label",
+          "style": "code",
+          "value": "Path"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/code",
+          "ref": "/facts/4/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/key",
+          "ref": "/facts/4/key",
+          "style": "code",
+          "value": "route:ask_rule"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/label",
+          "ref": "/facts/4/label",
+          "style": "code",
+          "value": "Ask rule"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/bodyHmac",
+          "ref": "/request/bodyHmac",
+          "style": "code",
+          "value": "9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/bodyTruncated",
+          "ref": "/request/bodyTruncated",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/url",
+          "ref": "/request/url",
+          "style": "code",
+          "value": "https://api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/version",
+          "ref": "/version",
+          "style": "code",
+          "value": "3"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Method",
+          "ref": "/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Host",
+          "ref": "/host",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Path",
+          "ref": "/path",
+          "style": "code",
+          "value": "/v2/instances/i-1"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Credential",
+          "ref": "/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Ask rule",
+          "ref": "/rule",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Action",
+          "ref": "/action",
+          "style": "code",
+          "value": "route.call"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Width",
+          "ref": "/width",
+          "style": "code",
+          "value": "exact"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Minutes",
+          "ref": "/limit/minutes",
+          "style": "plain",
+          "value": "30"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Uses",
+          "ref": "/limit/uses",
+          "style": "plain",
+          "value": "5"
         }
       ]
     },

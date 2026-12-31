@@ -3,7 +3,7 @@
  *
  * Across grantable actions with structured risk or routing fields (Polar
  * `refund.create` / `order.charge` / `subscription.change`, Cloudflare, AWS,
- * GCP, Azure, GitHub, Fly, Railway, Hetzner, and Slack), this suite mints a
+ * GCP, Azure, GitHub, Fly, Railway, Hetzner, Slack, and the generic gate), this suite mints a
  * grant from a baseline action, mutates each structured boolean/identifier
  * field surfaced for that action, and asserts `grantCovers(grant, mutated)`
  * is `false` unless the `(gate, action, field)` tuple is listed in
@@ -38,6 +38,8 @@ import { railwayGrantCovers, railwayGrantScopeOf, type RailwayGrant } from "./ra
 import type { RailwayCallAction } from "./railway/lookup"
 import { railwayDefaultPolicy } from "./railway/policy"
 import type { SlackCallAction } from "./slack/classify"
+import { routeGrantCovers, routeGrantScopeOf, type RouteGrant } from "./route/grant"
+import { routeDefaultPolicy, type RouteClassifiedAction } from "./route/index"
 import { slackGrantCovers, slackGrantScopeOf, type SlackGrant } from "./slack/grant"
 import { slackDefaultPolicy } from "./slack/policy"
 
@@ -565,6 +567,36 @@ describe("grant-fact mutation sensitivity suite", () => {
         { field: "audience", mutate: (a) => ({ ...a, targets: { ...a.targets, audience: "external" as const } }) },
         { field: "thread", mutate: (a) => ({ ...a, targets: { ...a.targets, thread: "1700000000.999999" } }) },
         { field: "broadcast", mutate: (a) => ({ ...a, targets: { ...a.targets, broadcast: true } }) },
+      ],
+    })
+  })
+
+  it("route:route.call binds method, host, path, credential, rule, query, headers and body", () => {
+    const base: RouteClassifiedAction = {
+      action: "route.call",
+      targets: { host: "api.example.com", method: "DELETE", path: "/v2/instances/i-1", resource: "v2/instances/i-1", credential: "example-key", rule: "DELETE api.example.com/v2/instances/*", kind: "generic", body: false },
+      unresolved: [],
+    }
+    const scope = routeGrantScopeOf({ agentId, action: base, width: "rulePattern", limit, bodyHmac: undefined })
+    assert.isDefined(scope)
+    if (scope === undefined) return
+    const grant: RouteGrant = { id: "g13", scope, createdAt: now - 1000, used: 0 }
+    const having = (targets: Partial<RouteClassifiedAction["targets"]>) => (a: RouteClassifiedAction) => ({ ...a, targets: { ...a.targets, ...targets } })
+    verifyCase({
+      gate: "route",
+      actionName: "route.call",
+      baseline: base,
+      covers: (action) => routeGrantCovers(routeDefaultPolicy, grant, { agentId, action, now }),
+      mutations: [
+        { field: "method", mutate: having({ method: "POST" }) },
+        { field: "host", mutate: having({ host: "api2.example.com" }) },
+        { field: "path", mutate: having({ path: "/v2/snapshots/i-1" }) },
+        { field: "credential", mutate: having({ credential: "other-key" }) },
+        { field: "rule", mutate: having({ rule: "DELETE api.example.com/**" }) },
+        { field: "kind", mutate: having({ kind: "hetzner.server.delete" }) },
+        { field: "query", mutate: having({ query: "force=true" }) },
+        { field: "headers", mutate: having({ headers: "openai-project: other" }) },
+        { field: "body", mutate: having({ body: true }) },
       ],
     })
   })
