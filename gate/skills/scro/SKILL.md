@@ -200,11 +200,11 @@ Each service has its own policy. `--gate <gate>` names it: `github`, the
 default, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`,
 `fly`, `hetzner`, `slack`, `ssbroker`, `polar`, `llm` or `mcp`. The MCP tools take it as `gate`.
 
-When one kind of request keeps asking outside GitHub, tell
-the person they can pick "from now on" on its approval page. It stops asking
-for that resource, zone or target, or the whole account, project, app or org,
-with no proposal. A Polar refund, charge, subscription change or resume
-(`references/polar.md`) or an R2 S3 upload never offers it.
+When one kind of request keeps asking outside GitHub, tell the person they
+can pick "from now on" on its approval page. It stops asking for that target,
+or the whole account, project, app or org, with no proposal. Polar refunds,
+charges, subscription writes (`references/polar.md`) and R2 S3 uploads never
+offer it.
 
 When a policy blocks work the person wants done, and no bundle fits, propose
 the narrowest change that unblocks it:
