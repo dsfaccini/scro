@@ -11,7 +11,7 @@ import {
   gatewayKeyHost, gatewayPlaceholder, hasTemplates, HOST, importFolder, namedServices, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv,
   placeholderLines as placeholderLinesOf,
   mintNoteWarnings, placeholderOf as placeholderOfIn, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetPart as presetPartOf, presetServices, presetSocketUpdate,
-  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
+  presetsNaming, presetTitle, profileRegions, rehost, RULE_METHODS, rulePathError, serviceRules, setupLinesFor, setupNames as setupNamesOf, skippedGate as skippedGateOf, slackTokenProblem, SOCKET_METHOD,
   STORE_CHOICE_GATES, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, unknownMethod, upgradeRules, wipe,
   LLM_GATE, canToggleLlmGate, llmProviderOfAllow, llmWsWarning,
 } from "./dotenv.js";
@@ -1371,7 +1371,7 @@ const RULE_TOPICS = {
 
 function ruleTopic(r) {
   if (r.methods.every((m) => m === SOCKET_METHOD)) return "WebSockets";
-  const words = r.path.split("/").filter((s) => s && !s.includes("*"));
+  const words = r.path.split("/").filter((s) => s && s !== "*" && s !== "**");
   if (!words.length) return r.methods.includes("*") ? `all of ${r.host}` : `${r.methods.join(" ")} on all of ${r.host}`;
   const last = words[words.length - 1];
   const topic = RULE_TOPICS[words.slice(-2).join("/")] || RULE_TOPICS[last];
@@ -2632,7 +2632,14 @@ function parseRuleLines(field, label, text) {
     }
     const unknown = unknownMethod(words);
     if (unknown) throw new RulesError(field, `${label}, line ${n}: ${unknown} is not a method; write ${RULE_METHODS.slice(0, -1).join(", ")} or *`);
-    return { host: target.slice(0, slash).toLowerCase(), methods: words.map((m) => m.toUpperCase()), path: target.slice(slash) };
+    const methods = words.map((m) => m.toUpperCase());
+    if (methods.includes("*") && methods.length > 1) {
+      throw new RulesError(field, `${label}, line ${n}: "*" must be the only method`);
+    }
+    const path = target.slice(slash);
+    const pathProblem = rulePathError(path);
+    if (pathProblem) throw new RulesError(field, `${label}, line ${n}: ${pathProblem}`);
+    return { host: target.slice(0, slash).toLowerCase(), methods, path };
   });
 }
 
@@ -12388,7 +12395,13 @@ function bundleTargetSummary(scope) {
   if (scope.targets && typeof scope.targets === "object") {
     for (const [k, val] of Object.entries(scope.targets)) {
       if (val === undefined || val === null || val === "") continue;
-      parts.push(`${k}: ${formatVal(val)}`);
+      if (scope.action === "worker.route_write" && k === "zone" && val === "(unknown)") {
+        parts.push("zone: (unknown — on any zone)");
+      } else if (scope.action === "access.app_write" && k === "resource" && typeof val === "string" && val.startsWith("access/")) {
+        parts.push(`resource: ${formatVal(val)} (on any domain)`);
+      } else {
+        parts.push(`${k}: ${formatVal(val)}`);
+      }
     }
   }
   if (scope.credential) parts.push(`credential: ${scope.credential}`);

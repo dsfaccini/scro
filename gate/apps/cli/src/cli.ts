@@ -2045,7 +2045,7 @@ const makeAddKeyCommand = <const Name extends string>(name: Name, argvPrefix: Re
           "An allow rule beside the preset's, on one of its hosts, as the vault page writes rules: METHODS host/path. The phone shows it in red. Repeat for several.",
         ),
         Flag.atLeast(0),
-        askedWith("custom", "required", "What agents may call with the key, as METHODS host/path, such as GET api.example.com/v1/**. The phone shows it in red."),
+        askedWith("custom", "required", "What agents may call with the key, as METHODS host/path, such as GET api.example.com/v1/**. In the path, * is one segment, app-* one that starts with app-, and a final ** everything below. The phone shows it in red."),
       ),
       dropDeny: Flag.String("drop-deny").pipe(
         Flag.withDescription("One of the preset's deny rules to leave out, as the vault page writes it: METHODS host/path. The phone shows it in red. Repeat for several."),
@@ -2564,7 +2564,7 @@ const keyRulesProposeCommand = Command.make(
       ),
     ),
     allow: Flag.String("allow").pipe(
-      Flag.withDescription("Allow rule to add (or full allow list with --replace), as METHODS host/path, e.g. \"GET api.example.com/v1/**\". Repeat for several."),
+      Flag.withDescription("Allow rule to add (or full allow list with --replace), as METHODS host/path, e.g. \"GET api.example.com/v1/**\". In the path, * is one segment, app-* one that starts with app-, and a final ** everything below. Repeat for several."),
       Flag.atLeast(0),
     ),
     ask: Flag.String("ask").pipe(

@@ -63,6 +63,7 @@ import {
   cloudflareTargetNames,
   cloudflareTeardownCreate,
   cloudflareTeardownMode,
+  cloudflareUnknownText,
   cloudflareWidthCapFor,
 } from "@scro/core/cloudflare"
 import { Effect, Result, Schema, SchemaTransformation } from "effect"
@@ -139,7 +140,9 @@ export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
   const { zone, account, object, key } = scope.targets
   const resource = scope.resources === undefined ? scope.targets.resource : scope.resources.join(", ")
   if (scope.width === teardownWidth) return `${scope.deletes ?? scope.action} of only the D1 database its create makes in account ${account ?? "(unknown)"}`
-  const shownZone = isShown(zone) ? zone : undefined
+  const anyZone = scope.action === "worker.route_write" && zone === cloudflareUnknownText
+  const anyDomain = scope.action === "access.app_write" && scope.resources === undefined && scope.targets.resource?.startsWith("access/") === true
+  const shownZone = isShown(zone) ? zone : anyZone ? "on any zone" : undefined
   const shownAccount = isShown(account) ? account : undefined
   const shownItem = isShown(object) ? `object ${shownName(object)}` : isShown(key) ? `key ${shownName(key)}` : undefined
   if (scope.action === "ai.invoke" && (scope.width === "modelFamily" || scope.width === "anyModel" || resource?.startsWith("model/") === true)) {
@@ -153,16 +156,22 @@ export const cloudflareGrantText = (scope: CloudflareGrantScope): string => {
     const where = label.replace(/ in this account$/, shownAccount === undefined ? "" : ` in account ${shownAccount}`)
     return `${scope.action} (any operation) on ${where}`
   }
-  const qualifiers = [...(shownItem === undefined ? [] : [shownItem]), ...(shownZone === undefined ? [] : [shownZone])]
+  const qualifiers = [
+    ...(shownItem === undefined ? [] : [shownItem]),
+    ...(shownZone === undefined ? [] : [shownZone]),
+    ...(anyDomain ? ["on any domain"] : []),
+  ]
   const where = isShown(resource)
     ? qualifiers.length === 0
       ? resource
       : `${resource} (${qualifiers.join(", ")})`
-    : shownZone !== undefined
-      ? `zone ${shownZone}`
-      : shownAccount !== undefined
-        ? `account ${shownAccount}`
-        : ""
+    : anyZone
+      ? `any zone${shownAccount === undefined ? "" : ` in account ${shownAccount}`}`
+      : shownZone !== undefined
+        ? `zone ${shownZone}`
+        : shownAccount !== undefined
+          ? `account ${shownAccount}`
+          : ""
   const how = scope.width === "anyOperation" ? "any operation" : (scope.operationId ?? "this operation")
   const ofType = isShown(scope.targets.recordType) ? ` of type ${scope.targets.recordType}` : ""
   return `${scope.action} (${how})${where === "" ? "" : ` on ${where}`}${ofType}`
@@ -226,7 +235,13 @@ const widthWords = (policy: CloudflarePolicy, intent: CloudflareIntent, action: 
   const dropItem = width === "anyOperation" && (hasObject || hasKey)
   const baseTarget =
     operation !== undefined && isShown(action.resource) && (action.unknown.includes("zone") || dropItem)
-      ? `${namedTarget(cloudflareTargetNames, action.resource)}${!action.unknown.includes("zone") && isShown(action.zone) ? ` (${action.zone})` : ""}`
+      ? `${namedTarget(cloudflareTargetNames, action.resource)}${
+          action.action === "worker.route_write" && action.unknown.includes("zone")
+            ? " (on any zone)"
+            : !action.unknown.includes("zone") && isShown(action.zone)
+              ? ` (${action.zone})`
+              : ""
+        }`
       : operation?.target
   const recordTypeClause: Sentence =
     width === "anyOperation" && isShown(scope.targets.recordType)

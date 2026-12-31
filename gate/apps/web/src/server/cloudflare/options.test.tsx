@@ -168,7 +168,9 @@ describe("a Cloudflare approval's options", () => {
       const anyWidth = domainDetail.options?.forAWhile?.widths.find((w) => w.key === "anyOperation")
       assert.isDefined(anyWidth)
       assert.notInclude((anyWidth?.parts ?? []).map((p) => p.text).join(""), "example.com")
+      assert.include((anyWidth?.parts ?? []).map((p) => p.text).join(""), "on any zone")
       assert.notInclude(anyWidth?.reach ?? "", "example.com")
+      assert.include(anyWidth?.reach ?? "", "on any zone")
       const reaches = domainDetail.options?.stopAsking?.reaches ?? []
       assert.lengthOf(reaches, 2)
       for (const reach of reaches) {
@@ -200,7 +202,7 @@ describe("a Cloudflare approval's options", () => {
       const routeCall = cloudflareCall({
         method: "PUT",
         url: `${A}/workers/scripts/api/routes`,
-        body: [{ pattern: "api.example.com/*", zone_name: "staging.example.com" }],
+        body: [{ pattern: "api.staging.example.com/*", zone_name: "staging.example.com" }],
       })
       yield* Effect.forkChild(flow.decide(routeCall, new AbortController().signal))
       const [id = ""] = yield* pendingApprovals(browser)
@@ -208,6 +210,7 @@ describe("a Cloudflare approval's options", () => {
       const anyWidth = detail.options?.forAWhile?.widths.find((w) => w.key === "anyOperation")
       const sentence = (anyWidth?.parts ?? []).map((p) => p.text).join("")
       assert.include(sentence, "the Worker api")
+      assert.include(sentence, "on any zone")
       assert.notInclude(sentence, "staging.example.com")
     }).pipe(Effect.provide(layer())),
   )

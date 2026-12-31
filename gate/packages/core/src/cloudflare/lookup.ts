@@ -43,6 +43,7 @@ import {
   cloudflareSecretBindingTypes,
   cloudflareStoreBindingTypes,
   cloudflarePlainBindingTypes,
+  hostInZone,
 } from "./classify"
 import { unclassified } from "./match"
 import { cloudflareHost } from "./read"
@@ -416,7 +417,18 @@ const isKnownBinding = (type: string) => cloudflareSecretBindingTypes.has(type) 
 const implementsDurableObjects = (bindings: ReadonlyArray<LiveBinding>, worker: string): boolean =>
   bindings.some((b) => b.type === "durable_object_namespace" && (b.scriptName === undefined || b.scriptName === worker.split("/").at(-1)))
 
-const resolveAction = (action: CloudflareAction, read: Read): CloudflareCallAction => {
+/** Why an action's claimed `zone_name` or route host conflicts with the authoritative zone returned by Cloudflare, or `undefined` when consistent. */
+const zoneConflictMessage = (action: CloudflareAction, resolvedZoneName: string): string | undefined => {
+  if ((action.routeZoneNames ?? []).some((claimed) => claimed !== resolvedZoneName)) {
+    return `scro: denied ${action.action} (${action.operationId}): the request's zone_name does not match the zone Cloudflare returned for zone_id`
+  }
+  if ((action.routeHosts ?? []).some((host) => !hostInZone(host, resolvedZoneName))) {
+    return `scro: denied ${action.action} (${action.operationId}): the request's hostname or pattern does not belong to the zone Cloudflare returned for zone_id`
+  }
+  return undefined
+}
+
+const resolveAction = (action: CloudflareAction, read: Read): Result.Result<CloudflareCallAction, Unclassified> => {
   const unresolved = new Set<CloudflareTargetKind>(action.unresolved)
   const unknown = new Set<CloudflareTargetKind>(action.unknown)
   const failures: Array<string> = []
@@ -436,6 +448,8 @@ const resolveAction = (action: CloudflareAction, read: Read): CloudflareCallActi
       if (account !== undefined && z.value.account !== account) {
         fail("zone", "the zone belongs to another account", "zone")
       } else {
+        const conflict = zoneConflictMessage(action, z.value.name)
+        if (conflict !== undefined) return Result.fail(unclassified("bad-value", conflict))
         zone = z.value.name
         account ??= z.value.account
       }
@@ -500,7 +514,7 @@ const resolveAction = (action: CloudflareAction, read: Read): CloudflareCallActi
     ...(kept === undefined ? {} : { kept }),
     ...(failures.length === 0 ? {} : { lookupFailed: failures.join("\n") }),
   }
-  return out
+  return Result.succeed(out)
 }
 
 /**
@@ -594,5 +608,6 @@ export const classifyCloudflareWithLookups = (call: AuthorizeRequest): Effect.Ef
     const stamp = call.credential_stamps[credentialId] ?? ""
     const resolver = stampedResolver(yield* CloudflareResolver, call.credential_stamps[credentialId])
     const read = yield* Effect.provideService(readAll(credentialId, stamp, classified.lookups), CloudflareResolver, resolver)
-    return { url: classified.url, actions: classified.actions.map((a) => resolveAction(a, read)) }
+    const actions = yield* Effect.forEach(classified.actions, (a) => Effect.fromResult(resolveAction(a, read)))
+    return { url: classified.url, actions }
   })

@@ -4,6 +4,7 @@
 // its checks against what the proxy process holds (docs/seam.md §5). Shared by
 // the vault page and internal/admin/render-model.test.mjs, so it uses only Web
 // Crypto and no DOM.
+import { globMatches } from "./dotenv.js";
 import { b64u, canonicalize, fromB64u, placeText, queryAdded as addedQuery, RETURN_PATH, sha256 } from "./vault.js";
 
 const utf8 = new TextEncoder();
@@ -1060,10 +1061,26 @@ const AUTH_PATH_SEGMENTS = new Set([
   "signing", "impersonate", "sudo", "admin", "trust", "trusted",
 ]);
 
+// AUTH_PATH_NAMES are common names of auth-bearing routes in several words,
+// which a glob such as "api-*" takes.
+const AUTH_PATH_NAMES = [
+  "api-key", "api-keys", "api-token", "api-tokens", "access-key", "access-keys", "access-token", "access-tokens",
+  "auth-token", "auth-tokens", "client-secret", "client-secrets", "deploy-key", "deploy-keys", "refresh-token",
+  "refresh-tokens", "service-token", "service-tokens", "signing-key", "signing-keys", "ssh-key", "ssh-keys",
+];
+
+// isAuthBearingPath reports whether rule path names an auth-bearing word,
+// holds a glob that takes one, such as "tok*", joins one with "*", such as
+// "oauth*token" or "tokens*create", or takes one of AUTH_PATH_NAMES, such as
+// "api-*". A whole "*" does not count.
 export function isAuthBearingPath(path) {
   if (typeof path !== "string") return false;
-  const parts = path.toLowerCase().split(/[/._:-]+/).filter(Boolean);
-  return parts.some((p) => AUTH_PATH_SEGMENTS.has(p));
+  const lower = path.toLowerCase();
+  const authWords = [...AUTH_PATH_SEGMENTS];
+  const takes = (glob, words) => glob.includes("*") && /[^*]/.test(glob) && words.some((word) => globMatches(glob, word));
+  return lower.split(/[/._:-]+/).filter(Boolean).some((p) =>
+    AUTH_PATH_SEGMENTS.has(p) || takes(p, authWords) || (p.includes("*") && p.split("*").some((sub) => AUTH_PATH_SEGMENTS.has(sub))))
+    || lower.split("/").some((seg) => takes(seg.replace(/[._:]/g, "-"), AUTH_PATH_NAMES));
 }
 
 function canonicalRuleHost(host) {

@@ -84,6 +84,14 @@
   takes `--client FILE`, and a `gcp` one `--stdin < FILE`. One passkey tap replaces the secret in
   place, so nothing changes on machines.
 - When a credential this machine uses needs route-rule changes (such as a missing `allow` route on a `custom` credential, moving a route to `ask`, or widening a `custom` credential to another `--host`), run `scro key rules propose CREDENTIAL_ID --allow "METHODS host/path" ...` (supports `--allow`, `--ask`, `--deny`, `--remove-allow`, `--remove-ask`, `--remove-deny`, `--replace`, and `--host` / `--inject` for `custom` credentials; one with fields takes lines such as `api.example.com header X-App-Key <- app_key`). It validates rule syntax and host forms locally, prints the vault page link that opens **Edit rules** prefilled with the proposed diff and widening warnings, and waits up to 100 s for the person's passkey tap (`credential.set_rules`). Exit 0 once applied, 2 still pending. Give the person the link instead of typing manual Edit rules instructions.
+- In a rule's path, `*` alone is one segment, `*` beside other characters is
+  any text within that segment, and a final `**` is everything below. For
+  names that share a start, write one rule such as
+  `PUT registry.npmjs.org/app-*` instead of one per name or `*` for all. It
+  takes `/app-` and `/app-cli`, not `/app-cli/x`. `**` is never part of a
+  segment: `app-**` is refused. In an allow rule, a `*` beside other
+  characters never takes an encoded `/`: `/@scope*` does not cover
+  `/@scope%2fname`, the form npm sends to publish a scoped package.
 - Never write the person step-by-step instructions for clicking through the
   vault page to tick or untick credentials: run `scro key release` to ask
   to drop them, or `scro key request` to send a one-tap prompt.
