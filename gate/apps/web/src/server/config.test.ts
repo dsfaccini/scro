@@ -238,6 +238,17 @@ describe("SCRO_GATE_SEAM_SECRET_FILE", () => {
       }
     }),
   )
+  it.effect("defaults SCRO_UPDATE_CHECK to on and disables it on off, 0, or false", () =>
+    Effect.gen(function* () {
+      assert.strictEqual((yield* fromEnv({})).updateCheckDisabled, false)
+      assert.strictEqual((yield* fromEnv({ SCRO_UPDATE_CHECK: "on" })).updateCheckDisabled, false)
+      assert.strictEqual((yield* fromEnv({ SCRO_UPDATE_CHECK: "1" })).updateCheckDisabled, false)
+      assert.strictEqual((yield* fromEnv({ SCRO_UPDATE_CHECK: "true" })).updateCheckDisabled, false)
+      for (const value of ["off", "OFF", "0", "false", "False"]) {
+        assert.strictEqual((yield* fromEnv({ SCRO_UPDATE_CHECK: value })).updateCheckDisabled, true, value)
+      }
+    }),
+  )
 })
 
 describe("the retry key (spar-13 §4)", () => {

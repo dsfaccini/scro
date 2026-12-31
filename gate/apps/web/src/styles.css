@@ -4876,6 +4876,108 @@ html:has(.ask) {
   accent-color: var(--accent);
 }
 
+/* Self-hosted update notice & drill-down */
+.update-section-heading {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.update-notice-link {
+  text-decoration: none;
+  color: inherit;
+  align-items: center;
+  min-height: var(--tap);
+}
+
+.update-notice-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.update-notice-icon.is-security,
+.update-notice-security {
+  color: var(--ask-fg);
+}
+
+.update-title {
+  margin: 0;
+  font-size: var(--text-xl);
+  line-height: var(--leading-tight);
+}
+
+.update-changelog-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+
+.update-changelog-link .icon {
+  width: 0.9em;
+  height: 0.9em;
+}
+
+.update-command-fold > summary {
+  cursor: pointer;
+  min-height: var(--tap);
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+}
+
+.update-command-body {
+  margin-top: var(--space-2);
+}
+
+.update-command-code {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--surface-sunken);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.update-rollback-note {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.update-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.update-checked-meta {
+  font-size: var(--text-sm);
+}
+
+.switch-setting {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  font-size: var(--text-base);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.switch-setting input[role="switch"] {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
 /* Loader: begin. The same block in both stylesheets (C-brand-loaders, checked by check-ui-static.mjs). */
 /* On the text's baseline the loader would make the line taller, and what is below it would move. */
 .wait { display: inline-flex; align-items: center; gap: var(--space-2); vertical-align: top; }

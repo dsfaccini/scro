@@ -4,6 +4,7 @@ import { AfterDecisionSetting } from "../components/AfterDecisionSetting"
 import { Page } from "../components/Page"
 import { Loading } from "../components/Loader"
 import { Card, ErrorBanner, Field } from "../components/ui"
+import { UpdateSettings } from "../components/UpdateSettings"
 import type { AfterDecision } from "../lib/approval-api"
 import { errorMessage } from "../lib/client"
 import { reads } from "../lib/reads"
@@ -29,6 +30,9 @@ function Settings() {
         </Card>
         <Card title="Now">
           <NowSettings />
+        </Card>
+        <Card title="Updates for this vault">
+          <UpdateSettings />
         </Card>
       </div>
     </Page>
