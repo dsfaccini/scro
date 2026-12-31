@@ -877,7 +877,39 @@ describe("C-grants-cover-their-request: a grant covers the request it is signed 
     assert.isTrue(grantCovers(policy, grant(through), { agentId: "laptop", action: sensitive, now: 0 }))
   })
 
-  it("every action, target and exclusion fact: each offered width covers the same request, and a request offered none gets a reason", () => {
+  it("returns undefined for noGrantReason when a non-commit width is offered, and reports missing repo accurately", () => {
+    const { headSha: _headSha, ...mergeNoSha } = merge(12, shaA).targets
+    const { sha: _sha, ...pushMainNoSha } = push("main", shaA).targets
+    const { repo: _pushRepo, ...pushMainNoRepo } = push("main", shaA).targets
+    const { repo: _mergeRepo, ...mergeNoRepo } = merge(12, shaA).targets
+
+    const mergeWithoutHead: ClassifiedAction = { action: "pr.merge", targets: mergeNoSha, unresolved: [] }
+    const autoMergeWithoutHead: ClassifiedAction = { action: "pr.auto_merge", targets: mergeNoSha, unresolved: [] }
+    const pushWithoutSha: ClassifiedAction = { action: "git.push", targets: pushMainNoSha, unresolved: [] }
+    assert.deepStrictEqual(offeredGrantWidths(policy, mergeWithoutHead), ["anyPr"])
+    assert.isUndefined(noGrantReason(policy, mergeWithoutHead))
+    assert.deepStrictEqual(offeredGrantWidths(policy, autoMergeWithoutHead), ["anyCommit", "anyPr"])
+    assert.isUndefined(noGrantReason(policy, autoMergeWithoutHead))
+    assert.deepStrictEqual(offeredGrantWidths(policy, pushWithoutSha), ["anyCommit"])
+    assert.isUndefined(noGrantReason(policy, pushWithoutSha))
+
+    const cappedMerge: Policy = { ...policy, grantCaps: [{ action: "pr.merge", cap: "none" }] }
+    assert.strictEqual(
+      noGrantReason(cappedMerge, mergeWithoutHead),
+      "pr.merge gets no grant: each request needs its own approval",
+    )
+
+    assert.strictEqual(
+      noGrantReason(policy, { action: "git.push", targets: pushMainNoRepo }),
+      "a grant covers one repo, and this request names none",
+    )
+    assert.strictEqual(
+      noGrantReason(policy, { action: "pr.merge", targets: mergeNoRepo }),
+      "a grant covers one repo, and this request names none",
+    )
+  })
+
+  it("every action, target and exclusion fact: each offered width covers the same request, and noGrantReason is defined iff none is offered", () => {
     const full: Targets = {
       repo: "acme/web",
       pr: 12,
@@ -924,7 +956,9 @@ describe("C-grants-cover-their-request: a grant covers the request it is signed 
             ...(name === "write.other" ? { operation: "x" } : {}),
           }
           const widths = offeredGrantWidths(policy, action).filter((width) => grantCapFor(policy, name, width) !== "none")
-          if (widths.length === 0 && noGrantReason(policy, action) === undefined) assert.fail(`no reason: ${JSON.stringify(action)}`)
+          const reason = noGrantReason(policy, action)
+          if (widths.length === 0 && reason === undefined) assert.fail(`no reason: ${JSON.stringify(action)}`)
+          if (widths.length > 0 && reason !== undefined) assert.fail(`spurious reason "${reason}" when offering ${widths.join(",")}: ${JSON.stringify(action)}`)
           for (const width of widths) {
             offeredFor.add(name)
             const built = grantScopeFor(policy, { agentId: "laptop", action, limit: { minutes: 1, uses: 1 }, width })

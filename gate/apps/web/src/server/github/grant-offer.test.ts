@@ -294,6 +294,64 @@ describe("no grant is offered or accepted that misses the request it is signed o
     assert.isTrue(grantCovers(policy, { id: "g", scope, createdAt: 0, used: 0 }, { agentId: "laptop", action, now: 0 }))
   })
 
+  it("refuses an older grant without sensitive: false when a fixed exclusion is violated or unread", () => {
+    const olderMerge = Result.getOrThrow(
+      canonicalJson({
+        agentId: "laptop",
+        action: "pr.merge",
+        repo: "octo/hello",
+        wholeRepo: false,
+        targets: { base: "main", fork: false },
+        limit: { minutes: 60, uses: 100 },
+      }),
+    )
+    const { headRepo: _headRepo, ...forkUnread } = merge
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("pr.merge", { ...merge, headRepo: "ada/hello", sensitive: true }), olderMerge))),
+      "a merge grant never covers a PR from a fork",
+    )
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("pr.merge", { ...forkUnread, sensitive: true }), olderMerge))),
+      "scro could not tell whether this PR comes from a fork, and a merge grant never covers a PR from a fork",
+    )
+
+    const olderPush = Result.getOrThrow(
+      canonicalJson({
+        agentId: "laptop",
+        action: "git.push",
+        repo: "octo/hello",
+        wholeRepo: false,
+        anyCommit: true,
+        targets: { branch: "main", forced: false },
+        limit: { minutes: 60, uses: 100 },
+      }),
+    )
+    const { forced: _forced, ...forcedUnread } = push("octo/hello", "main")
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("git.push", { ...push("octo/hello", "main"), forced: true, sensitive: true }), olderPush))),
+      "a push grant never covers a force push",
+    )
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("git.push", { ...forcedUnread, sensitive: true }), olderPush))),
+      "scro could not tell whether this push drops commits, and a push grant never covers a force push",
+    )
+  })
+
+  it("refuses an anyPr merge grant on a fork or sensitive PR without headSha with the exclusion reason", () => {
+    const { headSha: _headSha, ...mergeNoSha } = merge
+    const anyPrChoice = grantOffer(policy, intentOf("pr.merge", merge))?.choices.find((c) => c.width === "anyPr")
+    if (anyPrChoice === undefined) return assert.fail("expected anyPr choice")
+    const signed = grantText(anyPrChoice.scope, { minutes: 1, uses: 1 })
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("pr.merge", { ...mergeNoSha, headRepo: "ada/hello" }), signed))),
+      "a merge grant never covers a PR from a fork",
+    )
+    assert.strictEqual(
+      Result.getOrUndefined(Result.flip(checkedGrant(policy, intentOf("pr.merge", { ...mergeNoSha, sensitive: true }), signed))),
+      "a merge grant never covers a PR that changes CI, build or dependency files",
+    )
+  })
+
   it("every action: each offered choice, signed at its cap, passes checkedGrant and covers the same request", () => {
     const grantable = actionNames.filter((name) => !actions[name].locked)
     const asks: Policy = { ...policy, rules: grantable.map((action) => ({ action, repo: "*", mode: "ask" })) }

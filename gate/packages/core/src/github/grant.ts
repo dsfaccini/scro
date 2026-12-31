@@ -553,24 +553,30 @@ export const noGrantReason = (
   if (action.action === "repo.create") {
     return "creating one repository cannot be repeated as a single-request grant; approve each creation or use a scoped grant bundle"
   }
-  const issue =
-    (widthsWithoutCommit(policy, action).length === 0 ? undefined : exclusionIssue(action, [])) ??
-    grantWidthIssue(policy, action, "exact")
-  if (issue !== undefined) return issue
-  const offered = offeredGrantWidths(policy, action)
   const capOf = (width?: GrantWidth) =>
     policy.grantCaps === undefined ? actions[action.action].grantCap : grantCapFor({ grantCaps: policy.grantCaps }, action.action, width)
-  if (offered.length === 0) {
-    const exact = grantTargetsFor(action, "exact")
-    if (exact.sha !== undefined || exact.headSha !== undefined) {
-      return `a ${action.action} grant pins this commit, so it could only let this same change through again, which approving once does`
-    }
-    if (capOf() !== "none" && action.targets.repo === undefined) return "a grant covers one repo, and this request names none"
-    return capOf() === "none" ? `${action.action} gets no grant: each request needs its own approval` : undefined
+  const offered = offeredGrantWidths(policy, action)
+  if (offered.length > 0) {
+    return offered.every((width) => capOf(width) === "none")
+      ? `${action.action} gets no grant: each request needs its own approval`
+      : undefined
   }
-  return offered.every((width) => capOf(width) === "none")
-    ? `${action.action} gets no grant: each request needs its own approval`
-    : undefined
+  if (widthsWithoutCommit(policy, action).length > 0) {
+    if (action.targets.repo === undefined) {
+      return capOf() === "none"
+        ? `${action.action} gets no grant: each request needs its own approval`
+        : "a grant covers one repo, and this request names none"
+    }
+    return exclusionIssue(action, [])
+  }
+  const issue = grantWidthIssue(policy, action, "exact")
+  if (issue !== undefined) return issue
+  const exact = grantTargetsFor(action, "exact")
+  if (exact.sha !== undefined || exact.headSha !== undefined) {
+    return `a ${action.action} grant pins this commit, so it could only let this same change through again, which approving once does`
+  }
+  if (capOf() !== "none" && action.targets.repo === undefined) return "a grant covers one repo, and this request names none"
+  return capOf() === "none" ? `${action.action} gets no grant: each request needs its own approval` : undefined
 }
 
 /**
