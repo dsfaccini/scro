@@ -24,6 +24,9 @@ import {
   mcpGrantOffer,
   type McpPolicy,
   type McpRule,
+  mcpGrantContains,
+  mcpGrantCovers,
+  mcpGrantScopeFor,
   mcpPolicyChangePresentation,
   mcpPolicyDiff,
   mcpRecheckDifference,
@@ -504,6 +507,65 @@ describe("mcp core", () => {
       assert.strictEqual(promptDraft === undefined ? "" : mcpRuleReach(promptDraft.rule), "get prompt release_notes on mcp-linear")
     }),
   )
+
+  it.effect("reads the scheme of a uriPrefix grant in any case, and the rest of the URI as sent", () =>
+    Effect.gen(function* () {
+      const readOf = (uri: string) =>
+        Effect.flatMap(classifyMcp(callOf({ rawBody: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri } }) })), ({ actions: [action] }) =>
+          action === undefined ? Effect.die(`no action for ${uri}`) : Effect.succeed(action),
+        )
+      const limit = { minutes: 15, uses: 5 }
+      const scopeOf = (action: Effect.Success<ReturnType<typeof readOf>>, width: "uri" | "uriPrefix") => Result.getOrThrow(mcpGrantScopeFor(mcpDefaultPolicy, { agentId: "laptop", action, width, limit }))
+      const covers = (scope: ReturnType<typeof scopeOf>, action: Effect.Success<ReturnType<typeof readOf>>) =>
+        mcpGrantCovers(mcpDefaultPolicy, { id: "g", scope, createdAt: 0, used: 0 }, { agentId: "laptop", action, now: 1000 })
+
+      const prefix = scopeOf(yield* readOf("DOCS://item/1"), "uriPrefix")
+      assert.strictEqual(prefix.target, "docs://*")
+      for (const uri of ["DOCS://a/b", "Docs://a/b", "docs://a/b"]) {
+        const action = yield* readOf(uri)
+        assert.isTrue(covers(prefix, action), uri)
+        assert.isTrue(mcpGrantContains(prefix, scopeOf(action, "uri")), uri)
+      }
+      for (const uri of ["doc://a/b", "file://a/b", "docs:a/b", "docs", "xdocs://a/b"]) {
+        const action = yield* readOf(uri)
+        assert.isFalse(covers(prefix, action), uri)
+        assert.isFalse(mcpGrantContains(prefix, scopeOf(action, "uri")), uri)
+      }
+      const narrow = { ...prefix, target: "docs://Team/*" }
+      assert.isTrue(covers(narrow, yield* readOf("DOCS://Team/a")))
+      assert.isFalse(covers(narrow, yield* readOf("DOCS://team/a")))
+      const exact = scopeOf(yield* readOf("docs://a/b"), "uri")
+      assert.isFalse(covers(exact, yield* readOf("DOCS://a/b")))
+    }),
+  )
+
+  it.effect("matches a deny or ask rule on a URI whatever the case of its scheme, and an allow only as written", () =>
+    Effect.gen(function* () {
+      const { actions } = yield* classifyMcp(callOf({ rawBody: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "DOCS://secret/x" } }) }))
+      const mode = (uri: string, ruleMode: McpRule["mode"]) =>
+        evaluateMcp({ ...mcpDefaultPolicy, rules: [...mcpDefaultPolicy.rules, { action: "mcp.resource_read", uri, mode: ruleMode }] }, { agentId: "laptop", actions }).mode
+      assert.strictEqual(mode("docs://secret/*", "deny"), "deny")
+      assert.strictEqual(mode("docs://Secret/*", "deny"), "ask")
+      assert.strictEqual(mode("docs://secret/*", "allow"), "ask")
+      assert.strictEqual(mode("DOCS://secret/*", "allow"), "allow")
+      assert.strictEqual(mode("doc*", "deny"), "deny")
+      assert.strictEqual(mode("doc*", "allow"), "ask")
+    }),
+  )
+
+  it("shows in the policy diff what a removed deny opens under another spelling of the scheme", () => {
+    const read = (uri: string, mode: McpRule["mode"]): McpRule => ({ action: "mcp.resource_read", uri, mode })
+    for (const [allow, deny, target] of [
+      ["FILE://*", "file://secret/*", "FILE://secret/*"],
+      ["FI*", "file://secret/*", "FIle://secret/*"],
+      ["FI*", "file*", "FIle://*"],
+    ] as const) {
+      const after: McpPolicy = { ...mcpDefaultPolicy, rules: [...mcpDefaultPolicy.rules, read(allow, "allow")] }
+      const before: McpPolicy = { ...after, rules: [...after.rules, read(deny, "deny")] }
+      const change = mcpPolicyDiff(before, after).modes.find((m) => m.target === target)
+      assert.deepStrictEqual([change?.before, change?.after, change?.loosens], ["deny", "allow", true], `${allow} under ${deny}`)
+    }
+  })
 
   it("selects a single MCP candidate and refuses multiple candidates with placeholder guidance", () => {
     assert.deepStrictEqual(mcpCredentialChoice(["mcp-alpha"]), { _tag: "Chosen", credential: { id: "mcp-alpha" } })

@@ -42,9 +42,10 @@ import type { CloudflareCallAction, CloudflareResolver } from "./lookup"
 import { type CloudflareCredential, cloudflareGrantCapFor, type CloudflarePolicy, type CloudflareRule, type CloudflareTargetKey } from "./policy"
 import { cloudflarePolicyChange } from "./policy-diff"
 import type { CloudflarePolicyEdit } from "./proposal"
-import { cloudflareReachPhrase, cloudflareTargetNames, severalWorkersTarget } from "./reach-words"
+import { cloudflareReachPhrase, cloudflareTargetNames, cloudflareZoneReachPhrase, severalWorkersTarget } from "./reach-words"
 import { type CloudflareSignedAction, unknownText } from "./recheck"
 import { isCloudflareWorkerPrefix } from "./workers"
+import { isCloudflareZoneWidth, zoneWidthTarget } from "./zone-widths"
 
 /** The types the Cloudflare gate module is built on: its lookups go through `CloudflareResolver` (§8.4). */
 export interface CloudflareGateTypes extends GateTypes {
@@ -465,6 +466,7 @@ const widthLabel = (scope: CloudflareGrantScope): string => {
     const widePhrase = action === "d1.write" ? "change, import into or undelete" : phrase
     return sentenceLabel(anySentence(action, widePhrase, anyResourceLabel(action, targets.resource)))
   }
+  if (isCloudflareZoneWidth(width)) return sentenceLabel(anySentence(action, cloudflareZoneReachPhrase(action, targets.resource), zoneWidthTarget(scope)))
   if (width === teardownWidth) return "Create one D1 database, then delete only that database"
   if (width === "anyOperation" && !resource.startsWith("model/")) {
     const anyZone = action === "worker.route_write" && targets.zone === unknownText

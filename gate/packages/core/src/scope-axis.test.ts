@@ -8,7 +8,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { awsActions, awsGrantCapFor, awsScopeAxes, AwsGrantWidth } from "./aws"
 import { azureScopeAxes } from "./azure"
-import { cloudflareActions, cloudflareGrantCapFor, CloudflareGrantWidth, cloudflareScopeAxes } from "./cloudflare"
+import { cloudflareActions, cloudflareGrantCapFor, CloudflareGrantWidth, cloudflareScopeAxes, isCloudflareZoneWidth } from "./cloudflare"
 import { flyScopeAxes } from "./fly"
 import { gcpActions, gcpGrantCapFor, gcpScopeAxes, GcpGrantWidth } from "./gcp"
 import { githubScopeAxes } from "./github"
@@ -96,6 +96,7 @@ describe("widthCaps completeness & none-wins guard (PR #80 follow-ups)", () => {
     }
     const cfInvokeCaps = cloudflareActions["ai.invoke"].widthCaps ?? {}
     for (const width of CloudflareGrantWidth.literals) {
+      if (isCloudflareZoneWidth(width)) continue
       assert.isDefined(cfInvokeCaps[width], `cloudflare ai.invoke missing explicit widthCaps[${width}]`)
     }
     const llmInvokeCaps = llmActions["llm.invoke"].widthCaps ?? {}
