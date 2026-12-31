@@ -11616,7 +11616,13 @@ const isElevatedGroupedLabel = (label) =>
   label === "Secrets" || label === "Hyperdrive & AI" || label === "Upload cut";
 const isWarnOrDanger = (c) => c?.tone === "warning" || c?.tone === "danger";
 const isVerifiedUploadCut = (c) =>
-  c?.label === "Upload cut" && isWarnOrDanger(c) && /too large for scro to read/i.test(String(c?.text ?? ""));
+  c?.label === "Upload cut" && isWarnOrDanger(c) && /^Part of this upload was too large for scro to read\./.test(String(c?.text ?? ""));
+const isVerifiedGroupedStores = (c) =>
+  c?.label === "Stores" && /^The code can reach \d+ stores?: /.test(String(c?.text ?? ""));
+const isVerifiedGroupedElevated = (c) =>
+  c?.label === "Hyperdrive & AI" && isWarnOrDanger(c) && /^The code can use \d+ elevated bindings?: /.test(String(c?.text ?? ""));
+const isVerifiedGroupedSecrets = (c) =>
+  c?.label === "Secrets" && isWarnOrDanger(c) && /^The code can read \d+ secrets?: /.test(String(c?.text ?? ""));
 const isGroupedBindingLine = (c) =>
   c?.label === "Stores" || (isElevatedGroupedLabel(c?.label) && isWarnOrDanger(c));
 
@@ -11763,6 +11769,7 @@ function recordFacts(record) {
     h("dl", { class: "facts-dl" },
       h("dt", null, "Asked at"), h("dd", null, fmtTime(record.arrived_at)),
       h("dt", null, "Agent waiting now"), h("dd", null, record.held ? "Yes, the agent's request is held for your answer." : "No, the agent stopped waiting; approving lets its retry through."),
+      record.body_truncated ? [h("dt", null, "Body truncated"), h("dd", null, "Yes, the proxy could read only the start of the request body.")] : null,
       headers.length ? [h("dt", null, "Headers"), h("dd", null, h("ul", { class: "plain mono", translate: "no" }, headers.map(([k, val]) => h("li", null, `${k}: ${rm.reveal(val)}`))))] : null));
 }
 
@@ -12813,6 +12820,9 @@ function buildFindingItem(row, { contextTone = null } = {}) {
 
 const isStoreBindingLabel = (label) =>
   label === "Finding: Store binding" || label === "Finding: Kept store binding";
+const isElevatedStoreBindingRow = (row) =>
+  isStoreBindingLabel(row.label)
+  && /^The code can reach the (?:Hyperdrive|AI Search namespace|AI Search|AI|Agent memory)\b/i.test(String(row?.value ?? ""));
 const isSecretBindingLabel = (label) =>
   label === "Finding: Secret binding" || label === "Finding: Kept secret binding";
 const isUploadCutFindingLabel = (label) =>
@@ -12844,8 +12854,9 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], context
       || row.label === "Region" || / region$/i.test(row.label));
 
   const isCloudflare = gate === "cloudflare";
-  const hasGroupedStores = isCloudflare && allContext.some((c) => c.label === "Stores");
-  const hasGroupedSecrets = isCloudflare && allContext.some((c) => c.label === "Secrets" && isWarnOrDanger(c));
+  const hasGroupedStores = isCloudflare && allContext.some(isVerifiedGroupedStores);
+  const hasGroupedElevated = isCloudflare && allContext.some(isVerifiedGroupedElevated);
+  const hasGroupedSecrets = isCloudflare && allContext.some(isVerifiedGroupedSecrets);
   const hasVerifiedUploadCut = isCloudflare && allContext.some(isVerifiedUploadCut);
   const hasIndividualFallback = (row) => {
     const normLabel = normalizeFindingText(row.label, revealFn);
@@ -12865,7 +12876,10 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], context
     if (row.style === "document") {
       documentRows.push(row);
     } else if (isFindingLeadRow(row)) {
-      if (((hasGroupedStores && isStoreBindingLabel(row.label))
+      const suppressedStore = isElevatedStoreBindingRow(row)
+        ? hasGroupedElevated
+        : isStoreBindingLabel(row.label) && hasGroupedStores;
+      if ((suppressedStore
         || (hasGroupedSecrets && isSecretBindingLabel(row.label))
         || (hasVerifiedUploadCut && isUploadCutFindingLabel(row.label)))
         && !hasIndividualFallback(row)) {
@@ -12964,7 +12978,7 @@ function renderMoreFields(moreRows, { change = null } = {}) {
 
 // Pure helper: classify approval caveats into Tier 1 (expanded & colored) vs
 // Tier 2 & 3 (collapsed into one calm neutral 1-line Notes bar).
-function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null, gate = null } = {}) {
+function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null } = {}) {
   const factsArr = Array.isArray(changeFacts) ? changeFacts : [];
   const mayReplaceLabels = new Set(
     factsArr
@@ -12977,8 +12991,8 @@ function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = fa
   const proxyNotes = [];
   const unsignedNotes = [];
 
-  const hasVerifiedUploadCut = gate === "cloudflare" && warnings.some(isVerifiedUploadCut);
-  if (truncated && !hasVerifiedUploadCut) {
+  // Proxy-attested body_truncated must never be suppressed by unsigned gate context.
+  if (truncated) {
     proxyNotes.push({
       kind: "truncated",
       summaryLabel: "Body cut short (proxy saw only the start)",
@@ -13111,7 +13125,7 @@ function requestReview(c, rows) {
   const credentialId = typeof change.credential?.id === "string" ? rm.reveal(change.credential.id) : null;
   const warnings = approvalWarnings(c.model);
   const addressInfo = addressNoticeData(c.record);
-  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo, gate: c.model.gate });
+  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo });
   return { title: rm.reveal(sections[0].title), primarySection: sections[0].title, rows, facts, warnings, notes, change,
     machine: rm.reveal(c.record.agent_id), credentialId, actionId, prefix, address: addressNotice(c.record), truncated: c.record.body_truncated };
 }
