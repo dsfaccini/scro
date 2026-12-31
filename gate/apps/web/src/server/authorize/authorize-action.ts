@@ -10,6 +10,7 @@ import {
   type ActionV1Decision,
   actionPermitHash,
   actionV1DecisionSchema,
+  approvalDeadline,
   bodyHmac,
   canonicalJson,
   groupOf,
@@ -50,6 +51,7 @@ import {
 } from "./action-executions"
 import { bearerMatches } from "./authorize"
 import { heldApprovalsPerAgent, pendingApprovalsCap } from "./flow"
+import { awaitUntilWallClock } from "../wall-clock"
 
 const strict: SchemaAST.ParseOptions = { onExcessProperty: "error" }
 const dispatchWindowMs = 60_000
@@ -135,6 +137,7 @@ type ConsumeOutcome =
   | { readonly _tag: "Aborted" }
   | { readonly _tag: "BasisChanged"; readonly reason: string }
   | { readonly _tag: "DuplicateIdempotency" }
+  | { readonly _tag: "Expired" }
   | { readonly _tag: "NotApproved" }
   | { readonly _tag: "Consumed"; readonly dispatchDeadlineMs: number }
 
@@ -155,12 +158,12 @@ const consumeAndDispatchInTx = (input: {
     const approvals = yield* pgStores.approvals
     const audit = yield* Audit
     const authority = yield* Effect.serviceOption(AuthorizeAuthorityContext)
-    const now = yield* Clock.currentTimeMillis
-    const deadlineMs = now + dispatchWindowMs
 
     const result: ConsumeOutcome = yield* sql
       .withTransaction(
         Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const deadlineMs = now + dispatchWindowMs
           if (input.signal.aborted) {
             const out: ConsumeOutcome = { _tag: "Aborted" }
             return out
@@ -178,8 +181,17 @@ const consumeAndDispatchInTx = (input: {
             }
           }
           const found = yield* approvals.find(input.approvalId)
+          if (Option.isSome(found) && found.value.state._tag === "Expired") {
+            const out: ConsumeOutcome = { _tag: "Expired" }
+            return out
+          }
           if (Option.isNone(found) || found.value.state._tag !== "Approved") {
             const out: ConsumeOutcome = { _tag: "NotApproved" }
+            return out
+          }
+          const approvalEnd = approvalDeadline(found.value.state)
+          if (approvalEnd === undefined || approvalEnd <= now) {
+            const out: ConsumeOutcome = { _tag: "Expired" }
             return out
           }
           if (input.action.operation.kind === "mutation") {
@@ -200,15 +212,9 @@ const consumeAndDispatchInTx = (input: {
             const out: ConsumeOutcome = { _tag: "BasisChanged", reason: diff.value.what }
             return out
           }
-          const nextState = JSON.stringify({ _tag: "Consumed", consumedAt: now })
-          yield* sql`
-            UPDATE approvals
-            SET status = 'consumed', state = ${nextState}
-            WHERE id = ${input.approvalId} AND status = 'approved'
-          `.pipe(Effect.orDie)
-          const changed = yield* sql<{ readonly n: number }>`SELECT changes() AS n`.pipe(Effect.orDie)
-          if ((changed[0]?.n ?? 0) !== 1) {
-            const out: ConsumeOutcome = { _tag: "NotApproved" }
+          const applied = yield* Effect.result(approvals.apply(input.approvalId, { _tag: "Consume", at: now }))
+          if (Result.isFailure(applied)) {
+            const out: ConsumeOutcome = applied.failure._tag === "DeadlinePassed" ? { _tag: "Expired" } : { _tag: "NotApproved" }
             return out
           }
           yield* insertActionDispatchInTx(sql, {
@@ -474,6 +480,7 @@ export const authorizeAction = (request: Request) =>
       }
 
       const approvals = yield* pgStores.approvals
+      yield* pgGate.expireOverdue
       const signals = yield* ApprovalSignals
       const fingerprint = pgActionFingerprint(callAction)
       const denyKey = pgStandingDenyKey(callAction)
@@ -682,6 +689,19 @@ export const authorizeAction = (request: Request) =>
               ),
             )
           }
+          if (consumed._tag === "Expired") {
+            yield* pgGate.expireOverdue
+            return Response.json(
+              denyDecision(
+                action.operation.action_id,
+                action.operation.request_id,
+                403,
+                "expired",
+                `scro: approval ${approvalId} expired; retry to ask again`,
+                { approvalId, approvalUrl: `${config.origin}/approvals/${approvalId}` },
+              ),
+            )
+          }
           return Response.json(
             denyDecision(action.operation.action_id, action.operation.request_id, 409, "approval_unavailable", "scro: approval is no longer available"),
           )
@@ -801,14 +821,14 @@ export const authorizeAction = (request: Request) =>
           if (request.signal.aborted) {
             onAbort()
           }
-          return yield* Effect.raceFirst(
-            Deferred.await(waiter).pipe(Effect.as<"woken">("woken")),
-            Deferred.await(abortDeferred).pipe(Effect.as<"aborted">("aborted")),
+          return yield* awaitUntilWallClock(
+            pgGate.module.holdMillis,
+            Effect.raceFirst(
+              Deferred.await(waiter).pipe(Effect.as<"woken">("woken")),
+              Deferred.await(abortDeferred).pipe(Effect.as<"aborted">("aborted")),
+            ),
           ).pipe(
-            Effect.timeoutOrElse({
-              duration: pgGate.module.holdMillis,
-              orElse: () => Effect.succeed<"timeout">("timeout"),
-            }),
+            Effect.map(Option.getOrElse((): "woken" | "aborted" | "timeout" => "timeout")),
             Effect.ensuring(
               Effect.sync(() => {
                 request.signal.removeEventListener("abort", onAbort)
@@ -818,15 +838,23 @@ export const authorizeAction = (request: Request) =>
         }),
       )
 
-      if (wakeResult === "woken" && !request.signal.aborted) {
+      yield* pgGate.expireOverdue
+      if (!request.signal.aborted) {
         const updated = yield* approvals.find(approvalId)
-        if (Option.isSome(updated) && updated.value.state._tag === "Approved") {
-          return yield* tryConsumeApproved(approvalId)
-        }
-        if (Option.isSome(updated) && updated.value.state._tag === "Denied") {
-          return Response.json(
-            denyDecision(action.operation.action_id, action.operation.request_id, 403, "denied_by_person", "scro: approval was denied by the person", { approvalId, approvalUrl }),
-          )
+        if (Option.isSome(updated)) {
+          if (updated.value.state._tag === "Expired") {
+            return Response.json(
+              denyDecision(action.operation.action_id, action.operation.request_id, 403, "expired", `scro: approval ${approvalId} expired; retry to ask again`, { approvalId, approvalUrl }),
+            )
+          }
+          if (wakeResult === "woken" && updated.value.state._tag === "Approved") {
+            return yield* tryConsumeApproved(approvalId)
+          }
+          if (wakeResult === "woken" && updated.value.state._tag === "Denied") {
+            return Response.json(
+              denyDecision(action.operation.action_id, action.operation.request_id, 403, "denied_by_person", "scro: approval was denied by the person", { approvalId, approvalUrl }),
+            )
+          }
         }
       }
       return Response.json(

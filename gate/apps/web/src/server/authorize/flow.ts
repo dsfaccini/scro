@@ -41,6 +41,7 @@ import {
   type AuthorizeResponse,
   agentTime,
   allowRequestHash,
+  approvalDeadline,
   authorizeRequestBody,
   bodyHmac,
   callBodyDigest,
@@ -70,6 +71,7 @@ import { WebConfig } from "../config"
 import { bodyKey, retryKey } from "../crypto"
 import { readLocalMeta } from "../sessions"
 import { findTeardown, recordTeardownCreate, spendTeardown, type TeardownCall } from "../teardown/store"
+import { awaitUntilWallClock } from "../wall-clock"
 import type { ApprovalRecordOf, ServedGate } from "./served-gate"
 
 /**
@@ -336,12 +338,28 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           return Option.some(deny(409, "changed", `${message}\n${askAgain}`, record.id))
         }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
       }
+      const expiredResult = { value: false }
       const consumedOutcome = yield* Effect.gen(function* () {
         const refusal = yield* allowRefusal(call, decision, credential, signal, capturedVersion, record.id)
         if (refusal !== undefined) return Option.some(refusal)
         const now = yield* Clock.currentTimeMillis
-        const applied = yield* Effect.option((yield* gate.approvals).apply(record.id, { _tag: "Consume", at: now }))
-        if (Option.isNone(applied)) return Option.none<Outcome>()
+        const deadline = approvalDeadline(record.state)
+        if (deadline !== undefined && now >= deadline) {
+          expiredResult.value = true
+          return Option.some(
+            deny(403, "expired", `scro: approval ${record.id} for ${storedApprovalSummary(record, decision)} expired\nRetry to ask again.`, record.id),
+          )
+        }
+        const applied = yield* Effect.result((yield* gate.approvals).apply(record.id, { _tag: "Consume", at: now }))
+        if (Result.isFailure(applied)) {
+          if (applied.failure._tag === "DeadlinePassed") {
+            expiredResult.value = true
+            return Option.some(
+              deny(403, "expired", `scro: approval ${record.id} for ${storedApprovalSummary(record, decision)} expired\nRetry to ask again.`, record.id),
+            )
+          }
+          return Option.none<Outcome>()
+        }
         yield* (yield* Audit).record({
           kind: "approval.consume",
           gate: module.id,
@@ -358,6 +376,9 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           allow("approval", credential, { approvalId: record.id, ...(Option.isNone(createdIdPath) ? {} : { createdIdPath: createdIdPath.value }) }),
         )
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
+      if (expiredResult.value) {
+        yield* gate.expireOverdue
+      }
       if (
         Option.isSome(consumedOutcome) &&
         consumedOutcome.value._tag === "Allow" &&
@@ -575,7 +596,8 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         const woken = yield* (yield* ApprovalSignals).listen(id)
         const before = yield* store.find(id)
         if (module.holdMillis > 0 && Option.isSome(before) && before.value.state._tag === "Pending") {
-          yield* Effect.raceFirst(Deferred.await(woken), callAborted(signal)).pipe(Effect.timeoutOption(module.holdMillis))
+          yield* awaitUntilWallClock(module.holdMillis, Effect.raceFirst(Deferred.await(woken), callAborted(signal)))
+          yield* gate.expireOverdue
         }
         const after = yield* store.find(id)
         return Option.isSome(after) ? after.value : yield* Effect.die(`approval ${id} vanished`)

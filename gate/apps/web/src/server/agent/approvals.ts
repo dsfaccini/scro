@@ -21,6 +21,7 @@ import type { ApprovalRecordOf, ServedGate } from "../authorize/served-gate"
 import { WebConfig } from "../config"
 import { everyGate, Gates, type GateServices } from "../gate-registry"
 import { ApiError } from "../http"
+import { awaitUntilWallClock } from "../wall-clock"
 import { agentJson } from "./handlers"
 import type { AgentCall } from "./signature"
 
@@ -254,7 +255,7 @@ export const getApproval = (call: AgentCall, id: string) =>
       Effect.gen(function* () {
         const woken = yield* (yield* ApprovalSignals).listen(id)
         const current = yield* own(call, id)
-        if (current.pending) yield* Deferred.await(woken).pipe(Effect.timeoutOption(wait * 1000))
+        if (current.pending) yield* awaitUntilWallClock(wait * 1000, Deferred.await(woken))
       }),
     )
     return agentJson((yield* own(call, id)).view)

@@ -42,6 +42,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/slack"
 	"github.com/dsfaccini/scro/proxy/internal/ssbroker"
 	"github.com/dsfaccini/scro/proxy/internal/uds"
+	"github.com/dsfaccini/scro/proxy/internal/vault"
 	"github.com/dsfaccini/scro/proxy/internal/workspace"
 )
 
@@ -291,6 +292,7 @@ type Client struct {
 	endpoint string
 	secret   config.Secret
 	timeout  time.Duration
+	clock    vault.Clock
 	http     *http.Client
 	records  Recorder
 	// bodyKey keys each record's body HMAC.
@@ -527,7 +529,7 @@ func (c *Client) Authorize(ctx context.Context, r Request) (d Decision, err erro
 		// The record of a call the table already evicted has nothing to mark.
 		defer func() { _ = c.records.Answered(r.RequestID, outcome(d, err)) }()
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, c.clk(), c.timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -728,7 +730,7 @@ func (c *Client) reportOutcome(ctx context.Context, what, path, requestID string
 	if timeout <= 0 || timeout > 10*time.Second {
 		timeout = 10 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := vault.WithSuspendTimeout(ctx, c.clk(), timeout)
 	defer cancel()
 	endpoint := strings.TrimSuffix(c.endpoint, "/v1/authorize") + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
@@ -765,6 +767,13 @@ func recordHeaders(h map[string]string) map[string]string {
 		}
 	}
 	return out
+}
+
+func (c *Client) clk() vault.Clock {
+	if c != nil && c.clock != nil {
+		return c.clock
+	}
+	return vault.SystemClock()
 }
 
 // outcome is what an authorize call returned, for the request table.

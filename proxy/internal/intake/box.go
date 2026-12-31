@@ -131,7 +131,7 @@ type Result struct {
 
 // Options wires a Box. Unlocked is required.
 type Options struct {
-	// Now is the clock; nil means time.Now.
+	// Now is the clock; nil means time.Now().Round(0).
 	Now func() time.Time
 	// Unlocked reports whether the vault is unlocked. An intake lives only
 	// while it is: a locked vault closes it.
@@ -169,7 +169,7 @@ func NewBox(o Options) (*Box, error) {
 		return nil, errors.New("intake: Options.Unlocked is required")
 	}
 	if o.Now == nil {
-		o.Now = time.Now
+		o.Now = func() time.Time { return time.Now().Round(0) }
 	}
 	if o.Rand == nil {
 		o.Rand = rand.Reader
@@ -185,7 +185,7 @@ func (b *Box) liveLocked() *intake {
 		return nil
 	}
 	switch {
-	case !b.o.Now().Before(c.expiresAt):
+	case !b.o.Now().Round(0).Before(c.expiresAt):
 		b.closeLocked("expired")
 		return nil
 	case !b.o.Unlocked():
@@ -268,7 +268,7 @@ func (b *Box) Open(publicKey []byte) (Opened, error) {
 		id:        slices.Clone(raw[:IDSize]),
 		code:      string(code),
 		publicKey: slices.Clone(publicKey),
-		expiresAt: b.o.Now().Add(TTL),
+		expiresAt: b.o.Now().Round(0).Add(TTL),
 		state:     Open,
 	}
 	return Opened{ID: slices.Clone(b.cur.id), Code: b.cur.code, ExpiresAt: b.cur.expiresAt}, nil
@@ -389,7 +389,7 @@ func (b *Box) Upload(code string, u Upload) error {
 		return err
 	}
 	u.Enc, u.Ciphertext = bytes.Clone(u.Enc), bytes.Clone(u.Ciphertext)
-	c.state, c.upload, c.uploadedAt = next, &u, b.o.Now()
+	c.state, c.upload, c.uploadedAt = next, &u, b.o.Now().Round(0)
 	return nil
 }
 

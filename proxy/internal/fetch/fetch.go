@@ -200,7 +200,7 @@ func New(cfg Config) (*Handler, error) {
 		return nil, errors.New("fetch: Credentials, Tokens, Vault, Audit, Passkeys, VaultStates and Requests are required")
 	}
 	if cfg.Now == nil {
-		cfg.Now = time.Now
+		cfg.Now = func() time.Time { return time.Now().Round(0) }
 	}
 	perMinute := map[string]int{}
 	for id, g := range cfg.Gates {

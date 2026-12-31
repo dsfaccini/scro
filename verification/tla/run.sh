@@ -193,4 +193,26 @@ cp "$(dirname "$0")"/*.tla "$work_dir"
     for predicate in NoTeardown NoLostReportAsks NoFailedCreateAsks NoSecondDeleteAsks NoEndBeforeReport; do
         witness TrackedTeardown 'Fault = "none"' "$predicate"
     done
+
+    check SuspendDeadline SuspendDeadlineGuarded 'Fault = "none"' 0 'Model checking completed. No error has been found.' \
+        NoOverdueOpenOrWriteOnWake NoExtensionOnBackwardClockStep NoFreshHoldBudgetOnWake NoOverdueApprovalConsume SleepDoesNotTriggerRestartExpiry
+    check SuspendDeadline SuspendDeadline_monoOnlyVault 'Fault = "monoOnlyVault"' 12 \
+        'Error: Invariant NoOverdueOpenOrWriteOnWake is violated.' NoOverdueOpenOrWriteOnWake
+    check SuspendDeadline SuspendDeadline_wallOnlyVault 'Fault = "wallOnlyVault"' 12 \
+        'Error: Invariant NoExtensionOnBackwardClockStep is violated.' NoExtensionOnBackwardClockStep
+    check SuspendDeadline SuspendDeadline_freshHoldAfterSleep 'Fault = "freshHoldAfterSleep"' 12 \
+        'Error: Invariant NoFreshHoldBudgetOnWake is violated.' NoFreshHoldBudgetOnWake
+    check SuspendDeadline SuspendDeadline_skipConsumeDeadline 'Fault = "skipConsumeDeadline"' 12 \
+        'Error: Invariant NoOverdueApprovalConsume is violated.' NoOverdueApprovalConsume
+    check SuspendDeadline SuspendDeadline_sleepTriggersRestart 'Fault = "sleepTriggersRestart"' 12 \
+        'Error: Invariant SleepDoesNotTriggerRestartExpiry is violated.' SleepDoesNotTriggerRestartExpiry
+    for predicate in \
+        WitnessNormalUnlockApproveConsume \
+        WitnessSleepPastVaultExpiryLocksBeforeOpen \
+        WitnessBackwardNtpStillExpiresOnCont \
+        WitnessSleepWithinPendingTtlSurvivesRestartCheck \
+        WitnessHoldTimeoutAcrossSleep
+    do
+        witness SuspendDeadline 'Fault = "none"' "$predicate"
+    done
 )

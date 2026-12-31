@@ -33,6 +33,7 @@ import {
 import { Clock, Deferred, Duration, Effect, Exit, Option, Result, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import type { HeldBack } from "../authorize/served-gate"
+import { awaitUntilWallClock } from "../wall-clock"
 
 /**
  * The bound on an authorize call's account check: the fetch's own bound
@@ -111,11 +112,17 @@ const inFlight = new Map<string, { readonly done: Deferred.Deferred<Option.Optio
  */
 const check = (store: AccountCheckStore, credential: string, stamp: string, account: string, region: string) =>
   Effect.gen(function* () {
-    const read = yield* awsCallerAccount(credential, region).pipe(
-      Effect.timeoutOrElse({
-        duration: accountCheckTimeout,
-        orElse: () => Effect.fail(new AwsLookupFailed({ detail: `sts:GetCallerIdentity: no answer within ${Duration.format(accountCheckTimeout)}` })),
-      }),
+    const read = yield* awaitUntilWallClock(
+      Duration.toMillis(accountCheckTimeout),
+      awsCallerAccount(credential, region),
+    ).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () =>
+            Effect.fail(new AwsLookupFailed({ detail: `sts:GetCallerIdentity: no answer within ${Duration.format(accountCheckTimeout)}` })),
+          onSome: Effect.succeed,
+        }),
+      ),
       Effect.result,
     )
     const event = accountCheckEvent(stamp, region, yield* Clock.currentTimeMillis, read)
@@ -173,7 +180,7 @@ const mapped = (store: AccountCheckStore, call: AuthorizeRequest, entry: Credent
     const after = yield* Effect.uninterruptibleMask((restore) => {
       const running = inFlight.get(key)
       if (running !== undefined) {
-        return restore(Deferred.await(running.done).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, running.deadline - now))))).pipe(
+        return restore(awaitUntilWallClock(Math.max(0, running.deadline - now), Deferred.await(running.done))).pipe(
           Effect.flatMap(Option.match({ onNone: () => Effect.as(clear(running.done), Option.none()), onSome: Effect.succeed })),
         )
       }
