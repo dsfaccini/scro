@@ -1,9 +1,12 @@
 import { assert, describe, it } from "@effect/vitest"
 import { AuditExportCreated, AuditExportPage, AuditExportStatusReply, canonicalJson } from "@scro/core"
 import { AgentApprovals, agentPaths } from "@scro/core/github"
-import { Clock, Duration, Effect, Option, Result, Schema } from "effect"
+import { Clock, ConfigProvider, Duration, Effect, Layer, Option, Result, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { SqlClient } from "effect/sql"
+import { vi } from "vitest"
+import { ScroClient } from "../../../../cli/src/client"
+import { collectAuditExportPage } from "../../../../cli/src/operations"
 import {
   begin,
   brokerSecret,
@@ -27,13 +30,15 @@ import { Audit } from "../audit"
 import { sha256Base64Url } from "../crypto"
 import { AuditExports } from "./store"
 
-const callAgent = (
-  method: "GET" | "POST",
-  pathAndQuery: string,
-  opts: { readonly agentId: string; readonly instanceId?: string; readonly body?: unknown } = { agentId: "laptop" },
-) =>
+interface AgentCallOptions {
+  readonly agentId: string
+  readonly instanceId?: string
+  readonly body?: unknown
+}
+
+/** Signs a call as the proxy process does and sends it to the agent API, at the clock's current second. */
+const signedCall = (method: "GET" | "POST", pathAndQuery: string, opts: AgentCallOptions) =>
   Effect.gen(function* () {
-    yield* TestClock.adjust(1000)
     const bodyBytes = opts.body === undefined ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(opts.body))
     const ts = String(Math.floor((yield* Clock.currentTimeMillis) / 1000))
     const sig = agentSignature(brokerSecret, {
@@ -62,12 +67,60 @@ const callAgent = (
     )
   })
 
+const callAgent = (method: "GET" | "POST", pathAndQuery: string, opts: AgentCallOptions = { agentId: "laptop" }) =>
+  Effect.andThen(TestClock.adjust(1000), signedCall(method, pathAndQuery, opts))
+
 const BegunExport = Schema.Struct({
   ceremony_id: Schema.String,
   model: Schema.Struct({
     signed: Schema.Struct({ change: Schema.String, nonce: Schema.String }),
   }),
 })
+
+/** An approved export of `count` denied decisions, requested by `laptop`. */
+const approvedExport = (count: number) =>
+  Effect.gen(function* () {
+    const passkey = newAuthenticator()
+    yield* setUp(new TestBrowser(), passkey)
+    const audit = yield* Audit
+    for (let i = 0; i < count; i++) {
+      yield* audit.record({ kind: "decision", gate: "github", agentId: "laptop", data: { decision: "deny", reason: `denied ${i}` } })
+    }
+    const created = yield* callAgent("POST", agentPaths.auditExports, {
+      agentId: "laptop",
+      body: { reason: "Investigate denied calls", kinds: ["decisions"] },
+    }).pipe(Effect.flatMap(decode(AuditExportCreated)))
+    const begun = Schema.decodeUnknownSync(BegunExport)(
+      Result.getOrThrow(yield* begin("audit_export.begin", { export_id: created.id })),
+    )
+    const finish = yield* vaultCall("audit_export.finish", {
+      ceremony_id: begun.ceremony_id,
+      assertion: yield* tap(passkey, sha256Base64Url(begun.model.signed.change)),
+    })
+    assert.strictEqual(finish.status, 200)
+    return created.id
+  })
+
+/**
+ * Stands in for the proxy process while the scope is open: `fetch` signs each
+ * call the CLI sends and hands it to the agent API. Returns the URLs sent.
+ */
+const proxyFetch = Effect.gen(function* () {
+  const services = yield* Effect.context<Effect.Services<ReturnType<typeof signedCall>>>()
+  const sent: Array<URL> = []
+  yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      vi.stubGlobal("fetch", (target: URL) => {
+        sent.push(target)
+        return Effect.runPromiseWith(services)(signedCall("GET", `${target.pathname}${target.search}`, { agentId: "laptop" }))
+      }),
+    ),
+    () => Effect.sync(() => vi.unstubAllGlobals()),
+  )
+  return sent
+})
+
+const cliLayer = ScroClient.layer.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))))
 
 describe("self-scoped approval pagination and passkey audit exports", () => {
   it.effect("GET /v1/agent/approvals paginates with before/limit and never widens across sibling sessions", () =>
@@ -378,4 +431,63 @@ describe("self-scoped approval pagination and passkey audit exports", () => {
       assert.strictEqual(expiredStatus.status, "expired")
     }).pipe(Effect.provide(worldLayer(world)))
   })
+
+  it.effect("the CLI collects every page of an approved export through ScroClient, which adds a nonce to each call", () =>
+    Effect.gen(function* () {
+      const id = yield* approvedExport(3)
+      yield* TestClock.adjust(1000)
+      const sent = yield* proxyFetch
+      const collect = (cursor?: string) => collectAuditExportPage({ id, cursor, limit: 2 }).pipe(Effect.provide(cliLayer))
+
+      const first = yield* collect()
+      assert.strictEqual(first.rows.length, 2)
+      assert.strictEqual(first.collected, false)
+      assert.isString(first.next)
+
+      // The same page again in the same second: only the nonce keeps it from being refused as a replay.
+      assert.deepStrictEqual((yield* collect()).rows, first.rows)
+
+      const last = yield* collect(first.next ?? "")
+      assert.strictEqual(last.rows.length, 1)
+      assert.strictEqual(last.collected, true)
+      assert.strictEqual(last.next, null)
+
+      const nonces = sent.map((url) => url.searchParams.get("nonce"))
+      assert.strictEqual(nonces.length, 3)
+      assert.isFalse(nonces.includes(null))
+      assert.strictEqual(new Set(nonces).size, 3)
+    }).pipe(Effect.scoped, Effect.provide(worldLayer(new TestWorld()))),
+  )
+
+  it.effect("/data ignores a nonce and refuses every other parameter it does not know, with or without one", () =>
+    Effect.gen(function* () {
+      const id = yield* approvedExport(1)
+      const data = `${agentPaths.auditExports}/${id}/data`
+      const refused = [
+        "since=0",
+        "until=1",
+        "gate=github",
+        "gates=all",
+        "kinds=policy",
+        "agent=other",
+        "agents=all",
+        "allMachines=true",
+        "includeDenyReasons=true",
+        "afterApprovalId=apr_nonexistent00001",
+        "Nonce=abc",
+        "unknown=1",
+      ]
+      for (const param of refused) {
+        for (const query of [param, `nonce=abc&${param}`, `${param}&nonce=abc`]) {
+          assert.strictEqual((yield* callAgent("GET", `${data}?${query}`)).status, 400, query)
+        }
+      }
+      // The refusals collected nothing: the export is still there to read.
+      const res = yield* callAgent("GET", `${data}?nonce=abc&limit=500`)
+      assert.strictEqual(res.status, 200)
+      const page = yield* decode(AuditExportPage)(res)
+      assert.strictEqual(page.rows.length, 1)
+      assert.strictEqual(page.collected, true)
+    }).pipe(Effect.provide(worldLayer(new TestWorld()))),
+  )
 })
