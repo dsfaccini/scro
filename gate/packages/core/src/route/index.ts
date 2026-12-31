@@ -134,13 +134,17 @@ const parseHttpsUrl = (raw: string): { readonly host: string; readonly hostname:
   return { host, hostname, pathname, query: m[3] }
 }
 
-const routeTitles: Readonly<Record<Exclude<ParsedRoute["kind"], "polar">, string>> = {
+const routeTitles: Readonly<Record<Exclude<ParsedRoute["kind"], "polar" | "generic">, string>> = {
   "tailscale.device.delete": "Delete a Tailscale device",
   "tailscale.device.expire": "Expire a Tailscale device's key",
   "hetzner.server.delete": "Delete a Hetzner server",
   "npm.trust.add": "Add an npm trusted publisher",
   "npm.trust.remove": "Remove an npm trusted publisher",
-  generic: "API request",
+}
+
+const genericRouteTitle = (method: string | undefined): string => {
+  const token = method?.trim().toUpperCase()
+  return token !== undefined && /^[A-Z][A-Z0-9-]{0,15}$/.test(token) ? `${token} request` : "API request"
 }
 
 const npmTrustCall = (
@@ -214,8 +218,13 @@ const parseRouteCall = (call: Pick<AuthorizeRequest, "method" | "url">): Result.
   return routeAt(segments, "generic")
 }
 
-const routeTitle = (parsed: ParsedRoute | undefined): string =>
-  parsed?.polar?.route.title ?? routeTitles[parsed === undefined || parsed.kind === "polar" ? "generic" : parsed.kind]
+const routeTitle = (parsed: ParsedRoute | undefined): string => {
+  if (parsed?.polar !== undefined) return parsed.polar.route.title
+  if (parsed === undefined || parsed.kind === "polar" || parsed.kind === "generic") {
+    return genericRouteTitle(parsed?.method)
+  }
+  return routeTitles[parsed.kind]
+}
 
 const hasBody = (call: AuthorizeRequest): boolean => authorizeRequestBody(call).length > 0 || call.body_truncated || call.body_streamed === true
 

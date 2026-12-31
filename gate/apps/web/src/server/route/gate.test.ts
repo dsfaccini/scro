@@ -189,14 +189,14 @@ describe("the generic route gate", () => {
       const [id = ""] = yield* pendingApprovals(browser)
       const detail = yield* approvalDetail(browser, id)
       assert.strictEqual(detail.summary, summary)
-      assert.strictEqual(detail.view[0]?.title, "API request")
+      assert.strictEqual(detail.view[0]?.title, "POST request")
       assert.isTrue(detail.view[0]?.items.some((item) => item.label === "Path" && item.style === "code"))
       const reply = yield* vaultCall("approval.begin", { approval_id: id })
       assert.strictEqual(reply.status, 200)
       const { model } = yield* decode(Schema.Struct({ model: Schema.Struct({ view: Schema.Array(Schema.Struct({ title: Schema.String })) }) }))(reply)
-      assert.strictEqual(model.view[0]?.title, "API request")
+      assert.strictEqual(model.view[0]?.title, "POST request")
       assert.deepStrictEqual(world.sent.filter((request) => request.url === ntfyUrl).map((request) => request.body), [
-        `API request: "${summary}"`,
+        `POST request: "${summary}"`,
       ])
     }).pipe(Effect.provide(layerWith(testGate, world)))
   })
