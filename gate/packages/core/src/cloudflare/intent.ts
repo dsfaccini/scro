@@ -13,11 +13,13 @@
  * contents and destinations' hosts, never a secret's value, and the body
  * stays its HMAC.
  *
- * Also the Cloudflare `retryRequest` (§8.7): a readable multipart body, as
- * canonical JSON of its parts in order, each its name, filename, type and
- * bytes, so the random form boundary of each run drops out; and a Worker
- * upload less `assets.jwt`, the asset upload's completion token, fresh on
- * every run. A body past 64 KiB keeps `body_sha256`.
+ * Also the Cloudflare `retryRequest` (§8.7): the headers less the ones that
+ * only name the client's run; a readable JSON body as canonical JSON; a
+ * readable multipart body as canonical JSON of its parts in order, each its
+ * name, filename, type and bytes, so the random form boundary of each run
+ * drops out; and a Worker upload less `assets.jwt`, the asset upload's
+ * completion token, fresh on every run. Any other body, such as one past the
+ * preview cap or one that is not strict JSON, keeps `body_sha256`.
  */
 import { Effect, Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
@@ -140,26 +142,30 @@ const canonicalBytes = (value: JsonValue): Uint8Array | undefined => {
   return Result.isSuccess(text) ? utf8(text.success) : undefined
 }
 
-/** The Cloudflare `retryRequest`. */
-export const cloudflareRetryRequest = (call: AuthorizeRequest): RetryRequest | undefined => {
-  if (call.body_truncated) return undefined
+/** Headers that name the client or its run and change nothing Cloudflare does; every other header stays in the retry digest. */
+const ephemeralHeaders: ReadonlySet<string> = new Set(["user-agent", "wrangler-session-id"])
+
+const retryHeaders = (headers: AuthorizeRequest["headers"]): AuthorizeRequest["headers"] =>
+  Object.fromEntries(Object.entries(headers).filter(([name]) => !ephemeralHeaders.has(name.toLowerCase())))
+
+/** The Cloudflare `retryRequest`: a body scro cannot read whole stays `undefined`, so its `body_sha256` stands. */
+export const cloudflareRetryRequest = (call: AuthorizeRequest): RetryRequest => {
+  const headers = retryHeaders(call.headers)
+  const asSent: RetryRequest = { headers, body: undefined }
+  if (call.body_truncated) return asSent
   const read = caught(() => readRequest(call))
-  if (Result.isFailure(read)) return undefined
+  if (Result.isFailure(read)) return asSent
   const { body } = read.success
-  if (body._tag === "Json") {
-    const value = withoutJwt(body.value)
-    const bytes = value === body.value ? undefined : canonicalBytes(value)
-    return bytes === undefined ? undefined : { headers: call.headers, body: bytes }
-  }
-  if (body._tag !== "Form") return undefined
+  if (body._tag === "Json") return { headers, body: canonicalBytes(withoutJwt(body.value)) }
+  if (body._tag !== "Form") return asSent
   const form = caught(() => readForm(body))
-  if (Result.isFailure(form) || form.success.cut) return undefined
+  if (Result.isFailure(form) || form.success.cut) return asSent
   const parts: Array<JsonValue> = []
   for (const p of form.success.parts) {
     const metadata = p.name === "metadata" ? parseStrictJson(p.bytes) : undefined
-    if (metadata !== undefined && Result.isFailure(metadata)) return undefined
+    if (metadata !== undefined && Result.isFailure(metadata)) return asSent
     const bytes = metadata === undefined ? p.bytes : canonicalBytes(withoutJwt(metadata.success))
-    if (bytes === undefined) return undefined
+    if (bytes === undefined) return asSent
     parts.push({
       name: p.name,
       ...(p.filename === undefined ? {} : { filename: p.filename }),
@@ -168,8 +174,8 @@ export const cloudflareRetryRequest = (call: AuthorizeRequest): RetryRequest | u
     })
   }
   const digest = canonicalBytes({ form: parts })
-  // The boundary is the one header value each run draws afresh.
-  return digest === undefined ? undefined : { headers: { ...call.headers, "content-type": "multipart/form-data" }, body: digest }
+  // The boundary is the one part of the content type each run draws afresh.
+  return digest === undefined ? asSent : { headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, name.toLowerCase() === "content-type" ? "multipart/form-data" : value])), body: digest }
 }
 
 // ---------------------------------------------------------------- findings and loophole warnings

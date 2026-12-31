@@ -152,7 +152,9 @@ describe("one yes for several Workers", () => {
     await card.getByText("Billing is not a Worker name.").waitFor()
     const many = Array.from({ length: 17 }, (_, i) => `worker-with-a-rather-long-name-for-a-phone-${i}`)
     await card.getByLabel("Other Workers, by name").fill(["billing", ...many].join(" "))
-    // An allow of tails endorses each name, and a deploy of it still asks.
+    // An allow of tails endorses each name, and a deploy of it still asks; worker.delete is not offered on this card.
+    const actionOptions = await card.getByLabel("Action").locator("option").allTextContents()
+    assert.notInclude(actionOptions, "worker.delete")
     await card.getByLabel("Mode").selectOption("allow")
     await card.getByLabel("Action").selectOption("worker.tail")
     await card.getByRole("button", { name: "Review changes" }).tap()

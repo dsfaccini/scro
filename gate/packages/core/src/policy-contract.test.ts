@@ -162,7 +162,7 @@ const contracts: ReadonlyArray<PolicyContractEntry> = [
     gate: "route",
     isValid: Schema.is(RoutePolicy),
     base: routeDefaultPolicy,
-    invalidOverride: { action: "route.call", cap: { minutes: 5, uses: 1 } },
+    invalidOverride: { action: "route.call", cap: { minutes: 61, uses: 10 } },
     duplicateOverride: { action: "route.call", cap: "none" },
   },
 ]

@@ -137,6 +137,41 @@ describe("a Cloudflare approval's options", () => {
     }).pipe(Effect.provide(layer())),
   )
 
+  const zoneWidths = [
+    [
+      "a DNS record",
+      { method: "POST", url: `${Z}/dns_records`, body: { name: "pr-12.example.com", type: "A", content: "198.51.100.4" } },
+      [
+        ["recordPrefix", "pr-*", "do dns.record_write (any operation) on any DNS name starting with pr- (example.com) of type A", "write any DNS name starting with pr- (example.com) of type A", undefined],
+        ["anyInZone", "Any A record", "do dns.record_write (any operation) on any DNS record in zone example.com of type A", "write any DNS record in zone example.com of type A", "warning"],
+      ],
+    ],
+    [
+      "a security setting",
+      { method: "PATCH", url: `${Z}/settings/ssl`, body: { value: "strict" } },
+      [["anyInZone", "Any security setting", "do security.write (any operation) on any security setting in zone example.com", "change any security setting in zone example.com", "warning"]],
+    ],
+    [
+      "a ruleset",
+      { method: "PATCH", url: `${Z}/rulesets/rs_1/rules/r_1`, body: { enabled: false } },
+      [["anyInZone", "Any ruleset", "do security.write (any operation) on any ruleset in zone example.com", "manage any ruleset in zone example.com", "warning"]],
+    ],
+  ] as const
+  for (const [what, sent, expected] of zoneWidths) {
+    it.effect(`says how far each wider grant on ${what} reaches in its zone`, () =>
+      Effect.gen(function* () {
+        const { browser } = yield* signedIn
+        yield* Effect.forkChild(flow.decide(cloudflareCall(sent), new AbortController().signal))
+        const [id = ""] = yield* pendingApprovals(browser)
+        const { options } = yield* approvalDetail(browser, id)
+        assert.deepStrictEqual(
+          options?.forAWhile?.widths.slice(2).map((w) => [w.key, w.chip, w.reach, sentenceText(w.parts ?? []), w.tone]),
+          expected.map((row) => [...row]),
+        )
+      }).pipe(Effect.provide(layer())),
+    )
+  }
+
   it.effect("#223: exposes ruleset_phase resource chips and grant options on approval detail", () =>
     Effect.gen(function* () {
       const { browser } = yield* signedIn
@@ -148,7 +183,7 @@ describe("a Cloudflare approval's options", () => {
       assert.isTrue((rulesetDetail.targetChips ?? []).some((c) => c.label === "Zone" && c.text === "example.com"))
       assert.deepStrictEqual(
         rulesetDetail.options?.forAWhile?.widths.map((w) => w.key),
-        ["exact", "anyOperation"],
+        ["exact", "anyOperation", "anyInZone"],
       )
       assert.strictEqual(
         rulesetDetail.options?.forAWhile?.widths.find((w) => w.key === "exact")?.reach,

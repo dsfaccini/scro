@@ -1,14 +1,17 @@
 // The generic "route" gate through the authorize flow (docs/design/credential-prompts.md
 // §6): Tailscale device delete holds 90 s,
 // opens a "This request only" approval (no grant, no Stop asking), lets the
-// approved request through once; failed lookups deny as unreviewable without
+// approved request through once; a route the gate does not know may get a
+// timed grant (C-route-grants); failed lookups deny as unreviewable without
 // opening an approval; Hetzner server delete flags the scro VM's own IP as
 // danger; GET /api/policy?gate=route returns 404.
 import { type AuthorizeRequest, AuthorizeRequest as AuthorizeRequestSchema, renderBounds } from "@scro/core"
 import { routeGateId, type RouteGateTypes, RouteLookupFailed, RouteResolver } from "@scro/core/route"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Fiber, Layer, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { utf8 } from "../../../../../packages/core/src/digest"
+import { wrongSelections } from "../../../test/approval-picks"
 import { approvalDetail, approve, begin, callFor, decode, newAuthenticator, ntfyUrl, pendingApprovals, queue, runOutHold, setUp, TestBrowser, TestWorld, vaultCall, worldLayer } from "../../../test/harness"
 import type { ServedGate } from "../authorize/served-gate"
 import { handlerFor } from "../authorize/flow"
@@ -48,6 +51,13 @@ const decide = (testGate: ServedGate<RouteGateTypes, GateServices>, call: Author
     const { outcome } = yield* flow.decide(call, signal)
     return yield* flow.answer(call, outcome)
   })
+
+/** A call the agent stopped waiting for: it opens or joins an approval and is refused at once. */
+const ask = (testGate: ServedGate<RouteGateTypes, GateServices>, call: AuthorizeRequest) => {
+  const aborted = new AbortController()
+  aborted.abort()
+  return decide(testGate, call, aborted.signal)
+}
 
 const signedIn = Effect.gen(function* () {
   const browser = new TestBrowser()
@@ -106,6 +116,65 @@ describe("the generic route gate", () => {
     }).pipe(Effect.provide(layerWith(testGate)))
   })
 
+  it.effect("offers a grant on an ask rule's pattern, spends it on siblings, and asks again past its uses or its minutes", () => {
+    const testGate = makeTestRouteGate(RouteResolver.of({ fetch: () => Effect.die("no lookup"), selfAddresses: Effect.succeed([]) }))
+    const instances = "DELETE api.example.com/v2/instances/*"
+    const callOf = (path: string, askRule = instances, body = "") => routeCall("DELETE", `https://api.example.com${path}`, "example-key", askRule, body)
+    const send = (path: string) => decide(testGate, callOf(path))
+    return Effect.gen(function* () {
+      const { browser, phone } = yield* signedIn
+      assert.strictEqual((yield* ask(testGate, callOf("/v2/instances/i-1"))).decision, "deny")
+      const [id = ""] = yield* pendingApprovals(browser)
+      // Waits on the same grant: approving it lets this one through too.
+      assert.strictEqual((yield* ask(testGate, callOf("/v2/instances/i-2"))).decision, "deny")
+
+      const detail = yield* approvalDetail(browser, id)
+      assert.isNull(detail.options?.stopAsking ?? null)
+      assert.deepStrictEqual(detail.options?.forAWhile?.widths.map((w) => [w.key, w.chip]), [
+        ["exact", "This exact request"],
+        ["rulePattern", "api.example.com/v2/instances/*"],
+      ])
+      assert.isNull(detail.options?.forAWhile?.preselected ?? null)
+
+      // Past the cap, the gate refuses the signed grant.
+      assert.notStrictEqual((yield* approve(browser, phone, id, { minutes: 61, uses: 3, width: "rulePattern" })).status, 200)
+      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 30, uses: 3, width: "rulePattern" })).status, 200)
+      assert.deepStrictEqual((yield* queue(browser)).agents, [])
+
+      // The approved request rides its approval; the grant's uses go to the others.
+      for (const path of ["/v2/instances/i-1", "/v2/instances/i-2", "/v2/instances/i-3"]) {
+        const answer = yield* send(path)
+        assert.strictEqual(answer.decision, "allow", path)
+        if (answer.decision === "allow") assert.strictEqual(answer.credential_id, "example-key")
+      }
+      for (const [path, askRule, body] of [
+        ["/v2/snapshots/s-1", "DELETE api.example.com/v2/snapshots/*", ""],
+        ["/v2/instances/i-4?force=true", instances, ""],
+        ["/v2/instances/i-4", instances, "{}"],
+        ["/v2/instances/i-4", "DELETE api.example.com/v2/**", ""],
+      ] as const) {
+        assert.strictEqual((yield* ask(testGate, callOf(path, askRule, body))).decision, "deny", `${path} ${askRule} ${body}`)
+      }
+      assert.strictEqual((yield* send("/v2/instances/i-4")).decision, "allow")
+      assert.strictEqual((yield* ask(testGate, callOf("/v2/instances/i-5"))).decision, "deny", "the uses are spent")
+    }).pipe(Effect.provide(layerWith(testGate)))
+  })
+
+  it.effect("ends a grant at its minutes", () => {
+    const testGate = makeTestRouteGate(RouteResolver.of({ fetch: () => Effect.die("no lookup"), selfAddresses: Effect.succeed([]) }))
+    const callOf = (name: string) => routeCall("DELETE", `https://api.example.com/v2/instances/${name}`, "example-key", "DELETE api.example.com/v2/instances/*")
+    return Effect.gen(function* () {
+      const { browser, phone } = yield* signedIn
+      yield* ask(testGate, callOf("i-1"))
+      const [id = ""] = yield* pendingApprovals(browser)
+      assert.strictEqual((yield* approve(browser, phone, id, { minutes: 15, uses: 10, width: "rulePattern" })).status, 200)
+      yield* TestClock.adjust("14 minutes")
+      assert.strictEqual((yield* decide(testGate, callOf("i-2"))).decision, "allow")
+      yield* TestClock.adjust("1 minute")
+      assert.strictEqual((yield* ask(testGate, callOf("i-3"))).decision, "deny")
+    }).pipe(Effect.provide(layerWith(testGate)))
+  })
+
   it.effect("uses a system heading and quotes a printable route longer than the heading limit", () => {
     const world = new TestWorld()
     const testGate = makeTestRouteGate(RouteResolver.of({ fetch: () => Effect.die("no lookup"), selfAddresses: Effect.succeed([]) }))
@@ -135,15 +204,9 @@ describe("the generic route gate", () => {
   it.effect("keeps no body text, names the body before the tap, and a yes lets no other body through", () => {
     const testGate = makeTestRouteGate(RouteResolver.of({ fetch: () => Effect.die("no lookup"), selfAddresses: Effect.succeed([]) }))
     const post = (body: string) => routeCall("POST", "https://api.example.com/v1/members", "example-key", "POST api.example.com/v1/members", body)
-    const ask = (body: string) =>
-      Effect.gen(function* () {
-        const aborted = new AbortController()
-        aborted.abort()
-        return yield* decide(testGate, post(body), aborted.signal)
-      })
     return Effect.gen(function* () {
       const { browser, phone } = yield* signedIn
-      yield* ask('{"role":"reader"}')
+      yield* ask(testGate, post('{"role":"reader"}'))
       const [id = ""] = yield* pendingApprovals(browser)
       const detail = yield* approvalDetail(browser, id)
       assert.notInclude(detail.intent, "reader")
@@ -154,7 +217,7 @@ describe("the generic route gate", () => {
       assert.include(begun.success.model.signed.change, '"value":"the body"')
 
       assert.strictEqual((yield* approve(browser, phone, id)).status, 200)
-      assert.strictEqual((yield* ask('{"role":"owner"}')).decision, "deny")
+      assert.strictEqual((yield* ask(testGate, post('{"role":"owner"}'))).decision, "deny")
       assert.strictEqual((yield* decide(testGate, post('{"role":"reader"}'))).decision, "allow")
     }).pipe(Effect.provide(layerWith(testGate)))
   })
@@ -218,6 +281,33 @@ describe("the generic route gate", () => {
 
       const policyReply = yield* browser.get(getPolicy, "/api/policy?gate=route")
       assert.strictEqual(policyReply.status, 404)
+    }).pipe(Effect.provide(layerWith(testGate)))
+  })
+
+  it.effect("escapes invisible query characters in requestSentence and keeps every approval sentence picker consistent", () => {
+    const testGate = makeTestRouteGate(RouteResolver.of({ fetch: () => Effect.die("no lookup"), selfAddresses: Effect.succeed([]) }))
+    return Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const cases = [
+        routeCall("DELETE", "https://api.example.com/v2/instances/i-1", "example-key", "DELETE api.example.com/v2/instances/*"),
+        routeCall("DELETE", "https://api.example.com/v2/instances/exact-1", "example-key", "DELETE api.example.com/v2/instances/exact-1"),
+        routeCall("POST", "https://api.example.com/v2/instances/i-1/halt?mode=soft\u202e&x=1", "example-key", "POST api.example.com/v2/instances/*/halt", '{"ok":true}'),
+        routeCall("POST", "https://registry.npmjs.org/-/package/left-pad/trust", "npm-key", "POST registry.npmjs.org/-/package/*/trust", "{}"),
+      ] as const
+      for (const call of cases) {
+        yield* ask(testGate, call)
+      }
+      const ids = yield* pendingApprovals(browser)
+      assert.lengthOf(ids, cases.length)
+      for (const id of ids) {
+        const detail = yield* approvalDetail(browser, id)
+        assert.deepStrictEqual(wrongSelections(detail), [], detail.summary)
+        if (detail.intent.includes("\\u202e") || detail.intent.includes("\u202e")) {
+          const sentence = (detail.parts ?? []).map((p) => p.text).join("")
+          assert.notInclude(sentence, "\u202e")
+          assert.include(sentence, "⟨U+202E⟩")
+        }
+      }
     }).pipe(Effect.provide(layerWith(testGate)))
   })
 })

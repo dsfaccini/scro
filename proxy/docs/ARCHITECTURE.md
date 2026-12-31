@@ -2861,7 +2861,8 @@ The wire format is `docs/seam.md` §4, §5, §7, §8, §9, §10 and §11.
   ephemeral token (`docs/design/jwt-trust.md`).
 - The proxy drops every client `X-Scro-*` header, adds the machine name, the
   agent address (`X-Scro-Agent-Addr`, the connection's peer IP), the
-  machine token's stored credentials with a gate
+  machine token's stored credentials with a gate plus `route:id` for stored
+  ungated credentials with ask rules
   (`X-Scro-Agent-Credentials`, sorted `gate:id` pairs), for an ephemeral
   token its instance id (`X-Scro-Instance-Id`), a timestamp and an
   HMAC signature keyed with the seam secret over all of them

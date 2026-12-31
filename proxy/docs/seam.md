@@ -870,8 +870,9 @@ after the machine name (`proxy/docs/formats.md`, "Agent signature";
 `docs/design/jwt-trust.md` §3; `docs/design/hardware-machine-identity.md`).
 
 `X-Scro-Agent-Credentials` carries the calling token's stored credentials that
-carry a gate, as sorted, unique `gate:id` pairs joined by `,`, or empty when
-none. The gate process answers 401 to a call
+carry a gate, plus `route:id` for stored ungated credentials with ask rules, as
+sorted, unique `gate:id` pairs joined by `,`, or empty when none. The gate
+process answers 401 to a call
 without `X-Scro-Agent-Addr` or `X-Scro-Agent-Credentials`, and to a
 missing, bad, repeated or more than 60 s old signature, and serves only the
 signed agent's own proposals and approvals: an instance's own approvals for a

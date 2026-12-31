@@ -933,7 +933,7 @@ On a request to an agent host the proxy adds:
 |---|---|
 | `X-Scro-Agent-Id` | the machine token's machine name |
 | `X-Scro-Agent-Addr` | `agent_addr`, the agent connection's peer IP (see below) |
-| `X-Scro-Agent-Credentials` | sorted, unique `gate:id` pairs joined by `,` for the token's stored credentials that carry a gate; empty when none |
+| `X-Scro-Agent-Credentials` | sorted, unique `gate:id` pairs joined by `,` for the token's stored credentials that carry a gate, plus `route:id` for stored ungated credentials with ask rules; empty when none |
 | `X-Scro-Instance-Id` | the ephemeral token's or forwarder session's verified `instance_id` (`docs/design/jwt-trust.md` §3, `docs/design/hardware-machine-identity.md`); absent for an unscoped machine token |
 | `X-Scro-Timestamp` | Unix seconds, decimal |
 | `X-Scro-Signature` | `hex(HMAC-SHA256(key, msg))` |

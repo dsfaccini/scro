@@ -71,7 +71,7 @@ export const readBody = <T>(schema: Schema.Decoder<T>, call: AgentCall) =>
 const proposalUrl = (origin: string, id: string) => `${origin}/proposals/${encodeURIComponent(id)}`
 
 const GrantScopeRecord = Schema.Record(Schema.String, Schema.Unknown)
-const McpGrantCredential = Schema.Struct({ credential: Schema.NonEmptyString })
+const ScopedGrantCredential = Schema.Struct({ credential: Schema.NonEmptyString })
 
 const activeBlockInfo = (call: AgentCall, origin: string, now: number) =>
   Effect.gen(function* () {
@@ -454,8 +454,9 @@ export const listProposals = (call: AgentCall) =>
 /**
  * GET /v1/agent/grants[?gate=…]: active timed grants covering the calling
  * agent/session (machine-wide grants plus grants scoped to the caller's own
- * session group / run), filtered strictly to gates and (for `mcp`) credentials
- * held by the calling token (`X-Scro-Agent-Credentials`), soonest-expiring first.
+ * session group / run), filtered strictly to gates and (for `mcp` and `route`)
+ * credentials held by the calling token (`X-Scro-Agent-Credentials`),
+ * soonest-expiring first.
  */
 export const listGrants = (call: AgentCall) =>
   Effect.gen(function* () {
@@ -469,6 +470,7 @@ export const listGrants = (call: AgentCall) =>
     }
     const heldGates = new Set(call.credentials.map((c) => c.gate))
     const heldMcpCreds = new Set(call.credentials.filter((c) => c.gate === "mcp").map((c) => c.id))
+    const heldRouteCreds = new Set(call.credentials.filter((c) => c.gate === "route").map((c) => c.id))
     const now = yield* Clock.currentTimeMillis
     const callerGroup = groupOf(call.instanceId)
     const perGate = yield* everyGate((gate) =>
@@ -479,9 +481,10 @@ export const listGrants = (call: AgentCall) =>
             (active) =>
               active
                 .filter((grant) => {
-                  if (gate.module.id !== "mcp") return true
-                  const decoded = Schema.decodeUnknownOption(McpGrantCredential)(grant.scope)
-                  return Option.isSome(decoded) && heldMcpCreds.has(decoded.value.credential)
+                  if (gate.module.id !== "mcp" && gate.module.id !== "route") return true
+                  const held = gate.module.id === "mcp" ? heldMcpCreds : heldRouteCreds
+                  const decoded = Schema.decodeUnknownOption(ScopedGrantCredential)(grant.scope)
+                  return Option.isSome(decoded) && held.has(decoded.value.credential)
                 })
                 .map(
                   (grant): AgentGrant => ({

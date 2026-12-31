@@ -97,9 +97,10 @@ export const selectionOf = <T extends GateTypes, R>(gate: ServedGate<T, R>, reco
     const dimension = gate.module.observableDimensions?.find((d) => d.dimension === axis?.dimension)
     if (selection === undefined || axis === null || dimension === undefined) return null
     const pending = yield* (yield* gate.approvals).listByAgent(record.agentId, "pending")
+    const namedBy = (other: T["intent"]) => dimension.ofWaiting?.(other, record.intent) ?? dimension.ofIntent(other)
     const waiting = new Set(
       pending.flatMap((other) =>
-        other.id === record.id ? [] : dimension.ofIntent(other.intent).flatMap((v) => (v.partition === axis.partition ? [v.value] : [])),
+        other.id === record.id ? [] : namedBy(other.intent).flatMap((v) => (v.partition === axis.partition ? [v.value] : [])),
       ),
     )
     const known = [...new Set([...waiting, ...(yield* observedIn(gate.module.id, axis))])]

@@ -3,7 +3,7 @@
   "cases": [
     {
       "name": "approval-once",
-      "note": "Approve once: a merge whose offer holds grants for any PR into its base; the person picks none, so the page signs null as the grant.",
+      "note": "Approve once: a merge of a PR that changes a sensitive path offers no grant and says why, so the page signs null as the grant.",
       "verdict": "valid",
       "model": {
         "v": 1,
@@ -11,7 +11,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":true}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -49,8 +49,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -131,75 +141,18 @@
             "label": "First time",
             "text": "laptop-claude has not merged in octo/hello before.",
             "tone": "warning"
+          },
+          {
+            "label": "No grant",
+            "text": "a merge grant never covers a PR that changes CI, build or dependency files",
+            "tone": "info"
           }
         ],
-        "grant": {
-          "action": "pr.merge",
-          "cap": {
-            "minutes": 1440,
-            "uses": 100
-          },
-          "choices": [
-            {
-              "width": "anyPr",
-              "label": "Merge any PR into main of octo/hello. Still asks: PRs that change CI, build or dependency files, PRs from forks",
-              "tone": "warning",
-              "scope": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
-              "view": [
-                {
-                  "ref": "/action",
-                  "label": "Action",
-                  "style": "code"
-                },
-                {
-                  "ref": "/agentId",
-                  "label": "Machine name",
-                  "style": "code"
-                },
-                {
-                  "ref": "/repo",
-                  "label": "Repository",
-                  "style": "code"
-                },
-                {
-                  "ref": "/wholeRepo",
-                  "label": "Any target in the repo",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/base",
-                  "label": "Base branch",
-                  "style": "code"
-                },
-                {
-                  "ref": "/targets/sensitive",
-                  "label": "Covers changes to sensitive paths",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/targets/fork",
-                  "label": "Covers PRs from forks",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/minutes",
-                  "label": "Minutes",
-                  "style": "plain"
-                },
-                {
-                  "ref": "/limit/uses",
-                  "label": "Uses",
-                  "style": "plain"
-                }
-              ]
-            }
-          ],
-          "chosen": null
-        }
+        "grant": null
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "dqxMzDyJRt7K-0nZcju-hnoiSa7QL-6KUqyj359V9Zk",
+      "challenge": "hAucW7aLDtNWL2KooxqELU1vqsOjKekf4wZrs2uqB_k",
       "rows": [
         {
           "doc": "change",
@@ -252,10 +205,26 @@
         {
           "doc": "change",
           "section": "Merge a PR, pinned to its head SHA",
+          "label": "Head branch's repository",
+          "ref": "/actions/0/targets/headRepo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
           "label": "Head commit",
           "ref": "/actions/0/targets/headSha",
           "style": "code",
           "value": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Changes a sensitive path",
+          "ref": "/actions/0/targets/sensitive",
+          "style": "code",
+          "value": "true"
         },
         {
           "doc": "change",
@@ -485,7 +454,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"},{\"key\":\"issue:octo/hello#19:title\",\"label\":\"Issue #19 title\",\"text\":\"Fetched fixture title\"},{\"key\":\"deployment:2:description\",\"label\":\"Mutation 2: Deployment description\",\"text\":\"Supplied fixture description\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"},{\"key\":\"issue:octo/hello#19:title\",\"label\":\"Issue #19 title\",\"text\":\"Fetched fixture title\"},{\"key\":\"deployment:2:description\",\"label\":\"Mutation 2: Deployment description\",\"text\":\"Supplied fixture description\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -523,8 +492,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -560,7 +539,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -688,7 +667,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "M6q056y3wjv0nC0hNj13tapP0t7hQrsa694PYy46Q7A",
+      "challenge": "FrDvnyv7C_JvM8KwIllOo72iUvV8vC4ZkakWIrhB-Nk",
       "rows": [
         {
           "doc": "change",
@@ -741,6 +720,14 @@
         {
           "doc": "change",
           "section": "Merge a PR, pinned to its head SHA",
+          "label": "Head branch's repository",
+          "ref": "/actions/0/targets/headRepo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
           "label": "Head commit",
           "ref": "/actions/0/targets/headSha",
           "style": "code",
@@ -748,11 +735,19 @@
         },
         {
           "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Changes a sensitive path",
+          "ref": "/actions/0/targets/sensitive",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
           "section": "GitHub lookups",
           "label": "PR #12 title",
           "ref": "/agentText/0/text",
           "style": "agent",
-          "value": "Fix the release workflow\nand bump actions/checkout"
+          "value": "Fix a typo in the guide\nand reword its intro"
         },
         {
           "doc": "change",
@@ -791,8 +786,8 @@
           "section": "GitHub lookups",
           "label": "Sensitive paths",
           "ref": "/facts/3/value",
-          "style": "code",
-          "value": ".github/workflows/ci.yml"
+          "style": "plain",
+          "value": "none"
         },
         {
           "doc": "change",
@@ -984,7 +979,7 @@
           "label": "/facts/3/code",
           "ref": "/facts/3/code",
           "style": "code",
-          "value": "true"
+          "value": "false"
         },
         {
           "doc": "change",
@@ -1022,7 +1017,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -1060,8 +1055,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -1092,7 +1097,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -1219,7 +1224,7 @@
         }
       },
       "grant": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":240,\"uses\":100},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
-      "challenge": "RZT6wkecJGkbmmuPnJ3B3Ri2qq7LZN22HZH8pqnHNcw",
+      "challenge": "H4S-lFxEQSMHd_BPAxuiA5nLP54VJX1Vp9vSuXZMxBE",
       "rows": [
         {
           "doc": "change",
@@ -1272,6 +1277,14 @@
         {
           "doc": "change",
           "section": "Merge a PR, pinned to its head SHA",
+          "label": "Head branch's repository",
+          "ref": "/actions/0/targets/headRepo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
           "label": "Head commit",
           "ref": "/actions/0/targets/headSha",
           "style": "code",
@@ -1279,11 +1292,19 @@
         },
         {
           "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Changes a sensitive path",
+          "ref": "/actions/0/targets/sensitive",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
           "section": "GitHub lookups",
           "label": "PR #12 title",
           "ref": "/agentText/0/text",
           "style": "agent",
-          "value": "Fix the release workflow\nand bump actions/checkout"
+          "value": "Fix a typo in the guide\nand reword its intro"
         },
         {
           "doc": "change",
@@ -1314,8 +1335,8 @@
           "section": "GitHub lookups",
           "label": "Sensitive paths",
           "ref": "/facts/3/value",
-          "style": "code",
-          "value": ".github/workflows/ci.yml"
+          "style": "plain",
+          "value": "none"
         },
         {
           "doc": "change",
@@ -1467,7 +1488,7 @@
           "label": "/facts/3/code",
           "ref": "/facts/3/code",
           "style": "code",
-          "value": "true"
+          "value": "false"
         },
         {
           "doc": "change",
@@ -1577,7 +1598,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -1615,8 +1636,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -1647,7 +1678,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -1780,7 +1811,7 @@
         "audience": "group"
       },
       "grant": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"groupId\":\"fw:AAECAwQFBgc:g_sess01\",\"limit\":{\"minutes\":240,\"uses\":100},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
-      "challenge": "Ct787KPg6fdMHLVgd-pnJTNF_3HkgZse1GVDv9T5AIU",
+      "challenge": "TuSF4vrmgjCSk8-zqQGF9oQM5hfj-lhkSzaAzCkGn4s",
       "rows": [
         {
           "doc": "change",
@@ -1833,6 +1864,14 @@
         {
           "doc": "change",
           "section": "Merge a PR, pinned to its head SHA",
+          "label": "Head branch's repository",
+          "ref": "/actions/0/targets/headRepo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
           "label": "Head commit",
           "ref": "/actions/0/targets/headSha",
           "style": "code",
@@ -1840,11 +1879,19 @@
         },
         {
           "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Changes a sensitive path",
+          "ref": "/actions/0/targets/sensitive",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
           "section": "GitHub lookups",
           "label": "PR #12 title",
           "ref": "/agentText/0/text",
           "style": "agent",
-          "value": "Fix the release workflow\nand bump actions/checkout"
+          "value": "Fix a typo in the guide\nand reword its intro"
         },
         {
           "doc": "change",
@@ -1875,8 +1922,8 @@
           "section": "GitHub lookups",
           "label": "Sensitive paths",
           "ref": "/facts/3/value",
-          "style": "code",
-          "value": ".github/workflows/ci.yml"
+          "style": "plain",
+          "value": "none"
         },
         {
           "doc": "change",
@@ -2028,7 +2075,7 @@
           "label": "/facts/3/code",
           "ref": "/facts/3/code",
           "style": "code",
-          "value": "true"
+          "value": "false"
         },
         {
           "doc": "change",
@@ -2154,7 +2201,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -2192,8 +2239,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -2224,7 +2281,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -2357,7 +2414,7 @@
         "audience": "machine"
       },
       "grant": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":240,\"uses\":100},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
-      "challenge": "Sp-6FG6Yk05wPCbJ5ZeQyfA0Qeru9oelqsp6h1mywGs",
+      "challenge": "ak0uXFgHUEB39etBl8rMloy0qmJj-8SQZxpuhYiLXfQ",
       "rows": [
         {
           "doc": "change",
@@ -2410,6 +2467,14 @@
         {
           "doc": "change",
           "section": "Merge a PR, pinned to its head SHA",
+          "label": "Head branch's repository",
+          "ref": "/actions/0/targets/headRepo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
           "label": "Head commit",
           "ref": "/actions/0/targets/headSha",
           "style": "code",
@@ -2417,11 +2482,19 @@
         },
         {
           "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Changes a sensitive path",
+          "ref": "/actions/0/targets/sensitive",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
           "section": "GitHub lookups",
           "label": "PR #12 title",
           "ref": "/agentText/0/text",
           "style": "agent",
-          "value": "Fix the release workflow\nand bump actions/checkout"
+          "value": "Fix a typo in the guide\nand reword its intro"
         },
         {
           "doc": "change",
@@ -2452,8 +2525,8 @@
           "section": "GitHub lookups",
           "label": "Sensitive paths",
           "ref": "/facts/3/value",
-          "style": "code",
-          "value": ".github/workflows/ci.yml"
+          "style": "plain",
+          "value": "none"
         },
         {
           "doc": "change",
@@ -2605,7 +2678,7 @@
           "label": "/facts/3/code",
           "ref": "/facts/3/code",
           "style": "code",
-          "value": "true"
+          "value": "false"
         },
         {
           "doc": "change",
@@ -3575,7 +3648,7 @@
         "ceremony": "approval",
         "request_id": "req_Hn4kT7wQ2zX9cV5bM1sD8f",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"git.push\",\"mode\":\"ask\",\"targets\":{\"branch\":\"fix-typo\",\"defaultBranch\":\"main\",\"forced\":false,\"repo\":\"ada/hello\",\"sha\":\"4f5c2e1a9b7d3c6e8f0a1b2c3d4e5f60718293a4\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://github.com/ada/hello.git/git-receive-pack\",\"url\":\"https://github.com/ada/hello.git/git-receive-pack\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"git.push\",\"mode\":\"ask\",\"targets\":{\"branch\":\"fix-typo\",\"defaultBranch\":\"main\",\"forced\":false,\"repo\":\"ada/hello\",\"sensitive\":false,\"sha\":\"4f5c2e1a9b7d3c6e8f0a1b2c3d4e5f60718293a4\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://github.com/ada/hello.git/git-receive-pack\",\"url\":\"https://github.com/ada/hello.git/git-receive-pack\"},\"version\":3}",
           "nonce": "XWRrcnmAh46VnKOqsbi_xs3U2-Lp8Pf-BQwTGiEoLzY"
         },
         "view": [
@@ -3620,6 +3693,11 @@
               {
                 "ref": "/actions/0/targets/forced",
                 "label": "Drops commits (force push)",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -3786,7 +3864,7 @@
         }
       },
       "grant": "{\"action\":\"git.push\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":240,\"uses\":250},\"repo\":\"ada/hello\",\"targets\":{\"forced\":false,\"sensitive\":false},\"wholeRepo\":true}",
-      "challenge": "RJ-qd2xm1VfoiTwPXhKjLomUtJVrF_-MNSyv58YY4sI",
+      "challenge": "TtiyegaoGII3y3GruSYd0gMyM6yq8mLpYSi5eHm_jqA",
       "rows": [
         {
           "doc": "change",
@@ -3849,6 +3927,14 @@
           "section": "Create or move a branch",
           "label": "Drops commits (force push)",
           "ref": "/actions/0/targets/forced",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Create or move a branch",
+          "label": "Changes a sensitive path",
+          "ref": "/actions/0/targets/sensitive",
           "style": "code",
           "value": "false"
         },
@@ -4623,7 +4709,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -4661,8 +4747,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -4693,7 +4789,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -4825,7 +4921,7 @@
         }
       },
       "grant": "{\"action\":\"pr.merge\",\"agentId\":\"laptop-claude\",\"limit\":{\"minutes\":120,\"uses\":100},\"repo\":\"octo/hello\",\"targets\":{\"base\":\"main\",\"fork\":false,\"sensitive\":false},\"wholeRepo\":false}",
-      "challenge": "zHXlVKuFWbnbIOTfzvFKJgVgc2yKvl5a6QHh3-cDxus",
+      "challenge": "wsTRJrjSJi5SkwKWRD2-vML1aLfCOx6cEYdN4j8PzvE",
       "rows": [
         {
           "doc": "change",
@@ -4878,6 +4974,14 @@
         {
           "doc": "change",
           "section": "Merge a PR, pinned to its head SHA",
+          "label": "Head branch's repository",
+          "ref": "/actions/0/targets/headRepo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
           "label": "Head commit",
           "ref": "/actions/0/targets/headSha",
           "style": "code",
@@ -4885,11 +4989,19 @@
         },
         {
           "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Changes a sensitive path",
+          "ref": "/actions/0/targets/sensitive",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
           "section": "GitHub lookups",
           "label": "PR #12 title",
           "ref": "/agentText/0/text",
           "style": "agent",
-          "value": "Fix the release workflow\nand bump actions/checkout"
+          "value": "Fix a typo in the guide\nand reword its intro"
         },
         {
           "doc": "change",
@@ -4920,8 +5032,8 @@
           "section": "GitHub lookups",
           "label": "Sensitive paths",
           "ref": "/facts/3/value",
-          "style": "code",
-          "value": ".github/workflows/ci.yml"
+          "style": "plain",
+          "value": "none"
         },
         {
           "doc": "change",
@@ -5073,7 +5185,7 @@
           "label": "/facts/3/code",
           "ref": "/facts/3/code",
           "style": "code",
-          "value": "true"
+          "value": "false"
         },
         {
           "doc": "change",
@@ -5547,7 +5659,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -5585,8 +5697,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -5659,7 +5781,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "dqxMzDyJRt7K-0nZcju-hnoiSa7QL-6KUqyj359V9Zk",
+      "challenge": "qxpKVKwMXHx9XaIAtH77VkiyhB7ksgUKCTly_XStw8c",
       "rows": [
         {
           "doc": "change",
@@ -5712,10 +5834,26 @@
         {
           "doc": "change",
           "section": "Merge a PR, pinned to its head SHA",
+          "label": "Head branch's repository",
+          "ref": "/actions/0/targets/headRepo",
+          "style": "code",
+          "value": "octo/hello"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
           "label": "Head commit",
           "ref": "/actions/0/targets/headSha",
           "style": "code",
           "value": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"
+        },
+        {
+          "doc": "change",
+          "section": "Merge a PR, pinned to its head SHA",
+          "label": "Changes a sensitive path",
+          "ref": "/actions/0/targets/sensitive",
+          "style": "code",
+          "value": "false"
         },
         {
           "doc": "change",
@@ -5747,7 +5885,7 @@
           "label": "/agentText/0/text",
           "ref": "/agentText/0/text",
           "style": "code",
-          "value": "Fix the release workflow\nand bump actions/checkout"
+          "value": "Fix a typo in the guide\nand reword its intro"
         },
         {
           "doc": "change",
@@ -5867,7 +6005,7 @@
           "label": "/facts/3/code",
           "ref": "/facts/3/code",
           "style": "code",
-          "value": "true"
+          "value": "false"
         },
         {
           "doc": "change",
@@ -5891,7 +6029,7 @@
           "label": "/facts/3/value",
           "ref": "/facts/3/value",
           "style": "code",
-          "value": ".github/workflows/ci.yml"
+          "value": "none"
         },
         {
           "doc": "change",
@@ -9318,9 +9456,9 @@
           "choices": [
             {
               "width": "exact",
-              "label": "This operation on these targets only",
+              "label": "Upload or replace this object, in one call or in parts",
               "tone": "info",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":false},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/fixture.txt\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":false},\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/fixture.txt\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -9330,6 +9468,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -9406,9 +9549,9 @@
             },
             {
               "width": "keyPrefix",
-              "label": "Any key under s3://team-reports/reports/ in bucket owner account 111122223333",
+              "label": "Upload or replace any key under s3://team-reports/reports/ in bucket owner account 111122223333",
               "tone": "warning",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":false},\"keyPrefix\":\"reports/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":false},\"keyPrefix\":\"reports/\",\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -9418,6 +9561,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -9902,7 +10050,7 @@
         "ceremony": "approval",
         "request_id": "req_PPPPPPPPPPPPPPPPPPPPPP",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"host\":\"api.example.test\",\"method\":\"POST\",\"path\":\"/v1/widgets/fixture\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"POST api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":true,\"credential\":\"example-key\",\"headers\":\"content-type: text/plain\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"POST\",\"path\":\"/v1/widgets/fixture\",\"query\":\"mode=preview\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"POST api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"POST\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
           "nonce": "Ji00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4-rx-P8"
         },
         "view": [
@@ -9963,7 +10111,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "y4DMkmhzDVoLoT5GGWtAVKRzwzHox_MDvGaoOpxDilo",
+      "challenge": "1HGtyIXXSW-etefktrbBzCQdKFpE3w0KLsCzlXTlALU",
       "rows": [
         {
           "doc": "change",
@@ -10040,10 +10188,42 @@
         {
           "doc": "change",
           "section": "Also signed",
+          "label": "/actions/0/targets/body",
+          "ref": "/actions/0/targets/body",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/credential",
+          "ref": "/actions/0/targets/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/headers",
+          "ref": "/actions/0/targets/headers",
+          "style": "code",
+          "value": "content-type: text/plain"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
           "label": "/actions/0/targets/host",
           "ref": "/actions/0/targets/host",
           "style": "code",
           "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/kind",
+          "ref": "/actions/0/targets/kind",
+          "style": "code",
+          "value": "generic"
         },
         {
           "doc": "change",
@@ -10060,6 +10240,14 @@
           "ref": "/actions/0/targets/path",
           "style": "code",
           "value": "/v1/widgets/fixture"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/query",
+          "ref": "/actions/0/targets/query",
+          "style": "code",
+          "value": "mode=preview"
         },
         {
           "doc": "change",
@@ -10249,7 +10437,7 @@
         "ceremony": "approval",
         "request_id": "req_DDDDDDDDDDDDDDDDDDDDDD",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"host\":\"api.example.test\",\"method\":\"DELETE\",\"path\":\"/v1/widgets/fixture\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":true,\"credential\":\"example-key\",\"headers\":\"content-type: text/plain\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v1/widgets/fixture\",\"query\":\"mode=preview\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v1/widgets/fixture\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v1/widgets/fixture\"},{\"code\":false,\"key\":\"request:unshown\",\"label\":\"Not shown here\",\"value\":\"the body\"}],\"request\":{\"bodyHmac\":\"d160123733d32edee75aa5bd76ab466be51c29dcc9a25301de72c59d5717e6d6\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v1/widgets/fixture?mode=preview\",\"url\":\"https://api.example.test/v1/widgets/fixture\"},\"version\":3}",
           "nonce": "RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N_m7fT7AgkQFx4"
         },
         "view": [
@@ -10310,7 +10498,7 @@
       },
       "grant_choice": null,
       "grant": null,
-      "challenge": "6pnxpz977maoUn3mMxG_s0PeoYvptlp079QQ6PNam1s",
+      "challenge": "jofU9mJ9B7aZZ09F-mdNt_Plgvv8ayJ-kJKZrRKVG68",
       "rows": [
         {
           "doc": "change",
@@ -10387,10 +10575,42 @@
         {
           "doc": "change",
           "section": "Also signed",
+          "label": "/actions/0/targets/body",
+          "ref": "/actions/0/targets/body",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/credential",
+          "ref": "/actions/0/targets/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/headers",
+          "ref": "/actions/0/targets/headers",
+          "style": "code",
+          "value": "content-type: text/plain"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
           "label": "/actions/0/targets/host",
           "ref": "/actions/0/targets/host",
           "style": "code",
           "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/kind",
+          "ref": "/actions/0/targets/kind",
+          "style": "code",
+          "value": "generic"
         },
         {
           "doc": "change",
@@ -10407,6 +10627,14 @@
           "ref": "/actions/0/targets/path",
           "style": "code",
           "value": "/v1/widgets/fixture"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/query",
+          "ref": "/actions/0/targets/query",
+          "style": "code",
+          "value": "mode=preview"
         },
         {
           "doc": "change",
@@ -10583,6 +10811,1174 @@
           "ref": "/version",
           "style": "code",
           "value": "3"
+        }
+      ]
+    },
+    {
+      "name": "route-approval-grant-pattern",
+      "note": "DELETE held by an ask rule: the page picks the rulePattern width, whose label names the method, the host and the rule's path pattern, tone warning.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": "route",
+        "ceremony": "approval",
+        "request_id": "req_GGGGGGGGGGGGGGGGGGGGGG",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":false,\"credential\":\"example-key\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:ask_rule\",\"label\":\"Ask rule\",\"value\":\"DELETE api.example.test/v2/instances/*\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v2/instances/i-1\",\"url\":\"https://api.example.test/v2/instances/i-1\"},\"version\":3}",
+          "nonce": "ZGtyeYCHjpWco6qxuL_GzdTb4unw9_4FDBMaISgvNj0"
+        },
+        "view": [
+          {
+            "title": "API request",
+            "items": [
+              {
+                "label": "Host",
+                "ref": "/facts/2/value",
+                "style": "code"
+              },
+              {
+                "label": "Path",
+                "ref": "/facts/3/value",
+                "style": "code"
+              },
+              {
+                "label": "Ask rule",
+                "ref": "/facts/4/value",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "label": "Machine name",
+                "ref": "/agentId",
+                "style": "code"
+              },
+              {
+                "label": "Credential",
+                "ref": "/credential/id",
+                "style": "code"
+              },
+              {
+                "label": "Method",
+                "ref": "/request/method",
+                "style": "code"
+              },
+              {
+                "label": "URL as sent",
+                "ref": "/request/sentUrl",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [],
+        "grant": {
+          "action": "route.call",
+          "cap": {
+            "minutes": 60,
+            "uses": 10
+          },
+          "choices": [
+            {
+              "width": "exact",
+              "label": "Send DELETE api.example.test/v2/instances/i-1",
+              "tone": "warning",
+              "scope": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"exact\"}",
+              "view": [
+                {
+                  "label": "Method",
+                  "ref": "/method",
+                  "style": "code"
+                },
+                {
+                  "label": "Host",
+                  "ref": "/host",
+                  "style": "code"
+                },
+                {
+                  "label": "Path",
+                  "ref": "/path",
+                  "style": "code"
+                },
+                {
+                  "label": "Credential",
+                  "ref": "/credential",
+                  "style": "code"
+                },
+                {
+                  "label": "Ask rule",
+                  "ref": "/rule",
+                  "style": "code"
+                },
+                {
+                  "label": "Machine name",
+                  "ref": "/agentId",
+                  "style": "code"
+                },
+                {
+                  "label": "Action",
+                  "ref": "/action",
+                  "style": "code"
+                },
+                {
+                  "label": "Width",
+                  "ref": "/width",
+                  "style": "code"
+                },
+                {
+                  "label": "Minutes",
+                  "ref": "/limit/minutes",
+                  "style": "plain"
+                },
+                {
+                  "label": "Uses",
+                  "ref": "/limit/uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "rulePattern",
+              "label": "Send DELETE api.example.test/v2/instances/*",
+              "tone": "warning",
+              "scope": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"method\":\"DELETE\",\"path\":\"/v2/instances/*\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"rulePattern\"}",
+              "view": [
+                {
+                  "label": "Method",
+                  "ref": "/method",
+                  "style": "code"
+                },
+                {
+                  "label": "Host",
+                  "ref": "/host",
+                  "style": "code"
+                },
+                {
+                  "label": "Any path matching",
+                  "ref": "/path",
+                  "style": "code"
+                },
+                {
+                  "label": "Credential",
+                  "ref": "/credential",
+                  "style": "code"
+                },
+                {
+                  "label": "Ask rule",
+                  "ref": "/rule",
+                  "style": "code"
+                },
+                {
+                  "label": "Machine name",
+                  "ref": "/agentId",
+                  "style": "code"
+                },
+                {
+                  "label": "Action",
+                  "ref": "/action",
+                  "style": "code"
+                },
+                {
+                  "label": "Width",
+                  "ref": "/width",
+                  "style": "code"
+                },
+                {
+                  "label": "Minutes",
+                  "ref": "/limit/minutes",
+                  "style": "plain"
+                },
+                {
+                  "label": "Uses",
+                  "ref": "/limit/uses",
+                  "style": "plain"
+                }
+              ]
+            }
+          ],
+          "chosen": null
+        }
+      },
+      "grant_choice": {
+        "width": "rulePattern",
+        "limit": {
+          "minutes": 30,
+          "uses": 5
+        }
+      },
+      "grant": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"limit\":{\"minutes\":30,\"uses\":5},\"method\":\"DELETE\",\"path\":\"/v2/instances/*\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"rulePattern\"}",
+      "challenge": "eiN6keXJRIT1Be8zW99bhIsaHe0ivdK3mvsp1cFwcnc",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Host",
+          "ref": "/facts/2/value",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Path",
+          "ref": "/facts/3/value",
+          "style": "code",
+          "value": "/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Ask rule",
+          "ref": "/facts/4/value",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Credential",
+          "ref": "/credential/id",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Method",
+          "ref": "/request/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "URL as sent",
+          "ref": "/request/sentUrl",
+          "style": "code",
+          "value": "https://api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/action",
+          "ref": "/actions/0/action",
+          "style": "code",
+          "value": "route.call"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/mode",
+          "ref": "/actions/0/mode",
+          "style": "code",
+          "value": "ask"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/body",
+          "ref": "/actions/0/targets/body",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/credential",
+          "ref": "/actions/0/targets/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/host",
+          "ref": "/actions/0/targets/host",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/kind",
+          "ref": "/actions/0/targets/kind",
+          "style": "code",
+          "value": "generic"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/method",
+          "ref": "/actions/0/targets/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/path",
+          "ref": "/actions/0/targets/path",
+          "style": "code",
+          "value": "/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/rule",
+          "ref": "/actions/0/targets/rule",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/agentText",
+          "ref": "/agentText",
+          "style": "code",
+          "value": "[]"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/code",
+          "ref": "/facts/0/code",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/key",
+          "ref": "/facts/0/key",
+          "style": "code",
+          "value": "route:title"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/label",
+          "ref": "/facts/0/label",
+          "style": "code",
+          "value": "Action"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/value",
+          "ref": "/facts/0/value",
+          "style": "code",
+          "value": "API request"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/code",
+          "ref": "/facts/1/code",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/key",
+          "ref": "/facts/1/key",
+          "style": "code",
+          "value": "route:summary"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/label",
+          "ref": "/facts/1/label",
+          "style": "code",
+          "value": "Summary"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/value",
+          "ref": "/facts/1/value",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/code",
+          "ref": "/facts/2/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/key",
+          "ref": "/facts/2/key",
+          "style": "code",
+          "value": "route:host"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/label",
+          "ref": "/facts/2/label",
+          "style": "code",
+          "value": "Host"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/code",
+          "ref": "/facts/3/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/key",
+          "ref": "/facts/3/key",
+          "style": "code",
+          "value": "route:path"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/label",
+          "ref": "/facts/3/label",
+          "style": "code",
+          "value": "Path"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/code",
+          "ref": "/facts/4/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/key",
+          "ref": "/facts/4/key",
+          "style": "code",
+          "value": "route:ask_rule"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/label",
+          "ref": "/facts/4/label",
+          "style": "code",
+          "value": "Ask rule"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/bodyHmac",
+          "ref": "/request/bodyHmac",
+          "style": "code",
+          "value": "9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/bodyTruncated",
+          "ref": "/request/bodyTruncated",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/url",
+          "ref": "/request/url",
+          "style": "code",
+          "value": "https://api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/version",
+          "ref": "/version",
+          "style": "code",
+          "value": "3"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Method",
+          "ref": "/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Host",
+          "ref": "/host",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Any path matching",
+          "ref": "/path",
+          "style": "code",
+          "value": "/v2/instances/*"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Credential",
+          "ref": "/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Ask rule",
+          "ref": "/rule",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Action",
+          "ref": "/action",
+          "style": "code",
+          "value": "route.call"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Width",
+          "ref": "/width",
+          "style": "code",
+          "value": "rulePattern"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Minutes",
+          "ref": "/limit/minutes",
+          "style": "plain",
+          "value": "30"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/*",
+          "label": "Uses",
+          "ref": "/limit/uses",
+          "style": "plain",
+          "value": "5"
+        }
+      ]
+    },
+    {
+      "name": "route-approval-grant-exact",
+      "note": "The same DELETE with the exact width.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": "route",
+        "ceremony": "approval",
+        "request_id": "req_GGGGGGGGGGGGGGGGGGGGGG",
+        "signed": {
+          "change": "{\"actions\":[{\"action\":\"route.call\",\"mode\":\"ask\",\"targets\":{\"body\":false,\"credential\":\"example-key\",\"host\":\"api.example.test\",\"kind\":\"generic\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[],\"credential\":{\"id\":\"example-key\"},\"facts\":[{\"code\":false,\"key\":\"route:title\",\"label\":\"Action\",\"value\":\"API request\"},{\"code\":false,\"key\":\"route:summary\",\"label\":\"Summary\",\"value\":\"DELETE api.example.test/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:host\",\"label\":\"Host\",\"value\":\"api.example.test\"},{\"code\":true,\"key\":\"route:path\",\"label\":\"Path\",\"value\":\"/v2/instances/i-1\"},{\"code\":true,\"key\":\"route:ask_rule\",\"label\":\"Ask rule\",\"value\":\"DELETE api.example.test/v2/instances/*\"}],\"request\":{\"bodyHmac\":\"9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1\",\"bodyTruncated\":false,\"method\":\"DELETE\",\"sentUrl\":\"https://api.example.test/v2/instances/i-1\",\"url\":\"https://api.example.test/v2/instances/i-1\"},\"version\":3}",
+          "nonce": "ZGtyeYCHjpWco6qxuL_GzdTb4unw9_4FDBMaISgvNj0"
+        },
+        "view": [
+          {
+            "title": "API request",
+            "items": [
+              {
+                "label": "Host",
+                "ref": "/facts/2/value",
+                "style": "code"
+              },
+              {
+                "label": "Path",
+                "ref": "/facts/3/value",
+                "style": "code"
+              },
+              {
+                "label": "Ask rule",
+                "ref": "/facts/4/value",
+                "style": "code"
+              }
+            ]
+          },
+          {
+            "title": "Request",
+            "items": [
+              {
+                "label": "Machine name",
+                "ref": "/agentId",
+                "style": "code"
+              },
+              {
+                "label": "Credential",
+                "ref": "/credential/id",
+                "style": "code"
+              },
+              {
+                "label": "Method",
+                "ref": "/request/method",
+                "style": "code"
+              },
+              {
+                "label": "URL as sent",
+                "ref": "/request/sentUrl",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [],
+        "grant": {
+          "action": "route.call",
+          "cap": {
+            "minutes": 60,
+            "uses": 10
+          },
+          "choices": [
+            {
+              "width": "exact",
+              "label": "Send DELETE api.example.test/v2/instances/i-1",
+              "tone": "warning",
+              "scope": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"exact\"}",
+              "view": [
+                {
+                  "label": "Method",
+                  "ref": "/method",
+                  "style": "code"
+                },
+                {
+                  "label": "Host",
+                  "ref": "/host",
+                  "style": "code"
+                },
+                {
+                  "label": "Path",
+                  "ref": "/path",
+                  "style": "code"
+                },
+                {
+                  "label": "Credential",
+                  "ref": "/credential",
+                  "style": "code"
+                },
+                {
+                  "label": "Ask rule",
+                  "ref": "/rule",
+                  "style": "code"
+                },
+                {
+                  "label": "Machine name",
+                  "ref": "/agentId",
+                  "style": "code"
+                },
+                {
+                  "label": "Action",
+                  "ref": "/action",
+                  "style": "code"
+                },
+                {
+                  "label": "Width",
+                  "ref": "/width",
+                  "style": "code"
+                },
+                {
+                  "label": "Minutes",
+                  "ref": "/limit/minutes",
+                  "style": "plain"
+                },
+                {
+                  "label": "Uses",
+                  "ref": "/limit/uses",
+                  "style": "plain"
+                }
+              ]
+            },
+            {
+              "width": "rulePattern",
+              "label": "Send DELETE api.example.test/v2/instances/*",
+              "tone": "warning",
+              "scope": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"method\":\"DELETE\",\"path\":\"/v2/instances/*\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"rulePattern\"}",
+              "view": [
+                {
+                  "label": "Method",
+                  "ref": "/method",
+                  "style": "code"
+                },
+                {
+                  "label": "Host",
+                  "ref": "/host",
+                  "style": "code"
+                },
+                {
+                  "label": "Any path matching",
+                  "ref": "/path",
+                  "style": "code"
+                },
+                {
+                  "label": "Credential",
+                  "ref": "/credential",
+                  "style": "code"
+                },
+                {
+                  "label": "Ask rule",
+                  "ref": "/rule",
+                  "style": "code"
+                },
+                {
+                  "label": "Machine name",
+                  "ref": "/agentId",
+                  "style": "code"
+                },
+                {
+                  "label": "Action",
+                  "ref": "/action",
+                  "style": "code"
+                },
+                {
+                  "label": "Width",
+                  "ref": "/width",
+                  "style": "code"
+                },
+                {
+                  "label": "Minutes",
+                  "ref": "/limit/minutes",
+                  "style": "plain"
+                },
+                {
+                  "label": "Uses",
+                  "ref": "/limit/uses",
+                  "style": "plain"
+                }
+              ]
+            }
+          ],
+          "chosen": null
+        }
+      },
+      "grant_choice": {
+        "width": "exact",
+        "limit": {
+          "minutes": 30,
+          "uses": 5
+        }
+      },
+      "grant": "{\"action\":\"route.call\",\"agentId\":\"laptop-claude\",\"credential\":\"example-key\",\"host\":\"api.example.test\",\"limit\":{\"minutes\":30,\"uses\":5},\"method\":\"DELETE\",\"path\":\"/v2/instances/i-1\",\"rule\":\"DELETE api.example.test/v2/instances/*\",\"width\":\"exact\"}",
+      "challenge": "EDPWcfKgS15GYTX-BLevi3v63bwAs0Pgjo4ZQLwwWNw",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Host",
+          "ref": "/facts/2/value",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Path",
+          "ref": "/facts/3/value",
+          "style": "code",
+          "value": "/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "API request",
+          "label": "Ask rule",
+          "ref": "/facts/4/value",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Credential",
+          "ref": "/credential/id",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "Method",
+          "ref": "/request/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "change",
+          "section": "Request",
+          "label": "URL as sent",
+          "ref": "/request/sentUrl",
+          "style": "code",
+          "value": "https://api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/action",
+          "ref": "/actions/0/action",
+          "style": "code",
+          "value": "route.call"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/mode",
+          "ref": "/actions/0/mode",
+          "style": "code",
+          "value": "ask"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/body",
+          "ref": "/actions/0/targets/body",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/credential",
+          "ref": "/actions/0/targets/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/host",
+          "ref": "/actions/0/targets/host",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/kind",
+          "ref": "/actions/0/targets/kind",
+          "style": "code",
+          "value": "generic"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/method",
+          "ref": "/actions/0/targets/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/path",
+          "ref": "/actions/0/targets/path",
+          "style": "code",
+          "value": "/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/actions/0/targets/rule",
+          "ref": "/actions/0/targets/rule",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/agentText",
+          "ref": "/agentText",
+          "style": "code",
+          "value": "[]"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/code",
+          "ref": "/facts/0/code",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/key",
+          "ref": "/facts/0/key",
+          "style": "code",
+          "value": "route:title"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/label",
+          "ref": "/facts/0/label",
+          "style": "code",
+          "value": "Action"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/0/value",
+          "ref": "/facts/0/value",
+          "style": "code",
+          "value": "API request"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/code",
+          "ref": "/facts/1/code",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/key",
+          "ref": "/facts/1/key",
+          "style": "code",
+          "value": "route:summary"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/label",
+          "ref": "/facts/1/label",
+          "style": "code",
+          "value": "Summary"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/1/value",
+          "ref": "/facts/1/value",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/code",
+          "ref": "/facts/2/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/key",
+          "ref": "/facts/2/key",
+          "style": "code",
+          "value": "route:host"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/2/label",
+          "ref": "/facts/2/label",
+          "style": "code",
+          "value": "Host"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/code",
+          "ref": "/facts/3/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/key",
+          "ref": "/facts/3/key",
+          "style": "code",
+          "value": "route:path"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/3/label",
+          "ref": "/facts/3/label",
+          "style": "code",
+          "value": "Path"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/code",
+          "ref": "/facts/4/code",
+          "style": "code",
+          "value": "true"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/key",
+          "ref": "/facts/4/key",
+          "style": "code",
+          "value": "route:ask_rule"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/facts/4/label",
+          "ref": "/facts/4/label",
+          "style": "code",
+          "value": "Ask rule"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/bodyHmac",
+          "ref": "/request/bodyHmac",
+          "style": "code",
+          "value": "9a9c364d189abb832592d421887e781486b6962eff3ca48a29ff9eef93c9b9b1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/bodyTruncated",
+          "ref": "/request/bodyTruncated",
+          "style": "code",
+          "value": "false"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/request/url",
+          "ref": "/request/url",
+          "style": "code",
+          "value": "https://api.example.test/v2/instances/i-1"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/version",
+          "ref": "/version",
+          "style": "code",
+          "value": "3"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Method",
+          "ref": "/method",
+          "style": "code",
+          "value": "DELETE"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Host",
+          "ref": "/host",
+          "style": "code",
+          "value": "api.example.test"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Path",
+          "ref": "/path",
+          "style": "code",
+          "value": "/v2/instances/i-1"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Credential",
+          "ref": "/credential",
+          "style": "code",
+          "value": "example-key"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Ask rule",
+          "ref": "/rule",
+          "style": "code",
+          "value": "DELETE api.example.test/v2/instances/*"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Machine name",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Action",
+          "ref": "/action",
+          "style": "code",
+          "value": "route.call"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Width",
+          "ref": "/width",
+          "style": "code",
+          "value": "exact"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Minutes",
+          "ref": "/limit/minutes",
+          "style": "plain",
+          "value": "30"
+        },
+        {
+          "doc": "grant",
+          "section": "Send DELETE api.example.test/v2/instances/i-1",
+          "label": "Uses",
+          "ref": "/limit/uses",
+          "style": "plain",
+          "value": "5"
         }
       ]
     },
@@ -10772,9 +12168,9 @@
           "choices": [
             {
               "width": "exact",
-              "label": "This operation on these targets only",
+              "label": "Create this object, never replace it",
               "tone": "info",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -10784,6 +12180,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -10860,9 +12261,9 @@
             },
             {
               "width": "keyPrefix",
-              "label": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+              "label": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
               "tone": "warning",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -10872,6 +12273,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -10947,8 +12353,8 @@
           "uses": 5
         }
       },
-      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
-      "challenge": "_OlJeeFXMU2TRdfY3YxkgL-xCyo4gJIkM0lQ8bNiaRQ",
+      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+      "challenge": "RCX3FkUzjclYYmCo8CeZTEVST8gTMaIHrRXahriaK3Q",
       "rows": [
         {
           "doc": "change",
@@ -11288,7 +12694,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Action",
           "ref": "/action",
           "style": "code",
@@ -11296,7 +12702,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "SDK operation",
           "ref": "/operation",
           "style": "code",
@@ -11304,7 +12710,15 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "label": "Operation match",
+          "ref": "/operationMatch",
+          "style": "code",
+          "value": "upload"
+        },
+        {
+          "doc": "grant",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Machine name",
           "ref": "/agentId",
           "style": "code",
@@ -11312,7 +12726,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Credential's account, which every bucket owner must be",
           "ref": "/account",
           "style": "code",
@@ -11320,7 +12734,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "AWS credential",
           "ref": "/credential/id",
           "style": "code",
@@ -11328,7 +12742,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Credential stamp",
           "ref": "/credential/stamp",
           "style": "code",
@@ -11336,7 +12750,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Width",
           "ref": "/width",
           "style": "code",
@@ -11344,7 +12758,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Any key under",
           "ref": "/keyPrefix",
           "style": "code",
@@ -11352,7 +12766,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Bucket",
           "ref": "/targets/bucket/name",
           "style": "agent",
@@ -11360,7 +12774,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Bucket account",
           "ref": "/targets/bucket/account",
           "style": "code",
@@ -11368,7 +12782,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Bucket region",
           "ref": "/targets/bucket/region",
           "style": "code",
@@ -11376,7 +12790,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Each call: Creates only (If-None-Match: *)",
           "ref": "/facts/createsOnly",
           "style": "code",
@@ -11384,7 +12798,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Minutes",
           "ref": "/limit/minutes",
           "style": "plain",
@@ -11392,7 +12806,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Uses",
           "ref": "/limit/uses",
           "style": "plain",
@@ -11586,9 +13000,9 @@
           "choices": [
             {
               "width": "exact",
-              "label": "This operation on these targets only",
+              "label": "Create this object, never replace it",
               "tone": "info",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -11598,6 +13012,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -11674,9 +13093,9 @@
             },
             {
               "width": "keyPrefix",
-              "label": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+              "label": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
               "tone": "warning",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -11686,6 +13105,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -11761,8 +13185,8 @@
           "uses": 5
         }
       },
-      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
-      "challenge": "Mf3vlZpZALfEdKba_jHUQTKeW-MVlhKYdXdXtDu_epc",
+      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+      "challenge": "SvOJWiJ9RjP6ETkcvoM6rErukPruSpi_VkQ5Q3M3qmk",
       "rows": [
         {
           "doc": "change",
@@ -12102,7 +13526,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Action",
           "ref": "/action",
           "style": "code",
@@ -12110,7 +13534,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "SDK operation",
           "ref": "/operation",
           "style": "code",
@@ -12118,7 +13542,15 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
+          "label": "Operation match",
+          "ref": "/operationMatch",
+          "style": "code",
+          "value": "upload"
+        },
+        {
+          "doc": "grant",
+          "section": "Create this object, never replace it",
           "label": "Machine name",
           "ref": "/agentId",
           "style": "code",
@@ -12126,7 +13558,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Credential's account, which every bucket owner must be",
           "ref": "/account",
           "style": "code",
@@ -12134,7 +13566,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "AWS credential",
           "ref": "/credential/id",
           "style": "code",
@@ -12142,7 +13574,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Credential stamp",
           "ref": "/credential/stamp",
           "style": "code",
@@ -12150,7 +13582,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Width",
           "ref": "/width",
           "style": "code",
@@ -12158,7 +13590,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Bucket",
           "ref": "/targets/bucket/name",
           "style": "agent",
@@ -12166,7 +13598,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Bucket account",
           "ref": "/targets/bucket/account",
           "style": "code",
@@ -12174,7 +13606,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Bucket region",
           "ref": "/targets/bucket/region",
           "style": "code",
@@ -12182,7 +13614,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Object key",
           "ref": "/targets/key/name",
           "style": "agent",
@@ -12190,7 +13622,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Object key account",
           "ref": "/targets/key/account",
           "style": "code",
@@ -12198,7 +13630,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Object key region",
           "ref": "/targets/key/region",
           "style": "code",
@@ -12206,7 +13638,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Each call: Creates only (If-None-Match: *)",
           "ref": "/facts/createsOnly",
           "style": "code",
@@ -12214,7 +13646,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Minutes",
           "ref": "/limit/minutes",
           "style": "plain",
@@ -12222,7 +13654,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Uses",
           "ref": "/limit/uses",
           "style": "plain",
@@ -13217,7 +14649,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -13255,8 +14687,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               },
               {
@@ -13350,7 +14792,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -14389,7 +15831,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodySha256\":\"ff573d200c5a7552d6fac84162e129ea9aabab975f9a5325362725a6c428d026\",\"bodyTruncated\":false,\"method\":\"PUT\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":2}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodySha256\":\"ff573d200c5a7552d6fac84162e129ea9aabab975f9a5325362725a6c428d026\",\"bodyTruncated\":false,\"method\":\"PUT\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":2}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -14427,8 +15869,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -14459,7 +15911,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -15269,7 +16721,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -15307,8 +16759,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -15339,7 +16801,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -15470,7 +16932,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -15508,8 +16970,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -15540,7 +17012,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -16737,7 +18209,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -16775,8 +18247,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -16807,7 +18289,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -16936,7 +18418,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -16974,8 +18456,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -17006,7 +18498,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -17138,7 +18630,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -17176,8 +18668,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -17208,7 +18710,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -17340,7 +18842,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"instanceId\":\"fw:AAECAwQFBgc:g_sess01/m_worker1\",\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -17378,8 +18880,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -17410,7 +18922,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -17542,7 +19054,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -17580,8 +19092,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -17612,7 +19134,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },
@@ -17744,7 +19266,7 @@
         "ceremony": "approval",
         "request_id": "req_q8Zr2mT5vX0bN7cK1dF4gA",
         "signed": {
-          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\"}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix the release workflow\\nand bump actions/checkout\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":true,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\".github/workflows/ci.yml\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
+          "change": "{\"actions\":[{\"action\":\"pr.merge\",\"mode\":\"ask\",\"targets\":{\"base\":\"main\",\"headRepo\":\"octo/hello\",\"headSha\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\",\"pr\":12,\"repo\":\"octo/hello\",\"sensitive\":false}}],\"agentId\":\"laptop-claude\",\"agentText\":[{\"key\":\"pr:octo/hello#12:title\",\"label\":\"PR #12 title\",\"text\":\"Fix a typo in the guide\\nand reword its intro\"}],\"credential\":{\"id\":\"github-octo\",\"owner\":\"octo\"},\"facts\":[{\"code\":true,\"key\":\"pr:octo/hello#12:base\",\"label\":\"PR #12 base branch\",\"value\":\"main\"},{\"code\":true,\"key\":\"pr:octo/hello#12:head\",\"label\":\"PR #12 head commit\",\"value\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807\"},{\"code\":false,\"key\":\"pr:octo/hello#12:files\",\"label\":\"Files changed\",\"value\":\"3 files, +41 −7\"},{\"code\":false,\"key\":\"pr:octo/hello#12:sensitive-paths\",\"label\":\"Sensitive paths\",\"value\":\"none\"}],\"request\":{\"bodyHmac\":\"7e34c2d1a4e51c529849ca281bbc6fd8121720d9c8a17137eb573fc093eb46c0\",\"bodyTruncated\":false,\"method\":\"PUT\",\"sentUrl\":\"https://api.github.com/repos/Octo/Hello/pulls/12/merge\",\"url\":\"https://api.github.com/repos/octo/hello/pulls/12/merge\"},\"version\":3}",
           "nonce": "HyYtNDtCSVBXXmVsc3qBiI-WnaSrsrnAx87V3OPq8fg"
         },
         "view": [
@@ -17782,8 +19304,18 @@
                 "style": "code"
               },
               {
+                "ref": "/actions/0/targets/headRepo",
+                "label": "Head branch's repository",
+                "style": "code"
+              },
+              {
                 "ref": "/actions/0/targets/headSha",
                 "label": "Head commit",
+                "style": "code"
+              },
+              {
+                "ref": "/actions/0/targets/sensitive",
+                "label": "Changes a sensitive path",
                 "style": "code"
               }
             ]
@@ -17814,7 +19346,7 @@
               {
                 "ref": "/facts/3/value",
                 "label": "Sensitive paths",
-                "style": "code"
+                "style": "plain"
               }
             ]
           },

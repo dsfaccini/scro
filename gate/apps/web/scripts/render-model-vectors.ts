@@ -60,6 +60,7 @@ import {
   gatherRouteIntent,
   routeApprovalContext,
   routeDefaultPolicy,
+  routeGrantOffer,
   RouteResolver,
   routePolicyRules,
   routePresenter,
@@ -70,7 +71,7 @@ import { Base64Url } from "effect/encoding"
 import { awsGate } from "../src/server/aws/gate"
 import { bodyKey, sha256Base64Url } from "../src/server/crypto"
 import { githubGate } from "../src/server/github/gate"
-import { grantOffer } from "../src/server/github/grant-offer"
+import { approvalContext, grantOffer } from "../src/server/github/grant-offer"
 import { githubPresenter } from "../src/server/github/present"
 import { type PolicyChange, policySummary } from "../src/server/policy/sign"
 import { canonicalChange } from "../src/server/signed-change"
@@ -754,12 +755,12 @@ const intentV3 = (input: {
 }
 
 // Approve once: a merge pins its head, so no grant is offered.
-const mergeTargets: Targets = { repo: "octo/hello", pr: 12, base: "main", headSha: head }
+const mergeTargets: Targets = { repo: "octo/hello", pr: 12, base: "main", headSha: head, headRepo: "octo/hello", sensitive: false }
 const mergeFacts = [
   { key: "pr:octo/hello#12:base", label: "PR #12 base branch", value: "main", code: true },
   { key: "pr:octo/hello#12:head", label: "PR #12 head commit", value: head, code: true },
   { key: "pr:octo/hello#12:files", label: "Files changed", value: "3 files, +41 −7", code: false },
-  { key: "pr:octo/hello#12:sensitive-paths", label: "Sensitive paths", value: ".github/workflows/ci.yml", code: true },
+  { key: "pr:octo/hello#12:sensitive-paths", label: "Sensitive paths", value: "none", code: false },
 ]
 const mergeIntent = intentV3({
   action: "pr.merge",
@@ -768,10 +769,21 @@ const mergeIntent = intentV3({
   url: "https://api.github.com/repos/octo/hello/pulls/12/merge",
   sentUrl: "https://api.github.com/repos/Octo/Hello/pulls/12/merge",
   facts: mergeFacts,
-  agentText: [{ key: "pr:octo/hello#12:title", label: "PR #12 title", text: "Fix the release workflow\nand bump actions/checkout" }],
+  agentText: [{ key: "pr:octo/hello#12:title", label: "PR #12 title", text: "Fix a typo in the guide\nand reword its intro" }],
 })
 const mergeView = githubPresenter.approval(mergeIntent)
-// A merge offers grants for any PR into its base, never from a fork; sensitive paths ask unless let through.
+// The same merge of a PR that changes a workflow file: a grant would keep it out, so none is offered (C-grants-cover-their-request).
+const sensitiveMergeIntent = intentV3({
+  action: "pr.merge",
+  targets: { ...mergeTargets, sensitive: true },
+  method: "PUT",
+  url: mergeIntent.request.url,
+  sentUrl: "https://api.github.com/repos/Octo/Hello/pulls/12/merge",
+  facts: mergeFacts.map((fact) => (fact.key.endsWith(":sensitive-paths") ? { ...fact, value: ".github/workflows/ci.yml", code: true } : fact)),
+  agentText: mergeIntent.agentText.map((item) => ({ ...item, text: "Fix the release workflow\nand bump actions/checkout" })),
+})
+if (grantOffer(policy0, sensitiveMergeIntent) !== null) throw new Error("a merge that changes a sensitive path offers a grant")
+// A merge offers a grant for any PR into its base, never one from a fork or one that changes a sensitive path.
 const mergeOffer = grantOffer(policy0, mergeIntent)
 if (mergeOffer === null) throw new Error("pr.merge offers no grant")
 
@@ -798,7 +810,7 @@ const reviewView = githubPresenter.approval(reviewIntent)
 // default, never a force push (C214).
 const pushIntent = intentV3({
   action: "git.push",
-  targets: { repo: "ada/hello", branch: "fix-typo", defaultBranch: "main", sha, forced: false },
+  targets: { repo: "ada/hello", branch: "fix-typo", defaultBranch: "main", sha, forced: false, sensitive: false },
   method: "POST",
   url: "https://github.com/ada/hello.git/git-receive-pack",
   sentUrl: "https://github.com/ada/hello.git/git-receive-pack",
@@ -870,8 +882,8 @@ const unfreezeChange = Effect.runSync(
 const signinNonce = nonceOf(16, 12)
 const signinChange = Effect.runSync(canonicalChange({ kind: "ui.session", nonce: signinNonce, origin: "https://scro.example" }))
 
-const routeApproval = async (method: string, requestId: string, nonce: string) => {
-  const body = new TextEncoder().encode("opaque fixture body")
+const routeApproval = async (method: string, requestId: string, nonce: string, ruled?: { readonly path: string; readonly askRule: string }) => {
+  const body = new TextEncoder().encode(ruled === undefined ? "opaque fixture body" : "")
   const call = Schema.decodeUnknownSync(AuthorizeRequest)({
     request_id: requestId,
     gate: "route",
@@ -880,12 +892,13 @@ const routeApproval = async (method: string, requestId: string, nonce: string) =
     credential_ids: ["example-key"],
     credential_stamps: { "example-key": "aa".repeat(16) },
     method,
-    url: "https://api.example.test/v1/widgets/fixture?mode=preview",
-    headers: { "content-type": "text/plain" },
+    url: `https://api.example.test${ruled?.path ?? "/v1/widgets/fixture?mode=preview"}`,
+    headers: ruled === undefined ? { "content-type": "text/plain" } : {},
     body_b64: Base64Url.encode(body),
     body_truncated: false,
     body_sha256: createHash("sha256").update(body).digest("hex"),
     signing: null,
+    ...(ruled === undefined ? {} : { ask_rule: ruled.askRule }),
   })
   const classified = await Effect.runPromise(classifyRoute(call))
   const decision = evaluateWith(routePolicyRules, routeDefaultPolicy, { agentId: call.agent_id, actions: classified.actions })
@@ -899,9 +912,11 @@ const routeApproval = async (method: string, requestId: string, nonce: string) =
     signed: { change: canonical(intent), nonce },
     view: routePresenter.approval(intent),
     context: routeApprovalContext(intent),
-    grant: null,
+    grant: routeGrantOffer(routeDefaultPolicy, intent),
   }
 }
+
+const routeGrantModel = await routeApproval("DELETE", `req_${"G".repeat(22)}`, nonceOf(32, 28), { path: "/v2/instances/i-1", askRule: "DELETE api.example.test/v2/instances/*" })
 
 // AWS approvals: the AWS gate module's intent over a request botocore sends, under the
 // default policy with the credential map naming the credential's account.
@@ -1036,6 +1051,13 @@ const mergeModel = {
   view: mergeView,
   context: [{ label: "First time", text: "laptop-claude has not merged in octo/hello before.", tone: "warning" }],
   grant: mergeOffer,
+}
+const sensitiveMergeModel = {
+  ...mergeModel,
+  signed: { ...mergeModel.signed, change: canonical(sensitiveMergeIntent) },
+  view: githubPresenter.approval(sensitiveMergeIntent),
+  context: [...mergeModel.context, ...approvalContext(policy0, sensitiveMergeIntent, null)],
+  grant: null,
 }
 // The person chose the any-PR grant for 4 h on the approval page; the page preselects it.
 const mergeChosenModel = { ...mergeModel, grant: { ...mergeOffer, chosen: { width: "anyPr", minutes: 240 } } }
@@ -1556,7 +1578,7 @@ const rerunPrModel = {
 }
 
 const cases = [
-  await valid("approval-once", "Approve once: a merge whose offer holds grants for any PR into its base; the person picks none, so the page signs null as the grant.", mergeModel),
+  await valid("approval-once", "Approve once: a merge of a PR that changes a sensitive path offers no grant and says why, so the page signs null as the grant.", sensitiveMergeModel),
   await valid("approval-text-sources", "A review separates request-authored text from GitHub lookup text.", mixedTextModel),
   await valid("approval-grant-merge-any-pr", "The merge with the any-PR width the person chose on the approval page, preselected: 4 h at the cap's 100 uses. The scope keeps the base and names fork and sensitive as false, so a PR from a fork or one changing a sensitive path still asks.", mergeChosenModel, {
     width: "anyPr",
@@ -1610,6 +1632,11 @@ const cases = [
   await valid("aws-approval-media", "An AWS upload shows its request metadata and the warning about the omitted body.", awsMediaModel),
   await valid("route-approval-post", "POST to a generic route with an opaque body.", await routeApproval("POST", `req_${"P".repeat(22)}`, nonceOf(32, 26))),
   await valid("route-approval-delete", "DELETE to the same generic route with an opaque body.", await routeApproval("DELETE", `req_${"D".repeat(22)}`, nonceOf(32, 27))),
+  await valid("route-approval-grant-pattern", "DELETE held by an ask rule: the page picks the rulePattern width, whose label names the method, the host and the rule's path pattern, tone warning.", routeGrantModel, {
+    width: "rulePattern",
+    limit: { minutes: 30, uses: 5 },
+  }),
+  await valid("route-approval-grant-exact", "The same DELETE with the exact width.", routeGrantModel, { width: "exact", limit: { minutes: 30, uses: 5 } }),
   await valid("aws-approval-grant-key-prefix", "An AWS put under a key prefix: the page picks the keyPrefix width, whose label names the bucket, the prefix and the owner account, tone warning.", awsPutModel, {
     width: "keyPrefix",
     limit: { minutes: 30, uses: 5 },

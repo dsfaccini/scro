@@ -88,14 +88,16 @@ export const checkedGrant = (policy: Policy, intent: Intent, text: string): Resu
             ? ["anyWorkflow"]
             : scope.anyRef === true
               ? ["anyRef"]
-              : ["exact", "anyPr"]
-      return widths.flatMap((width) =>
-        [[], optional].map((letThrough) => ({
-          width,
-          letThrough,
-          ...(scope.groupId === undefined ? {} : { groupId: scope.groupId }),
-        })),
-      )
+              : (action.targets.pr !== undefined && scope.targets.pr === undefined) ||
+                  (action.targets.headSha !== undefined && scope.targets.headSha === undefined)
+                ? ["anyPr", "exact"]
+                : ["exact", "anyPr"]
+      const letThrough = optional.filter((key) => scope.targets[key] !== false)
+      return widths.map((width) => ({
+        width,
+        letThrough,
+        ...(scope.groupId === undefined ? {} : { groupId: scope.groupId }),
+      }))
     },
     expected: (choice, limit) =>
       Result.mapError(

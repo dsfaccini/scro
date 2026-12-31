@@ -435,7 +435,7 @@ describe("the AWS grant offer", () => {
         ["keyPrefix", "warning"],
       ])
       const prefix = offer?.choices[1]
-      assert.strictEqual(prefix?.label, `Any key under s3://my-bucket/reports/2026/ in bucket owner account ${account}`)
+      assert.strictEqual(prefix?.label, `Upload or replace any key under s3://my-bucket/reports/2026/ in bucket owner account ${account}`)
       assert.isTrue(Result.isSuccess(decodeRenderModel(modelOf(intent, text))))
       const action = awsAskedAction(intent)
       if (action === undefined || prefix === undefined) throw new Error("no asked action")
