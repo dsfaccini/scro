@@ -1577,6 +1577,7 @@ describe("phone layout", () => {
     await page.setViewportSize(phone)
     await page.goto(`${origin}/approvals`)
     await page.getByRole("heading", { name: "Now", level: 1 }).waitFor()
+    await page.waitForFunction(() => document.documentElement.dataset["menuSwipeReady"] === "true")
     const overscroll = await page.evaluate(() => ({
       html: getComputedStyle(document.documentElement).overscrollBehaviorX,
       body: getComputedStyle(document.body).overscrollBehaviorX,
