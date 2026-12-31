@@ -9318,9 +9318,9 @@
           "choices": [
             {
               "width": "exact",
-              "label": "This operation on these targets only",
+              "label": "Upload or replace this object, in one call or in parts",
               "tone": "info",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":false},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/fixture.txt\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":false},\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/fixture.txt\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -9330,6 +9330,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -9406,9 +9411,9 @@
             },
             {
               "width": "keyPrefix",
-              "label": "Any key under s3://team-reports/reports/ in bucket owner account 111122223333",
+              "label": "Upload or replace any key under s3://team-reports/reports/ in bucket owner account 111122223333",
               "tone": "warning",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":false},\"keyPrefix\":\"reports/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":false},\"keyPrefix\":\"reports/\",\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -9418,6 +9423,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -10772,9 +10782,9 @@
           "choices": [
             {
               "width": "exact",
-              "label": "This operation on these targets only",
+              "label": "Create this object, never replace it",
               "tone": "info",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -10784,6 +10794,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -10860,9 +10875,9 @@
             },
             {
               "width": "keyPrefix",
-              "label": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+              "label": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
               "tone": "warning",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -10872,6 +10887,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -10947,8 +10967,8 @@
           "uses": 5
         }
       },
-      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
-      "challenge": "_OlJeeFXMU2TRdfY3YxkgL-xCyo4gJIkM0lQ8bNiaRQ",
+      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+      "challenge": "RCX3FkUzjclYYmCo8CeZTEVST8gTMaIHrRXahriaK3Q",
       "rows": [
         {
           "doc": "change",
@@ -11288,7 +11308,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Action",
           "ref": "/action",
           "style": "code",
@@ -11296,7 +11316,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "SDK operation",
           "ref": "/operation",
           "style": "code",
@@ -11304,7 +11324,15 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "label": "Operation match",
+          "ref": "/operationMatch",
+          "style": "code",
+          "value": "upload"
+        },
+        {
+          "doc": "grant",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Machine name",
           "ref": "/agentId",
           "style": "code",
@@ -11312,7 +11340,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Credential's account, which every bucket owner must be",
           "ref": "/account",
           "style": "code",
@@ -11320,7 +11348,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "AWS credential",
           "ref": "/credential/id",
           "style": "code",
@@ -11328,7 +11356,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Credential stamp",
           "ref": "/credential/stamp",
           "style": "code",
@@ -11336,7 +11364,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Width",
           "ref": "/width",
           "style": "code",
@@ -11344,7 +11372,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Any key under",
           "ref": "/keyPrefix",
           "style": "code",
@@ -11352,7 +11380,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Bucket",
           "ref": "/targets/bucket/name",
           "style": "agent",
@@ -11360,7 +11388,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Bucket account",
           "ref": "/targets/bucket/account",
           "style": "code",
@@ -11368,7 +11396,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Bucket region",
           "ref": "/targets/bucket/region",
           "style": "code",
@@ -11376,7 +11404,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Each call: Creates only (If-None-Match: *)",
           "ref": "/facts/createsOnly",
           "style": "code",
@@ -11384,7 +11412,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Minutes",
           "ref": "/limit/minutes",
           "style": "plain",
@@ -11392,7 +11420,7 @@
         },
         {
           "doc": "grant",
-          "section": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+          "section": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
           "label": "Uses",
           "ref": "/limit/uses",
           "style": "plain",
@@ -11586,9 +11614,9 @@
           "choices": [
             {
               "width": "exact",
-              "label": "This operation on these targets only",
+              "label": "Create this object, never replace it",
               "tone": "info",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -11598,6 +11626,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -11674,9 +11707,9 @@
             },
             {
               "width": "keyPrefix",
-              "label": "Any key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
+              "label": "Create any new key under s3://team-reports/reports/2026/ in bucket owner account 111122223333",
               "tone": "warning",
-              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
+              "scope": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"keyPrefix\":\"reports/2026/\",\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"}},\"width\":\"keyPrefix\"}",
               "view": [
                 {
                   "ref": "/action",
@@ -11686,6 +11719,11 @@
                 {
                   "ref": "/operation",
                   "label": "SDK operation",
+                  "style": "code"
+                },
+                {
+                  "ref": "/operationMatch",
+                  "label": "Operation match",
                   "style": "code"
                 },
                 {
@@ -11761,8 +11799,8 @@
           "uses": 5
         }
       },
-      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
-      "challenge": "Mf3vlZpZALfEdKba_jHUQTKeW-MVlhKYdXdXtDu_epc",
+      "grant": "{\"account\":\"111122223333\",\"action\":\"object.put\",\"agentId\":\"laptop-claude\",\"credential\":{\"id\":\"aws-main\",\"stamp\":\"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\"},\"facts\":{\"createsOnly\":true},\"limit\":{\"minutes\":30,\"uses\":5},\"operation\":\"PutObject\",\"operationMatch\":\"upload\",\"targets\":{\"bucket\":{\"account\":\"111122223333\",\"name\":\"team-reports\",\"region\":\"us-east-1\"},\"key\":{\"account\":\"111122223333\",\"name\":\"reports/2026/q3.csv\",\"region\":\"us-east-1\"}},\"width\":\"exact\"}",
+      "challenge": "SvOJWiJ9RjP6ETkcvoM6rErukPruSpi_VkQ5Q3M3qmk",
       "rows": [
         {
           "doc": "change",
@@ -12102,7 +12140,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Action",
           "ref": "/action",
           "style": "code",
@@ -12110,7 +12148,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "SDK operation",
           "ref": "/operation",
           "style": "code",
@@ -12118,7 +12156,15 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
+          "label": "Operation match",
+          "ref": "/operationMatch",
+          "style": "code",
+          "value": "upload"
+        },
+        {
+          "doc": "grant",
+          "section": "Create this object, never replace it",
           "label": "Machine name",
           "ref": "/agentId",
           "style": "code",
@@ -12126,7 +12172,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Credential's account, which every bucket owner must be",
           "ref": "/account",
           "style": "code",
@@ -12134,7 +12180,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "AWS credential",
           "ref": "/credential/id",
           "style": "code",
@@ -12142,7 +12188,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Credential stamp",
           "ref": "/credential/stamp",
           "style": "code",
@@ -12150,7 +12196,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Width",
           "ref": "/width",
           "style": "code",
@@ -12158,7 +12204,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Bucket",
           "ref": "/targets/bucket/name",
           "style": "agent",
@@ -12166,7 +12212,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Bucket account",
           "ref": "/targets/bucket/account",
           "style": "code",
@@ -12174,7 +12220,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Bucket region",
           "ref": "/targets/bucket/region",
           "style": "code",
@@ -12182,7 +12228,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Object key",
           "ref": "/targets/key/name",
           "style": "agent",
@@ -12190,7 +12236,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Object key account",
           "ref": "/targets/key/account",
           "style": "code",
@@ -12198,7 +12244,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Object key region",
           "ref": "/targets/key/region",
           "style": "code",
@@ -12206,7 +12252,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Each call: Creates only (If-None-Match: *)",
           "ref": "/facts/createsOnly",
           "style": "code",
@@ -12214,7 +12260,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Minutes",
           "ref": "/limit/minutes",
           "style": "plain",
@@ -12222,7 +12268,7 @@
         },
         {
           "doc": "grant",
-          "section": "This operation on these targets only",
+          "section": "Create this object, never replace it",
           "label": "Uses",
           "ref": "/limit/uses",
           "style": "plain",

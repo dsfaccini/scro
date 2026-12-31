@@ -384,6 +384,12 @@ aws iam put-user-policy --user-name scro --policy-name scro-backstop \
       "Resource": "arn:aws:s3:::amzn-s3-demo-bucket/*"
     },
     {
+      "Sid": "BucketOwnerCheck",
+      "Effect": "Allow",
+      "Action": "s3:GetBucketAcl",
+      "Resource": "arn:aws:s3:::amzn-s3-demo-bucket"
+    },
+    {
       "Sid": "DenyMinting",
       "Effect": "Deny",
       "Action": [

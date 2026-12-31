@@ -66,9 +66,14 @@ describe("the grant caps and widths of section 6", () => {
     ["object.delete", { minutes: 60, uses: 20 }],
     ["secret.read", { minutes: 60, uses: 20 }],
     ["parameter.read", { minutes: 60, uses: 20 }],
+    ["ec2.data_read", { minutes: 60, uses: 20 }],
+    ["ec2.tag_write", { minutes: 60, uses: 20 }],
+    ["ec2.instance_write", { minutes: 15, uses: 10 }],
+    ["ec2.network_write", { minutes: 15, uses: 10 }],
+    ["ec2.storage_write", { minutes: 15, uses: 10 }],
   ]
 
-  it("caps the eight grantable actions at their built-in limits and gives every other action none", () => {
+  it("caps the grantable actions at their built-in limits and gives every other action none", () => {
     for (const name of awsActionNames) {
       const row = table.find(([a]) => a === name)
       assert.deepStrictEqual(awsGrantCapFor(policy, name), row === undefined ? "none" : row[1], name)

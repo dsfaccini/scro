@@ -258,6 +258,9 @@ export type AwsLookedUp =
   | { readonly _tag: "Found"; readonly documents: ReadonlyArray<IntentDocument> }
   | { readonly _tag: "Failed"; readonly message: string }
 
+/** The key of the lookup document that names a bucket's owner, which only a checked bucket gets (`verifiedBucketOwner`). */
+export const bucketOwnerKey = "bucket-owner"
+
 /** One classified action with its call: what the AWS policy and grants evaluate. */
 export interface AwsCallAction extends AwsClassifiedAction {
   readonly call: AwsCallContext
@@ -319,6 +322,16 @@ export const awsTargetKinds: ReadonlyArray<AwsTargetKind> = Object.keys(targetKi
 /** The account a target is in, as the call resolves it; `undefined` when unknown. */
 export const targetAccount = (target: AwsTarget, call: AwsCallContext): string | undefined =>
   target.account._tag === "Named" ? target.account.id : target.account._tag === "Credential" ? call.credentialAccount : undefined
+
+/**
+ * The account that owns the action's bucket, as a lookup just confirmed on S3
+ * (C-aws-s3-upload-grants); `undefined` when none did. Only grants read it:
+ * for a rule, a bucket with no expected owner stays unknown.
+ */
+export const verifiedBucketOwner = (action: AwsCallAction): string | undefined => {
+  const document = action.lookup?._tag === "Found" ? action.lookup.documents.find((d) => d.key === bucketOwnerKey)?.document : undefined
+  return typeof document === "string" ? document : undefined
+}
 
 /** What the bucket owner rule says of an action: no bucket, the credential's account, or another or unknown one. */
 export type BucketOwner = "none" | "matches" | "differs"

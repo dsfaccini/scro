@@ -14,11 +14,20 @@
  *   `bedrock.async_invoke` (its output URI) get it, and only for a key with a
  *   `/`, so no width reaches a whole bucket. Deletes get no `keyPrefix`.
  *
+ * An `object.put` grant from one of the calls that upload an object
+ * (`uploadOperations`) says so in its scope (`operationMatch: "upload"`) and
+ * covers the others too, since one file is many calls
+ * (C-aws-s3-upload-grants).
+ *
+ * An EC2 grant keeps every setting of the request, not only its targets
+ * (`AwsActionFacts.settings`; C-aws-ec2-grant-settings).
+ *
  * Fail closed: an action needs a grant cap; a delete that bypasses
  * governance retention gets none (C69); a grant needs the credential's
  * account, so a credential the map names no account for gets none; an S3
- * action needs its bucket and key, and the bucket's expected owner must be
- * the credential's account (the S3 owner rule); a target named `*`, a
+ * action needs its bucket and key, and the bucket's owner, which the request
+ * names or a lookup just confirmed on S3, must be the credential's account
+ * (the S3 owner rule); a target named `*`, a
  * filtered `BatchGetSecretValue`, gets none, and so does an action whose
  * targets a selector picks.
  */
@@ -36,7 +45,7 @@ import {
   groupOf,
 } from "../grant"
 import { canonicalJson } from "../intent"
-import type { AwsActionName } from "./actions"
+import { type AwsActionName, ec2GrantActions } from "./actions"
 import { bedrockTargetBaseModel, isBedrockComposableAction } from "./bedrock"
 import { type AwsTargetKind } from "./classify"
 import {
@@ -49,6 +58,7 @@ import {
   awsTargetKinds,
   type AwsPolicy,
   targetAccount,
+  verifiedBucketOwner,
 } from "./policy"
 
 /**
@@ -76,10 +86,22 @@ export type AwsModelMatch = typeof AwsModelMatch.Type
 export const AwsRegionMatch = Schema.Literals(["exact", "any"])
 export type AwsRegionMatch = typeof AwsRegionMatch.Type
 
-export const AwsOperationMatch = Schema.Literals(["exact", "anyAction"])
+/** `upload`: any of `uploadOperations`, on an `object.put` grant only. */
+export const AwsOperationMatch = Schema.Literals(["exact", "upload", "anyAction"])
 export type AwsOperationMatch = typeof AwsOperationMatch.Type
 
-/** Canonical matcher triple implied by each grant width. */
+/** The calls that put one object by itself or in parts, which an upload grant covers together. No copy: its source is another object. */
+export const uploadOperations: ReadonlyArray<string> = [
+  "PutObject",
+  "CreateMultipartUpload",
+  "UploadPart",
+  "CompleteMultipartUpload",
+  "AbortMultipartUpload",
+]
+
+const isUpload = (action: AwsActionName, operation: string): boolean => action === "object.put" && uploadOperations.includes(operation)
+
+/** Canonical matcher triple implied by each grant width; an upload's `exact` or `keyPrefix` scope matches operations by `upload` instead. */
 export const widthMatchers = (
   width: AwsGrantWidth,
 ): { readonly modelMatch: AwsModelMatch; readonly regionMatch: AwsRegionMatch; readonly operationMatch: AwsOperationMatch } => {
@@ -151,6 +173,7 @@ export const AwsActionFactsSchema = Schema.Struct({
   parameterVersion: Schema.optionalKey(Schema.String),
   selectorKinds: Schema.optionalKey(Schema.Array(Schema.Literals(awsTargetKinds))),
   dryRun: Schema.optionalKey(Schema.Literal(true)),
+  settings: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type AwsActionFactsSchema = typeof AwsActionFactsSchema.Type
 
@@ -247,7 +270,8 @@ export const AwsGrantScope = Schema.Struct({
     }
     const want = widthMatchers(scope.width)
     const got = effectiveMatchers(scope)
-    if (got.modelMatch !== want.modelMatch || got.regionMatch !== want.regionMatch || got.operationMatch !== want.operationMatch) {
+    const upload = got.operationMatch === "upload" && want.operationMatch === "exact" && isUpload(scope.action, scope.operation)
+    if (got.modelMatch !== want.modelMatch || got.regionMatch !== want.regionMatch || (got.operationMatch !== want.operationMatch && !upload)) {
       return `grant matchers do not match width ${scope.width}`
     }
     if ((got.modelMatch === "baseModel") !== (scope.baseModel !== undefined)) {
@@ -311,6 +335,10 @@ export const keyParent = (key: string): string | undefined => {
   return slash < 0 ? undefined : key.slice(0, slash + 1)
 }
 
+/** The account that owns an object action's bucket: the one the request names, else the one a lookup confirmed. */
+const bucketOwner = (action: AwsCallAction): string | undefined =>
+  action.targets.bucket === undefined ? undefined : (targetAccount(action.targets.bucket, action.call) ?? verifiedBucketOwner(action))
+
 const indefinite = (word: string): string => (/^[aeiou]/i.test(word) ? `an ${word}` : `a ${word}`)
 
 /** Why `action` can get no grant of this width, or `undefined` when it can. The cap is checked apart. */
@@ -325,9 +353,14 @@ export const awsGrantWidthIssue = (action: AwsCallAction, width: AwsGrantWidth):
   if ((action.facts.selectorKinds ?? []).length > 0) return `${action.action} picks targets by a selector the request does not name, so it gets no grant`
   if (objectActions.includes(action.action)) {
     if (targets.bucket === undefined || targets.key === undefined) return `${indefinite(action.action)} grant needs the bucket and key, and this request names no object`
-    if (targetAccount(targets.bucket, call) !== call.credentialAccount) {
-      return `${indefinite(action.action)} grant needs the bucket's expected owner to be the credential's account ${call.credentialAccount}; send the request with x-amz-expected-bucket-owner`
+    const owner = bucketOwner(action)
+    if (owner !== call.credentialAccount) {
+      const checked = owner === undefined && call.serviceModel === "s3" ? "scro could not confirm it with s3:GetBucketAcl, so " : ""
+      return `${indefinite(action.action)} grant needs the bucket's expected owner to be the credential's account ${call.credentialAccount}; ${checked}send the request with x-amz-expected-bucket-owner`
     }
+  }
+  if (ec2GrantActions.includes(action.action) && action.facts.settings === undefined) {
+    return `${indefinite(action.action)} grant repeats one request with the same settings, and scro cannot pin this one: it opens a port to the internet, carries a secret such as user data, launches from a launch template or an SSM parameter, names an S3 bucket or a URL, names several targets, or is too long`
   }
   if (call.credentialKey === undefined) {
     return "this approval does not say which key pair sent the request, and a grant keeps the key pair; send the request again"
@@ -358,7 +391,7 @@ const keptTarget = (action: AwsCallAction, kind: AwsTargetKind, width: AwsGrantW
   const target = action.targets[kind]
   if (target === undefined) return undefined
   const m = widthMatchers(width)
-  const account = targetAccount(target, action.call)
+  const account = (kind === "bucket" || kind === "key") && objectActions.includes(action.action) ? bucketOwner(action) : targetAccount(target, action.call)
   if (kind === "model") {
     if (m.modelMatch === "any" && m.regionMatch === "any") return undefined
     if (m.modelMatch === "baseModel" && m.regionMatch === "any") return undefined
@@ -429,6 +462,7 @@ export const awsGrantScopeOf = (options: {
   const m = widthMatchers(width)
   const baseModel = m.modelMatch === "baseModel" ? bedrockTargetBaseModel(action.targets.model) : undefined
   if (m.modelMatch === "baseModel" && baseModel === undefined) return undefined
+  const operationMatch = isUpload(action.action, action.call.operation) ? "upload" : m.operationMatch
   return {
     agentId,
     ...(groupId === undefined ? {} : { groupId }),
@@ -440,7 +474,7 @@ export const awsGrantScopeOf = (options: {
     ...(m.modelMatch === "exact" ? {} : { modelMatch: m.modelMatch }),
     ...(baseModel === undefined ? {} : { baseModel }),
     ...(m.regionMatch === "exact" ? {} : { regionMatch: m.regionMatch }),
-    ...(m.operationMatch === "exact" ? {} : { operationMatch: m.operationMatch }),
+    ...(operationMatch === "exact" ? {} : { operationMatch }),
     targets: keptTargets(action, width),
     ...(prefix === undefined ? {} : { keyPrefix: prefix }),
     facts: action.facts,
@@ -530,7 +564,8 @@ export const awsFactsCovered = (granted: AwsActionFactsSchema, call: AwsActionFa
 
 /**
  * Whether an active grant covers one action: same agent, action, credential
- * account, key pair (credential id and stamp), operation (unless `operationMatch === "anyAction"`), a width the
+ * account, key pair (credential id and stamp), operation (any upload call when `operationMatch === "upload"`,
+ * any when `"anyAction"`), a width the
  * action still fits (including S3 owner rule and model requirement), the
  * grant within the policy's current per-width cap, matching retained targets,
  * `baseModel` when `modelMatch === "baseModel"`, a `keyPrefix` grant's key
@@ -551,6 +586,7 @@ export const awsGrantCovers = (
     !grantGroupMatches(scope.groupId, request.instanceId) ||
     scope.action !== action.action ||
     (m.operationMatch === "exact" && scope.operation !== action.call.operation) ||
+    (m.operationMatch === "upload" && !isUpload(action.action, action.call.operation)) ||
     scope.account !== action.call.credentialAccount ||
     !sameKey(scope.credential, action.call.credentialKey) ||
     awsGrantWidthIssue(action, scope.width) !== undefined ||
@@ -606,6 +642,9 @@ export const awsGrantContains = (outer: AwsGrantScope, inner: AwsGrantScope): bo
     return false
   }
   if (om.operationMatch === "exact" && (im.operationMatch !== "exact" || outer.operation !== inner.operation)) {
+    return false
+  }
+  if (om.operationMatch === "upload" && im.operationMatch !== "upload" && !(im.operationMatch === "exact" && isUpload(inner.action, inner.operation))) {
     return false
   }
   if (om.regionMatch === "exact" && im.regionMatch !== "exact") {

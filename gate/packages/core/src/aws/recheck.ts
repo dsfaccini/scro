@@ -13,7 +13,7 @@ import type { IntentDocument } from "../intent-schema"
 import { type RecheckRules, recheckDifferenceWith, standingDenyKeyWith } from "../recheck"
 import type { AwsActionName } from "./actions"
 import type { AwsTarget, AwsTargetKind } from "./classify"
-import { type AwsCallAction, awsTargetKinds, targetAccount } from "./policy"
+import { type AwsCallAction, awsTargetKinds, bucketOwnerKey, targetAccount } from "./policy"
 
 /** An AWS action as the person signed it. */
 export interface AwsSignedAction {
@@ -24,9 +24,17 @@ export interface AwsSignedAction {
   readonly current?: string
 }
 
-/** What an action's lookups read, in one text: each document under its key within the action, in order. */
-export const lookedUpText = (documents: ReadonlyArray<Pick<IntentDocument, "key" | "document">>): string =>
-  Result.getOrElse(canonicalJson(documents.map((d) => ({ key: d.key, document: d.document }))), () => "")
+/**
+ * What an action's lookups read, in one text: each document under its key
+ * within the action, in order; `undefined` when none did. The bucket owner
+ * check is not among them: it decides grants alone, so its failure or success
+ * at the retry must not void an approval or a standing deny.
+ */
+export const lookedUpText = (documents: ReadonlyArray<Pick<IntentDocument, "key" | "document">>): string | undefined => {
+  const read = documents.filter((d) => d.key !== bucketOwnerKey)
+  if (read.length === 0) return undefined
+  return Result.getOrElse(canonicalJson(read.map((d) => ({ key: d.key, document: d.document }))), () => "")
+}
 
 /** A target in one text: its ARN or name, its account and its region. */
 export const awsTargetText = (target: AwsTarget, action: AwsCallAction): string =>

@@ -1,4 +1,4 @@
-- C-aws-ec2-gate [aws] Add typed EC2 (`ec2` protocol) and Service Quotas (`json` 1.1) support to the AWS gate and sigv4 host table, keeping existing IAM/STS/SSM/S3 locks untouched and leaving all new EC2 write/data actions without grants by default — agents need EC2 and quota workflows through scro without bypassing the proxy or widening default access.
+- C-aws-ec2-gate [aws] Add typed EC2 (`ec2` protocol) and Service Quotas (`json` 1.1) support to the AWS gate and sigv4 host table, keeping existing IAM/STS/SSM/S3 locks untouched and no EC2 write or data read allowed by default — agents need EC2 and quota workflows through scro without bypassing the proxy. (partly superseded by C-aws-ec2-grant-settings)
 
 Details:
 - `proxy/internal/sigv4/table.go` adds `ProtocolEC2` (`"ec2"`), `ec2.{r}.amazonaws.com` (API version `2016-11-15`, XML namespace `http://ec2.amazonaws.com/doc/2016-11-15`), and `servicequotas.{r}.amazonaws.com` (JSON 1.1, target prefix `ServiceQuotasV20190624`). Both reject query strings and are registered in `proxy/internal/presets/aws.go` as `POST /`.

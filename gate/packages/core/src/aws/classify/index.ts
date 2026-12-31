@@ -25,7 +25,7 @@ import { canonicalJson } from "../../intent"
 import type { ClassifiedCall, Unclassified } from "../../gate-module"
 import { fold } from "../../fold"
 import { decodeUtf8, isJsonObject, type JsonObject, type JsonValue, parseStrictJson, parseStrictJsonText } from "../../github/classify/json"
-import type { AwsActionName } from "../actions"
+import { type AwsActionName, ec2GrantActions } from "../actions"
 import type { AwsServiceModel, ServiceModelName } from "../model"
 import { awsModels } from "../models.gen"
 import { operationActions } from "../operation-actions"
@@ -81,6 +81,11 @@ export interface AwsActionFacts {
   readonly selectorKinds?: ReadonlyArray<AwsTargetKind>
   /** An EC2 call with `DryRun=true`: AWS checks permissions only and mutates nothing. */
   readonly dryRun?: true
+  /**
+   * Every setting of an EC2 request a grant may cover (`ec2Settings`), which
+   * the grant keeps. Absent when the request gets no grant.
+   */
+  readonly settings?: ReadonlyArray<string>
 }
 
 export interface AwsClassifiedAction {
@@ -516,6 +521,63 @@ const documentPrincipals = (doc: JsonValue): DocumentPrincipals => {
   return { any, accounts, canonical, unread }
 }
 
+/** The longest settings a grant keeps, as its scope escapes them: its scope must fit `renderBounds.grantScope`. */
+const maxSettingsText = 2048
+
+/** An EC2 member that names an object, a bucket or a page outside EC2: its content or owner can change after the approval, and no lookup checks it. */
+const outsideReference = /^S3|Bucket|^ImageLocation$|Ur[li]$/
+
+/** The most settings a grant keeps: its choice must fit `renderBounds.choiceItems` beside the targets. */
+const maxSettings = 32
+
+/** Members that change nothing about what the request does: the dry run flag, `false` here, and the page of an answer. */
+const unpinnedMembers: ReadonlySet<string> = new Set(["DryRun", "MaxResults", "NextToken"])
+
+/** A shape by which a request launches from a launch template, whose user data and role scro does not see. */
+const launchTemplateReference = /LaunchTemplateSpecification(?:Request)?$/
+
+/**
+ * Every setting of an EC2 request as `{Member}={canonical JSON}`, with its
+ * region, less its idempotency tokens. The target tables name only some of
+ * the ids an EC2 request carries, so a grant keeps all of it
+ * (C-aws-ec2-grant-settings). `undefined`, so no grant, for a request that
+ * opens a port to the internet, carries a secret member, names something
+ * outside the request that can change after the approval, or is too long to
+ * sign.
+ */
+const ec2Settings = (
+  model: AwsServiceModel,
+  inputShape: string,
+  members: AwsStruct,
+  region: string,
+  nodes: ReadonlyArray<Node>,
+  secrets: ReadonlyArray<SecretMemberLength>,
+  findings: ReadonlyArray<AwsFinding>,
+): ReadonlyArray<string> | undefined => {
+  if (secrets.length > 0 || findings.some((f) => f.kind === "public-ingress")) return undefined
+  if (
+    nodes.some(
+      (n) =>
+        launchTemplateReference.test(n.shape) ||
+        outsideReference.test(n.member) ||
+        n.value instanceof Uint8Array ||
+        // `resolve:ssm:{parameter}`: an image id EC2 reads at launch. An S3 ARN: a flow log's bucket.
+        (typeof n.value === "string" && (n.value.startsWith("resolve:") || /^arn:[^:]*:s3/.test(n.value))),
+    )
+  ) {
+    return undefined
+  }
+  const refs = model.shapes[inputShape]?.members ?? {}
+  const settings: Array<string> = [`region=${region}`]
+  for (const name of Object.keys(members).sort()) {
+    if (unpinnedMembers.has(name) || refs[name]?.idempotencyToken === true) continue
+    const text = canonicalJson(members[name])
+    if (Result.isFailure(text)) return undefined
+    settings.push(`${name}=${text.success}`)
+  }
+  return settings.length > maxSettings || utf8(JSON.stringify(settings)).length > maxSettingsText ? undefined : settings
+}
+
 /** Classifies one call the readers read; see the module doc. Throws `ClassifyRefusal`. */
 const classify = (
   read: AwsReadCall,
@@ -867,13 +929,14 @@ const classify = (
   }
   if (service === "ec2") {
     const pushPublicIngress = (cidr: string, where: string, rule: AwsStruct): void => {
-      if (cidr !== "0.0.0.0/0" && cidr !== "::/0") return
+      // EC2 clears the address bits past the prefix, so any address with prefix length 0 is every address.
+      if (!/\/0+$/.test(cidr)) return
       const protocol = typeof rule["IpProtocol"] === "string" ? rule["IpProtocol"] : undefined
       const fromPort = typeof rule["FromPort"] === "number" ? rule["FromPort"] : undefined
       const toPort = typeof rule["ToPort"] === "number" ? rule["ToPort"] : undefined
       findings.push({
         kind: "public-ingress",
-        cidr,
+        cidr: cidr.includes(":") ? "::/0" : "0.0.0.0/0",
         ...(protocol === undefined ? {} : { protocol }),
         ...(fromPort === undefined ? {} : { fromPort }),
         ...(toPort === undefined ? {} : { toPort }),
@@ -940,6 +1003,13 @@ const classify = (
     }
     if (op.name === "DisableImageBlockPublicAccess" || op.name === "DisableSnapshotBlockPublicAccess") {
       findings.push({ kind: "public-ami-or-snapshot", where: op.name })
+    }
+    // A grant covers one asked action, so a request on several targets pins nothing.
+    const at = actions.findIndex((a) => a.action === effectivePrimary)
+    const only = actions[at]
+    if (only !== undefined && ec2GrantActions.includes(effectivePrimary) && actions.every((a, i) => i === at || a.action !== effectivePrimary)) {
+      const settings = ec2Settings(model, inputShape, members, region, nodes, lengths, findings)
+      if (settings !== undefined) actions[at] = { ...only, facts: { ...only.facts, settings } }
     }
   }
 
