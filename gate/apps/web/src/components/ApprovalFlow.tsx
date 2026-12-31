@@ -310,7 +310,7 @@ export function ApprovalFlow({ id, moveOn }: { readonly id: string; readonly mov
   if (passing) return null
 
   return (
-    <Page>
+    <Page tabs={false}>
       <div {...lift.root} className="flow">
         <LiftStatus lift={lift.state} onCheck={lift.check} />
       </div>

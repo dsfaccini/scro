@@ -248,7 +248,6 @@ const VIEWS = [["desktop", 1280, 900], ["phone", 390, 844]];
 const axeFindings = {};
 const shots = [];
 const PHONE_TOUCH_WAIVERS = [
-  { selector: ".vault-actions .icon-button", reason: "C507 phone header Extend/Lock 36px width" },
   { selector: "a.dashboard-link", reason: "WCAG 2.5.8 inline link inside prose sentence" },
 ];
 const usedPhoneWaivers = new Set();
@@ -5604,7 +5603,21 @@ await capture("credential-menu");
 await page.keyboard.press("Escape");
 await page.click('#nav a[href="#vault"]');
 await page.waitForSelector("#lock-card:not([hidden])");
-expect("vault: header Extend, Lock and Settings stay visible on the Vault tab (C531)", (await visible("#header-extend")) && (await visible("#header-lock")) && (await visible("#header-settings")), null);
+expect("vault: logo menu trigger, Extend and Lock stay visible on the Vault tab (header settings moved to drawer)", (await visible("#menu-trigger")) && (await visible("#header-extend")) && (await visible("#header-lock")) && !(await visible("#header-settings")), null);
+await page.click("#menu-trigger");
+await page.waitForSelector("#menu-dialog[open]");
+expect("vault: drawer opens with animated open brackets and full inventory",
+  await page.evaluate(() => {
+    const trig = document.getElementById("menu-trigger");
+    const open = trig?.getAttribute("aria-expanded") === "true" && Boolean(trig.querySelector(".scro-mark-svg.is-open"));
+    const labels = [...document.querySelectorAll("#drawer-nav .drawer-item:not([hidden])")].map((el) => el.textContent.trim());
+    return open && labels.includes("Vault (Status)") && labels.includes("Proxy CA") && labels.includes("Credentials")
+      && labels.includes("Machines") && labels.includes("Cloud jobs") && labels.includes("Passkeys")
+      && labels.includes("Audit") && labels.includes("Settings");
+  }), null);
+await capture("vault-drawer");
+await page.keyboard.press("Escape");
+await page.waitForSelector("#menu-dialog:not([open])", { state: "attached" });
 expect("vault: the notice in place of the window's own line", (await text("#window-notice-vault"))[0] === `Locks ${await fmtPage(windowEnd)}, before your machine tokens expire.` && !(await visible("#window-left")), await text("#window-notice-vault"));
 await capture("vault-status-unlocked");
 await page.click("#header-extend");
@@ -6024,7 +6037,9 @@ await clearRoute("https://broker.test/v1/status");
 
 // ---- O2-a: Vault-local Text size in Settings sheet (Small keeps inputs >= 16px & targets px-floored >= 44px) ----
 await openLink("#vault");
-await page.click("#header-settings");
+await page.click("#menu-trigger");
+await page.waitForSelector("#menu-dialog[open]");
+await page.click("#drawer-settings");
 await page.waitForSelector("#settings-dialog[open]");
 await page.selectOption("#text-size", "small");
 await capture("settings-sheet");

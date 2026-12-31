@@ -53,6 +53,13 @@ const paths = {
     </>
   ),
   inbox: <path d="M3 13h5l1.5 3h5l1.5-3h5M5.5 5h13L21 13v6H3v-6L5.5 5z" />,
+  bundles: (
+    <>
+      <polygon points="12 2 2 7 12 12 22 7 12 2" />
+      <polyline points="2 17 12 22 22 17" />
+      <polyline points="2 12 12 17 22 12" />
+    </>
+  ),
   policy: <path d="M7 3h7l4 4v14H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v4h4M9.5 12h6M9.5 16h6" />,
   proposal: <path d="M4 5h16v11H9l-5 4V5zM8.5 9.5h7M8.5 12.5h4" />,
   plus: <path d="M12 5v14M5 12h14" />,

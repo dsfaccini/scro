@@ -24,9 +24,31 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="topbar">
   <div class="topbar-inner">
-    <div class="brand">
-      <span class="brand-name">scro</span>
-      <span class="brand-host" id="brand-host" translate="no"></span>
+    <button type="button" id="menu-trigger" class="logo-menu-btn" aria-label="Open menu, scro.dev" aria-haspopup="dialog" aria-expanded="false" title="Open menu" hidden>
+      <svg class="scro-mark-svg" width="30" height="30" viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+        <rect class="scro-mark-tile" width="512" height="512" rx="128"/>
+        <g transform="translate(256 256) scale(1.22)">
+          <g transform="rotate(45)">
+            <polygon class="scro-b1" points="-112,-60 -82,-60 -82,60 38,60 38,90 -112,90"/>
+            <polygon class="scro-b2" points="112,60 82,60 82,-60 -38,-60 -38,-90 112,-90"/>
+          </g>
+          <circle class="scro-dot" r="24"/>
+        </g>
+      </svg>
+      <span class="brand-domain" translate="no">scro.dev</span>
+    </button>
+    <div id="brand-static" class="logo-menu-btn static-mark" aria-label="scro.dev">
+      <svg class="scro-mark-svg" width="30" height="30" viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+        <rect class="scro-mark-tile" width="512" height="512" rx="128"/>
+        <g transform="translate(256 256) scale(1.22)">
+          <g transform="rotate(45)">
+            <polygon class="scro-b1" points="-112,-60 -82,-60 -82,60 38,60 38,90 -112,90"/>
+            <polygon class="scro-b2" points="112,60 82,60 82,-60 -38,-60 -38,-90 112,-90"/>
+          </g>
+          <circle class="scro-dot" r="24"/>
+        </g>
+      </svg>
+      <span class="brand-domain" translate="no">scro.dev</span>
     </div>
     <div class="vault-state">
       <p id="vault-status" class="status">Loading…</p>
@@ -34,11 +56,10 @@
         <a id="header-unlock" class="button small" href="#vault" hidden>Unlock</a>
         <button type="button" id="header-extend" class="secondary icon-button" aria-label="Extend the window" data-tip="Extend" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17.5 14.5A7.5 7.5 0 1 1 10 7"/><path d="M10 10.5v4l2.5 1.5"/><path d="M18.5 3v6M15.5 6h6"/></svg></button>
         <button type="button" id="header-lock" class="secondary icon-button" aria-label="Lock the vault" data-tip="Lock" aria-keyshortcuts="L" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
-        <button type="button" id="header-settings" class="secondary icon-button" aria-label="Settings" data-tip="Settings" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></button>
       </div>
     </div>
   </div>
-  <nav id="nav" class="tabs" aria-label="Sections" hidden>
+  <nav id="nav" class="tabs" aria-label="Vault sections" hidden>
     <a href="#vault"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9V7M7 20v1M17 20v1"/></svg>Vault</a>
     <a href="#credentials"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>Credentials</a>
     <a href="#tokens"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Machines</a>
@@ -1328,6 +1349,47 @@
       </div>
     </footer>
   </form>
+</dialog>
+
+<dialog id="menu-dialog" class="menu-drawer" aria-label="Navigation menu">
+  <div class="drawer-panel">
+    <div class="drawer-head">
+      <button type="button" id="drawer-logo-close" class="drawer-brand-btn" aria-label="Close menu, scro.dev" title="Close menu">
+        <svg class="scro-mark-svg is-open" width="30" height="30" viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+          <rect class="scro-mark-tile" width="512" height="512" rx="128"/>
+          <g transform="translate(256 256) scale(1.22)">
+            <g transform="rotate(45)">
+              <polygon class="scro-b1" points="-112,-60 -82,-60 -82,60 38,60 38,90 -112,90"/>
+              <polygon class="scro-b2" points="112,60 82,60 82,-60 -38,-60 -38,-90 112,-90"/>
+            </g>
+            <circle class="scro-dot" r="24"/>
+          </g>
+        </svg>
+        <span class="drawer-brand-text">
+          <span class="drawer-domain" translate="no">scro.dev</span>
+          <span class="drawer-host" id="brand-host" translate="no"></span>
+        </span>
+      </button>
+      <button type="button" id="menu-close" class="drawer-close-btn" aria-label="Close menu"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <nav id="drawer-nav" class="drawer-nav" aria-label="Sidebar navigation">
+      <a href="#vault" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/></svg><span>Vault (Status)</span></span></a>
+      <a href="#proxy-ca" class="drawer-item sub"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg><span>Proxy CA</span></span></a>
+      <a href="#credentials" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg><span>Credentials</span></span></a>
+      <a href="#tokens" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>Machines</span></span></a>
+      <a href="#cloud-jobs" class="drawer-item sub"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg><span>Cloud jobs</span></span></a>
+      <a href="#passkeys" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="9" cy="8" r="4"/><path d="M3 20a6 6 0 0 1 9.5-4.9M17 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 4v4m0-2h2"/></svg><span>Passkeys</span></span></a>
+      <a href="#audit" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span>Audit</span></span></a>
+      <div class="drawer-sep" aria-hidden="true"></div>
+      <button type="button" id="drawer-settings" class="drawer-item"><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span>Settings</span></span></button>
+      <div id="drawer-cross-sep" class="drawer-sep" aria-hidden="true" hidden></div>
+      <a id="drawer-approvals" class="drawer-item cross-origin" rel="noreferrer" hidden><span class="drawer-item-left"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg><span>Approvals</span></span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    </nav>
+    <div class="drawer-foot">
+      <span id="drawer-version" translate="no">scro dev</span>
+      <span>© 2026 David Sanchez</span>
+    </div>
+  </div>
 </dialog>
 
 <dialog id="settings-dialog" data-presentation="sheet" aria-labelledby="settings-dialog-title">
