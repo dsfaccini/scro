@@ -53,6 +53,25 @@ func TestRequests(t *testing.T) {
 	}
 }
 
+func TestAskWithFormatReplacesOpenRequestOnFormatChange(t *testing.T) {
+	e := newEnv(t)
+	r1, created, err := e.box.AskWithFormat("openai", "", nil, store.PlaceholderFormatDefault, buildbox)
+	if err != nil || !created || r1.PlaceholderFormat != "" {
+		t.Fatalf("initial ask = %+v %v %v", r1, created, err)
+	}
+	same, created, err := e.box.AskWithFormat("openai", "https://example.com/key", nil, store.PlaceholderFormatDefault, buildbox)
+	if err != nil || created || !bytes.Equal(same.ID, r1.ID) || same.SecretPage != "https://example.com/key" {
+		t.Fatalf("same-format ask = %+v %v %v", same, created, err)
+	}
+	r2, created, err := e.box.AskWithFormat("openai", "", nil, store.PlaceholderFormatJWT, buildbox)
+	if err != nil || !created || bytes.Equal(r2.ID, r1.ID) || r2.PlaceholderFormat != store.PlaceholderFormatJWT {
+		t.Fatalf("format-changed ask = %+v %v %v", r2, created, err)
+	}
+	if _, err := e.box.Request(r1.ID); !errors.Is(err, ErrNoRequest) {
+		t.Fatalf("expected replaced request r1 to be closed, got %v", err)
+	}
+}
+
 // TestLockClosesRequests: a lock closes every request, and the box takes none
 // while locked.
 func TestLockClosesRequests(t *testing.T) {

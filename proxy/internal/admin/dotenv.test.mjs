@@ -3,9 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
+  anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, JWT_PLACEHOLDER_HEADER, JWT_PLACEHOLDER_PAYLOAD, JWT_PLACEHOLDER_PREFIX, keyNameId, namedServices,
   mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow, globMatches,
-  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulePathError, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, offersStoreChoice, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
+  presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulePathError, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, offersStoreChoice, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, supportsJwtPlaceholder, templateService,
   unknownMethod, upgradeRules, wipe,
 } from "./assets/dotenv.js";
 
@@ -348,6 +348,25 @@ test("a credential's placeholder is its preset's part and its id", () => {
   ]) {
     assert.equal(credentialPlaceholder(part, id), want);
     assert.equal(gatewayKeyHost(new TextEncoder().encode(want)), host, want);
+  }
+});
+
+test("JWT-shaped placeholders keep 3 segments, valid JSON claims, and reject incompatible presets", () => {
+  const header = JSON.parse(Buffer.from(JWT_PLACEHOLDER_HEADER, "base64url").toString("utf8"));
+  const payload = JSON.parse(Buffer.from(JWT_PLACEHOLDER_PAYLOAD, "base64url").toString("utf8"));
+  assert.deepEqual(header, { alg: "none", typ: "JWT" });
+  assert.deepEqual(payload, { sub: "0", iat: 0, exp: 4102444800 });
+
+  const jwt = credentialPlaceholder("scro", "api.prod", "jwt");
+  assert.equal(jwt, `${JWT_PLACEHOLDER_PREFIX}scro-api-prod`);
+  assert.equal(jwt.split(".").length, 3);
+  assert.equal(jwt.includes("scro"), true);
+
+  for (const bad of ["aws", "cloudflare-r2", "slack", "slack-user", "mcp", "mcp-oauth", "pydantic-ai-gateway"]) {
+    assert.equal(supportsJwtPlaceholder(bad), false, bad);
+  }
+  for (const ok of ["openai", "anthropic", "github", "cloudflare", "custom"]) {
+    assert.equal(supportsJwtPlaceholder(ok), true, ok);
   }
 });
 

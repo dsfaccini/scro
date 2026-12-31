@@ -34,6 +34,10 @@ type Preset struct {
 	// name; empty means DefaultPlaceholder. A CLI or SDK that checks a key's
 	// shape needs one it accepts (D163).
 	Placeholder string
+	// PlaceholderFormat is the optional placeholder shape override ("" for
+	// default, "jwt" for unsigned 3-segment JWT). Empty on all built-in
+	// presets so existing placeholders and setup_lines.json stay unchanged.
+	PlaceholderFormat string
 	// Setup are the shell lines an agent machine needs, besides HTTPS_PROXY,
 	// the CA lines and the placeholders, when a token uses a credential on one
 	// of the preset's hosts (D163).
@@ -139,6 +143,57 @@ func (p Preset) PlaceholderValue() string {
 		return DefaultPlaceholder
 	}
 	return p.Placeholder
+}
+
+// jwtIncompatiblePresets lists presets whose client parser or protocol
+// disambiguation requires a non-JWT placeholder shape:
+//   - aws, cloudflare-r2: SigV4 access key IDs
+//   - slack, slack-user: xoxb-/xoxp- prefix selects bot vs user preset
+//   - mcp, mcp-oauth: dynamic scro-mcp- OAuth 2.1 placeholder
+//   - pydantic-ai-gateway: client parses region from pylf_v1_{region}_scro
+var jwtIncompatiblePresets = map[string]bool{
+	"aws":                 true,
+	"cloudflare-r2":       true,
+	"slack":               true,
+	"slack-user":          true,
+	"mcp":                 true,
+	"mcp-oauth":           true,
+	"pydantic-ai-gateway": true,
+}
+
+// SupportsJWTPlaceholder reports whether p allows opt-in JWT-shaped
+// placeholders.
+func (p Preset) SupportsJWTPlaceholder() bool {
+	if jwtIncompatiblePresets[p.Name] {
+		return false
+	}
+	if p.Gate == sigv4.Gate || p.Gate == slack.Gate || p.Gate == "mcp" {
+		return false
+	}
+	for _, inj := range p.Inject {
+		switch inj.Scheme {
+		case store.SchemeSigV4, store.SchemeMCPOAuth, store.SchemePGPassword:
+			return false
+		}
+	}
+	return true
+}
+
+// SupportsJWTPlaceholder reports whether presetName allows opt-in JWT-shaped
+// placeholders. Custom and unknown presets default to true only when presetName
+// is Custom; unknown names return false.
+func SupportsJWTPlaceholder(presetName string) bool {
+	if presetName == "" || jwtIncompatiblePresets[presetName] {
+		return false
+	}
+	if presetName == Custom {
+		return true
+	}
+	p, ok := Named(presetName)
+	if !ok {
+		return false
+	}
+	return p.SupportsJWTPlaceholder()
 }
 
 // RequestSecretPage is the secret page of a credential request of p that

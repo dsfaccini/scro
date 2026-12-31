@@ -580,6 +580,10 @@
               <p class="hint" id="cred-inject-hint">One host per line, then <code>bearer</code>, <code>token</code>, <code>key</code>, <code>basic</code> plus a user name, or <code>header</code> plus a header name, e.g. <code>api.anthropic.com header x-api-key</code>. With fields: <code>header X-App-Key &lt;- app_key</code>, <code>basic user:password</code> or <code>query key &lt;- app_key</code>.</p>
               <p class="field-error" id="cred-inject-error" aria-live="polite"></p>
             </div>
+            <div class="field" id="cred-jwt-placeholder-field">
+              <label class="check"><input type="checkbox" id="cred-jwt-placeholder" name="jwt_placeholder" aria-describedby="cred-jwt-placeholder-hint"> <span>Use JWT-shaped placeholder</span></label>
+              <p class="hint" id="cred-jwt-placeholder-hint" hidden></p>
+            </div>
           </div>
         </details>
       </fieldset>

@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -48,7 +49,10 @@ func validateLocalPeer(p *LocalPeerEvidence) error {
 
 const placeholderBase32Alphabet = "abcdefghijklmnopqrstuvwxyz234567"
 
-var placeholderB32 = base32.NewEncoding(placeholderBase32Alphabet).WithPadding(base32.NoPadding)
+var (
+	placeholderB32         = base32.NewEncoding(placeholderBase32Alphabet).WithPadding(base32.NoPadding)
+	placeholderPresetShape = regexp.MustCompile(`^[a-z0-9-]+$`)
+)
 
 // SampleProxyTokenDecoy mints a decoy indistinguishable in syntax from a real
 // machine bearer token (scro_<11-char-id>_<43-char-b64url>), collision-checked
@@ -75,9 +79,23 @@ func (m *Manager) SampleProxyTokenDecoy(exists func(id string) bool) (string, er
 // (scro-<preset>-<8-char-base32>), validated with store.ValidatePlaceholder and
 // collision-checked against existing placeholders and active decoys.
 func (m *Manager) SamplePlaceholderDecoy(preset string, exists func(p string) bool) (string, error) {
+	return m.SamplePlaceholderDecoyWithFormat(preset, store.PlaceholderFormatDefault, exists)
+}
+
+// SamplePlaceholderDecoyWithFormat mints a decoy matching the real placeholder
+// grammar in either the default format or the unsigned 3-segment JWT format.
+// Validated with store.ValidatePlaceholder and collision-checked against
+// existing placeholders and active decoys.
+func (m *Manager) SamplePlaceholderDecoyWithFormat(preset, format string, exists func(p string) bool) (string, error) {
+	if err := store.ValidatePlaceholderFormat(format); err != nil {
+		return "", err
+	}
 	cleanPreset := strings.ToLower(strings.TrimSpace(preset))
 	if cleanPreset == "" {
 		cleanPreset = "api"
+	}
+	if !placeholderPresetShape.MatchString(cleanPreset) {
+		return "", fmt.Errorf("canaries: invalid placeholder preset %q: expected lowercase alphanumeric characters or hyphens", preset)
 	}
 	for attempt := 0; attempt < 16; attempt++ {
 		raw := make([]byte, 5)
@@ -86,7 +104,13 @@ func (m *Manager) SamplePlaceholderDecoy(preset string, exists func(p string) bo
 		}
 		suffix := placeholderB32.EncodeToString(raw)[:8]
 		candidate := "scro-" + cleanPreset + "-" + suffix
-		if err := store.ValidatePlaceholder(candidate); err != nil {
+		if format == store.PlaceholderFormatJWT {
+			var err error
+			candidate, err = store.FormatJWTPlaceholder(candidate)
+			if err != nil {
+				return "", err
+			}
+		} else if err := store.ValidatePlaceholder(candidate); err != nil {
 			return "", err
 		}
 		if exists != nil && exists(candidate) {
@@ -105,6 +129,15 @@ func (m *Manager) SamplePlaceholderDecoy(preset string, exists func(p string) bo
 // bound to the token's current generation, and returns the entry plus the
 // one-time raw decoy value.
 func (m *Manager) RegisterPreparedSampled(tokenID, agentID, surface, preset string, exists func(string) bool) (DecoyEntry, string, error) {
+	return m.RegisterPreparedSampledWithFormat(tokenID, agentID, surface, preset, store.PlaceholderFormatDefault, exists)
+}
+
+// RegisterPreparedSampledWithFormat is RegisterPreparedSampled with an explicit
+// placeholder format ("" or "jwt") for proxy_http_header decoys.
+func (m *Manager) RegisterPreparedSampledWithFormat(tokenID, agentID, surface, preset, format string, exists func(string) bool) (DecoyEntry, string, error) {
+	if err := store.ValidatePlaceholderFormat(format); err != nil {
+		return DecoyEntry{}, "", err
+	}
 	var raw string
 	var tag string
 	var err error
@@ -116,7 +149,7 @@ func (m *Manager) RegisterPreparedSampled(tokenID, agentID, surface, preset stri
 		}
 		tag = TokenDecoyTag(m.key, raw)
 	case SurfaceProxyHTTPHeader:
-		raw, err = m.SamplePlaceholderDecoy(preset, exists)
+		raw, err = m.SamplePlaceholderDecoyWithFormat(preset, format, exists)
 		if err != nil {
 			return DecoyEntry{}, "", err
 		}

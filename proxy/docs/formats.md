@@ -150,7 +150,7 @@ An action is a JSON object with a `kind` and the full content of the change.
   `credential.put` and `put_many` carry it.
 - `placeholder` is the fake value the machine sends for a credential,
   which picks it when several of a token's credentials without a gate match a
-  request (`docs/ARCHITECTURE.md`, "Request path", step 5): 1 to 128
+  request (`docs/ARCHITECTURE.md`, "Request path", step 5): 1 to 256
   characters of `A-Z`, `a-z`, `0-9`, `_`, `.` and `-`, containing `scro`,
   since `state.json` holds it in plaintext and a key pasted as one would land
   on disk; the vault page prints it in a shell line as is (C106). The proxy process refuses a put that

@@ -245,7 +245,7 @@ func TestIntakeSeal(t *testing.T) {
 	o := e.openIntake(first)
 	e.upload(o)
 	gemini := presetItem(t, vaultKey, "gemini", presets.Gemini(), "AIza-intake", false)
-	// A placeholder of 100 characters is printed as it is (C106's 128).
+	// A placeholder of 100 characters is printed as it is (C106's 256).
 	hfPlaceholder := "hf_scro-" + strings.Repeat("h", 92)
 	hf := withMembers(presetItem(t, vaultKey, "huggingface", presets.HuggingFace(), "hf_intake", false), hfPlaceholder, "")
 	openai := withMembers(presetItem(t, vaultKey, "openai", presets.OpenAI(), "sk-proj-intake", false), "scro-openai", "folder-1")

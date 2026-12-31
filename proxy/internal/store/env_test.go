@@ -118,10 +118,10 @@ func TestRecordMACBeforePlaceholder(t *testing.T) {
 
 func TestValidatePlaceholderFolderLabel(t *testing.T) {
 	for p, ok := range map[string]bool{
-		"": true, "scro-openai": true, "hf_scro-huggingface": true, "pylf_v1_eu_scro-paig.eu": true, "scro" + strings.Repeat("a", 124): true,
+		"": true, "scro-openai": true, "hf_scro-huggingface": true, "pylf_v1_eu_scro-paig.eu": true, "scro" + strings.Repeat("a", 252): true,
 		// Stored before the scro rename (C147): a credential signs its placeholder.
 		"cram": true, "cram-github-main": true, "CRAM": false, "cram openai": false,
-		"scro" + strings.Repeat("a", 125): false, "sk-live-1234": false, "scro openai": false, "scro\x7f": false, "crém": false, "a\tb": false,
+		"scro" + strings.Repeat("a", 253): false, "sk-live-1234": false, "scro openai": false, "scro\x7f": false, "crém": false, "a\tb": false,
 		"!~scro": false, "scro$HOME": false, "scro'x": false, "scro\"x": false, "scro;x": false, "scro/x": false, "scro=x": false,
 	} {
 		if err := ValidatePlaceholder(p); (err == nil) != ok {

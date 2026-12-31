@@ -143,8 +143,11 @@ type presetView struct {
 	Env    []string          `json:"env"`
 	// Placeholder is the value the setup lines give each placeholder name;
 	// Setup are the preset's own setup lines (D163).
-	Placeholder string   `json:"placeholder"`
-	Setup       []string `json:"setup"`
+	Placeholder string `json:"placeholder"`
+	// PlaceholderFormat is set when a preset defaults to a non-default
+	// placeholder format such as "jwt".
+	PlaceholderFormat string   `json:"placeholder_format,omitempty"`
+	Setup             []string `json:"setup"`
 	// HostEnv names the variables whose base URL host the .env import puts in
 	// place of the preset's hosts.
 	HostEnv []string `json:"host_env"`
@@ -170,7 +173,7 @@ func (h *Handler) presetList(w http.ResponseWriter, _ *http.Request) {
 		if params == nil {
 			params = map[string]string{}
 		}
-		views = append(views, presetView{p.Name, p.Title, p.Allow, nonNilRules(p.Ask), p.Deny, p.Inject, nonNilStrings(p.Env), p.PlaceholderValue(), nonNilStrings(p.Setup), nonNilStrings(p.HostEnv), p.Gate, p.SecretPage, params, p.MintNotes})
+		views = append(views, presetView{p.Name, p.Title, p.Allow, nonNilRules(p.Ask), p.Deny, p.Inject, nonNilStrings(p.Env), p.PlaceholderValue(), p.PlaceholderFormat, nonNilStrings(p.Setup), nonNilStrings(p.HostEnv), p.Gate, p.SecretPage, params, p.MintNotes})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"presets": views})
 }
