@@ -5,8 +5,9 @@
  * The sandboxed child never receives open fd 3 to `~/.config/scro/env` and
  * never executes `/bin/sh` to source the env file.
  */
+import { realpathSync, statSync } from "node:fs"
 import { readFile, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { basename, dirname, isAbsolute, join, normalize } from "node:path"
 import { writeAtomically } from "../intake/rewrite"
 import { proxyUrlOf } from "../keys/env-file"
 
@@ -22,7 +23,8 @@ const caVarNames = new Set([
   "NODE_USE_ENV_PROXY",
 ])
 
-const strippedChildEnvNames = new Set([
+export const STRIPPED_CHILD_ENV_NAMES: ReadonlySet<string> = new Set([
+  // Existing proxy, agent socket, and multiplexer vars
   "HTTPS_PROXY",
   "https_proxy",
   "HTTP_PROXY",
@@ -38,7 +40,67 @@ const strippedChildEnvNames = new Set([
   "HERDR_SOCKET",
   "SCRO_ENV_FILE_LOADED",
   "SCRO_SESSION_PROXY_OVERRIDE",
+  // Shell, runtime injection, GUI/IPC, and gate override vars
+  "BASH_ENV",
+  "ENV",
+  "CDPATH",
+  "GLOBIGNORE",
+  "PROMPT_COMMAND",
+  "SHELLOPTS",
+  "BASHOPTS",
+  "PS4",
+  "IFS",
+  "ZDOTDIR",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+  "PYTHONHOME",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "BUN_OPTIONS",
+  "PERL5OPT",
+  "PERL5LIB",
+  "RUBYOPT",
+  "RUBYLIB",
+  "GEM_PATH",
+  "GEM_HOME",
+  "JAVA_TOOL_OPTIONS",
+  "_JAVA_OPTIONS",
+  "DOTNET_STARTUP_HOOKS",
+  "GOFLAGS",
+  "GCONV_PATH",
+  "HOSTALIASES",
+  "SCRO_GATE_URL",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "XAUTHORITY",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "XDG_RUNTIME_DIR",
+  "SSH_AGENT_PID",
+  "SCREENDIR",
+  "STY",
+  "ZELLIJ",
+  "ZELLIJ_SESSION_NAME",
+  "KITTY_LISTEN_ON",
+  "WEZTERM_UNIX_SOCKET",
 ])
+
+export const STRIPPED_CHILD_ENV_PREFIXES: ReadonlyArray<string> = [
+  "LD_",
+  "DYLD_",
+  "BASH_FUNC_",
+  "OP_",
+]
+
+export const isStrippedChildEnvName = (name: string): boolean => {
+  if (STRIPPED_CHILD_ENV_NAMES.has(name)) return true
+  for (const prefix of STRIPPED_CHILD_ENV_PREFIXES) {
+    if (name.startsWith(prefix)) return true
+  }
+  return false
+}
+
+const isWithinDir = (child: string, parent: string): boolean =>
+  parent === "/" ? child.startsWith("/") : child === parent || child.startsWith(`${parent}/`)
 
 const exportAssignPattern = /^export ([A-Za-z_][A-Za-z0-9_]{0,63})=(.*)$/
 
@@ -214,6 +276,176 @@ const shouldStripChildEnvValue = (name: string, value: string): boolean => {
   return holdsRootForwarderOrCapabilitySecret(value)
 }
 
+/**
+ * Validates that `PWD` (when set and non-empty) resolves via `realpath` to the
+ * same directory as `cwd` (handling `/tmp` ↔ `/private/tmp` symlinks).
+ * Returns canonical `realCwd` or throws an actionable `scro:` error.
+ */
+export const validatePwdMatchesCwd = (envPwd: string | undefined, cwd: string): string => {
+  let realCwd: string
+  try {
+    realCwd = realpathSync(cwd)
+  } catch (error) {
+    throw new Error(
+      `scro: cannot resolve current working directory (${cwd}): ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  if (envPwd === undefined || envPwd === "") {
+    return realCwd
+  }
+  if (!isAbsolute(envPwd)) {
+    throw new Error(
+      `scro: PWD (${envPwd}) must be an absolute path matching the current working directory (${realCwd}). Unset PWD or cd to a canonical directory`,
+    )
+  }
+  let realPwd: string
+  try {
+    realPwd = realpathSync(envPwd)
+  } catch (error) {
+    throw new Error(
+      `scro: PWD (${envPwd}) could not be resolved to match current working directory (${realCwd}): ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  if (realPwd !== realCwd) {
+    throw new Error(
+      `scro: PWD (${realPwd}) does not match current working directory (${realCwd}). Unset PWD or cd to a canonical directory before running confined`,
+    )
+  }
+  return realCwd
+}
+
+const canonicalRootOrNormalized = (root: string): string => {
+  try {
+    return realpathSync(root)
+  } catch {
+    return normalize(root).replace(/\/+$/, "") || "/"
+  }
+}
+
+const resolveDeepestExistingAncestorSync = (
+  absPath: string,
+): { readonly canonical: string; readonly ancestor: string; readonly exists: boolean } => {
+  const norm = normalize(absPath)
+  const suffix: Array<string> = []
+  let cursor = norm
+  while (true) {
+    try {
+      const real = realpathSync(cursor)
+      const canonical = suffix.length === 0 ? real : join(real, ...suffix.reverse())
+      return { canonical, ancestor: real, exists: suffix.length === 0 }
+    } catch {
+      const parent = dirname(cursor)
+      if (parent === cursor) {
+        return { canonical: norm, ancestor: norm, exists: false }
+      }
+      suffix.push(basename(cursor))
+      cursor = parent
+    }
+  }
+}
+
+/**
+ * Sanitizes `PATH` for confined execution:
+ * - drops empty segments,
+ * - drops relative entries (non-absolute, leading `//`, or containing `..`),
+ * - drops entries containing URL schemes or root forwarder secrets,
+ * - canonicalizes existing and nonexistent segments via the deepest existing
+ *   ancestor's `realpath`, dropping any path inside a sandbox-writable root
+ *   (`checkoutRoot`, `/tmp`, `/private/tmp`, etc.) or whose directory (or
+ *   deepest existing ancestor) is world-writable (`0o002`, regardless of sticky bit).
+ */
+export const sanitizePathForSandbox = (
+  rawPath: string | undefined,
+  writableRoots: ReadonlyArray<string>,
+): string => {
+  if (rawPath === undefined || rawPath === "") return ""
+  const canonicalRoots = writableRoots.map(canonicalRootOrNormalized)
+  const kept: Array<string> = []
+  const seen = new Set<string>()
+  for (const segment of rawPath.split(":")) {
+    if (segment === "") continue
+    if (!isAbsolute(segment) || segment.startsWith("//") || segment.split("/").includes("..")) continue
+    if (segment.includes("://") || rootForwarderSecretPattern.test(segment)) continue
+    const { canonical, ancestor, exists } = resolveDeepestExistingAncestorSync(segment)
+    if (canonicalRoots.some((root) => isWithinDir(canonical, root))) continue
+    let ancestorStat: ReturnType<typeof statSync>
+    try {
+      ancestorStat = statSync(ancestor)
+    } catch {
+      continue
+    }
+    if (!ancestorStat.isDirectory()) continue
+    // Drop any world-writable directory (regardless of sticky bit, e.g. /var/tmp 01777).
+    // Group-writable directories (e.g. macOS /opt/homebrew/bin 0775, Linux UPG 0775) are kept
+    // unless they fall inside a sandbox-writable root.
+    if ((ancestorStat.mode & 0o002) !== 0) continue
+    if (!exists && segment !== normalize(segment)) continue
+    if (!seen.has(segment)) {
+      seen.add(segment)
+      kept.push(segment)
+    }
+  }
+  return kept.join(":")
+}
+
+const stripSchemeAndPortFromNoProxy = (entry: string): string => {
+  let rest = entry
+  const hadScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rest)
+  if (hadScheme) {
+    rest = rest.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "")
+    const slashIdx = rest.indexOf("/")
+    if (slashIdx !== -1) rest = rest.slice(0, slashIdx)
+  }
+  if (rest.startsWith("[")) {
+    const closeIdx = rest.indexOf("]")
+    return closeIdx === -1 ? rest : rest.slice(1, closeIdx)
+  }
+  const firstColon = rest.indexOf(":")
+  const lastColon = rest.lastIndexOf(":")
+  if (firstColon !== -1 && firstColon === lastColon) {
+    const maybePort = rest.slice(lastColon + 1)
+    if (maybePort === "" || /^\d+$/.test(maybePort)) {
+      return rest.slice(0, lastColon)
+    }
+  }
+  return rest
+}
+
+const wildcardMatches = (pattern: string, value: string): boolean => {
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")
+  return new RegExp(`^${escaped}$`).test(value)
+}
+
+/**
+ * Strips wildcard `*` / `**`, `scro.agent`, `.scro.agent`, `..scro.agent`,
+ * `agent`, `.agent`, `..agent`, `*scro.agent`, `*agent`, `*.agent`, or any
+ * suffix/wildcard matching `agentHost` (case-insensitive, stripping optional
+ * `scheme://` and `:port` / bare trailing `:`) from a `NO_PROXY` / `no_proxy` value.
+ */
+export const sanitizeNoProxyForAgentHost = (
+  raw: string | undefined,
+  agentHost = "scro.agent",
+): string => {
+  if (raw === undefined || raw === "") return ""
+  const targetHost = agentHost.trim().toLowerCase().replace(/\.+$/, "")
+  const kept: Array<string> = []
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim()
+    if (trimmed === "") continue
+    const bare = stripSchemeAndPortFromNoProxy(trimmed).toLowerCase().replace(/\.+$/, "")
+    if (bare === "" || /^\*+$/.test(bare)) continue
+    const stripped = bare.replace(/^[*.]+/, "")
+    if (stripped === "" || stripped === "agent" || targetHost === stripped || targetHost.endsWith(`.${stripped}`)) {
+      continue
+    }
+    if (bare.includes("*") && (wildcardMatches(bare, targetHost) || wildcardMatches(bare, `.${targetHost}`))) {
+      continue
+    }
+    kept.push(trimmed)
+  }
+  return kept.join(",")
+}
+
 export interface ConfinedChildEnvInput {
   readonly parentEnv: Readonly<Record<string, string>>
   readonly extracted: ExtractedEnvSettings
@@ -223,31 +455,48 @@ export interface ConfinedChildEnvInput {
   readonly label?: string
   readonly isLinuxBwrap: boolean
   readonly certsDirExists?: boolean
+  readonly cwd?: string
+  readonly writableRoots?: ReadonlyArray<string>
 }
 
 /**
  * Builds the scrubbed child environment for a confined run:
- * - preserves standard developer env vars (`PATH`, `HOME`, `TERM`, `LANG`, project vars),
- * - strips root `scro_`/`scrofw_` proxy values and multiplexer/agent socket vars,
- * - injects the minted session proxy URL, CA vars, `NO_PROXY`, placeholders,
+ * - preserves standard developer env vars (`HOME`, `TERM`, `LANG`, project vars),
+ * - sanitizes `PATH` against relative entries and sandbox-writable roots,
+ * - validates `$PWD == realpath(cwd)` and pins `PWD` to canonical `realCwd`,
+ * - strips root `scro_`/`scrofw_` values, dangerous shell/runtime/GUI/IPC vars,
+ *   `LD_`/`DYLD_`/`BASH_FUNC_`/`OP_` prefixes, and `SCRO_GATE_URL`,
+ * - sanitizes `NO_PROXY`/`no_proxy` so `scro.agent` is never bypassed,
+ * - injects the minted session proxy URL, CA vars, placeholders,
  *   `GIT_CONFIG_PARAMETERS` reset, optional `SCRO_SESSION_LABEL`, and
  *   `SCRO_CONFINEMENT_ACTIVE=1`.
  */
 export const buildConfinedChildEnv = (input: ConfinedChildEnvInput): Record<string, string> => {
   const child: Record<string, string> = {}
   for (const [k, v] of Object.entries(input.parentEnv)) {
-    if (strippedChildEnvNames.has(k)) continue
+    if (isStrippedChildEnvName(k)) continue
     if (shouldStripChildEnvValue(k, v)) continue
     child[k] = v
+  }
+
+  if (child["PATH"] !== undefined) {
+    const sanitizedPath = sanitizePathForSandbox(child["PATH"], input.writableRoots ?? [])
+    if (sanitizedPath === "") delete child["PATH"]
+    else child["PATH"] = sanitizedPath
+  }
+
+  if (input.cwd !== undefined) {
+    child["PWD"] = validatePwdMatchesCwd(input.parentEnv["PWD"], input.cwd)
   }
 
   const effectiveProxy = applyLabelToProxyUrl(input.sessionProxyUrl, input.label)
   child["HTTPS_PROXY"] = effectiveProxy
   child["https_proxy"] = effectiveProxy
 
-  if (input.extracted.noProxy !== undefined && input.extracted.noProxy !== "") {
-    child["NO_PROXY"] = input.extracted.noProxy
-    child["no_proxy"] = input.extracted.noProxy
+  const sanitizedNoProxy = sanitizeNoProxyForAgentHost(input.extracted.noProxy)
+  if (sanitizedNoProxy !== "") {
+    child["NO_PROXY"] = sanitizedNoProxy
+    child["no_proxy"] = sanitizedNoProxy
   }
 
   const reset = gitCredentialResetForProxy(effectiveProxy)
@@ -269,7 +518,8 @@ export const buildConfinedChildEnv = (input: ConfinedChildEnvInput): Record<stri
   }
 
   for (const [name, value] of Object.entries(input.extracted.placeholders)) {
-    if (strippedChildEnvNames.has(name)) continue
+    if (name === "PATH" || name === "PWD") continue
+    if (isStrippedChildEnvName(name)) continue
     if (holdsRootForwarderOrCapabilitySecret(value)) continue
     child[name] = value
   }

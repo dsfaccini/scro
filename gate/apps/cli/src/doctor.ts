@@ -3795,8 +3795,8 @@ const confinementNotes = (machine: { readonly home: string; readonly env: Readon
           .catch(() => false)
         if (!ok) problems.push(`${SEATBELT_BINARY} is missing or not executable`)
       } else if (process.platform === "linux") {
-        const bwrap = await resolveBwrapBinary(machine.env["PATH"])
-        if (bwrap === undefined) problems.push("bubblewrap (bwrap) was not found on PATH")
+        const bwrap = await resolveBwrapBinary()
+        if (bwrap === undefined) problems.push("root-owned bubblewrap (bwrap) was not found at /usr/bin/bwrap or /bin/bwrap")
       } else {
         problems.push(`platform ${process.platform} is not supported for local confinement`)
       }

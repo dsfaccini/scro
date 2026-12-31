@@ -23,6 +23,7 @@ import packageJson from "../package.json" with { type: "json" }
 import {
   buildBwrapArgs,
   buildConfinedChildEnv,
+  buildConfinementPolicy,
   buildSeatbeltArgs,
   buildSeatbeltProfile,
   CONFINEMENT_ACTIVE_ENV,
@@ -34,6 +35,7 @@ import {
   resolveBwrapBinary,
   runConfinementPreflight,
   SEATBELT_BINARY,
+  validatePwdMatchesCwd,
 } from "./confinement"
 import {
   endForwarderSession,
@@ -531,6 +533,17 @@ export const runWithEnvFile = (
         } satisfies RunOutcome
       }
 
+      const pwdCheck = yield* Effect.result(
+        Effect.try({
+          try: () => validatePwdMatchesCwd(machine.env["PWD"], machine.cwd),
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      )
+      if (Result.isFailure(pwdCheck)) {
+        return { _tag: "Refused", reason: pwdCheck.failure } satisfies RunOutcome
+      }
+      const realCwd = pwdCheck.success
+
       const caBundleRes = yield* Effect.result(
         Effect.tryPromise({
           try: () => materializeCaBundle(machine.home),
@@ -579,16 +592,44 @@ export const runWithEnvFile = (
             () => false,
           ),
         )
-        const childEnv = buildConfinedChildEnv({
-          parentEnv: machine.env,
-          extracted,
-          sessionProxyUrl: minted.proxy_url,
-          home: machine.home,
-          caBundlePath,
-          ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
-          isLinuxBwrap: preflight.backend === "linux-bwrap",
-          certsDirExists,
-        })
+        const policyRes = yield* Effect.result(
+          Effect.tryPromise({
+            try: () =>
+              buildConfinementPolicy({
+                home: machine.home,
+                cwd: realCwd,
+                backend: preflight.backend,
+                ...(minted.lease === undefined ? {} : { lease: minted.lease }),
+                refuseUnsafeCwd: preflight.backend === "linux-bwrap",
+              }),
+            catch: (error) => (error instanceof Error ? error.message : String(error)),
+          }),
+        )
+        if (Result.isFailure(policyRes)) {
+          return { _tag: "Refused", reason: policyRes.failure } satisfies RunOutcome
+        }
+        const childEnvRes = yield* Effect.result(
+          Effect.try({
+            try: () =>
+              buildConfinedChildEnv({
+                parentEnv: machine.env,
+                extracted,
+                sessionProxyUrl: minted.proxy_url,
+                home: machine.home,
+                caBundlePath,
+                ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
+                isLinuxBwrap: preflight.backend === "linux-bwrap",
+                certsDirExists,
+                cwd: realCwd,
+                writableRoots: policyRes.success.writableRoots,
+              }),
+            catch: (error) => (error instanceof Error ? error.message : String(error)),
+          }),
+        )
+        if (Result.isFailure(childEnvRes)) {
+          return { _tag: "Refused", reason: childEnvRes.failure } satisfies RunOutcome
+        }
+        const childEnv = childEnvRes.success
         yield* Effect.promise(() =>
           bestEffortEnrollMcpHosts({
             home: machine.home,
@@ -605,8 +646,9 @@ export const runWithEnvFile = (
               try: () =>
                 buildSeatbeltProfile({
                   home: machine.home,
-                  cwd: machine.cwd,
+                  cwd: realCwd,
                   lease: leaseInfo,
+                  policy: policyRes.success,
                 }),
               catch: (error) => (error instanceof Error ? error.message : String(error)),
             }),
@@ -618,11 +660,11 @@ export const runWithEnvFile = (
           return { _tag: "Exited", code } satisfies RunOutcome
         }
 
-        const bwrap = yield* Effect.promise(() => resolveBwrapBinary(machine.env["PATH"]))
+        const bwrap = yield* Effect.promise(() => resolveBwrapBinary())
         if (bwrap === undefined) {
           return {
             _tag: "Refused",
-            reason: "scro: local confinement requires bubblewrap (bwrap), which was not found on PATH",
+            reason: "scro: local confinement requires a root-owned bubblewrap binary at /usr/bin/bwrap or /bin/bwrap",
           } satisfies RunOutcome
         }
         const bwrapArgsRes = yield* Effect.result(
@@ -630,8 +672,9 @@ export const runWithEnvFile = (
             try: () =>
               buildBwrapArgs({
                 home: machine.home,
-                cwd: machine.cwd,
+                cwd: realCwd,
                 command,
+                policy: policyRes.success,
               }),
             catch: (error) => (error instanceof Error ? error.message : String(error)),
           }),

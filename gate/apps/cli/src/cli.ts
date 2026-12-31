@@ -15,23 +15,32 @@ import { makeBundleCommand } from "./bundles"
 import { type ClientError, isUpdateNotice, outage } from "./client"
 import { doctorLines, doctorPlaces, runDoctor, serviceLines } from "./doctor"
 import {
+  buildConfinementPolicy,
+  CONFINEMENT_ACTIVE_ENV,
   confinementConfigDisplayPath,
+  defaultDarwinLeasePoolEnd,
+  defaultDarwinLeasePoolStart,
   detectConfinementBackend,
   detectNetworkBoundary,
+  evaluatePolicyHost,
+  evaluatePolicyPath,
   readConfinementConfig,
+  resolveEnvFileForPreflight,
   runConfinementPreflight,
   writeConfinementConfig,
 } from "./confinement"
+import { readForwarderStatus } from "./forwarder/store"
 import { checkForwarderService, findForwardedCapabilityTokens, ForwarderSystem, runForwarderInProcess, setupForwarder } from "./forwarder/setup"
 import {
   endForwarderSession,
+  isForwarderSessionUrl,
   listForwarderSessions,
   mintForwarderSession,
   parseCredentialRestriction,
   parseForwarderProxyUrl,
 } from "./forwarder/session-client"
 import { envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "./run"
-import { proxyUrlOf, readEnvFile } from "./keys/env-file"
+import { proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { AgentMachine } from "./intake/source"
 import { checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
 import {
@@ -3248,12 +3257,130 @@ const forwarderConfinementSetCommand = Command.make(
     ),
 ).pipe(Command.withDescription("Save the default local confinement mode (none or sandbox) without touching machine keys."))
 
+const looksLikePathTarget = async (target: string, cwd: string): Promise<boolean> => {
+  if (
+    target === "~" ||
+    target.startsWith("~/") ||
+    target.startsWith("/") ||
+    target.startsWith("./") ||
+    target.startsWith("../")
+  ) {
+    return true
+  }
+  if (target.includes("/") && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(target)) {
+    return true
+  }
+  const { lstat } = await import("node:fs/promises")
+  const { resolve } = await import("node:path")
+  return lstat(resolve(cwd, target)).then(
+    () => true,
+    () => false,
+  )
+}
+
+const forwarderConfinementWhyCommand = Command.make(
+  "why",
+  {
+    target: Argument.String("target").pipe(
+      Argument.withDescription("Path, host, host:port, [::1]:port, or URL to explain against the confinement policy"),
+    ),
+    kind: Flag.Literals("kind", ["path", "host"]).pipe(
+      Flag.withDescription("Treat target as a path or host (auto-detected when omitted)"),
+      Flag.optional,
+    ),
+    op: Flag.Literals("op", ["read", "write"]).pipe(
+      Flag.withDescription("Filesystem operation to evaluate for path targets (default: read)"),
+      Flag.withDefault("read"),
+    ),
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription("Machine name whose forwarder configuration to inspect (defaults to active env file)"),
+      Flag.optional,
+    ),
+    cwd: Flag.String("cwd").pipe(
+      Flag.withDescription("Working directory to evaluate against (defaults to current working directory)"),
+      Flag.optional,
+    ),
+  },
+  ({ target, kind, op, agent, cwd }) =>
+    reported(
+      Effect.gen(function* () {
+        const machine = yield* AgentMachine
+        const forwarderSys = yield* ForwarderSystem
+        const agentId = Option.getOrUndefined(agent)
+        if (agentId !== undefined && !storedAgentIdShape.test(agentId)) {
+          return yield* new UsageError({
+            message: "--agent takes a machine name: 1 to 64 of a-z, 0-9, '.', '_', '-', starting with a lowercase letter or digit",
+          })
+        }
+        const effectiveCwd = Option.getOrUndefined(cwd) ?? machine.cwd
+        const resolvedKind: "path" | "host" = Option.isSome(kind)
+          ? kind.value
+          : (yield* Effect.promise(() => looksLikePathTarget(target, effectiveCwd)))
+            ? "path"
+            : "host"
+        const backend = detectConfinementBackend(forwarderSys.platform)
+        const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find(
+          (v) => v !== undefined && v !== "",
+        )
+        const inActiveSession =
+          machine.env[CONFINEMENT_ACTIVE_ENV]?.trim() === "1" ||
+          (inheritedProxy !== undefined && isForwarderSessionUrl(inheritedProxy))
+        const envPath = yield* Effect.promise(() => resolveEnvFileForPreflight(machine.home, agentId))
+        const envText = yield* readEnvFile(envPath)
+        const endpoint =
+          parseForwarderProxyUrl(envText === undefined ? undefined : proxyUrlOf(envText)) ??
+          (agentId === undefined ? parseForwarderProxyUrl(inheritedProxy) : undefined)
+        const managementPort =
+          endpoint !== undefined && !endpoint.isSession && !inActiveSession ? endpoint.port : undefined
+        const status =
+          backend === "darwin-seatbelt"
+            ? yield* readForwarderStatus(forwarderSys.paths.statusPath)
+            : undefined
+        const leasePool =
+          backend === "darwin-seatbelt"
+            ? (status?.lease_pool ?? { start: defaultDarwinLeasePoolStart, end: defaultDarwinLeasePoolEnd })
+            : undefined
+        const policy = yield* Effect.tryPromise({
+          try: () =>
+            buildConfinementPolicy({
+              home: machine.home,
+              cwd: effectiveCwd,
+              backend,
+              ...(managementPort === undefined ? {} : { managementPort }),
+              ...(leasePool === undefined ? {} : { leasePool }),
+            }),
+          catch: (error) => new UsageError({ message: error instanceof Error ? error.message : String(error) }),
+        })
+        const result =
+          resolvedKind === "path"
+            ? yield* Effect.promise(() => evaluatePolicyPath(policy, target, op))
+            : evaluatePolicyHost(policy, target)
+        yield* output(result, (r) => [
+          `Allowed: ${r.allowed ? "yes" : "no"}`,
+          `Kind: ${r.kind}`,
+          `Target: ${escapeTerminal(r.target)}`,
+          `Resolved: ${escapeTerminal(r.resolved)}`,
+          ...(r.op === undefined ? [] : [`Operation: ${r.op}`]),
+          `Backend: ${r.backend}`,
+          `Network boundary: ${r.network_boundary}`,
+          `Category: ${r.category}`,
+          `Reason: ${escapeTerminal(r.reason)}`,
+        ])
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Explain whether local confinement allows or denies a path or host/port/URL and why.",
+  ),
+)
+
 const forwarderConfinementCommand = Command.make("confinement").pipe(
-  Command.withDescription("Inspect, check, or set opt-in local confinement mode for scro run."),
+  Command.withDescription("Inspect, check, set, or explain opt-in local confinement policy for scro run."),
   Command.withSubcommands([
     forwarderConfinementStatusCommand,
     forwarderConfinementCheckCommand,
     forwarderConfinementSetCommand,
+    forwarderConfinementWhyCommand,
   ]),
 )
 
