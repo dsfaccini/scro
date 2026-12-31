@@ -282,7 +282,7 @@ shapes, which rule wins, and which edits need a proposal of their own.
 - `scro branch <list|unfreeze>`, `scro token request`, `scro github token-url`,
   `scro cloudflare token-url`, `scro pg target put`
 - `scro session <init|fork|spawn|list|end>`,
-  `scro forwarder confinement <status|check|set>`
+  `scro forwarder confinement <status|check|set|why>`
 - `scro setup <env|skill|gateway|forwarder|gh|aws|gcloud|google-workspace|azure|cloudflare|hcloud|railway|fly|e2b>`
 - `scro mcp` serves these tools: `whoami`, `actions`, `policy`, `can`,
   `can_request`, `propose_policy_change`, `proposals`, `withdraw_proposal`,

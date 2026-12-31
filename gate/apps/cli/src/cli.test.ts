@@ -1291,6 +1291,20 @@ describe("scro --json", () => {
             path: Schema.String,
           }),
         ],
+        [
+          "forwarder confinement why",
+          ["/etc/hosts"],
+          Schema.Struct({
+            allowed: Schema.Boolean,
+            kind: Schema.Literals(["path", "host"]),
+            target: Schema.String,
+            resolved: Schema.String,
+            backend: Schema.String,
+            network_boundary: Schema.String,
+            category: Schema.String,
+            reason: Schema.String,
+          }),
+        ],
       ]
       // run hands --json to the command it runs, mcp speaks MCP's JSON-RPC, and the rest print text.
       const noReply = [
@@ -1457,6 +1471,100 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
       const hzProposals = yield* run(url, "policy", "proposals", "--gate", "hetzner", "--json").pipe(Effect.flatMap(json(AgentProposals)))
       assert.strictEqual(hzProposals.gate, "hetzner")
       assert.deepStrictEqual(hzProposals.proposals.map((p) => p.gate), ["hetzner"])
+    }).pipe(Effect.scoped, Effect.provide(worldLayer(world()))),
+  )
+
+  it.effect("forwarder confinement why explains path and host rules in plain text and JSON", () =>
+    Effect.gen(function* () {
+      const url = yield* serveAgentApi("laptop")
+      const machine = fixture()
+      chmodSync(machine.home, 0o700)
+      const scroDir = join(machine.home, ".config", "scro")
+      const { mkdirSync } = yield* Effect.promise(() => import("node:fs"))
+      mkdirSync(scroDir, { recursive: true, mode: 0o700 })
+      writeFileSync(join(scroDir, "ca.pem"), "ca\n", { mode: 0o644 })
+      writeFileSync(join(scroDir, "env"), "export HTTPS_PROXY=http://laptop:scrofw_root@localhost:49050\n", { mode: 0o600 })
+
+      const envPlain = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        join(scroDir, "env"),
+      )
+      assert.strictEqual(envPlain.code, 0, envPlain.err.join("\n"))
+      assert.include(envPlain.out, "Allowed: no")
+      assert.include(envPlain.out, "Kind: path")
+      assert.include(envPlain.out, "Operation: read")
+      assert.include(envPlain.out, "Category: scro-secrets")
+
+      const WhyReply = Schema.Struct({
+        allowed: Schema.Boolean,
+        kind: Schema.Literals(["path", "host"]),
+        target: Schema.String,
+        resolved: Schema.String,
+        op: Schema.optionalKey(Schema.Literals(["read", "write"])),
+        backend: Schema.String,
+        network_boundary: Schema.String,
+        category: Schema.String,
+        reason: Schema.String,
+      })
+
+      const caJson = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        join(scroDir, "ca.pem"),
+        "--op",
+        "read",
+        "--json",
+      )
+      assert.strictEqual(caJson.code, 0, caJson.err.join("\n"))
+      const parsedCa = yield* json(WhyReply)(caJson)
+      assert.strictEqual(parsedCa.allowed, true)
+      assert.strictEqual(parsedCa.category, "scro-ca")
+
+      // HOLD 5: nonexistent relative paths containing '/' auto-detect as path (not host)
+      const relPathJson = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "src/new-file.ts",
+        "--op",
+        "write",
+        "--json",
+      )
+      assert.strictEqual(relPathJson.code, 0, relPathJson.err.join("\n"))
+      const parsedRel = yield* json(WhyReply)(relPathJson)
+      assert.strictEqual(parsedRel.kind, "path")
+
+      const badAgent = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "localhost:49050",
+        "--agent",
+        "../bad",
+      )
+      assert.strictEqual(badAgent.code, 1)
+
+      const hostJson = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "localhost:49050",
+        "--kind",
+        "host",
+        "--json",
+      )
+      assert.strictEqual(hostJson.code, 0, hostJson.err.join("\n"))
+      const parsedHost = yield* json(WhyReply)(hostJson)
+      assert.strictEqual(parsedHost.kind, "host")
+      assert.strictEqual(parsedHost.resolved, "localhost:49050")
     }).pipe(Effect.scoped, Effect.provide(worldLayer(world()))),
   )
 })

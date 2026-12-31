@@ -6,36 +6,45 @@
  * 2. The forwarder management API confirms a key-bound `key_tier` record,
  * 3. `~/.config/scro/ca.pem` is readable,
  * 4. The native confinement backend (`sandbox-exec` on Darwin + lease pool
- *    capacity, `bwrap` on Linux) passes a disposable execution probe.
+ *    capacity, root-owned `bwrap` on Linux) passes a disposable execution probe.
  *
  * Never falls back silently to unconfined execution.
  */
 import { spawn } from "node:child_process"
 import { constants } from "node:fs"
-import { access, lstat, open, readdir, stat } from "node:fs/promises"
+import { access, open, readdir, stat } from "node:fs/promises"
 import { createServer } from "node:net"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { Effect } from "effect"
 import { listForwarderSessions, parseForwarderProxyUrl, type ForwarderEndpoint, type ListedSessions } from "../forwarder/session-client"
-import { defaultForwarderPaths, readForwarderStatus } from "../forwarder/store"
+import { checkRootOwnedPath, defaultForwarderPaths, type PathCheckOps, readForwarderStatus } from "../forwarder/store"
 import { agentIdOf, proxyUrlOf, readEnvFile } from "../keys/env-file"
+import {
+  type ConfinementBackend,
+  type ConfinementNetworkBoundary,
+  defaultDarwinLeasePoolEnd,
+  defaultDarwinLeasePoolStart,
+  detectConfinementBackend,
+  detectNetworkBoundary,
+} from "./policy"
 import { SEATBELT_BINARY } from "./seatbelt"
 
-export type ConfinementBackend = "darwin-seatbelt" | "linux-bwrap" | "unsupported"
-export type ConfinementNetworkBoundary = "per-port-seatbelt" | "shared-loopback" | "unsupported"
+export {
+  defaultDarwinLeasePoolEnd,
+  defaultDarwinLeasePoolStart,
+  detectConfinementBackend,
+  detectNetworkBoundary,
+  type ConfinementBackend,
+  type ConfinementNetworkBoundary,
+}
 
-export const defaultDarwinLeasePoolStart = 49_100
-export const defaultDarwinLeasePoolEnd = 49_199
+export const DEFAULT_BWRAP_PATHS: ReadonlyArray<string> = ["/usr/bin/bwrap", "/bin/bwrap"]
 
-export const detectConfinementBackend = (platform: string = process.platform): ConfinementBackend =>
-  platform === "darwin" ? "darwin-seatbelt" : platform === "linux" ? "linux-bwrap" : "unsupported"
-
-export const detectNetworkBoundary = (backend: ConfinementBackend): ConfinementNetworkBoundary =>
-  backend === "darwin-seatbelt"
-    ? "per-port-seatbelt"
-    : backend === "linux-bwrap"
-      ? "shared-loopback"
-      : "unsupported"
+export interface ResolveBwrapOptions {
+  readonly candidates?: ReadonlyArray<string>
+  readonly pathCheckOps?: PathCheckOps
+  readonly accessFn?: (path: string, mode: number) => Promise<void>
+}
 
 export interface ConfinementPreflightResult {
   readonly ok: boolean
@@ -77,20 +86,22 @@ const runProbeDefault = (binary: string, args: ReadonlyArray<string>): Promise<{
     child.on("close", (code) => done(code ?? 1))
   })
 
-/** Finds `bwrap` on `PATH` (or `/usr/bin/bwrap`). */
-export const resolveBwrapBinary = async (pathEnv: string = process.env["PATH"] ?? "/usr/bin:/bin"): Promise<string | undefined> => {
-  const candidates: Array<string> = []
-  for (const dir of pathEnv.split(":")) {
-    if (dir !== "") candidates.push(join(dir, "bwrap"))
-  }
-  if (!candidates.includes("/usr/bin/bwrap")) candidates.push("/usr/bin/bwrap")
+/**
+ * Finds `bwrap` only at fixed root-owned system paths (`/usr/bin/bwrap`,
+ * `/bin/bwrap`), never searching untrusted `env.PATH`. Verifies full ancestor
+ * and symlink-hop ownership via `checkRootOwnedPath`.
+ */
+export const resolveBwrapBinary = async (options?: ResolveBwrapOptions): Promise<string | undefined> => {
+  const candidates = options?.candidates ?? DEFAULT_BWRAP_PATHS
+  const accessFn = options?.accessFn ?? access
   for (const candidate of candidates) {
+    if (!isAbsolute(candidate) || candidate.split("/").includes("..")) continue
     try {
-      await access(candidate, constants.X_OK)
-      const st = await lstat(candidate)
-      if (st.isFile() || st.isSymbolicLink()) return candidate
+      await accessFn(candidate, constants.X_OK)
+      const err = await checkRootOwnedPath(candidate, options?.pathCheckOps)
+      if (err === undefined) return candidate
     } catch {
-      // try next
+      // try next fixed path
     }
   }
   return undefined
@@ -137,7 +148,7 @@ const checkCaReadable = async (home: string): Promise<string | undefined> => {
   }
 }
 
-const resolveEnvFileForPreflight = async (home: string, agent: string | undefined): Promise<string> => {
+export const resolveEnvFileForPreflight = async (home: string, agent: string | undefined): Promise<string> => {
   const defaultPath = join(home, ".config", "scro", "env")
   if (agent === undefined) return defaultPath
   const lower = agent.toLowerCase()
@@ -282,11 +293,11 @@ export const runConfinementPreflight = async (
   }
 
   // linux-bwrap
-  const resolveBwrap = deps.resolveBwrap ?? (() => resolveBwrapBinary(input.env["PATH"]))
+  const resolveBwrap = deps.resolveBwrap ?? (() => resolveBwrapBinary())
   const bwrap = await resolveBwrap()
   if (bwrap === undefined) {
     return fail(
-      "scro: local confinement requires bubblewrap (bwrap), which was not found on PATH. Install bubblewrap (e.g. sudo apt-get install -y bubblewrap) and retry",
+      "scro: local confinement requires a root-owned bubblewrap binary at /usr/bin/bwrap or /bin/bwrap. Install bubblewrap (e.g. sudo apt-get install -y bubblewrap) and retry",
       {
         agentId: listed.agent_id,
         keyTier: listed.key_tier,

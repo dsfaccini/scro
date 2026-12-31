@@ -11,6 +11,7 @@ import { AgentError } from "@scro/core/github"
 import { Config, Context, Effect, Layer, Option, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import packageJson from "../package.json" with { type: "json" }
+import { CONFINEMENT_ACTIVE_ENV } from "./confinement/env-extract"
 import { proxyRefusal } from "./proxy-refusal"
 
 export const defaultUrl = "https://scro.agent"
@@ -132,7 +133,27 @@ export class ScroClient extends Context.Service<
   static readonly layer = Layer.effect(
     ScroClient,
     Effect.gen(function* () {
-      const url = (yield* Config.String("SCRO_GATE_URL").pipe(Config.withDefault(defaultUrl))).replace(/\/+$/, "")
+      const confinementActive = (yield* Config.String(CONFINEMENT_ACTIVE_ENV).pipe(Config.withDefault(""))).trim() === "1"
+      const rawUrl = (yield* Config.String("SCRO_GATE_URL").pipe(Config.withDefault(defaultUrl))).trim()
+      const parsedGateUrl = URL.parse(rawUrl)
+      const isCanonicalDefaultUrl =
+        parsedGateUrl !== null &&
+        parsedGateUrl.protocol === "https:" &&
+        parsedGateUrl.hostname.toLowerCase() === "scro.agent" &&
+        (parsedGateUrl.port === "" || parsedGateUrl.port === "443") &&
+        parsedGateUrl.username === "" &&
+        parsedGateUrl.password === "" &&
+        parsedGateUrl.search === "" &&
+        parsedGateUrl.hash === "" &&
+        (parsedGateUrl.pathname === "" || parsedGateUrl.pathname === "/")
+      if (confinementActive && !isCanonicalDefaultUrl) {
+        return yield* Effect.fail(
+          new ClientError({
+            message: `scro: refusing non-default SCRO_GATE_URL (${rawUrl}) while local confinement is active; unset SCRO_GATE_URL so the CLI calls ${defaultUrl} through the proxy process.`,
+          }),
+        )
+      }
+      const url = isCanonicalDefaultUrl ? defaultUrl : rawUrl.replace(/\/+$/, "")
       const proxy = yield* Config.option(Config.String("HTTPS_PROXY").pipe(Config.orElse(() => Config.String("https_proxy"))))
       // Only the default URL surely goes through the proxy: NO_PROXY may exempt another.
       const proxyUrl = url === defaultUrl ? Option.getOrUndefined(Option.flatMap(proxy, (p) => Option.fromNullishOr(URL.parse(p)))) : undefined
