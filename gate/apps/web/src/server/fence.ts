@@ -22,7 +22,7 @@ import {
   registerDurableHealthReader,
   setGateHealthState,
 } from "./health"
-import { ProxyDevices, type ProxyDeviceError } from "./proxy-devices"
+import { expectedCommitPurposeForOpKind, ProxyDevices, type ProxyDeviceError } from "./proxy-devices"
 import {
   type CommitClass,
   commitChainGenesis,
@@ -1612,37 +1612,6 @@ const verifyZeroAllocationGenesis = (input: {
     proxyFenceSeq,
     fenceWitnessHash: resp.fence_witness_hash,
   }
-}
-
-const expectedCommitPurposeForOpKind = (
-  commitClass: "historic_decision" | "live_publication",
-  opKind: string,
-): { readonly relayName: string | null; readonly purpose: string; readonly scopedDeny: boolean } | undefined => {
-  if (commitClass === "historic_decision") {
-    if (opKind === "approval.deny_scoped") {
-      return { relayName: "approval.deny_scoped", purpose: "relay.finish:approval.deny_scoped", scopedDeny: true }
-    }
-    if (
-      opKind === "approval.finish" ||
-      opKind === "approvals.finish" ||
-      opKind === "policy.finish" ||
-      opKind === "unfreeze.finish" ||
-      opKind === "audit_export.finish" ||
-      opKind === "bundle_template.finish" ||
-      opKind === "bundle_activate.finish" ||
-      opKind === "bundle_remove.finish"
-    ) {
-      return { relayName: opKind, purpose: `relay.finish:${opKind}`, scopedDeny: false }
-    }
-    return undefined
-  }
-  if (opKind === "signin.finish") {
-    return { relayName: null, purpose: "gate.signin_finish", scopedDeny: false }
-  }
-  if (opKind === "push.subscribe" || opKind === "push.apns" || opKind === "push.apns_v1") {
-    return { relayName: null, purpose: "gate.push_write", scopedDeny: false }
-  }
-  return undefined
 }
 
 const isRecordWithString = (obj: Readonly<Record<string, unknown>>, key: string): string | undefined => {

@@ -73,7 +73,9 @@ export const removeSavedTemplate = (request: Request) =>
         version: body.version,
         removedBy: session.passkeyId,
         now,
-      })
+      }).pipe(
+        Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+      )
       if (!res.removed) {
         return yield* new ApiError({ status: 404, message: `Bundle template ${body.name} v${body.version} is not active.` })
       }
@@ -104,7 +106,9 @@ export const rejectBundleProposal = (request: Request) =>
   respond(
     Effect.gen(function* () {
       const { body } = yield* readAuthenticatedJson(RejectProposalRequest, request)
-      const ok = yield* (yield* GrantBundles).rejectProposal(body.proposalId)
+      const ok = yield* (yield* GrantBundles).rejectProposal(body.proposalId).pipe(
+        Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+      )
       if (!ok) {
         return yield* new ApiError({ status: 409, message: "This bundle template proposal is no longer pending." })
       }
@@ -117,7 +121,9 @@ export const denyBundleActivation = (request: Request) =>
   respond(
     Effect.gen(function* () {
       const { body } = yield* readAuthenticatedJson(RevokeBundleRequest, request)
-      const ok = yield* (yield* GrantBundles).denyActivation(body.activationId)
+      const ok = yield* (yield* GrantBundles).denyActivation(body.activationId).pipe(
+        Effect.catchTag("BundleConflict", (err) => Effect.fail(new ApiError({ status: 409, message: err.message }))),
+      )
       if (!ok) {
         return yield* new ApiError({ status: 409, message: "This bundle activation request is no longer pending." })
       }

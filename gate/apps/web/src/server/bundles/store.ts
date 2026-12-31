@@ -348,8 +348,14 @@ export class GrantBundles extends Context.Service<
     readonly findProposal: (id: string) => Effect.Effect<Option.Option<BundleProposalRecord>>
     readonly listPendingProposals: Effect.Effect<ReadonlyArray<BundleProposalRecord>>
     readonly listProposalsByAgent: (agentId: string, instanceId: string | null) => Effect.Effect<ReadonlyArray<BundleProposalRecord>>
-    readonly withdrawProposal: (id: string, agentId: string, instanceId: string | null) => Effect.Effect<Option.Option<BundleProposalRecord>>
-    readonly rejectProposal: (id: string) => Effect.Effect<boolean>
+    readonly hasActivePendingCommit: (targetScope: string) => Effect.Effect<boolean>
+    readonly hasActiveReservationForTemplateVersion: (input: {
+      readonly name: string
+      readonly version: number
+      readonly kind: "activation" | "removal" | "any"
+    }) => Effect.Effect<boolean>
+    readonly withdrawProposal: (id: string, agentId: string, instanceId: string | null) => Effect.Effect<Option.Option<BundleProposalRecord>, BundleConflict>
+    readonly rejectProposal: (id: string) => Effect.Effect<boolean, BundleConflict>
     readonly commitSignedTemplate: (input: {
       readonly proposalId: string
       readonly name: string
@@ -371,7 +377,7 @@ export class GrantBundles extends Context.Service<
       readonly version: number
       readonly removedBy: string
       readonly now: number
-    }) => Effect.Effect<{ readonly removed: boolean; readonly endedActivations: ReadonlyArray<string>; readonly revokedGrants: ReadonlyArray<string> }>
+    }) => Effect.Effect<{ readonly removed: boolean; readonly endedActivations: ReadonlyArray<string>; readonly revokedGrants: ReadonlyArray<string> }, BundleConflict>
     /**
      * Asks to remove a template version for a machine session, in one transaction. The same ask gives
      * the request still waiting, or the one the person rejected within its 24 h, so nobody is asked twice.
@@ -420,8 +426,8 @@ export class GrantBundles extends Context.Service<
     readonly listActiveActivations: (now: number) => Effect.Effect<ReadonlyArray<BundleActivationRecord>>
     readonly listActivationsByAgent: (agentId: string, instanceId: string | null) => Effect.Effect<ReadonlyArray<BundleActivationRecord>>
     readonly memberGrantsFor: (activationId: string) => Effect.Effect<ReadonlyArray<typeof BundleMemberGrantRow.Type>>
-    readonly withdrawActivation: (id: string, agentId: string, instanceId: string | null) => Effect.Effect<Option.Option<BundleActivationRecord>>
-    readonly denyActivation: (id: string) => Effect.Effect<boolean>
+    readonly withdrawActivation: (id: string, agentId: string, instanceId: string | null) => Effect.Effect<Option.Option<BundleActivationRecord>, BundleConflict>
+    readonly denyActivation: (id: string) => Effect.Effect<boolean, BundleConflict>
     readonly commitActivation: (input: {
       readonly activationId: string
       readonly members: ReadonlyArray<BundleActivationMember>
@@ -510,6 +516,42 @@ export class GrantBundles extends Context.Service<
           Effect.orDie,
         )
 
+      const hasActiveReservationForTemplateVersionSql = (input: {
+        readonly name: string
+        readonly version: number
+        readonly kind: "activation" | "removal" | "any"
+      }): Effect.Effect<boolean> =>
+        Effect.gen(function* () {
+          const name = input.name.toLowerCase()
+          if (input.kind === "activation" || input.kind === "any") {
+            const actRows = yield* sql`SELECT 1 AS hit FROM grant_bundle_activations a
+              JOIN pending_commits pc ON pc.target_scope = 'bundle_activate:' || a.id
+              WHERE a.template_name = ${name}
+                AND a.template_version = ${input.version}
+                AND a.status = 'pending'
+                AND pc.state IN ('prepared', 'staged_unpublished')
+              LIMIT 1`.pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ hit: Schema.Number })))),
+              Effect.orDie,
+            )
+            if (actRows.length > 0) return true
+          }
+          if (input.kind === "removal" || input.kind === "any") {
+            const rmRows = yield* sql`SELECT 1 AS hit FROM grant_bundle_removals r
+              JOIN pending_commits pc ON pc.target_scope = 'bundle_remove:' || r.id
+              WHERE r.template_name = ${name}
+                AND r.template_version = ${input.version}
+                AND r.status = 'pending'
+                AND pc.state IN ('prepared', 'staged_unpublished')
+              LIMIT 1`.pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ hit: Schema.Number })))),
+              Effect.orDie,
+            )
+            if (rmRows.length > 0) return true
+          }
+          return false
+        })
+
       const expireOverdue = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
         yield* sql`UPDATE grant_bundle_proposals SET status = 'expired', decided_at = ${now}
@@ -520,7 +562,11 @@ export class GrantBundles extends Context.Service<
                          AND pc.target_scope = 'bundle_template:' || grant_bundle_proposals.name
                      )`
         yield* sql`UPDATE grant_bundle_activations SET status = 'expired', decided_at = ${now}
-                   WHERE status = 'pending' AND deadline <= ${now}
+                   WHERE status = 'pending' AND (deadline <= ${now} OR NOT EXISTS (
+                     SELECT 1 FROM grant_bundle_templates t
+                     WHERE t.name = grant_bundle_activations.template_name
+                       AND t.version = grant_bundle_activations.template_version AND t.status = 'active'
+                   ))
                      AND NOT EXISTS (
                        SELECT 1 FROM pending_commits pc
                        WHERE pc.state IN ('prepared', 'staged_unpublished')
@@ -689,6 +735,8 @@ export class GrantBundles extends Context.Service<
 
       return GrantBundles.of({
         expireOverdue,
+        hasActivePendingCommit: hasActivePendingCommitSql,
+        hasActiveReservationForTemplateVersion: hasActiveReservationForTemplateVersionSql,
         findActiveTemplate: (name) =>
           findActiveTemplateSql(name.toLowerCase()).pipe(Effect.map(Option.map(toTemplate)), Effect.orDie),
         findTemplateVersion: (name, version) =>
@@ -787,13 +835,26 @@ export class GrantBundles extends Context.Service<
             const row = found.value
             if (row.agent_id !== agentId.toLowerCase() || row.instance_id !== instanceId) return Option.none()
             if (row.status !== "pending") return Option.some(toProposal(row))
+            if (yield* hasActivePendingCommitSql(`bundle_template:${row.name}`)) {
+              return yield* new BundleConflict({
+                code: "not_pending",
+                message: "This bundle template proposal is waiting for a passkey commit to finish.",
+              })
+            }
             const now = yield* Clock.currentTimeMillis
             yield* sql`UPDATE grant_bundle_proposals SET status = 'withdrawn', decided_at = ${now} WHERE id = ${id} AND status = 'pending'`.pipe(Effect.orDie)
             yield* audit.record({ kind: "bundle.proposal_withdraw", agentId: row.agent_id, data: { proposalId: id, name: row.name } })
             return Option.some({ ...toProposal(row), status: "withdrawn" as const, decidedAt: now })
-          }),
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e))),
         rejectProposal: (id) =>
           Effect.gen(function* () {
+            const found = yield* findProposalSql(id).pipe(Effect.orDie)
+            if (Option.isSome(found) && found.value.status === "pending" && (yield* hasActivePendingCommitSql(`bundle_template:${found.value.name}`))) {
+              return yield* new BundleConflict({
+                code: "not_pending",
+                message: "This bundle template proposal is waiting for a passkey commit to finish.",
+              })
+            }
             const now = yield* Clock.currentTimeMillis
             const updated = yield* sql`UPDATE grant_bundle_proposals SET status = 'rejected', decided_at = ${now} WHERE id = ${id} AND status = 'pending' RETURNING agent_id, name`.pipe(
               Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ agent_id: Schema.String, name: Schema.String })))),
@@ -807,7 +868,7 @@ export class GrantBundles extends Context.Service<
               data: { proposalId: id, name: updated[0]?.name ?? "" },
             })
             return true
-          }),
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e))),
         commitSignedTemplate: (input) =>
           Effect.gen(function* () {
             const existing = yield* findActiveTemplateSql(input.name).pipe(Effect.orDie)
@@ -885,7 +946,19 @@ export class GrantBundles extends Context.Service<
             })
           }),
         removeTemplate: (input) =>
-          removeTemplateInner(input).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e))),
+          Effect.gen(function* () {
+            const name = input.name.toLowerCase()
+            if (
+              (yield* hasActivePendingCommitSql(`bundle_template:${name}`)) ||
+              (yield* hasActiveReservationForTemplateVersionSql({ name, version: input.version, kind: "any" }))
+            ) {
+              return yield* new BundleConflict({
+                code: "not_pending",
+                message: `Bundle template ${name} v${input.version} is waiting for a passkey commit to finish.`,
+              })
+            }
+            return yield* removeTemplateInner(input)
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e))),
         askRemoval: (input) =>
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
@@ -1167,13 +1240,25 @@ export class GrantBundles extends Context.Service<
             const row = found.value
             if (row.agent_id !== agentId.toLowerCase() || row.instance_id !== instanceId) return Option.none()
             if (row.status !== "pending") return Option.some(toActivation(row))
+            if (yield* hasActivePendingCommitSql(`bundle_activate:${id}`)) {
+              return yield* new BundleConflict({
+                code: "not_pending",
+                message: "This bundle activation request is waiting for a passkey commit to finish.",
+              })
+            }
             const now = yield* Clock.currentTimeMillis
             yield* sql`UPDATE grant_bundle_activations SET status = 'withdrawn', decided_at = ${now} WHERE id = ${id} AND status = 'pending'`.pipe(Effect.orDie)
             yield* audit.record({ kind: "bundle.activation_withdraw", agentId: row.agent_id, data: { activationId: id } })
             return Option.some({ ...toActivation(row), status: "withdrawn" as const, decidedAt: now })
-          }),
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e))),
         denyActivation: (id) =>
           Effect.gen(function* () {
+            if (yield* hasActivePendingCommitSql(`bundle_activate:${id}`)) {
+              return yield* new BundleConflict({
+                code: "not_pending",
+                message: "This bundle activation request is waiting for a passkey commit to finish.",
+              })
+            }
             const now = yield* Clock.currentTimeMillis
             const updated = yield* sql`UPDATE grant_bundle_activations SET status = 'denied', decided_at = ${now} WHERE id = ${id} AND status = 'pending' RETURNING agent_id, template_name`.pipe(
               Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ agent_id: Schema.String, template_name: Schema.String })))),
@@ -1187,7 +1272,7 @@ export class GrantBundles extends Context.Service<
               data: { activationId: id, templateName: updated[0]?.template_name ?? "" },
             })
             return true
-          }),
+          }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e))),
         commitActivation: (input) =>
           Effect.gen(function* () {
             const found = yield* findActivationSql(input.activationId).pipe(Effect.orDie)
@@ -1287,16 +1372,36 @@ export class GrantBundles extends Context.Service<
             const agent = input.agentId.toLowerCase()
             if (input.instanceId === null) {
               yield* sql`UPDATE grant_bundle_proposals SET status = 'rejected', decided_at = ${input.now}
-                         WHERE agent_id = ${agent} AND status = 'pending'`.pipe(Effect.orDie)
+                         WHERE agent_id = ${agent} AND status = 'pending'
+                           AND NOT EXISTS (
+                             SELECT 1 FROM pending_commits pc
+                             WHERE pc.state IN ('prepared', 'staged_unpublished')
+                               AND pc.target_scope = 'bundle_template:' || grant_bundle_proposals.name
+                           )`.pipe(Effect.orDie)
               yield* sql`UPDATE grant_bundle_activations SET status = 'denied', decided_at = ${input.now}
-                         WHERE agent_id = ${agent} AND status = 'pending'`.pipe(Effect.orDie)
+                         WHERE agent_id = ${agent} AND status = 'pending'
+                           AND NOT EXISTS (
+                             SELECT 1 FROM pending_commits pc
+                             WHERE pc.state IN ('prepared', 'staged_unpublished')
+                               AND pc.target_scope = 'bundle_activate:' || grant_bundle_activations.id
+                           )`.pipe(Effect.orDie)
               yield* sql`UPDATE grant_bundle_removals SET status = 'rejected', decided_at = ${input.now}
-                         WHERE agent_id = ${agent} AND status = 'pending'`.pipe(Effect.orDie)
+                         WHERE agent_id = ${agent} AND status = 'pending'
+                           AND NOT EXISTS (
+                             SELECT 1 FROM pending_commits pc
+                             WHERE pc.state IN ('prepared', 'staged_unpublished')
+                               AND pc.target_scope = 'bundle_remove:' || grant_bundle_removals.id
+                           )`.pipe(Effect.orDie)
               yield* sql`UPDATE grant_bundle_activations SET status = 'ended', ended_at = ${input.now}, end_reason = 'block'
                          WHERE agent_id = ${agent} AND status = 'active'`.pipe(Effect.orDie)
             } else if (input.groupId !== null) {
               yield* sql`UPDATE grant_bundle_activations SET status = 'denied', decided_at = ${input.now}
-                         WHERE agent_id = ${agent} AND group_id = ${input.groupId} AND status = 'pending'`.pipe(Effect.orDie)
+                         WHERE agent_id = ${agent} AND group_id = ${input.groupId} AND status = 'pending'
+                           AND NOT EXISTS (
+                             SELECT 1 FROM pending_commits pc
+                             WHERE pc.state IN ('prepared', 'staged_unpublished')
+                               AND pc.target_scope = 'bundle_activate:' || grant_bundle_activations.id
+                           )`.pipe(Effect.orDie)
               yield* sql`UPDATE grant_bundle_activations SET status = 'ended', ended_at = ${input.now}, end_reason = 'instance-block'
                          WHERE agent_id = ${agent} AND group_id = ${input.groupId} AND status = 'active'`.pipe(Effect.orDie)
             }

@@ -1,4 +1,13 @@
-import { type ApprovalStateOf, approvalDeadline, BundleRemoveSignedChange, canonicalJson, type GateTypes, nextVersion } from "@scro/core"
+import {
+  type ApprovalStateOf,
+  approvalDeadline,
+  BundleActivateSignedChange,
+  BundleRemoveSignedChange,
+  BundleTemplateSignedChange,
+  canonicalJson,
+  type GateTypes,
+  nextVersion,
+} from "@scro/core"
 import { Clock, Effect, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { AgentBlocks } from "./approvals/agent-blocks"
@@ -16,6 +25,7 @@ import { AuditExportSignedChange } from "@scro/core"
 import { AuditExports } from "./audit-exports/store"
 import type { ApprovalRecordOf, ServedGate } from "./authorize/served-gate"
 import { GrantBundles } from "./bundles/store"
+import { applyBundleActivationSideEffects, endorseBundleTemplateMembers } from "./vault/bundles"
 import { WebConfig } from "./config"
 import { isDPlus, parseStrictJsonObject, sha256Hex } from "./device-proof"
 import {
@@ -348,6 +358,37 @@ const AuditExportFinishRedoSchema = Schema.Struct({
   signer: RedoSignerSchema,
   snapshot_at: Schema.Number,
   snapshot_audit_id: Schema.Number,
+})
+
+const BundleTemplateFinishRedoSchema = Schema.Struct({
+  change: Schema.String,
+  decided_at: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  name: Schema.String,
+  nonce: Schema.String,
+  proposal_id: Schema.String,
+  signature: Schema.String,
+  signer: RedoSignerSchema,
+  template_digest: Schema.String,
+  version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+})
+
+const BundleActivateFinishRedoSchema = Schema.Struct({
+  activation_id: Schema.String,
+  change: Schema.String,
+  decided_at: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  nonce: Schema.String,
+  policy_snapshots: Schema.Array(
+    Schema.Struct({
+      gate: Schema.String,
+      version: Schema.NullOr(Schema.Int),
+      policySha256: Schema.String,
+    }),
+  ),
+  signature: Schema.String,
+  signer: RedoSignerSchema,
+  template_digest: Schema.String,
+  template_name: Schema.String,
+  template_version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
 })
 
 const BundleRemoveFinishRedoSchema = Schema.Struct({
@@ -926,6 +967,186 @@ export const createGateStartupCallbacks = (options?: {
               )
           }).pipe(Effect.provide(redoServices))
           return { resultJson: JSON.stringify({ ok: true, export_id: data.export_id }), wakeApprovalIds: [...deferredWakes] }
+        }
+
+        if (entry.op_kind === "bundle_template.finish") {
+          const decoded = Schema.decodeUnknownOption(BundleTemplateFinishRedoSchema)(parsed)
+          if (Option.isNone(decoded)) {
+            return yield* redoApplyFailed(`Malformed bundle_template.finish redo payload for ${entry.commit_id}.`)
+          }
+          const data = decoded.value
+          if (data.signer.credential_id !== entry.passkey_id) {
+            return yield* redoApplyFailed(`Redo signer credential_id mismatch for ${entry.commit_id}.`)
+          }
+          if (data.signer.kind !== "unlocks") {
+            return yield* redoApplyFailed(`Bundle template redo ${entry.commit_id} requires an unlocks passkey.`)
+          }
+          if (sha256Hex(data.change) !== data.template_digest) {
+            return yield* redoApplyFailed(`Bundle template digest mismatch for redo ${entry.commit_id}.`)
+          }
+          const signedChange = Schema.decodeUnknownOption(Schema.fromJsonString(BundleTemplateSignedChange))(data.change)
+          if (
+            Option.isNone(signedChange) ||
+            signedChange.value.proposalId !== data.proposal_id ||
+            signedChange.value.name !== data.name ||
+            signedChange.value.version !== data.version ||
+            signedChange.value.nonce !== data.nonce
+          ) {
+            return yield* redoApplyFailed(`Invalid bundle template signed change in redo ${entry.commit_id}.`)
+          }
+          const sc = signedChange.value
+          const resultJson = yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient
+            const bundles = yield* GrantBundles
+            const gates = yield* Gates
+            return yield* Effect.gen(function* () {
+              const existing = yield* bundles.findTemplateVersion(sc.name, sc.version)
+              if (Option.isSome(existing)) {
+                if (existing.value.templateDigest === data.template_digest) {
+                  return JSON.stringify({
+                    ok: true,
+                    name: sc.name,
+                    version: sc.version,
+                    template_digest: data.template_digest,
+                  })
+                }
+                return yield* redoApplyFailed(
+                  `Bundle template ${sc.name} v${sc.version} digest mismatch for redo ${entry.commit_id}.`,
+                )
+              }
+              if (mode === "validate_after_start_over") {
+                return yield* redoApplyFailed(
+                  `Bundle template ${sc.name} v${sc.version} is absent for redo ${entry.commit_id}.`,
+                )
+              }
+              yield* bundles
+                .commitSignedTemplate({
+                  proposalId: sc.proposalId,
+                  name: sc.name,
+                  version: sc.version,
+                  baseVersion: sc.baseVersion,
+                  templateDigest: data.template_digest,
+                  description: sc.description,
+                  allowedAgents: sc.allowedAgents,
+                  members: sc.members,
+                  highImpact: sc.highImpact,
+                  changeJson: data.change,
+                  signer: toSigner(data.signer),
+                  nonce: data.nonce,
+                  signature: data.signature,
+                  now: data.decided_at,
+                })
+                .pipe(
+                  Effect.mapError((err) =>
+                    redoApplyFailed(`Bundle template ${sc.name} v${sc.version} for redo ${entry.commit_id}: ${err.message}`),
+                  ),
+                )
+              yield* endorseBundleTemplateMembers({
+                gates,
+                members: sc.members,
+                allowedAgents: sc.allowedAgents,
+                at: data.decided_at,
+              })
+              return JSON.stringify({
+                ok: true,
+                name: sc.name,
+                version: sc.version,
+                template_digest: data.template_digest,
+              })
+            }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e)))
+          }).pipe(Effect.provide(redoServices))
+          return { resultJson, wakeApprovalIds: [...deferredWakes] }
+        }
+
+        if (entry.op_kind === "bundle_activate.finish") {
+          const decoded = Schema.decodeUnknownOption(BundleActivateFinishRedoSchema)(parsed)
+          if (Option.isNone(decoded)) {
+            return yield* redoApplyFailed(`Malformed bundle_activate.finish redo payload for ${entry.commit_id}.`)
+          }
+          const data = decoded.value
+          if (data.signer.credential_id !== entry.passkey_id) {
+            return yield* redoApplyFailed(`Redo signer credential_id mismatch for ${entry.commit_id}.`)
+          }
+          const signedChange = Schema.decodeUnknownOption(Schema.fromJsonString(BundleActivateSignedChange))(data.change)
+          if (
+            Option.isNone(signedChange) ||
+            signedChange.value.activationId !== data.activation_id ||
+            signedChange.value.templateName !== data.template_name ||
+            signedChange.value.templateVersion !== data.template_version ||
+            signedChange.value.templateDigest !== data.template_digest ||
+            signedChange.value.nonce !== data.nonce
+          ) {
+            return yield* redoApplyFailed(`Invalid bundle activation signed change in redo ${entry.commit_id}.`)
+          }
+          const sc = signedChange.value
+          const alreadyAllowedCount = sc.members.filter((m) => m.disposition === "already_allowed").length
+          const resultJson = yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient
+            const bundles = yield* GrantBundles
+            const gates = yield* Gates
+            return yield* Effect.gen(function* () {
+              const existing = yield* bundles.findActivation(data.activation_id)
+              if (Option.isSome(existing) && (existing.value.status === "active" || existing.value.status === "ended")) {
+                if (existing.value.nonce !== data.nonce || existing.value.signature !== data.signature) {
+                  return yield* redoApplyFailed(
+                    `Bundle activation ${data.activation_id} nonce/signature mismatch for redo ${entry.commit_id}.`,
+                  )
+                }
+                const existingGrants = yield* bundles.memberGrantsFor(data.activation_id)
+                return JSON.stringify({
+                  ok: true,
+                  activation_id: data.activation_id,
+                  grant_ids: existingGrants.map((g) => g.id),
+                  already_allowed_count: alreadyAllowedCount,
+                })
+              }
+              if (mode === "validate_after_start_over") {
+                return yield* redoApplyFailed(
+                  `Bundle activation ${data.activation_id} is not applied for redo ${entry.commit_id}.`,
+                )
+              }
+              const template = yield* bundles.findTemplateVersion(sc.templateName, sc.templateVersion)
+              if (
+                Option.isNone(template) ||
+                template.value.status !== "active" ||
+                template.value.templateDigest !== sc.templateDigest
+              ) {
+                return yield* redoApplyFailed(
+                  `Bundle template ${sc.templateName} v${sc.templateVersion} is not active for redo ${entry.commit_id}.`,
+                )
+              }
+              const grantIds = yield* bundles
+                .commitActivation({
+                  activationId: data.activation_id,
+                  members: sc.members,
+                  signer: toSigner(data.signer),
+                  nonce: data.nonce,
+                  signature: data.signature,
+                  now: data.decided_at,
+                })
+                .pipe(
+                  Effect.mapError((err) =>
+                    redoApplyFailed(`Bundle activation ${data.activation_id} for redo ${entry.commit_id}: ${err.message}`),
+                  ),
+                )
+              yield* applyBundleActivationSideEffects({
+                gates,
+                agentId: sc.agentId,
+                groupId: sc.groupId,
+                members: sc.members,
+                grantIds,
+                now: data.decided_at,
+                settledToWake: deferredWakes,
+              })
+              return JSON.stringify({
+                ok: true,
+                activation_id: data.activation_id,
+                grant_ids: grantIds,
+                already_allowed_count: alreadyAllowedCount,
+              })
+            }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (e) => Effect.die(e)))
+          }).pipe(Effect.provide(redoServices))
+          return { resultJson, wakeApprovalIds: [...deferredWakes] }
         }
 
         if (entry.op_kind === "bundle_remove.finish") {

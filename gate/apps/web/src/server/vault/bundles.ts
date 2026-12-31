@@ -268,6 +268,90 @@ export const bundleTemplateBegin = vaultCall(
     }),
 )
 
+/** Records endorsed observed values for every member of a signed bundle template. */
+export const endorseBundleTemplateMembers = (input: {
+  readonly gates: ReadonlyArray<AnyGate>
+  readonly members: ReadonlyArray<BundleTemplateMember>
+  readonly allowedAgents: ReadonlyArray<string>
+  readonly at: number
+}) =>
+  Effect.forEach(
+    input.members,
+    (member) =>
+      Effect.forEach(
+        input.gates.filter((g) => g.id === member.gate),
+        (g) =>
+          g.use((served) => {
+            const scope = decodeFullScopeFor(served, member.scope, input.allowedAgents[0] ?? "agent", undefined, member.defaultLimit)
+            return Result.isFailure(scope) ? Effect.void : recordEndorsed(served, { at: input.at, scope: scope.success })
+          }),
+        { discard: true },
+      ),
+    { discard: true },
+  )
+
+/** Applies C243 replacement revocations and settles waiting requests for newly minted bundle grants. */
+export const applyBundleActivationSideEffects = (input: {
+  readonly gates: ReadonlyArray<AnyGate>
+  readonly agentId: string
+  readonly groupId: string | null
+  readonly members: ReadonlyArray<BundleActivationMember>
+  readonly grantIds: ReadonlyArray<string>
+  readonly now: number
+  readonly settledToWake: { readonly add: (id: string) => unknown }
+}) =>
+  Effect.gen(function* () {
+    const gateById = new Map(input.gates.map((g) => [g.id, g]))
+    const audit = yield* Audit
+    for (const [idx, m] of input.members.filter((m) => m.disposition === "mint" && m.scope !== null).entries()) {
+      const grantId = input.grantIds[idx]
+      const g = gateById.get(m.gate)
+      if (grantId === undefined || g === undefined || m.scope === null) continue
+      yield* g.use((served) =>
+        Effect.gen(function* () {
+          const eff = yield* readEffectivePolicyInTx(served)
+          const encoded = canonicalJson(m.scope)
+          if (Result.isFailure(encoded)) return
+          const scope = Schema.decodeUnknownOption(served.pages.grantScopeJson)(encoded.success)
+          if (Option.isNone(scope)) return
+          const grantObj = { id: grantId, scope: scope.value, createdAt: input.now, used: 0 }
+          const contained = yield* containedYeses(served, {
+            grant: grantObj,
+            policy: eff.policy,
+            approvalId: "",
+            now: input.now,
+          })
+          const grantsStore = yield* served.grants
+          for (const old of contained.grants) {
+            if (old.grant.id === grantId) continue
+            // Strictly same groupId (group grant never replaces machine grant or sibling group).
+            if ((old.grant.scope.groupId ?? null) !== (input.groupId ?? null)) continue
+            if (Option.isSome(yield* grantsStore.revoke(old.grant.id, input.now, "replaced"))) {
+              yield* audit.record({
+                kind: "grant.revoke",
+                gate: served.module.id,
+                agentId: input.agentId,
+                grantId: old.grant.id,
+                data: { reason: "replaced", replacedByGrantId: grantId },
+              })
+            }
+          }
+          for (const rec of contained.once) {
+            if (rec.instanceId !== null && input.groupId !== null && !rec.instanceId.startsWith(input.groupId)) continue
+            yield* endApproved(served, rec, "replaced", null)
+          }
+          const settled = yield* settleWaiting(served, {
+            agentId: input.agentId,
+            policy: eff.policy,
+            grants: [grantObj],
+            by: { _tag: "Grant", grantId },
+          })
+          for (const id of settled) input.settledToWake.add(id)
+        }),
+      )
+    }
+  })
+
 export const bundleTemplateFinish = vaultCall(
   Schema.Struct({
     ceremony_id: Id128,
@@ -302,6 +386,7 @@ export const bundleTemplateFinish = vaultCall(
       const redoPayloadJson = Result.getOrThrow(
         canonicalJson({
           change: data.change,
+          decided_at: now,
           name: data.name,
           nonce: data.nonce,
           proposal_id: data.proposalId,
@@ -316,6 +401,34 @@ export const bundleTemplateFinish = vaultCall(
           version: data.version,
         }),
       )
+
+      const validatePrepareInTx = Effect.gen(function* () {
+        const prop = yield* bundles.findProposal(data.proposalId)
+        if (Option.isNone(prop) || prop.value.status !== "pending") {
+          return yield* vaultErrorToFence("not_pending", "This bundle template proposal is no longer pending.")
+        }
+        const existing = yield* bundles.findActiveTemplate(data.name)
+        const currentVersion = Option.isSome(existing) ? existing.value.version : null
+        if (currentVersion !== data.baseVersion) {
+          return yield* vaultErrorToFence(
+            "stale_bundle",
+            `Bundle template ${data.name} changed since this proposal was opened.`,
+          )
+        }
+        if (
+          data.baseVersion !== null &&
+          (yield* bundles.hasActiveReservationForTemplateVersion({
+            name: data.name,
+            version: data.baseVersion,
+            kind: "any",
+          }))
+        ) {
+          return yield* vaultErrorToFence(
+            "not_pending",
+            `Bundle template ${data.name} v${data.baseVersion} is waiting for another passkey commit to finish.`,
+          )
+        }
+      })
 
       const applyEffect = bundles
         .commitSignedTemplate({
@@ -337,20 +450,12 @@ export const bundleTemplateFinish = vaultCall(
         .pipe(
           // The template the person signed endorses the values its members name.
           Effect.andThen(
-            Effect.forEach(
+            endorseBundleTemplateMembers({
+              gates,
               members,
-              (member) =>
-                Effect.forEach(
-                  gates.filter((g) => g.id === member.gate),
-                  (g) =>
-                    g.use((served) => {
-                      const scope = decodeFullScopeFor(served, member.scope, data.allowedAgents[0] ?? "agent", undefined, member.defaultLimit)
-                      return Result.isFailure(scope) ? Effect.void : recordEndorsed(served, { at: now, scope: scope.success })
-                    }),
-                  { discard: true },
-                ),
-              { discard: true },
-            ),
+              allowedAgents: data.allowedAgents,
+              at: now,
+            }),
           ),
           sql.withTransaction,
           Effect.catchTag("SqlError", Effect.die),
@@ -374,6 +479,7 @@ export const bundleTemplateFinish = vaultCall(
         signerCredentialId: signer.credentialId,
         payloadJson: redoPayloadJson,
         payloadSha256: sha256Hex(redoPayloadJson),
+        validatePrepareInTx,
         applyEffect,
         serializeResult: JSON.stringify,
         deserializeResult: (raw) =>
@@ -609,13 +715,13 @@ export const bundleActivateFinish = vaultCall(
       const now = yield* Clock.currentTimeMillis
       const bundles = yield* GrantBundles
       const gates = yield* Gates
-      const gateById = new Map(gates.map((g) => [g.id, g]))
-      const settledToWake: Array<string> = []
+      const settledToWake = new Set<string>()
 
       const redoPayloadJson = Result.getOrThrow(
         canonicalJson({
           activation_id: data.activationId,
           change: data.change,
+          decided_at: now,
           nonce: data.nonce,
           policy_snapshots: data.policySnapshots,
           signature: signatureText,
@@ -632,6 +738,23 @@ export const bundleActivateFinish = vaultCall(
       )
 
       const validatePrepareInTx = Effect.gen(function* () {
+        const actOpt = yield* bundles.findActivation(data.activationId)
+        if (Option.isNone(actOpt) || actOpt.value.status !== "pending") {
+          return yield* vaultErrorToFence("not_pending", "This bundle activation request is no longer pending.")
+        }
+        if (
+          (yield* bundles.hasActivePendingCommit(`bundle_template:${data.templateName}`)) ||
+          (yield* bundles.hasActiveReservationForTemplateVersion({
+            name: data.templateName,
+            version: data.templateVersion,
+            kind: "removal",
+          }))
+        ) {
+          return yield* vaultErrorToFence(
+            "not_pending",
+            `Bundle template ${data.templateName} v${data.templateVersion} is waiting for another passkey commit to finish.`,
+          )
+        }
         const tmplOpt = yield* bundles.findActiveTemplate(data.templateName)
         if (
           Option.isNone(tmplOpt) ||
@@ -687,55 +810,15 @@ export const bundleActivateFinish = vaultCall(
               ),
             ),
           )
-        // C243 replacement isolation: only same (agentId, groupId) grants/approvals.
-        const audit = yield* Audit
-        for (const [idx, m] of signedChange.members.filter((m) => m.disposition === "mint" && m.scope !== null).entries()) {
-          const grantId = grantIds[idx]
-          const g = gateById.get(m.gate)
-          if (grantId === undefined || g === undefined || m.scope === null) continue
-          yield* g.use((served) =>
-            Effect.gen(function* () {
-              const eff = yield* readEffectivePolicyInTx(served)
-              const encoded = canonicalJson(m.scope)
-              if (Result.isFailure(encoded)) return
-              const scope = Schema.decodeUnknownOption(served.pages.grantScopeJson)(encoded.success)
-              if (Option.isNone(scope)) return
-              const grantObj = { id: grantId, scope: scope.value, createdAt: now, used: 0 }
-              const contained = yield* containedYeses(served, {
-                grant: grantObj,
-                policy: eff.policy,
-                approvalId: "",
-                now,
-              })
-              const grantsStore = yield* served.grants
-              for (const old of contained.grants) {
-                if (old.grant.id === grantId) continue
-                // Strictly same groupId (group grant never replaces machine grant or sibling group).
-                if ((old.grant.scope.groupId ?? null) !== (data.groupId ?? null)) continue
-                if (Option.isSome(yield* grantsStore.revoke(old.grant.id, now, "replaced"))) {
-                  yield* audit.record({
-                    kind: "grant.revoke",
-                    gate: served.module.id,
-                    agentId: data.agentId,
-                    grantId: old.grant.id,
-                    data: { reason: "replaced", replacedByGrantId: grantId },
-                  })
-                }
-              }
-              for (const rec of contained.once) {
-                if (rec.instanceId !== null && data.groupId !== null && !rec.instanceId.startsWith(data.groupId)) continue
-                yield* endApproved(served, rec, "replaced", null)
-              }
-              const settled = yield* settleWaiting(served, {
-                agentId: data.agentId,
-                policy: eff.policy,
-                grants: [grantObj],
-                by: { _tag: "Grant", grantId },
-              })
-              settledToWake.push(...settled)
-            }),
-          )
-        }
+        yield* applyBundleActivationSideEffects({
+          gates,
+          agentId: data.agentId,
+          groupId: data.groupId,
+          members: signedChange.members,
+          grantIds,
+          now,
+          settledToWake,
+        })
         const alreadyAllowedCount = signedChange.members.filter((m) => m.disposition === "already_allowed").length
         return {
           ok: true as const,
@@ -767,7 +850,7 @@ export const bundleActivateFinish = vaultCall(
         mapFenceError,
       })
 
-      if (settledToWake.length > 0) {
+      if (settledToWake.size > 0) {
         const signals = yield* ApprovalSignals
         yield* Effect.forEach(settledToWake, signals.wake, { discard: true })
       }
@@ -893,6 +976,19 @@ export const bundleRemoveFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, 
       payloadJson,
       payloadSha256: sha256Hex(payloadJson),
       validatePrepareInTx: Effect.gen(function* () {
+        if (
+          (yield* bundles.hasActivePendingCommit(`bundle_template:${data.templateName}`)) ||
+          (yield* bundles.hasActiveReservationForTemplateVersion({
+            name: data.templateName,
+            version: data.templateVersion,
+            kind: "activation",
+          }))
+        ) {
+          return yield* vaultErrorToFence(
+            "not_pending",
+            `Bundle template ${data.templateName} v${data.templateVersion} is waiting for another passkey commit to finish.`,
+          )
+        }
         const template = yield* bundles.findActiveTemplate(data.templateName)
         if (
           Option.isNone(template) ||
