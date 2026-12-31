@@ -27,11 +27,21 @@ as a hidden alias.
 `scro-host upgrade --apply` upgrades both processes and applies SQLite
 migrations `0055`–`0060` (`proposal_withdraw`, `teardown_resources`,
 `telemetry`, `observed_values`, `push_relay_lapse_noticed_for`,
-`grant_bundle_removals`). Unlock the vault once after upgrading.
+`grant_bundle_removals`). Unlock the vault once after upgrading, and reload any
+open Vault browser tabs.
 
-After upgrading the CLI (`@scro/cli` on npm, `scro` on PyPI, or the GitHub
-release), `scro run` refreshes unedited copies of the agent skill automatically
-(machines upgrading from v0.13.3 or earlier should run `scro setup skill` once).
+- **CLI first for credential releases:** Older `v0.13.x` CLIs calling
+  `scro key release` (`POST /v1/credential-releases`) now receive
+  `409 approval_required`; upgrade the CLI before running `scro key release`.
+- **Azure attestation bindings:** `scro attest` for Azure now requires all four
+  runtime bindings (`proxy_ca_sha256`, `settings_sha256`,
+  `vault_tls_spki_sha256`, `ui_tls_spki_sha256`).
+- **Existing Polar refund grants:** Pre-`v0.14.0` Polar `refund.create` grants
+  stop matching after the upgrade until re-approved.
+- **Agent skill refresh:** After upgrading the CLI (`@scro/cli` on npm, `scro`
+  on PyPI, or the GitHub release), `scro run` refreshes unedited copies of the
+  agent skill automatically — including unedited `v0.7.0`–`v0.13.3` installs.
+  Run `scro setup skill` only on machines with an edited skill copy.
 
 ## v0.13.3 — 2026-12-27
 
