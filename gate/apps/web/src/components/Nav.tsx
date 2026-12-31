@@ -141,7 +141,9 @@ export function Menu() {
     document.addEventListener("touchmove", onMove, { passive: true })
     document.addEventListener("touchend", onEnd, { passive: true })
     document.addEventListener("touchcancel", onCancel, { passive: true })
+    document.documentElement.dataset["menuSwipeReady"] = "true"
     return () => {
+      delete document.documentElement.dataset["menuSwipeReady"]
       document.removeEventListener("touchstart", onStart)
       document.removeEventListener("touchmove", onMove)
       document.removeEventListener("touchend", onEnd)
