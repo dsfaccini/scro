@@ -21,13 +21,14 @@ import {
   signInView,
 } from "@scro/core/github"
 import { awsDefaultPolicy, awsGrantOffer, AwsMappingEvidence, AwsPolicy, awsPresenter, awsReachLines, parseAwsIntent } from "@scro/core/aws"
-import { parseRouteIntent, routeApprovalContext, routePresenter } from "@scro/core/route"
+import { parseRouteIntent, routeApprovalContext, routeDefaultPolicy, routeGrantOffer, routePresenter } from "@scro/core/route"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import { awsGate } from "../aws/gate"
 import { sha256Base64Url } from "../crypto"
 import { githubGate } from "../github/gate"
+import { routeGate } from "../route/gate"
 import { awsApprovalPages } from "../aws/pages"
 import { checkedGrant, grantOffer } from "../github/grant-offer"
 import { githubPresenter } from "../github/present"
@@ -116,7 +117,7 @@ describe("render-model vectors", () => {
               const routeIntent = Result.getOrThrow(parseRouteIntent(model.signed.change))
               assert.deepStrictEqual(model.view, routePresenter.approval(routeIntent))
               assert.deepStrictEqual(model.context, routeApprovalContext(routeIntent))
-              assert.isNull(model.grant)
+              assert.deepStrictEqual(model.grant, routeGrantOffer(routeDefaultPolicy, routeIntent))
               break
             }
             const intent = Result.getOrThrow(parseIntent(model.signed.change))
@@ -204,7 +205,9 @@ describe("the grant the vault page builds passes the gate's check (C214)", () =>
       const refused =
         model.gate === "aws"
           ? refusal(awsApprovalPages.checkedGrant(awsPolicy, Result.getOrThrow(parseAwsIntent(model.signed.change)), c.grant))
-          : refusal(checkedGrant(policy0, Result.getOrThrow(parseIntent(model.signed.change)), c.grant))
+          : model.gate === "route"
+            ? refusal(routeGate.pages.checkedGrant(routeDefaultPolicy, Result.getOrThrow(parseRouteIntent(model.signed.change)), c.grant))
+            : refusal(checkedGrant(policy0, Result.getOrThrow(parseIntent(model.signed.change)), c.grant))
       assert.isUndefined(refused)
     })
   }

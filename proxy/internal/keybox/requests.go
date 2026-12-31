@@ -22,9 +22,10 @@ const (
 )
 
 var (
-	ErrNoRequest      = errors.New("no open credential request has this id")
-	ErrRequestDecided = errors.New("this credential request was already decided")
-	ErrRequestsFull   = errors.New("16 credential requests are open already")
+	ErrNoRequest       = errors.New("no open credential request has this id")
+	ErrRequestDecided  = errors.New("this credential request was already decided")
+	ErrRequestMismatch = errors.New("this credential does not match the open custom credential request")
+	ErrRequestsFull    = errors.New("16 credential requests are open already")
 )
 
 // RequestState is a credential request's state: asked until 1 hour since
@@ -517,8 +518,42 @@ func (b *Box) DeletedFor(tokenID, id string) (Request, bool) {
 	return Request{}, false
 }
 
-// CheckCustomRequest checks that id names an open custom request.
-func (b *Box) CheckCustomRequest(id []byte) error {
+// Matches reports whether cred satisfies the custom credential proposal p:
+// no gate or fields, matching rule and injection sets, and every rule and
+// injection host contained in p.Hosts.
+func (p *CustomProposal) Matches(cred store.Credential) bool {
+	if p == nil || cred.Gate != "" || len(cred.Fields) > 0 {
+		return false
+	}
+	if !RulesEqual(p.Allow, cred.Allow) ||
+		!RulesEqual(p.Ask, cred.Ask) ||
+		!RulesEqual(p.Deny, cred.Deny) ||
+		!InjectionsEqual(p.Inject, cred.Inject) {
+		return false
+	}
+	hosts := make(map[string]bool, len(p.Hosts))
+	for _, host := range p.Hosts {
+		if h, err := allowlist.CanonicalHost(host); err == nil {
+			hosts[h] = true
+		}
+	}
+	for _, r := range slices.Concat(cred.Allow, cred.Ask, cred.Deny) {
+		h, err := allowlist.CanonicalHost(r.Host)
+		if err != nil || !hosts[h] {
+			return false
+		}
+	}
+	for _, inj := range cred.Inject {
+		h, err := allowlist.CanonicalHost(inj.Host)
+		if err != nil || !hosts[h] {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckCustomRequest checks that id names an open custom request matching cred.
+func (b *Box) CheckCustomRequest(id []byte, cred store.Credential) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked()
@@ -532,6 +567,9 @@ func (b *Box) CheckCustomRequest(id []byte) error {
 			}
 			if r.State != Asked {
 				return ErrRequestDecided
+			}
+			if !r.Custom.Matches(cred) {
+				return ErrRequestMismatch
 			}
 			return nil
 		}

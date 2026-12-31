@@ -11648,8 +11648,111 @@ const isChangedSinceLine = (c) => c.label === "Changed since your last approval"
 const isElevatedGroupedLabel = (label) =>
   label === "Secrets" || label === "Hyperdrive & AI" || label === "Upload cut";
 const isWarnOrDanger = (c) => c?.tone === "warning" || c?.tone === "danger";
+const TRUNCATED_UPLOAD_MESSAGE = "Part of this upload was too large for scro to read. The code may reach more than is listed.";
 const isVerifiedUploadCut = (c) =>
-  c?.label === "Upload cut" && isWarnOrDanger(c) && /too large for scro to read/i.test(String(c?.text ?? ""));
+  c?.label === "Upload cut" && isWarnOrDanger(c) && String(c?.text ?? "") === TRUNCATED_UPLOAD_MESSAGE;
+const GROUPED_STORES_RE = /^The code can reach ([1-9]\d*) stores?: ([\s\S]+)$/;
+const GROUPED_ELEVATED_RE = /^The code can use ([1-9]\d*) elevated bindings?: ([\s\S]+)$/;
+const GROUPED_SECRETS_RE = /^The code can read ([1-9]\d*) secrets?: ([\s\S]+)$/;
+const parseGroupedEntries = (body, includeType) => {
+  let rest = body;
+  let moreCount = 0;
+  const moreMatch = /, and ([1-9]\d*) more$/.exec(rest);
+  if (moreMatch) {
+    moreCount = Number(moreMatch[1]);
+    rest = rest.slice(0, moreMatch.index);
+  }
+  const entries = [];
+  let pos = 0;
+  while (pos < rest.length) {
+    let name = "";
+    if (rest.startsWith("(unnamed)", pos)) {
+      pos += "(unnamed)".length;
+    } else if (rest[pos] === '"') {
+      let end = pos + 1;
+      let escaped = false;
+      while (end < rest.length) {
+        const ch = rest[end];
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          break;
+        }
+        end++;
+      }
+      if (end >= rest.length || rest[end] !== '"') return null;
+      try {
+        const parsed = JSON.parse(rest.slice(pos, end + 1));
+        if (typeof parsed !== "string") return null;
+        name = parsed;
+      } catch {
+        return null;
+      }
+      pos = end + 1;
+    } else {
+      return null;
+    }
+    let type = null;
+    if (includeType) {
+      if (!rest.startsWith(" (", pos)) return null;
+      const close = rest.indexOf(")", pos + 2);
+      if (close < 0) return null;
+      type = rest.slice(pos + 2, close);
+      if (type === "" || type.length > 42) return null;
+      pos = close + 1;
+    }
+    entries.push({ name, type });
+    if (pos === rest.length) break;
+    if (!rest.startsWith(", ", pos)) return null;
+    pos += 2;
+  }
+  return entries.length > 0 ? { entries, moreCount } : null;
+};
+const extractBindingRowName = (row) => {
+  const value = String(row?.value ?? "");
+  const match = /(?:^|\s)"((?:[^"\\]|\\.)*)"$/.exec(value);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(`"${match[1]}"`);
+    return typeof parsed === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+const isVerifiedGroupedSummary = (contextLine, rows, { label, prefixRe, requireWarn, includeType, allowAiEntries = false, revealFn = rm.reveal }) => {
+  if (!rows.length || contextLine?.label !== label) return false;
+  if (requireWarn && !isWarnOrDanger(contextLine)) return false;
+  const text = String(contextLine?.text ?? "");
+  const match = prefixRe.exec(text);
+  if (!match) return false;
+  const listedCount = Number(match[1]);
+  const parsed = parseGroupedEntries(match[2], includeType);
+  if (!parsed || parsed.entries.length + parsed.moreCount !== listedCount) return false;
+  if (parsed.moreCount > 0 && parsed.entries.length < 5) return false;
+  const rowNames = rows.map(extractBindingRowName);
+  if (rowNames.some((n) => n === null)) return false;
+  const used = new Array(rowNames.length).fill(false);
+  let nonAiShown = 0;
+  let aiShown = 0;
+  for (const entry of parsed.entries) {
+    if (allowAiEntries && entry.type?.toLowerCase() === "ai") {
+      aiShown++;
+      continue;
+    }
+    nonAiShown++;
+    const normEntry = normalizeFindingText(entry.name, revealFn);
+    const idx = rowNames.findIndex((name, i) => !used[i] && normEntry === normalizeFindingText(name, revealFn));
+    if (idx < 0) return false;
+    used[idx] = true;
+  }
+  if (allowAiEntries) {
+    if (nonAiShown < rows.length && aiShown > 0) return false;
+    return listedCount >= rows.length && nonAiShown <= rows.length && rows.length <= nonAiShown + parsed.moreCount;
+  }
+  return listedCount === rows.length;
+};
 const isGroupedBindingLine = (c) =>
   c?.label === "Stores" || (isElevatedGroupedLabel(c?.label) && isWarnOrDanger(c));
 
@@ -11796,6 +11899,7 @@ function recordFacts(record) {
     h("dl", { class: "facts-dl" },
       h("dt", null, "Asked at"), h("dd", null, fmtTime(record.arrived_at)),
       h("dt", null, "Agent waiting now"), h("dd", null, record.held ? "Yes, the agent's request is held for your answer." : "No, the agent stopped waiting; approving lets its retry through."),
+      record.body_truncated ? [h("dt", null, "Body truncated"), h("dd", null, "Yes, the proxy could read only the start of the request body.")] : null,
       headers.length ? [h("dt", null, "Headers"), h("dd", null, h("ul", { class: "plain mono", translate: "no" }, headers.map(([k, val]) => h("li", null, `${k}: ${rm.reveal(val)}`))))] : null));
 }
 
@@ -12844,8 +12948,11 @@ function buildFindingItem(row, { contextTone = null } = {}) {
   return { tier: toneTier, title: rest || label, label, body };
 }
 
+const ELEVATED_STORE_BINDING_RE = /^(?:The code can reach the|The code keeps the live Worker's) (?:"(?:hyperdrive|ai_search_namespace|ai_search|agent_memory|ai)"|Hyperdrive|AI Search namespace|AI Search|AI|Agent Memory)(?:\s|$)/i;
 const isStoreBindingLabel = (label) =>
   label === "Finding: Store binding" || label === "Finding: Kept store binding";
+const isElevatedStoreBindingRow = (row) =>
+  isStoreBindingLabel(row.label) && ELEVATED_STORE_BINDING_RE.test(String(row?.value ?? ""));
 const isSecretBindingLabel = (label) =>
   label === "Finding: Secret binding" || label === "Finding: Kept secret binding";
 const isUploadCutFindingLabel = (label) =>
@@ -12877,9 +12984,6 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], context
       || row.label === "Region" || / region$/i.test(row.label));
 
   const isCloudflare = gate === "cloudflare";
-  const hasGroupedStores = isCloudflare && allContext.some((c) => c.label === "Stores");
-  const hasGroupedSecrets = isCloudflare && allContext.some((c) => c.label === "Secrets" && isWarnOrDanger(c));
-  const hasVerifiedUploadCut = isCloudflare && allContext.some(isVerifiedUploadCut);
   const hasIndividualFallback = (row) => {
     const normLabel = normalizeFindingText(row.label, revealFn);
     const normValue = normalizeFindingText(row.value, revealFn);
@@ -12889,6 +12993,17 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], context
       return cText === normValue || (cText.endsWith("…") && cText.length > 1 && normValue.startsWith(cText.slice(0, -1)));
     });
   };
+  const findingCandidates = rows.filter((row) => row.style !== "document" && isFindingLeadRow(row) && !hasIndividualFallback(row));
+  const routineStoreRows = findingCandidates.filter((row) => isStoreBindingLabel(row.label) && !isElevatedStoreBindingRow(row));
+  const elevatedStoreRows = findingCandidates.filter((row) => isElevatedStoreBindingRow(row));
+  const secretRows = findingCandidates.filter((row) => isSecretBindingLabel(row.label));
+  const hasGroupedStores = isCloudflare && allContext.some((c) =>
+    isVerifiedGroupedSummary(c, routineStoreRows, { label: "Stores", prefixRe: GROUPED_STORES_RE, requireWarn: false, includeType: true, revealFn }));
+  const hasGroupedElevated = isCloudflare && allContext.some((c) =>
+    isVerifiedGroupedSummary(c, elevatedStoreRows, { label: "Hyperdrive & AI", prefixRe: GROUPED_ELEVATED_RE, requireWarn: true, includeType: true, allowAiEntries: true, revealFn }));
+  const hasGroupedSecrets = isCloudflare && allContext.some((c) =>
+    isVerifiedGroupedSummary(c, secretRows, { label: "Secrets", prefixRe: GROUPED_SECRETS_RE, requireWarn: true, includeType: false, revealFn }));
+  const hasVerifiedUploadCut = isCloudflare && allContext.some(isVerifiedUploadCut);
 
   const slot1Candidates = [];
   const findingRows = [];
@@ -12898,7 +13013,10 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], context
     if (row.style === "document") {
       documentRows.push(row);
     } else if (isFindingLeadRow(row)) {
-      if (((hasGroupedStores && isStoreBindingLabel(row.label))
+      const suppressedStore = isElevatedStoreBindingRow(row)
+        ? hasGroupedElevated
+        : isStoreBindingLabel(row.label) && hasGroupedStores;
+      if ((suppressedStore
         || (hasGroupedSecrets && isSecretBindingLabel(row.label))
         || (hasVerifiedUploadCut && isUploadCutFindingLabel(row.label)))
         && !hasIndividualFallback(row)) {
@@ -12997,7 +13115,7 @@ function renderMoreFields(moreRows, { change = null } = {}) {
 
 // Pure helper: classify approval caveats into Tier 1 (expanded & colored) vs
 // Tier 2 & 3 (collapsed into one calm neutral 1-line Notes bar).
-function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null, gate = null } = {}) {
+function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = false, addressInfo = null } = {}) {
   const factsArr = Array.isArray(changeFacts) ? changeFacts : [];
   const mayReplaceLabels = new Set(
     factsArr
@@ -13010,8 +13128,8 @@ function classifyApprovalNotes({ warnings = [], changeFacts = [], truncated = fa
   const proxyNotes = [];
   const unsignedNotes = [];
 
-  const hasVerifiedUploadCut = gate === "cloudflare" && warnings.some(isVerifiedUploadCut);
-  if (truncated && !hasVerifiedUploadCut) {
+  // Proxy-attested body_truncated must never be suppressed by unsigned gate context.
+  if (truncated) {
     proxyNotes.push({
       kind: "truncated",
       summaryLabel: "Body cut short (proxy saw only the start)",
@@ -13144,7 +13262,7 @@ function requestReview(c, rows) {
   const credentialId = typeof change.credential?.id === "string" ? rm.reveal(change.credential.id) : null;
   const warnings = approvalWarnings(c.model);
   const addressInfo = addressNoticeData(c.record);
-  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo, gate: c.model.gate });
+  const notes = classifyApprovalNotes({ warnings, changeFacts: change.facts, truncated: c.record.body_truncated, addressInfo });
   return { title: rm.reveal(sections[0].title), primarySection: sections[0].title, rows, facts, warnings, notes, change,
     machine: rm.reveal(c.record.agent_id), credentialId, actionId, prefix, address: addressNotice(c.record), truncated: c.record.body_truncated };
 }

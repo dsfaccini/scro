@@ -1016,8 +1016,9 @@ list names none of them (C263). The ntfy topic gets none of them.
   its 30-day lapse, naming the date (`lapse_noticed_at`); a visit puts the lapse
   out again. A signed iOS v1 (`notice_version = 1`) registration strictly uses
   `Notifier.sendSignedAlert` (never unsigned v0) with a fixed iOS 1.0 alert:
-  7 days before inactivity lapse (bounded by `created_at + 30 d` when enforced,
-  gated once per `seen_at` via `lapse_noticed_at`) or 24 hours before
+  7 days before inactivity lapse (gated once per `seen_at` via
+  `lapse_noticed_at` when staged, or once for the fixed `created_at + 30 d`
+  deadline when enforced, with sign-in-again copy) or 24 hours before
   `relay_expires_at` (gated once per `relay_expires_at` via
   `relay_lapse_noticed_for`), updating those columns only after `sent` without
   bumping `seen_at`. Production only: `runtime.ts` polls it every hour.

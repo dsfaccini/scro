@@ -11,9 +11,10 @@
  * HPKE v1 alert path (`notifier.sendSignedAlert`) with `purpose: "alert"` and
  * `waits: []`, never unsigned v0 delivery. Signed v1 registrations treat the
  * two deadlines separately: 7 days before inactivity lapse (gated once per
- * `seen_at`, and bounded by `created_at + pushSubscriptionIdleMillis` when
- * enforced) and 24 hours before `relay_expires_at` (gated once per
- * `relay_expires_at` value regardless of `seen_at`).
+ * `seen_at` when staged, or once for the fixed `created_at +
+ * pushSubscriptionIdleMillis` deadline when enforced) and 24 hours before
+ * `relay_expires_at` (gated once per `relay_expires_at` value regardless of
+ * `seen_at`).
  */
 import { Clock, Duration, Effect, Layer, Option, Schedule, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
@@ -35,6 +36,8 @@ export const lapseNoticeEvery = Duration.hours(1)
 /** Wire-compatible alert copy for signed v1 iOS lapse notices. */
 export const signedV1LapseTitle = "Notifications will stop soon"
 export const signedV1LapseBody = "Open scro to keep getting approval requests on this iPhone."
+export const signedV1EnforcedInactivityLapseBody =
+  "Sign in again on this iPhone to keep getting approval requests."
 
 const Due = Schema.Struct({ ...DeviceColumns.fields, seen_at: Schema.Number })
 
@@ -92,9 +95,14 @@ export const lapseNotices = Effect.gen(function* () {
     relayLapseNoticeMillis,
   )
   for (const recipient of dueV1) {
+    const body =
+      recipient.enforcementGeneration >= 1 &&
+      (recipient.lapseReason === "inactivity" || recipient.lapseReason === "both")
+        ? signedV1EnforcedInactivityLapseBody
+        : signedV1LapseBody
     const outcome = yield* notifier.sendSignedAlert(recipient, {
       title: signedV1LapseTitle,
-      body: signedV1LapseBody,
+      body,
       url: `${origin}/passkeys`,
       waits: [],
     })

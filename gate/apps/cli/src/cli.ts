@@ -62,7 +62,17 @@ import {
 import { type AskError } from "./intake/ask"
 import { runImport } from "./intake/flow"
 import { sourceIds } from "./intake/sources"
-import { addKeyWithEnvFile, askAgents, type CustomOffer, noTokenText, replaceKey, validateOfferGate, validatePlaceholderFormat } from "./keys/add-key"
+import {
+  addKeyWithEnvFile,
+  askAgents,
+  type CustomOffer,
+  noTokenText,
+  r2Preset,
+  replaceKey,
+  validateOfferAccount,
+  validateOfferGate,
+  validatePlaceholderFormat,
+} from "./keys/add-key"
 import { addBatch } from "./keys/add-batch"
 import { addKeyPresets } from "./keys/preset-names"
 import { locationPattern } from "./keys/google-root"
@@ -1827,10 +1837,6 @@ const setupCommand = Command.make("setup").pipe(
   ]),
 )
 
-const r2Preset = "cloudflare-r2"
-/** A Cloudflare account id, as the proxy process's `sigv4.R2AccountPattern`. */
-const r2AccountPattern = /^[0-9a-f]{32}$/
-
 /**
  * The members `scro add-key custom` names beside its allow rules; refuses them on a preset's key,
  * which takes `--env` alone: names that replace its preset's.
@@ -1850,13 +1856,8 @@ const customOffer = (input: {
 }) =>
   Effect.gen(function* () {
     const usage = (message: string) => new UsageError({ message })
-    if (input.preset === r2Preset) {
-      const [account] = input.account
-      if (account === undefined || input.account.length > 1 || !r2AccountPattern.test(account)) {
-        return yield* usage("scro key add cloudflare-r2 needs one --account: the Cloudflare account ID, 32 lowercase hex digits")
-      }
-      if (input.region.length > 0) return yield* usage("scro key add cloudflare-r2 takes --account, not --region")
-    } else if (input.account.length > 0) return yield* usage("--account goes with scro key add cloudflare-r2")
+    const accountProblem = validateOfferAccount({ preset: input.preset, account: input.account, region: input.region, style: "flag" })
+    if (accountProblem !== undefined) return yield* usage(accountProblem)
     if (input.preset === "ss-broker") {
       const [host] = input.host
       if (host === undefined || input.host.length > 1 || !isSsbrokerHost(host.toLowerCase())) {
@@ -2252,11 +2253,11 @@ const keyAddBatchCommand = Command.make(
   {
     file: Argument.String("file").pipe(
       Argument.withDescription(
-        'A JSON file that describes the credentials and holds no key: {"credentials": [...]}, 2 to 32 of them. Each has preset and label, and takes the other flags of scro key add by name: for, env, folder, region, allow, drop_deny, gate, and for custom host, inject, ask and deny. Give credentials that store the same key one key_name: you paste that key once.',
+        'A JSON file that describes the credentials and holds no key: {"credentials": [...]}, 2 to 32 of them. Each has preset and label, and takes the other flags of scro key add by name: for, env, folder, region, account, allow, drop_deny, gate, and for custom host, inject, ask and deny. Give credentials that store the same key one key_name: you paste that key once.',
       ),
     ),
     stdin: Flag.Boolean("stdin").pipe(
-      Flag.withDescription("Read the keys from stdin, one line for each key in the file's order, a shared key once; for the preset aws, ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
+      Flag.withDescription("Read the keys from stdin, one line for each key in the file's order, a shared key once; for the presets aws and cloudflare-r2, ACCESS_KEY_ID:SECRET_ACCESS_KEY"),
       Flag.withDefault(false),
     ),
   },

@@ -28,7 +28,9 @@ opens with one sentence that says what you allow. Below it stand the PR title,
 marked as text from GitHub that the gate did not check, and what the gate looked
 up on GitHub (files changed `1`, lines `+3 −1`, CI `success` at the pinned
 head). **Request details** holds the rest, such as sensitive paths `none`. A
-merge gets no grant: one would pin this head, which approving once already does.
+grant for this one merge is not offered, since it would pin this head; the times
+offered cover any PR into the same base but one from a fork or with a sensitive
+path.
 You tap **Review and approve** and confirm with your passkey, and `gh` exits 0.
 One merge reached GitHub.
 

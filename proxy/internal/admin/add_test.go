@@ -536,6 +536,67 @@ func TestCredentialReplaceOffer(t *testing.T) {
 	}
 }
 
+// TestReplaceAskOnlyCoversAskHosts verifies that credential.replace checks
+// stored.Ask hosts (such as pypi's upload.pypi.org) against a custom offer's
+// Hosts, refusing offers that omit them and accepting offers that cover them.
+func TestReplaceAskOnlyCoversAskHosts(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	first, _ := e.setUp()
+	e.unlock(first, 3600)
+	pk := e.sealKey()
+	pypi := presets.PyPI()
+	const id = "custom-pypiask1"
+	enc, ct, err := vault.SealToKey(pk, vault.AddInfo(id), []byte("pypi-initial-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := vault.SealedSHA256(enc, ct)
+	e.mustAct(map[string]any{
+		"kind": admin.KindCredentialAdd, "id": id, "sealed_sha256": hex.EncodeToString(sum[:]),
+		"allow": pypi.Allow, "ask": pypi.Ask, "deny": pypi.Deny, "inject": pypi.Inject,
+		"gate": "", "group": "", "env": pypi.Env, "placeholder": "scro-" + id,
+	}, first.cred, nil, map[string]any{"sealed": map[string]any{"enc": webauthn.Base64URL(enc), "ciphertext": webauthn.Base64URL(ct)}})
+
+	offerCustom := func(offerID []byte, host, secret string) [32]byte {
+		t.Helper()
+		oe, oc, err := vault.SealToKey(pk, vault.OfferInfo(offerID, presets.Custom), []byte(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := vault.SealedSHA256(oe, oc)
+		if _, err := e.keys.Send(keybox.Offer{
+			ID: offerID, Preset: presets.Custom, Hosts: []string{host},
+			Allow:  []allowlist.Rule{{Host: host, Methods: []string{"POST"}, Path: "/legacy"}},
+			Inject: []store.Injection{{Host: host, Scheme: store.SchemeBasic, Name: "__token__"}},
+			Label:  "pypi-rotated", Enc: oe, Ciphertext: oc, SealedSHA256: sum,
+		}, vault.OfferCode); err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+
+	missID := bytes.Repeat([]byte{0x41}, keybox.IDSize)
+	missSum := offerCustom(missID, "other.example.com", "pypi-miss-token")
+	status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": map[string]any{
+		"kind": admin.KindCredentialReplace, "id": id, "sealed_sha256": hex.EncodeToString(missSum[:]), "offer": webauthn.Base64URL(missID),
+	}})
+	wantError(t, "custom offer omitting ask-only host", status, resp, http.StatusBadRequest, "bad_request")
+
+	hitID := bytes.Repeat([]byte{0x42}, keybox.IDSize)
+	hitSum := offerCustom(hitID, "upload.pypi.org", "pypi-hit-token")
+	e.mustAct(map[string]any{
+		"kind": admin.KindCredentialReplace, "id": id, "sealed_sha256": hex.EncodeToString(hitSum[:]), "offer": webauthn.Base64URL(hitID),
+	}, first.cred, nil, nil)
+	got, ok := e.store.Credential(id)
+	if !ok {
+		t.Fatalf("missing credential %s", id)
+	}
+	if secret, err := store.OpenCredential(e.vault, got); err != nil || string(secret) != "pypi-hit-token" {
+		t.Fatalf("opened secret = %q, %v; want pypi-hit-token", string(secret), err)
+	}
+}
+
 // TestCredentialAddLlmOfferGate verifies that a credential offer carrying
 // gate "llm" exposes gate in GET /v1/credential-offers and rejects a
 // credential.add whose gate does not match the offer's gate.

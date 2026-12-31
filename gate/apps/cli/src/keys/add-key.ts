@@ -77,6 +77,39 @@ const secretNames = (fields: ReadonlyArray<Field> = []) => fields.filter((field)
 export const llmTier1Presets = ["openai", "anthropic", "gemini", "openrouter"] as const
 const llmTier1PresetSet: ReadonlySet<string> = new Set(llmTier1Presets)
 
+export const r2Preset = "cloudflare-r2"
+/** A Cloudflare account id, as the proxy process's `sigv4.R2AccountPattern`. */
+export const r2AccountPattern = /^[0-9a-f]{32}$/
+
+/** Validates `account` / `region` parity for `cloudflare-r2`; returns an error message or `undefined`. */
+export const validateOfferAccount = (input: {
+  readonly preset: string
+  readonly account: ReadonlyArray<string>
+  readonly region: ReadonlyArray<string>
+  readonly style: "flag" | "member"
+}): string | undefined => {
+  const accountName = input.style === "flag" ? "--account" : "account"
+  const regionName = input.style === "flag" ? "--region" : "region"
+  if (input.preset === r2Preset) {
+    const [account] = input.account
+    if (account === undefined || input.account.length > 1 || !r2AccountPattern.test(account)) {
+      return input.style === "flag"
+        ? `scro key add cloudflare-r2 needs one ${accountName}: the Cloudflare account ID, 32 lowercase hex digits`
+        : `cloudflare-r2 needs one ${accountName}: the Cloudflare account ID, 32 lowercase hex digits`
+    }
+    if (input.region.length > 0) {
+      return input.style === "flag"
+        ? `scro key add cloudflare-r2 takes ${accountName}, not ${regionName}`
+        : `cloudflare-r2 takes ${accountName}, not ${regionName}`
+    }
+    return undefined
+  }
+  if (input.account.length > 0) {
+    return input.style === "flag" ? `${accountName} goes with scro key add cloudflare-r2` : `${accountName} goes with cloudflare-r2`
+  }
+  return undefined
+}
+
 /** Validates `--gate` before any network call; returns an error message or `undefined`. */
 export const validateOfferGate = (preset: string, gate: string | undefined): string | undefined => {
   if (gate === undefined) return undefined

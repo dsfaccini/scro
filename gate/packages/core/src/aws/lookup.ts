@@ -19,6 +19,8 @@
  *   it has not read (`account-check.ts`).
  * - **Fail closed.** A lookup that fails, whatever the reason, leaves a deny
  *   message on the action: the approval cannot show it, so the gate denies.
+ *   The bucket owner check alone only decides whether a grant is offered or
+ *   covers the call, so a failed one leaves the ask without a grant.
  *   A `404` reads as "none" only when its error code is the row's.
  * - **Encoding the proxy process takes.** A form value escapes every byte but
  *   `A-Z a-z 0-9 - . _ ~` as `%XX`; an S3 key is escaped segment by segment
@@ -36,10 +38,22 @@ import { decodeUtf8, isJsonObject, type JsonValue, parseStrictJsonText } from ".
 import type { IntentDocument } from "../intent-schema"
 import { boundText, renderBounds } from "../render-model"
 import type { CallerAccount } from "./account-check"
+import type { AwsActionName } from "./actions"
 import { classifyAwsRead } from "./classify"
 import { isAccountId } from "./classify/arn"
 import { canonicalSafe, documentDepth } from "./intent"
-import { type AwsCallAction, type AwsLookedUp, type AwsPolicy, awsCallActions, callAccount, callCredentialKey, evaluateAws, targetAccount } from "./policy"
+import {
+  type AwsCallAction,
+  type AwsLookedUp,
+  type AwsPolicy,
+  awsCallActions,
+  awsGrantCapFor,
+  bucketOwnerKey,
+  callAccount,
+  callCredentialKey,
+  evaluateAws,
+  targetAccount,
+} from "./policy"
 import { type AwsReadCall, readAwsCall } from "./read"
 import { Refusal } from "./read/refusal"
 import { parseXml, type XmlElement } from "./read/xml"
@@ -585,12 +599,38 @@ const notShown = (action: AwsCallAction, operation: string, detail: string) => {
 
 const found = (documents: ReadonlyArray<IntentDocument>): AwsLookedUp => ({ _tag: "Found", documents })
 
+/** The S3 object actions, whose grants need the bucket's owner. */
+const ownedObjectActions: ReadonlyArray<AwsActionName> = ["object.put", "object.read", "object.delete"]
+
 /**
- * One `ask` action with what its lookups read. A revoke whose removed
+ * The bucket owner check (C-aws-s3-upload-grants): for an S3 object request
+ * that names no expected owner, reads the bucket's ACL with the credential's
+ * account as the expected owner, which S3 refuses for a bucket another
+ * account owns. `undefined` when the request needs no check, or the check
+ * did not confirm the owner.
+ */
+const ownedBucket = (action: AwsCallAction, credentialId: string, region: string) =>
+  Effect.gen(function* () {
+    const { bucket, key } = action.targets
+    const { credentialAccount: owner, serviceModel } = action.call
+    if (serviceModel !== "s3" || !ownedObjectActions.includes(action.action) || owner === undefined) return undefined
+    if (bucket === undefined || key === undefined || bucket.account._tag !== "Unknown") return undefined
+    const checked = yield* Effect.result(
+      Effect.gen(function* () {
+        const answer = yield* s3Read(action, credentialId, region, bucket.name, undefined, "acl", "GetBucketAcl")
+        return answer._tag === "None" ? yield* fail("S3 answered no ACL") : yield* aclDocument(answer.body)
+      }),
+    )
+    return Result.isSuccess(checked) ? doc(bucketOwnerKey, `Owner of bucket ${bucket.name}, checked on S3`, owner) : undefined
+  })
+
+/**
+ * One `ask` action with what its lookups read. `grantable` says a grant may
+ * cover the call, so its bucket's owner is worth checking. A revoke whose removed
  * document holds a `Deny`, or could not be read, becomes `iam.policy_grant`,
  * which is locked (§2, §8).
  */
-const lookUp = (action: AwsCallAction, read: AwsReadCall, credentialId: string, region: string) =>
+const lookUp = (action: AwsCallAction, read: AwsReadCall, credentialId: string, region: string, grantable: boolean) =>
   Effect.gen(function* () {
     if (action.action === "iam.policy_revoke") {
       const removed = yield* Effect.result(removedDocument(credentialId, read))
@@ -601,7 +641,10 @@ const lookUp = (action: AwsCallAction, read: AwsReadCall, credentialId: string, 
       return { ...action, ...(mayHoldDeny(removed.success) ? { action: "iam.policy_grant" } : {}), lookup } satisfies AwsCallAction
     }
     const lookups = lookupsOf(action, read, credentialId, region)
-    if (lookups === undefined) return action
+    if (lookups === undefined) {
+      const owner = grantable ? yield* ownedBucket(action, credentialId, region) : undefined
+      return owner === undefined ? action : ({ ...action, lookup: found([owner]) } satisfies AwsCallAction)
+    }
     const documents = yield* Effect.result(lookups)
     const lookup: AwsLookedUp = Result.isSuccess(documents)
       ? found(documents.success)
@@ -647,8 +690,16 @@ export const classifyAwsWithLookups = (
     const decision = evaluateAws(policy, { agentId: call.agent_id, actions })
     if (decision.mode !== "ask" || credentialId === undefined || call.credential_ids.length !== 1) return { url: classified.url, actions }
     const resolver = stampedResolver(yield* AwsResolver, call.credential_stamps[credentialId])
+    // A grant is offered for a call's one asked action, so a call that asks for more, such as a DeleteObjects of many keys, checks no owner.
+    const oneAsks = decision.actions.filter(({ mode }) => mode === "ask").length === 1
     const looked = yield* Effect.forEach(decision.actions, ({ action, mode }) =>
-      mode === "ask" ? Effect.provideService(lookUp(action, read, credentialId, region), AwsResolver, resolver) : Effect.succeed(action),
+      mode === "ask"
+        ? Effect.provideService(
+            lookUp(action, read, credentialId, region, oneAsks && awsGrantCapFor(policy, action.action) !== "none"),
+            AwsResolver,
+            resolver,
+          )
+        : Effect.succeed(action),
     )
     return { url: classified.url, actions: looked }
   })

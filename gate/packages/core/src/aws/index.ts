@@ -128,6 +128,7 @@ export {
 export {
   AwsIntent,
   AwsIntentAction,
+  awsShownTargets,
   AwsIntentActionFacts,
   AwsIntentCredential,
   AwsIntentRequest,

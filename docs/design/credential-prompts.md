@@ -359,8 +359,11 @@ passed, 7 of 7 (§7). Four things ask rules must add for this case:
    `route`): the intent is the agent, the credential, the method, the URL as
    sent, the body HMAC and the ask rule matched. The gate process opens the
    approval, the notice, the Now row and the approval page, as for GitHub.
-   It classifies nothing, so it offers only "just once": no grant,
-   no Stop asking. Hold 90 s, as GitHub's.
+   It opens on "just once" and has no Stop asking. For a route it does not
+   know — except Polar, npm, PyPI and crates.io, which stay one request at a
+   time — it also offers a grant of at most 1 h and 10 uses, on the same
+   request or on the ask rule's path pattern (C-route-grants). Hold 90 s, as
+   GitHub's.
 4. **A lookup, else unreviewable.** A device id, `nX7kq2CNTRL`, does not tell
    the test box from the scro VM's node. The ask rule names a lookup the
    gate process makes through the read-through fetch with the same
@@ -431,12 +434,16 @@ characters, is denied: the deny says the vault page cannot show its
 approval, and tells the agent to send it with fewer fields. 16 names of up
 to 64 characters take about half of a 390 px phone screen.
 
-A Hetzner Cloud create grant covers only another create with the same
+An exact Hetzner Cloud create grant covers only another create with the same
 request body, byte for byte. The approval labels the option "This exact
-create" and the passkey signs the grant's body HMAC. Older create grants
-without a body HMAC no longer cover requests. Delete grants still match by
-server name. A standing rule from "Stop asking" covers creates of that
-server name with any request body (C-hetzner-grant-pins-body).
+create" and the passkey signs the grant's body HMAC. A `namePrefix` create
+grant pins the rest of the create body instead, letting only top-level `name`
+and its standalone copies in `user_data` (for eligible names of at least 6
+characters) vary (with tracked-ID paired deletes,
+C-hetzner-tracked-paired-delete). Older create grants without a body HMAC no
+longer cover requests. Delete grants still match by server name. A standing
+rule from "Stop asking" covers creates of that server name with any request
+body (C-hetzner-grant-pins-body).
 
 ### 6.4 What the agent gets back
 

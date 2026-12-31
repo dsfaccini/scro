@@ -10,7 +10,7 @@ Cloudflare. Every request to them from this machine goes through the
 scro proxy. The proxy asks the scro gate first and attaches the credential
 only when the gate allows the request. A key of another service, such as
 Tailscale, can carry ask rules: a request that matches one goes to the
-generic gate, which asks the person about that one request. The gate gives
+generic gate, which asks the person. The gate gives
 one of three answers:
 
 - **allow**: the request goes through.
@@ -179,6 +179,7 @@ When scro answers that approval `apr_…` is pending:
 6. When `scro approval list` says a grant also covers later requests, send those
    without asking the person again. Requests it says still ask, such as
    force pushes, open an approval as usual.
+   Generic gate: `references/gate-messages.md`.
 
 ## Approve a multi-step task once
 

@@ -9,17 +9,22 @@ import (
 	"strings"
 
 	"github.com/dsfaccini/scro/proxy/internal/presets"
+	routegate "github.com/dsfaccini/scro/proxy/internal/route"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 )
 
 // AgentCredentials returns the X-Scro-Agent-Credentials header value for tok:
 // sorted, unique "gate:id" entries joined by "," for every stored credential of
-// tok that carries a gate.
+// tok that carries a gate, or carries ask rules routed to the generic "route"
+// gate.
 func AgentCredentials(tok store.Token, creds []store.Credential) string {
 	var entries []string
 	for _, c := range presets.TokenCredentials(tok, creds) {
-		if c.Gate != "" {
+		switch {
+		case c.Gate != "":
 			entries = append(entries, c.Gate+":"+c.ID)
+		case len(c.Ask) > 0:
+			entries = append(entries, routegate.Gate+":"+c.ID)
 		}
 	}
 	return strings.Join(sortedUnique(entries), ",")

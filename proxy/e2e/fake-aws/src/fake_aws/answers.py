@@ -81,6 +81,13 @@ _BUCKET_SUBRESOURCES = {
 }
 # Query parameters an object request may carry besides response-*.
 _OBJECT_PARAMS = {"x-id", "versionid"}
+# A multipart upload's calls, by method and query parameters.
+_MULTIPART = {
+    ("POST", frozenset({"uploads"})): "CreateMultipartUpload",
+    ("PUT", frozenset({"partNumber", "uploadId"})): "UploadPart",
+    ("POST", frozenset({"uploadId"})): "CompleteMultipartUpload",
+    ("DELETE", frozenset({"uploadId"})): "AbortMultipartUpload",
+}
 _OPERATION = re.compile(r"[A-Z][A-Za-z0-9]+")
 
 
@@ -121,6 +128,9 @@ def _identify_s3(method: str, path: str, query: str, headers: dict[str, str]) ->
     if method == "GET" and names == {"acl"}:
         return Call("GetObjectAcl", params, bucket, key)
     other = {n for n in names if n.lower() not in _OBJECT_PARAMS and not n.startswith("response-")}
+    multipart = _MULTIPART.get((method, frozenset(other)))
+    if multipart is not None and "x-amz-copy-source" not in headers:
+        return Call(multipart, params, bucket, key)
     if other:
         return Call(None, params, bucket, key)
     if method == "PUT":
@@ -153,6 +163,8 @@ class World:
         self._lock = threading.Lock()
         now = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
         self.objects: dict[str, dict[str, dict]] = {}
+        # Each open multipart upload: its bucket and key, content type and parts by number.
+        self.uploads: dict[str, dict] = {}
         self.policies: dict[str, str | None] = {}
         for name, b in data["buckets"].items():
             self.policies[name] = json.dumps(b["policy"]) if b["policy"] is not None else None
@@ -565,6 +577,42 @@ class World:
         obj = _stored(body, headers.get("content-type", "binary/octet-stream"), datetime.datetime.now(datetime.timezone.utc))
         self.objects[call.bucket][call.key] = obj
         return Reply(200, {"etag": obj["etag"]})
+
+    def _upload(self, call: Call) -> dict:
+        self._bucket(call)
+        upload = self.uploads.get(call.params.get("uploadId", ""))
+        if upload is None or upload["target"] != (call.bucket, call.key):
+            raise AwsError(404, "NoSuchUpload", "The specified upload does not exist.")
+        return upload
+
+    def _s3_CreateMultipartUpload(self, row, call, headers, body, rid):
+        self._bucket(call)
+        upload_id = f"upload-{rid}"
+        self.uploads[upload_id] = {
+            "target": (call.bucket, call.key),
+            "content_type": headers.get("content-type", "binary/octet-stream"),
+            "parts": {},
+        }
+        inner = _x("Bucket", call.bucket) + _x("Key", call.key) + _x("UploadId", upload_id)
+        return self._xml("InitiateMultipartUploadResult", inner)
+
+    def _s3_UploadPart(self, row, call, headers, body, rid):
+        part = _stored(body, "", datetime.datetime.now(datetime.timezone.utc))
+        self._upload(call)["parts"][int(call.params["partNumber"])] = part
+        return Reply(200, {"etag": part["etag"]})
+
+    def _s3_CompleteMultipartUpload(self, row, call, headers, body, rid):
+        upload = self._upload(call)
+        whole = b"".join(part["body"] for _, part in sorted(upload["parts"].items()))
+        obj = _stored(whole, upload["content_type"], datetime.datetime.now(datetime.timezone.utc))
+        self.objects[call.bucket][call.key] = obj
+        del self.uploads[call.params["uploadId"]]
+        return self._xml("CompleteMultipartUploadResult", _x("Bucket", call.bucket) + _x("Key", call.key) + _x("ETag", obj["etag"]))
+
+    def _s3_AbortMultipartUpload(self, row, call, headers, body, rid):
+        self._upload(call)
+        del self.uploads[call.params["uploadId"]]
+        return Reply(204, {})
 
     def _s3_CopyObject(self, row, call, headers, body, rid):
         self._bucket(call)

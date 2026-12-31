@@ -55,7 +55,7 @@ func CounterInventory(st store.State) counters.Inventory {
 		if c.Gate == "" {
 			inv.CredentialsByGate[counters.NoGate]++
 			// The hosts of these three take no credential without their gate.
-			if _, need, _ := presetGates.gatedHost(c.Allow); need != sigv4.Gate && need != gcp.Gate && need != workspace.Gate {
+			if _, need, _ := presetGates.gatedHost(slices.Concat(c.Allow, c.Ask)); need != sigv4.Gate && need != gcp.Gate && need != workspace.Gate {
 				inv.CredentialsSkippingGate.Add(gates, need)
 			}
 		} else {

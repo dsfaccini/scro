@@ -311,7 +311,8 @@ agent and on the page.
   repo; the scope states the width. A grant keeps out its exclusions: force
   pushes from every push grant, PRs from forks from every merge grant, and
   sensitive paths from every newly offered merge, auto-merge and `git.push`
-  grant (C-sentence-approval-form, C-github-grant-scoping). A merge,
+  grant (C-sentence-approval-form, C-github-grant-scoping). A request its own
+  grant would keep out gets no grant (C-grants-cover-their-request). A merge,
   auto-merge, default-branch or `release/*` push, or tag push never gets a
   whole-repo grant; `tag.push`, `workflow.dispatch`, and `status.set` have
   grant cap `none` because each pins its commit (tag and commit, ref and

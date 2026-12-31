@@ -170,6 +170,19 @@ describe("the sentence of an AWS approval", () => {
     }),
   )
 
+  it.effect("names the owner scro confirmed on S3 as the account of a bucket, and an upload grant's reach", () =>
+    Effect.gen(function* () {
+      const intent = yield* intentFor(testCall("s3", "POST", "https://logs.s3.us-east-1.amazonaws.com/reports/a.bin?uploads", { region: "us-east-1" }))
+      assert.include(sentenceText(awsApprovalPages.requestSentence?.(intent) ?? []), "account unknown")
+      const confirmed = { ...intent, documents: [{ key: "lookup:0:bucket-owner", label: "Owner", document: awsAccount }] }
+      assert.notInclude(sentenceText(awsApprovalPages.requestSentence?.(confirmed) ?? []), "account unknown")
+      assert.deepStrictEqual(
+        awsApprovalPages.grantOffer(awsPolicy, confirmed)?.choices.map((c) => c.label),
+        ["Upload or replace this object, in one call or in parts", `Upload or replace any key under s3://logs/reports/ in bucket owner account ${awsAccount}`],
+      )
+    }),
+  )
+
   it.effect("surfaces S3 key chips (including object.delete) and EC2 target chips", () =>
     Effect.gen(function* () {
       const delIntent = yield* intentFor(

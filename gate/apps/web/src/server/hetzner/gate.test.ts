@@ -402,7 +402,7 @@ describe("the Hetzner Cloud gate", () => {
     }
 
     const baseBody = (name: string, extra: Record<string, unknown> = {}) =>
-      JSON.stringify({ name, server_type: "cx23", image: "ubuntu-24.04", location: "fsn1", ssh_keys: ["mac"], ...extra })
+      JSON.stringify({ name, server_type: "cx23", image: "ubuntu-24.04", location: "fsn1", ssh_keys: ["mac"], user_data: `#cloud-config\nhostname: ${name}\n`, ...extra })
 
     const approveWithPrefix = (browser: TestBrowser, phone: ReturnType<typeof newAuthenticator>, id: string, prefix: string, minutes = 60, uses = 2) =>
       Effect.gen(function* () {
@@ -460,7 +460,7 @@ describe("the Hetzner Cloud gate", () => {
       }).pipe(Effect.provideService(HetznerResolver, resolver))
       assert.strictEqual(tracked1.state, "tracked")
 
-      // 2. Grant covers a second create with different name but identical body (uses: 1 of 2).
+      // 2. Grant covers a second create whose body differs only in the name, also in user_data (uses: 1 of 2).
       const create2 = customCall("POST", "https://api.hetzner.cloud/v1/servers", baseBody("bltest-2"))
       assert.strictEqual((yield* decide(testGate, create2)).decision, "allow")
       serverState.set("102", { name: "bltest-2", serverType: "cx23", location: "fsn1", created: isoNow })
@@ -477,6 +477,7 @@ describe("the Hetzner Cloud gate", () => {
       // 3. Different body (user_data / server_type / location) STILL ASKS.
       for (const body of [
         baseBody("bltest-badbody", { user_data: "evil" }),
+        baseBody("bltest-badhost", { user_data: "#cloud-config\nhostname: bltest-run-1\n" }),
         baseBody("bltest-badtype", { server_type: "cx33" }),
         baseBody("bltest-badloc", { location: "nbg1" }),
       ]) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
@@ -21,7 +22,7 @@ type KeyRequests interface {
 	CheckRequest(id []byte, tokenID string) error
 	DecideRequest(id []byte, tokenID string, credentials []string) error
 	DecideDeleteRequests(credID string)
-	CheckCustomRequest(id []byte) error
+	CheckCustomRequest(id []byte, cred store.Credential) error
 	DecideCustomRequest(id []byte)
 	CheckDeleteRequest(id []byte, credID string) error
 	RejectRequest(id []byte) error
@@ -252,14 +253,29 @@ func (h *Handler) checkRequestOpen(id []byte, check func() error) error {
 	if errors.Is(err, keybox.ErrRequestDecided) {
 		return conflict("request_decided", "this credential request was already decided")
 	}
+	if errors.Is(err, keybox.ErrRequestMismatch) {
+		return badRequest(err.Error())
+	}
 	if err != nil {
 		return noCredentialRequest()
 	}
 	return nil
 }
 
-func (h *Handler) checkCustomRequest(id []byte) error {
-	return h.checkRequestOpen(id, func() error { return h.o.Keys.CheckCustomRequest(id) })
+func (h *Handler) checkCustomRequest(id []byte, cred store.Credential, offer keybox.Offer) error {
+	if err := h.checkRequestOpen(id, func() error { return h.o.Keys.CheckCustomRequest(id, cred) }); err != nil {
+		return err
+	}
+	if len(id) == 0 {
+		return nil
+	}
+	if offer.Preset != "" && offer.Preset != presets.Custom {
+		return badRequest("this credential offer does not match the custom credential request")
+	}
+	if !strings.HasPrefix(cred.ID, presets.Custom+"-") {
+		return badRequest("this credential does not match the custom credential request")
+	}
+	return nil
 }
 
 func (h *Handler) checkDeleteRequest(id []byte, credID string) error {

@@ -490,12 +490,12 @@ func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *
 	if err := h.requireUnlocked(); err != nil {
 		return nil, err
 	}
-	if err := h.checkCustomRequest(req.Request); err != nil {
-		return nil, err
-	}
 	st := h.o.Store.Snapshot()
 	offer, err := h.checkAdd(st, body)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.checkCustomRequest(req.Request, body.fields().credential(), offer); err != nil {
 		return nil, err
 	}
 	enc, ciphertext, info := offer.Enc, offer.Ciphertext, vault.OfferInfo(offer.ID, offer.Preset)
@@ -654,9 +654,15 @@ func (h *Handler) checkReplace(st store.State, a *credentialReplaceAction) (stor
 		if stored.Gate != "" {
 			return store.Credential{}, keybox.Offer{}, badRequest("a custom offer cannot replace a gated credential")
 		}
-		for _, r := range stored.Allow {
+		offerHosts := make(map[string]bool, len(o.Hosts))
+		for _, host := range o.Hosts {
+			if h, err := allowlist.CanonicalHost(host); err == nil {
+				offerHosts[h] = true
+			}
+		}
+		for _, r := range slices.Concat(stored.Allow, stored.Ask) {
 			h, err := allowlist.CanonicalHost(r.Host)
-			if err != nil || !slices.Contains(o.Hosts, h) {
+			if err != nil || !offerHosts[h] {
 				return store.Credential{}, keybox.Offer{}, badRequest("the offer does not cover all hosts of the stored credential")
 			}
 		}
