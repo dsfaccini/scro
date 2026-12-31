@@ -1787,7 +1787,7 @@ for (const [i, id] of Object.values(BEFORE_GATE).entries()) {
     checks.deleteTap = await page.evaluate(() => ({ intro: document.getElementById("tap-intro").textContent,
       rows: Object.fromEntries([...document.querySelectorAll("#tap .facts-dl dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent.replace(/\s+/g, " ").trim()])) }));
     expect("delete: the tap says every machine drops it, names the machines, and offers Edit secret to rotate",
-      /every machine that uses it drops it/.test(checks.deleteTap.intro) && /^(No machine uses it\.|.+ drop it\.)$/.test(checks.deleteTap.rows.Machines || "")
+      /every machine that uses it drops it/.test(checks.deleteTap.intro) && /^(No machine uses it\.|.+ drops? it\.)$/.test(checks.deleteTap.rows.Machines || "")
       && checks.deleteTap.rows["To rotate"] === "Edit secret keeps the id, its machines and the policy that names it." && !("GitHub policy" in checks.deleteTap.rows), checks.deleteTap);
   }
   await tapApprove();
@@ -6288,9 +6288,9 @@ expect("cloud jobs: the page says it removed one", checks.trustRemovedNotice.ok,
   expect("release: Waiting names the change", checks.releaseWaiting.some((t) => t.startsWith("laptop-claude asks to release a credential")), [releaseAsk, checks.releaseWaiting]);
   await openLink(`#request=${releaseAsk.body.request_id}`);
   await page.waitForSelector("#change-creds-view:not([hidden]) #cc-save:not([disabled])", { timeout: 15000 });
-  checks.releaseScreen = { button: (await text("#cc-save"))[0], legends: await text("#change-creds-main legend"), line: (await text("#cc-line"))[0] };
+  checks.releaseScreen = { button: (await text("#cc-save"))[0], legends: await text("#change-creds-main legend"), line: (await text("#cc-line"))[0], ticked: await page.locator("#change-creds-main fieldset input:checked").count() };
   expect("release: the screen shows what goes, and its tap is the release alone", checks.releaseScreen.button === "Remove 1 with passkey"
-    && JSON.stringify(checks.releaseScreen.legends) === '["Remove"]' && checks.releaseScreen.line === "Stops laptop-claude from using 1.", checks.releaseScreen);
+    && JSON.stringify(checks.releaseScreen.legends) === '["Remove"]' && checks.releaseScreen.ticked === 1 && /^laptop-claude stops using .+\. The vault keeps it\.$/.test(checks.releaseScreen.line), checks.releaseScreen);
   await capture("release-request");
   await page.click("#cc-reject");
   await page.waitForSelector('#change-creds-view[data-state="rejected"] #cc-done');
@@ -6321,9 +6321,9 @@ expect("cloud jobs: the page says it removed one", checks.trustRemovedNotice.ok,
   expect("custom: Waiting names the host", checks.customWaiting.some((t) => t.startsWith("laptop-claude asks for a custom key for api.browser-custom.example")), [customAsk, checks.customWaiting]);
   await openLink(`#request=${customAsk.body.request_id}`);
   await keyAt("waitingForKey");
-  checks.customScreen = { red: await text("#key-main .tap-danger .danger"), terms: await text("#key-main .tap-danger dt") };
-  expect("custom: the label, hosts, rules, how the key is sent and names show in red before the paste field",
-    ["First try", "api.browser-custom.example", "/v1/**", "/v1/secrets/**", "x-api-key", "BROWSER_CUSTOM_API_KEY"].every((want) => checks.customScreen.red.some((t) => t.includes(want)))
+  checks.customScreen = { label: (await text("#key-main .agent-text-body"))[0], red: await text("#key-main .tap-danger .danger"), terms: await text("#key-main .tap-danger dt") };
+  expect("custom: the label is marked as the agent's, and hosts, rules, how the key is sent and names show in red before the paste field",
+    checks.customScreen.label === "First try" && ["api.browser-custom.example", "/v1/**", "/v1/secrets/**", "x-api-key", "BROWSER_CUSTOM_API_KEY"].every((want) => checks.customScreen.red.some((t) => t.includes(want)))
     && (await visible("#key-paste")) && !(await page.locator("#key-store").count()), checks.customScreen);
   await capture("custom-request");
   await page.click("#key-request-reject");
@@ -6339,7 +6339,7 @@ expect("cloud jobs: the page says it removed one", checks.trustRemovedNotice.ok,
   await page.click("#key-paste-use");
   await keyAt("ready");
   await page.waitForSelector("#key-widen");
-  checks.customStore = { label: await page.inputValue("#key-label"), disabled: await page.locator("#key-store").isDisabled() };
+  checks.customStore = { label: await page.inputValue("#key-label"), disabled: await page.locator("#key-store").isDisabled(), reject: await visible("#key-actions #key-request-reject, .key-foot #key-request-reject") };
   await capture("custom-store");
   await page.check("#key-widen");
   await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
@@ -6347,7 +6347,7 @@ expect("cloud jobs: the page says it removed one", checks.trustRemovedNotice.ok,
   await keyAt("done");
   const customStored = await resultOf(customAgain);
   expect("custom: the store tap waits for the red confirmation, keeps the proposed label, and answers the request",
-    checks.customStore.label === "Browser custom" && checks.customStore.disabled && customStored.state === "answered"
+    checks.customStore.label === "Browser custom" && checks.customStore.disabled && checks.customStore.reject && customStored.state === "answered"
     && JSON.stringify(customStored.env) === '["BROWSER_CUSTOM_API_KEY"]' && (await laptop()).credentials.includes(customStored.credential_id), [checks.customStore, customStored]);
   await page.click('#key-done button:has-text("Done")');
 
@@ -6357,14 +6357,14 @@ expect("cloud jobs: the page says it removed one", checks.trustRemovedNotice.ok,
   // A cloud job that uses it too: the delete takes it from the job.
   const trustsURL = "https://broker.test/v1/jwt-trusts";
   const trusts = await vaultRead("/v1/jwt-trusts");
-  await setRoute(trustsURL, (route) => route.fulfill({ json: { ...trusts, jwt_trusts: trusts.jwt_trusts.map((t) => ({ ...t, credentials: [...t.credentials, doomed] })) } }));
+  await setRoute(trustsURL, (route) => route.fulfill({ json: { ...trusts, jwt_trusts: [{ id: "nightly-job", agent_id: "nightly", credentials: [doomed] }] } }));
   const deleteAsk = await askDelete();
   checks.deleteWaiting = await waiting();
   expect("delete: Waiting names the credential", checks.deleteWaiting.some((t) => t.startsWith(`laptop-claude asks to delete ${doomed}`)), [deleteAsk, checks.deleteWaiting]);
   await openLink(`#request=${deleteAsk.body.request_id}`);
   await page.waitForSelector("#tap[open]");
   checks.deleteTap = { rows: await text("#tap .facts-dl"), agent: await text("#tap .agent-text-body"), button: (await text("#tap-approve"))[0], red: await page.locator("#tap.deletes").count() };
-  expect("delete: the tap names the cloud jobs that lose it", trusts.jwt_trusts.length > 0 && trusts.jwt_trusts.every((t) => checks.deleteTap.rows[0].includes(t.id)) && checks.deleteTap.rows[0].includes("Cloud jobs"), [checks.deleteTap, trusts.jwt_trusts.map((t) => t.id)]);
+  expect("delete: the tap names the cloud jobs that lose it", /Cloud jobs\s*nightly-job drops it/.test(checks.deleteTap.rows[0]), checks.deleteTap);
   await clearRoute(trustsURL);
   expect("delete: the tap shows the reason as the agent's text, each machine that loses it, and a red button",
     checks.deleteTap.agent.includes("The test service was shut down") && checks.deleteTap.rows[0].includes("laptop-claude") && checks.deleteTap.rows[0].includes(doomed)

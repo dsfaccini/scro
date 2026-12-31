@@ -121,7 +121,7 @@ page's Audit view lists them as "Machine credentials released".
 
 The key notice, `zeppelin-claude asks to release 3 credentials`, and a row
 under Waiting on the Now page and the vault page. Review opens the screen of
-§5.2 with the Remove boxes set. **Remove 3 with passkey** signs it. **Reject**
+§5.2 with the Remove boxes ticked: here a tick takes the credential away. **Remove 3 with passkey** signs it. **Reject**
 ends the request with one tap and no passkey: it changes nothing.
 
 ### 4.6 What the agent gets back
@@ -284,8 +284,8 @@ scro key request custom --host <host>... {--allow | --ask} "METHODS host/path"..
   same ask returns it, and another proposal closes it for a new one, so what
   the person reads under a link never changes.
 - The vault page lists every host, rule, injection and placeholder name in a
-  red block, **Everything this key reaches**, with the label, above the box
-  that takes the key. The next screen shows the block again with a checkbox, and **Store**
+  red block, **Everything this key reaches**, above the box that takes the key.
+  The label stands above the block, marked as the agent's text. The next screen shows the block again with a checkbox, and **Store**
   stays off until the person ticks it. The tap signs `credential.add`, which
   holds the same facts. Neither the request nor its link carries a secret.
 - A key with several values has no single paste. The CLI refuses it and names

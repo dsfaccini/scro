@@ -6055,20 +6055,20 @@ function renderDrafts() {
 // deleteCredential names what else the delete changes before the tap: the
 // tokens that drop it (C463) and, for a gated credential, the policy that
 // may name it.
-async function deleteCredential(id, { rows: asked = [], decline, request } = {}) {
+async function deleteCredential(id, { rows: asked = [], decline, request, title } = {}) {
   const c = credentials.find((x) => x.id === id);
   const users = tokens.filter((t) => t.credentials.includes(id));
   const jobs = c ? trustsUsing(c) : [];
   const policy = rm.returnHref(status && status.ui_origin, "/policy");
   const rows = [
     ...asked,
-    ["Machines", users.length ? [mono(users.map(tokenName).join(", ")), " drop it."] : "No machine uses it."],
-    jobs.length ? ["Cloud jobs", [mono(jobs.map((t) => t.id).join(", ")), " drop it."]] : null,
+    ["Machines", users.length ? [mono(users.map(tokenName).join(", ")), users.length === 1 ? " drops it." : " drop it."] : "No machine uses it."],
+    jobs.length ? ["Cloud jobs", [mono(jobs.map((t) => t.id).join(", ")), jobs.length === 1 ? " drops it." : " drop it."]] : null,
     c && c.gate === "github" ? ["GitHub policy", ["If it maps this credential or reads GitHub with it, change it first: the gate's reads with it fail. ",
       policy ? h("a", { href: policy, rel: "noreferrer" }, "Open the policy") : null]] : null,
     c && c.gate ? ["To rotate", "Edit secret keeps the id, its machines and the policy that names it."] : null,
   ].filter(Boolean);
-  await signed({ kind: "credential.delete", id }, { contextRows: rows, decline, extra: request ? { request } : {} });
+  await signed({ kind: "credential.delete", id }, { contextRows: rows, decline, title, extra: request ? { request } : {} });
   notice(`Credential ${id} deleted.`);
 }
 
@@ -10241,7 +10241,7 @@ function renderKeyReady(k) {
       h("p", { class: "hint", id: "key-tap-note" }, unlocksPrompt()),
       h("div", { id: "key-failed", hidden: true })),
     h("footer", { class: "tap-foot key-foot" },
-      h("div", { class: "row" }, store)));
+      h("div", { class: "row" }, store, k.request && k.request.custom ? keyRequestReject(k) : null)));
   updateKeyButton(k);
   prepareKey(k).catch(showError);
   renderKeyFold(k).catch(showError);
@@ -10559,7 +10559,7 @@ function changeCredsLine(c) {
   if (!added.length && !removed.length) return `No change to ${machineName(c.token)}'s credentials.`;
   if (added.length && removed.length) return `Lets ${machineName(c.token)} use ${added.length} more and stop using ${removed.length}.`;
   if (added.length) return `Lets ${machineName(c.token)} use ${added.length} more.`;
-  return `Stops ${machineName(c.token)} from using ${removed.length}.`;
+  return `${machineName(c.token)} stops using ${andList(removed.map((id) => rm.reveal(credLabelOrId(id))))}. The vault keeps ${removed.length === 1 ? "it" : "them"}.`;
 }
 
 function changeCredsButtonLabel(c) {
@@ -10650,13 +10650,15 @@ async function readChangeCreds(flow) {
   sendChangeCreds("ready");
 }
 
-function renderChangeCredsRow(c, id, onToggle) {
+// renderChangeCredsRow is a credential's box: ticked, the machine uses it. With
+// removes, in a request that only releases, ticked takes it away.
+function renderChangeCredsRow(c, id, onToggle, removes = false) {
   const cred = credentials.find((x) => x.id === id);
   const input = h("input", {
     type: "checkbox",
-    checked: c.picked.has(id),
+    checked: c.picked.has(id) !== removes,
     onchange: () => {
-      if (input.checked) c.picked.add(id);
+      if (input.checked !== removes) c.picked.add(id);
       else c.picked.delete(id);
       sendChangeCreds("change");
       onToggle();
@@ -10671,9 +10673,10 @@ function renderChangeCredsRow(c, id, onToggle) {
 function renderChangeCredsReady(c) {
   const r = c.request;
   const t = c.token;
-  $("change-creds-title").textContent = `Change ${machineName(t)}'s credentials`;
   const addIds = r.credentials || [];
   const removeIds = r.release || [];
+  const releaseOnly = !addIds.length;
+  $("change-creds-title").textContent = releaseOnly ? `Remove credentials from ${machineName(t)}` : `Change ${machineName(t)}'s credentials`;
   const named = new Set([...addIds, ...removeIds]);
   const otherCreds = credentials.filter((x) => !named.has(x.id));
   const otherSummary = h("summary", null, "");
@@ -10696,7 +10699,7 @@ function renderChangeCredsReady(c) {
   fill($("change-creds-main"),
     h("p", { class: "meta" }, `${machineName(t)} asked at ${clock(r.asked_at)}.`),
     addIds.length ? h("fieldset", null, h("legend", null, "Add"), h("div", { class: "checks" }, addIds.map((id) => renderChangeCredsRow(c, id, onToggle)))) : null,
-    removeIds.length ? h("fieldset", null, h("legend", null, "Remove"), h("div", { class: "checks" }, removeIds.map((id) => renderChangeCredsRow(c, id, onToggle)))) : null,
+    removeIds.length ? h("fieldset", null, h("legend", null, "Remove"), h("div", { class: "checks" }, removeIds.map((id) => renderChangeCredsRow(c, id, onToggle, releaseOnly)))) : null,
     otherCreds.length ? h("details", { class: "fold" }, otherSummary, h("div", { class: "checks" }, otherCreds.map((x) => renderChangeCredsRow(c, x.id, onToggle)))) : null,
     foldDialog("cc-signed", "Everything the passkey signs", h("div", { id: "cc-fold-rows" })),
     h("div", { class: "key-foot-meta" },
@@ -10961,20 +10964,24 @@ function renderCustomWaiting(k) {
   $("key-dialog-title").textContent = "Add a custom key";
   const field = h("input", { id: "key-paste", type: "password", autocomplete: "off", spellcheck: "false", autocapitalize: "none" });
   fill($("key-main"),
-    h("p", null, `${requesterName(r)} asked at ${clock(r.asked_at)}.`),
+    h("p", null, `${requesterName(r)} proposed all of this at ${clock(r.asked_at)}.`),
+    uncheckedText(rm.reveal(r.custom.label), "Label from the agent"),
     h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
       h("h2", { id: "key-danger-title" }, "Everything this key reaches"),
-      factList([["Label", h("p", { class: "danger" }, rm.reveal(r.custom.label))], ...widenings({ ...customOffer(r.custom), env: requestEnv(r) })])),
+      factList(widenings({ ...customOffer(r.custom), env: requestEnv(r) }))),
     h("div", { class: "field" }, h("label", { for: "key-paste" }, "Paste the key"),
       h("div", { class: "control-row" },
         h("div", { class: "secret-wrap" }, field, secretToggleButton(field, "key")),
         h("button", { type: "button", id: "key-paste-use", onclick: run(() => pasteKey(k, field)) }, "Use this key"))),
-    h("div", { class: "row" },
-      h("button", { type: "button", class: "secondary", id: "key-request-reject", onclick: run(async () => {
-        await rejectKeyRequest(r.request_id);
-        if (ak && ak.data === k) sendKey("reject");
-      }) }, "Reject")));
+    h("footer", { class: "tap-foot key-foot" }, h("div", { class: "row" }, keyRequestReject(k))));
 }
+
+// keyRequestReject is the No of a custom request, on both of its screens.
+const keyRequestReject = (k) => h("button", { type: "button", class: "secondary", id: "key-request-reject", onclick: run(async () => {
+  if (!ak || ak.data !== k || !["waitingForKey", "ready", "failed"].includes(ak.state)) return;
+  await rejectKeyRequest(k.request.request_id);
+  if (ak && ak.data === k) sendKey("reject");
+}) }, "Reject");
 
 // openDeleteRequest shows the tap that deletes the credential an agent asked
 // to delete, with why it asks and each machine that loses it, or Reject.
@@ -10990,10 +10997,10 @@ async function openDeleteRequest(r) {
     await deleteCredential(c.id, {
       decline: "Reject",
       request: r.request_id,
+      title: `Delete ${c.label ? rm.reveal(c.label) : c.id}?`,
       rows: [
         ["Asked by", mono(requesterName(r))],
         ["Reason", uncheckedText(rm.reveal(r.reason))],
-        ...(c.label ? [["Label", rm.reveal(c.label)]] : []),
       ],
     });
   } catch (err) {
@@ -12458,20 +12465,18 @@ function renderBundleRemove(c, unlocked, rows) {
   const keepHref = rm.returnHref(status && status.ui_origin, "/approvals");
   fill($("ceremony-main"),
     unlocked,
-    h("section", { class: "signed-box", "aria-label": "Why the agent asks" },
-      h("dl", { class: "facts-dl" },
-        h("dt", null, "Reason (untrusted)"),
-        h("dd", null, breakable(rm.reveal(ch.reason))))),
+    uncheckedText(breakable(rm.reveal(ch.reason))),
     h("section", { class: "tap-danger", "aria-labelledby": "bundle-remove-title" },
       h("h2", { id: "bundle-remove-title" }, "This removes the template for good")),
     gateBox(c.model),
     foldDialog("ceremony-signed", "Everything the passkey signs",
       h("div", { class: "signed-box" }, signedRows(rows))),
-    h("div", { class: "row" },
-      h("button", { type: "button", id: "ceremony-approve", onclick: run(tapCeremony) }, "Remove template with passkey"),
-      keepHref ? h("a", { class: "deny-escape", href: keepHref, rel: "noreferrer" }, "Keep it on scro") : null),
-    h("p", { class: "hint", id: "ceremony-note" }, TAP_NOTE),
-    h("div", { id: "ceremony-error", class: "banner danger", role: "alert", tabindex: "-1", hidden: true }));
+    h("div", { class: "ceremony-foot" },
+      h("div", { class: "row" },
+        h("button", { type: "button", id: "ceremony-approve", class: "deletes", onclick: run(tapCeremony) }, "Remove template with passkey"),
+        keepHref ? h("a", { class: "deny-escape", href: keepHref, rel: "noreferrer" }, "Keep template on scro") : null),
+      h("p", { class: "hint", id: "ceremony-note" }, TAP_NOTE),
+      h("div", { id: "ceremony-error", class: "banner danger", role: "alert", tabindex: "-1", hidden: true })));
 }
 
 function renderBundleActivate(c, unlocked, rows) {

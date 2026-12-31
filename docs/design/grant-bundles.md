@@ -876,7 +876,7 @@ instance, a reason of 1 to 200 characters on one line, and a status:
 `Now → Waiting` shows it as `bundle_remove`: `Asks to remove bundle template:
 publish-site`, how many active bundles it ends, and **Review**, which opens
 `#bundle-remove=<removal_id>&return=/approvals`. Details holds the reason,
-marked untrusted, and **Keep template**, which calls
+marked untrusted. **Keep template**, always in view under the row's text, calls
 `POST /api/bundles/removals/reject` `{ removalId }` (session-only: it changes
 nothing). A request sends no push notice.
 

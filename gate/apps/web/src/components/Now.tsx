@@ -153,6 +153,8 @@ interface WaitingRowParts {
   readonly details: ReactNode
   readonly meta: string
   readonly button: ReactNode
+  /** The row's No, under its text, where the request can be turned down without opening it. */
+  readonly decline?: ReactNode
 }
 
 /** How much of a row must show for it to count as viewed. */
@@ -529,13 +531,15 @@ export function WaitingSection({
             <>
               <p>Reason (untrusted): {revealInvisible(item.reason)}</p>
               {item.displayHint !== null && <p>Session label (untrusted): {revealInvisible(item.displayHint)}</p>}
-              <Button size="sm" disabled={busy} aria-label={`Keep template ${revealInvisible(item.templateName)}`} onClick={() => onKeepTemplate(item.removalId)}>
-                Keep template
-              </Button>
             </>
           ),
           meta: `v${item.templateVersion} · ${item.activeCount === 0 ? "" : `ends ${item.activeCount} active ${item.activeCount === 1 ? "bundle" : "bundles"} · `}asked ${clockTime(item.at)}`,
           button: resolveButton(item, "Review", `Review removing bundle template ${revealInvisible(item.templateName)}`),
+          decline: (
+            <Button size="sm" disabled={busy} aria-label={`Keep template ${revealInvisible(item.templateName)}`} onClick={() => onKeepTemplate(item.removalId)}>
+              Keep template
+            </Button>
+          ),
         }
     }
   }
@@ -570,6 +574,7 @@ export function WaitingSection({
             <div className="now-more small">{p.details}</div>
           </details>
           <span className="list-meta">{wasSeen ? `${p.meta} · seen` : p.meta}</span>
+          {p.decline}
         </span>
         {p.button}
       </li>
