@@ -40,6 +40,19 @@ glibc 2.17 or later on x64 and arm64.
 ## Upgrade
 
 ```sh
+${command} self upgrade [--check] [--dry-run] [--yes] [--version TAG] [--allow-downgrade]
+```
+
+`${command} self upgrade` detects uv-tool, npm-global, and standalone installs,
+verifies checksums before extracting standalone archives, refreshes installed
+agent skills, and never runs `sudo`. It refuses active confined sessions, the
+root-owned token forwarder binary, non-compiled dev invocations, external
+package managers (printing the manual command instead), and unrequested
+downgrades.
+
+You can also upgrade with your package manager directly:
+
+```sh
 npm install -g ${npm}@latest     # or: uv tool upgrade ${pypi}
 ```
 
