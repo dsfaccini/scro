@@ -1348,8 +1348,8 @@ func setRules(st store.State, body *credentialSetRulesAction) (store.Credential,
 			if err := checkLlmGate(slices.Concat(body.Allow, body.Ask), llm.Gate); err != nil {
 				return store.Credential{}, badRequest(err.Error())
 			}
-		} else if _, need, _ := presetGates.gatedHost(body.Allow); need != body.Gate {
-			return store.Credential{}, badRequest(fmt.Sprintf("credential.set_rules adds only the gate its allow rules' hosts carry, and they carry %s (C366)", cmp.Or(need, "none")))
+		} else if _, need, _ := presetGates.gatedHost(slices.Concat(body.Allow, body.Ask)); need != body.Gate {
+			return store.Credential{}, badRequest(fmt.Sprintf("credential.set_rules adds only the gate its allow or ask rules' hosts carry, and they carry %s (C366)", cmp.Or(need, "none")))
 		}
 		c.Gate, c.Group = body.Gate, body.Group
 	}
