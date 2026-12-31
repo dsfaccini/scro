@@ -12,15 +12,18 @@
  * - `anyOperation`: any operation of the same action on the same account,
  *   zone and resource (plus `recordType` on `dns.record_write` and
  *   `dns.record_delete`, where type-changing or renaming writes offer `exact`
- *   only), such as every step of one `wrangler deploy` that deploys the
- *   Worker: the script upload, the triggers and the Workflows `PUT`. Offered
- *   only for an action that names a resource. On the steps of a deploy and on
- *   a tail it may name several Workers (`takesSeveralWorkers`): the scope then
- *   holds them in `resources` and no `targets.resource`, so a build that does
- *   not know the member matches nothing with it. For the same actions a
+ *   only, and a delete offers the zone's widths instead), such as every step
+ *   of one `wrangler deploy` that deploys the Worker: the script upload, the
+ *   triggers and the Workflows `PUT`. Offered only for an action that names a
+ *   resource. On the steps of a deploy, a tail and a Worker's delete it may
+ *   name several Workers (`takesSeveralWorkers`): the scope then holds them in
+ *   `resources` and no `targets.resource`, so a build that does not know the
+ *   member matches nothing with it. For the same actions but the delete, a
  *   bundle member's `targets.resource` may be `worker/<prefix>*`, which covers
  *   each Worker of the account whose name starts with the prefix
  *   (C-cloudflare-worker-prefix-grants). No approval page offers one.
+ * - `recordPrefix` and `anyInZone`: DNS records of one type, security
+ *   settings or rulesets of one verified zone (`zone-widths.ts`).
  * - `anyResource`: for the four v1 data-plane actions (`d1.query`,
  *   `d1.write`, `kv.write`, `r2.object_write`), any non-excluded operation of
  *   the same action on any resource of the same kind (and R2 jurisdiction) in
@@ -61,9 +64,20 @@ import {
   isCloudflareWorkerPrefix,
   readsAsCloudflarePattern,
   takesSeveralWorkers,
+  takesWorkerPrefix,
 } from "./workers"
+import {
+  cloudflareZoneWidths,
+  isCloudflareZoneWidth,
+  isDnsRecordAction,
+  recordPrefixOf,
+  zoneWidthIssue,
+  zoneWildcardContains,
+  zoneWildcardCovers,
+  zoneWildcardOf,
+} from "./zone-widths"
 
-export const cloudflareGrantWidths = ["exact", "anyOperation", "anyResource", "modelFamily", "anyModel", teardownWidth] as const
+export const cloudflareGrantWidths = ["exact", "anyOperation", ...cloudflareZoneWidths, "anyResource", "modelFamily", "anyModel", teardownWidth] as const
 export const CloudflareGrantWidth = Schema.Literals(cloudflareGrantWidths)
 export type CloudflareGrantWidth = typeof CloudflareGrantWidth.Type
 
@@ -175,20 +189,22 @@ export const CloudflareGrantScope = Schema.Struct({
       return `a ${scope.width} grant must omit operationId`
     }
     if ((scope.width === "exact" || scope.width === "anyOperation") && scope.targets.resource !== undefined && readsAsCloudflarePattern(scope.targets.resource)) {
-      if (scope.width !== "anyOperation" || !takesSeveralWorkers(scope.action)) return `a ${scope.width} grant of ${scope.action} must not use a wildcard resource`
+      if (scope.width !== "anyOperation" || !takesWorkerPrefix(scope.action)) return `a ${scope.width} grant of ${scope.action} must not use a wildcard resource`
       if (!isCloudflareWorkerPrefix(scope.targets.resource)) return "a wildcard resource must be worker/<prefix>*, with one * at the end"
       if (scope.targets.account === undefined) return "a grant of a Worker name prefix must pin targets.account"
     }
     if (hasWildcardPlace(scope.targets)) {
       return "a grant names one account and one zone, with no wildcard"
     }
+    const zoneIssue = zoneWidthIssue(scope)
+    if (zoneIssue !== undefined) return zoneIssue
     if (scope.resources !== undefined) {
       if (scope.width !== "anyOperation" || !takesSeveralWorkers(scope.action)) return `a ${scope.width} grant of ${scope.action} cannot name several resources`
       if (scope.targets.resource !== undefined) return "a grant names targets.resource or resources, not both"
       if (scope.targets.account === undefined) return "a grant of several Workers must pin targets.account"
       if (!isCanonicalSelection(cloudflareWorkerPattern, scope.resources)) return "resources must be 2 to 16 distinct worker/<name> resources, sorted"
     }
-    if (scope.width === "anyOperation" && (scope.action === "dns.record_write" || scope.action === "dns.record_delete") && scope.targets.recordType === undefined) {
+    if (scope.width === "anyOperation" && isDnsRecordAction(scope.action) && scope.targets.recordType === undefined) {
       return `a ${scope.action} anyOperation grant must pin targets.recordType`
     }
     if (r2S3Actions.has(scope.action)) {
@@ -244,9 +260,6 @@ export type CloudflareGrant = typeof CloudflareGrant.Type
 
 /** The targets `anyOperation` keeps. */
 const anyOperationKeys: ReadonlyArray<CloudflareSignedKey> = ["account", "zoneId", "zone", "resource"]
-
-const isDnsRecordAction = (action: Pick<CloudflareCallAction, "action">): boolean =>
-  action.action === "dns.record_write" || action.action === "dns.record_delete"
 
 /** The single effective DNS record type of a DNS write or delete, or `undefined` when absent or changing type. */
 const singleDnsRecordType = (action: CloudflareCallAction): string | undefined => {
@@ -314,13 +327,26 @@ export const cloudflareWidthCapFor = (policy: Pick<CloudflarePolicy, "grantCaps"
   return create === undefined ? "none" : teardownCap(cloudflareGrantCapFor(policy, create.deletes))
 }
 
-/** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource, `anyResource` for allowed data-plane actions with a pinned account and valid target, plus `modelFamily`/`anyModel` on `ai.invoke` model calls with a pinned account. */
+/** Whether scro read the account and the zone `action` acts in. */
+const hasVerifiedZone = (action: CloudflareCallAction): boolean =>
+  hasPinnedAccount(action) && action.zoneId !== undefined && action.zoneId !== "" && action.zone !== undefined && action.zone !== "" && !action.unknown.includes("zone")
+
+/** The zone widths offered for `action`, narrowest first. */
+const zoneWidthsFor = (action: CloudflareCallAction): ReadonlyArray<CloudflareGrantWidth> => {
+  if (!hasVerifiedZone(action) || zoneWildcardOf(action.action, action.resource) === undefined) return []
+  return isDnsRecordAction(action.action) && recordPrefixOf(action.resource, action.zone) !== undefined ? ["recordPrefix", "anyInZone"] : ["anyInZone"]
+}
+
+/** The widths offered for `action`: `exact` always, `anyOperation` when it names a resource (but on a DNS delete, where it would reach only the same record again), the zone widths on DNS records, security settings and rulesets of a verified zone, `anyResource` for allowed data-plane actions with a pinned account and valid target, plus `modelFamily`/`anyModel` on `ai.invoke` model calls with a pinned account. */
 export const cloudflareGrantWidthsFor = (action: CloudflareCallAction): ReadonlyArray<CloudflareGrantWidth> => {
   if (cloudflareGrantIssue(action) !== undefined) return []
   const teardown: ReadonlyArray<CloudflareGrantWidth> = cloudflareTeardownCreate(action) === undefined ? [] : [teardownWidth]
   if (r2S3Actions.has(action.action)) return action.action === "r2.upload_part" ? ["exact"] : []
   if (action.resource === "") return ["exact", ...teardown]
-  if (isDnsRecordAction(action) && (singleDnsRecordType(action) === undefined || renamesDnsRecord(action))) return ["exact"]
+  if (isDnsRecordAction(action.action)) {
+    if (singleDnsRecordType(action) === undefined || renamesDnsRecord(action)) return ["exact"]
+    return ["exact", ...(action.action === "dns.record_delete" ? [] : ["anyOperation" as const]), ...zoneWidthsFor(action)]
+  }
   if (isCloudflareModelAction(action) && hasPinnedAccount(action)) {
     const family = cloudflareModelFamily(action.resource)
     return family === undefined ? ["exact", "anyOperation", "anyModel"] : ["exact", "anyOperation", "modelFamily", "anyModel"]
@@ -333,7 +359,18 @@ export const cloudflareGrantWidthsFor = (action: CloudflareCallAction): Readonly
   ) {
     return ["exact", "anyOperation", "anyResource"]
   }
-  return ["exact", "anyOperation", ...teardown]
+  return ["exact", "anyOperation", ...zoneWidthsFor(action), ...teardown]
+}
+
+/**
+ * Whether a grant at `width` may cover `action`. A grant bundle may hold a DNS
+ * delete at `anyOperation`, and a record prefix other than the one scro
+ * proposes for the request's name.
+ */
+const takesWidth = (action: CloudflareCallAction, width: CloudflareGrantWidth): boolean => {
+  if (!isDnsRecordAction(action.action) || (width !== "anyOperation" && width !== "recordPrefix")) return cloudflareGrantWidthsFor(action).includes(width)
+  const single = cloudflareGrantIssue(action) === undefined && singleDnsRecordType(action) !== undefined && !renamesDnsRecord(action)
+  return single && (width === "anyOperation" || hasVerifiedZone(action))
 }
 
 const targetsAt = (action: CloudflareCallAction, width: CloudflareGrantWidth): CloudflareTargets => {
@@ -369,7 +406,12 @@ const targetsAt = (action: CloudflareCallAction, width: CloudflareGrantWidth): C
     const v = signed[k]
     if (v !== undefined && v !== "") out[k] = v
   }
-  if (width === "anyOperation" && isDnsRecordAction(action)) {
+  if (isCloudflareZoneWidth(width)) {
+    delete out.resource
+    const wildcard = width === "recordPrefix" ? recordPrefixOf(action.resource, action.zone) : zoneWildcardOf(action.action, action.resource)
+    if (wildcard !== undefined) out.resource = wildcard
+  }
+  if ((width === "anyOperation" || isCloudflareZoneWidth(width)) && isDnsRecordAction(action.action)) {
     const rt = singleDnsRecordType(action)
     if (rt !== undefined) out.recordType = rt
   }
@@ -500,6 +542,11 @@ const resourcesCover = (held: ReadonlyArray<string>, resource: string): boolean 
 /** Whether the targets a scope keeps are those of a request: of several Workers or a name prefix, the request's is one. */
 const scopeTargetsCover = (scope: CloudflareGrantScope, action: CloudflareCallAction): boolean => {
   const asked = targetsAt(action, scope.width)
+  if (isCloudflareZoneWidth(scope.width)) {
+    const { resource: _, ...others } = asked
+    const { resource: wildcard, ...held } = scope.targets
+    return zoneWildcardCovers(scope.action, wildcard, action.resource, scope.targets.zone) && sameTargets(scope.action, held, others)
+  }
   if (scope.resources === undefined && !isCloudflareWorkerPrefix(scope.targets.resource)) return sameTargets(scope.action, scope.targets, asked)
   const { resource, ...others } = asked
   const { resource: _, ...held } = scope.targets
@@ -522,7 +569,7 @@ export const cloudflareGrantCovers = (
     scope.agentId.toLowerCase() === request.agentId.toLowerCase() &&
     grantGroupMatches(scope.groupId, request.instanceId) &&
     scope.action === action.action &&
-    cloudflareGrantWidthsFor(action).includes(scope.width) &&
+    takesWidth(action, scope.width) &&
     (scope.width !== "exact" || scope.operationId === action.operationId) &&
     scopeTargetsCover(scope, action)
   )
@@ -538,6 +585,16 @@ export const coveringCloudflareGrants = (
 
 const sameNonResourceKeys = (outer: CloudflareGrantScope, inner: CloudflareGrantScope): boolean =>
   sameKeys(outer.action, anyOperationKeys.filter((k) => k !== "resource"), outer.targets, inner.targets)
+
+/** Whether a DNS scope `inner` stays on records of `outer`'s one type, and an `exact` one renames none. */
+const sameRecordType = (outer: CloudflareGrantScope, inner: CloudflareGrantScope): boolean => {
+  const outerType = outer.targets.recordType
+  if (outerType === undefined) return false
+  if (inner.width !== "exact") return inner.targets.recordType === outerType
+  const innerAfter = inner.targets.recordType ?? inner.targets.beforeType
+  const innerBefore = inner.targets.beforeType ?? inner.targets.recordType
+  return innerAfter === outerType && innerBefore === outerType && (inner.targets.before === undefined || inner.targets.before === inner.targets.resource)
+}
 
 /** Whether `outer` covers every request `inner` covers, for the same agent and action. */
 export const cloudflareGrantContains = (outer: CloudflareGrantScope, inner: CloudflareGrantScope): boolean => {
@@ -564,6 +621,12 @@ export const cloudflareGrantContains = (outer: CloudflareGrantScope, inner: Clou
       !inner.targets.resource.endsWith("/*")
     )
   }
+  if (isCloudflareZoneWidth(outer.width)) {
+    if (!sameNonResourceKeys(outer, inner)) return false
+    if (isDnsRecordAction(outer.action) && !sameRecordType(outer, inner)) return false
+    if (isCloudflareZoneWidth(inner.width)) return zoneWildcardContains(outer.targets.resource, inner.targets.resource)
+    return (inner.width === "exact" || inner.width === "anyOperation") && zoneWildcardCovers(outer.action, outer.targets.resource, inner.targets.resource, outer.targets.zone)
+  }
   if (outer.width === "anyModel") {
     if (!sameNonResourceKeys(outer, inner)) return false
     return inner.width === "anyModel" || (inner.targets.resource?.startsWith("model/") ?? false)
@@ -580,19 +643,7 @@ export const cloudflareGrantContains = (outer: CloudflareGrantScope, inner: Clou
     const covered = cloudflareScopeResources(outer)
     const asked = cloudflareScopeResources(inner)
     if (covered.length === 0 ? asked.length > 0 : asked.length === 0 || !asked.every((r) => resourcesCover(covered, r))) return false
-    if (isDnsRecordAction(outer)) {
-      const outerType = outer.targets.recordType
-      if (outerType === undefined) return false
-      if (inner.width === "anyOperation") return inner.targets.recordType === outerType
-      const innerAfter = inner.targets.recordType ?? inner.targets.beforeType
-      const innerBefore = inner.targets.beforeType ?? inner.targets.recordType
-      return (
-        innerAfter === outerType &&
-        innerBefore === outerType &&
-        (inner.targets.before === undefined || inner.targets.before === outer.targets.resource)
-      )
-    }
-    return true
+    return !isDnsRecordAction(outer.action) || sameRecordType(outer, inner)
   }
   return inner.width === "exact" && outer.operationId === inner.operationId && sameTargets(outer.action, outer.targets, inner.targets)
 }

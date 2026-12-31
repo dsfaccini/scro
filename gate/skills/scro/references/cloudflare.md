@@ -32,6 +32,23 @@
   grant. The Workers share the grant's uses. A grant bundle the person signs
   can instead name every Worker of the account whose name starts with a prefix,
   as `"resource": "worker/app-*"` at the width `anyOperation`.
+- When you will delete several Workers of one account, tell the person which.
+  If another delete already waits, or the person signed for a Worker before,
+  they can add it to the first delete's grant. No grant or bundle deletes by
+  prefix: each Worker is named. The grant allows at most 5 deletes unless the
+  policy sets another cap; the next one asks again.
+- When you will change or delete several DNS records of one zone, or several
+  security settings or rulesets of one, tell the person before the first
+  request. Its approval offers a grant on every record of that type, every
+  security setting under the zone's `/settings`, or every ruleset of the zone.
+  A record whose first label has a `-` or starts with `_`, such as `pr-12`,
+  also gets one on the records that share its prefix, `pr-`. Unless the policy
+  sets other caps, a DNS grant allows 1 hour and 20 uses, one on settings or
+  rulesets 15 minutes and 5 uses. A write that renames a
+  record or changes its type always needs its own approval. In a bundle
+  these are the widths `recordPrefix` (`"resource": "record/pr-*"`) and
+  `anyInZone` (`"resource"` is `"record/*"`, `"setting/*"` or `"ruleset*"`).
+  Each names `account`, `zoneId` and `zone`, and on DNS records `recordType`.
 - `wrangler kv key get` prints a refusal as `403: Forbidden`, without scro's
   message. Run `scro approval list --pending`: it lists the approval the request
   opened, if it opened one.

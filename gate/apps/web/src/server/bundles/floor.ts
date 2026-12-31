@@ -37,7 +37,9 @@ import {
   cloudflareFactsRules,
   cloudflareUnknownText,
   cloudflareWorkerPrefixSamples,
+  cloudflareZoneWidthSamples,
   isCloudflareWorkerPrefix,
+  isCloudflareZoneWidth,
 } from "@scro/core/cloudflare"
 import { FlyGrantScope, FlyPolicy, flyFactsRules } from "@scro/core/fly"
 import { AzureGrantScope, AzurePolicy, azureFactsRules } from "@scro/core/azure"
@@ -233,10 +235,14 @@ export const evaluateScopeMode = (
           },
         }).decision.mode
       }
-      // Of several Workers or a name prefix, the strictest answer counts: one the policy denies denies the scope.
-      const workers = isCloudflareWorkerPrefix(targets.resource) ? cloudflareWorkerPrefixSamples(p.value, targets.resource) : (scope.resources ?? [targets.resource])
-      if (workers === undefined) return null
-      const modes = workers.map(modeOf)
+      // Of several targets the strictest answer counts: one the policy denies denies the scope.
+      const resources = isCloudflareZoneWidth(scope.width)
+        ? cloudflareZoneWidthSamples(p.value, scope)
+        : isCloudflareWorkerPrefix(targets.resource)
+          ? cloudflareWorkerPrefixSamples(p.value, targets.resource)
+          : (scope.resources ?? [targets.resource])
+      if (resources === undefined) return null
+      const modes = resources.map(modeOf)
       return modes.includes("deny") ? "deny" : modes.includes("ask") ? "ask" : "allow"
     }
     case "fly": {

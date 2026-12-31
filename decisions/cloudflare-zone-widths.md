@@ -1,0 +1,12 @@
+- C-cloudflare-zone-widths [cloudflare] An approval of a DNS record, a security setting or a ruleset also offers a grant over its siblings in the one verified zone, and a delete of Workers may name several, each by its name — one tap covers a burst of like changes, and the person still reads exactly how far it reaches.
+
+Resolves `#349` (`gate/packages/core/src/cloudflare/zone-widths.ts`, `grant.ts`, `workers.ts`).
+
+- **`recordPrefix`** (`dns.record_write`, `dns.record_delete`): records of one type whose name starts with a prefix, as `record/<prefix>*`. scro proposes the prefix from the request's own name, cut in its first label at the last `-`, or after a label that starts with `_`. It covers names below the zone only, never the zone's own name, which a prefix such as `my-` would also start in `my-site.com`, and never a wildcard record. A bundle member may name another prefix.
+- **`anyInZone`**: every record of one type (`record/*`), every zone setting that is `security.write` (`setting/*`; not bot management, firewall rules or rate limits), or every ruleset, phase, rule and version (`ruleset*`). Never a mix of these, and never an account's rulesets.
+- **What both pin.** The account, the zone id, the zone's name, and on DNS records the one type. A zone scro could not read gets neither width. A write that renames a record or changes its type offers `exact` only, and no wider grant covers it.
+- **Caps.** Both take the action's cap: 1 h and 20 uses for DNS records, 15 min and 5 uses for `security.write`, or what the policy sets.
+- **No `anyOperation` on a DNS delete.** It reached only the same record again, which is gone after the first delete, so approvals offer the zone's widths instead. A grant or bundle member that already holds it still works.
+- **Several Workers in one delete.** `worker.delete` takes the explicit set of C-observed-values, 2 to 16 names. It takes no `worker/<prefix>*`, and approving one, once or from now on, adds no name to the Workers scro knows. Its grant keeps the cap of 5 uses, so a sixth delete asks again. The policy page's card "Rules for several Workers" offers no delete (`cloudflareWorkerRuleActions`).
+- **The policy counts for each target.** `evaluateScopeMode` samples the wildcard and each rule within it and takes the strictest answer, as for a Worker prefix. At match time a `deny` still wins over any grant.
+- **No dead width.** `zone-widths.test.ts` checks that each width an approval offers covers the request it was offered for.
