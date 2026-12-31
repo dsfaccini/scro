@@ -726,13 +726,13 @@ func TestUIOrigin(t *testing.T) {
 		t.Fatalf("unset: %q, %v", c.UIOrigin, err)
 	}
 	for in, want := range map[string]string{
-		"https://scro.example.com":      "https://scro.example.com",
-		"https://Scro.Example.com:8443": "https://scro.example.com:8443",
-		"https://scro.example.com/":     "https://scro.example.com",
-		"https://example.com":           "https://example.com",
-		"https://ui.example.com":        "https://ui.example.com",
-		"https://vault.example.org":     "https://vault.example.org",
-		"https://avault.example.com":    "https://avault.example.com",
+		"https://scro.example.com":        "https://scro.example.com",
+		"https://Scro.Example.com:8443":   "https://scro.example.com:8443",
+		"https://scro.example.com/":       "https://scro.example.com",
+		"https://example.com":             "https://example.com",
+		"https://ui.example.com":          "https://ui.example.com",
+		"https://vault.example.org":       "https://vault.example.org",
+		"https://avault.example.com":      "https://avault.example.com",
 		"http://localhost:3000":           "http://localhost:3000",
 		"http://127.0.0.1:3000":           "http://127.0.0.1:3000",
 		"http://[::1]:3000":               "http://[::1]:3000",

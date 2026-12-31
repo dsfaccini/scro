@@ -759,7 +759,7 @@ describe("setupLaptop lifecycle", () => {
       const sys = makeTestLaptopSystem({
         platform: "darwin",
         tmutilFail: true,
-        users: { alice: { name: "alice", group: "staff", uid: 501, gid: 20, home: "/Users/alice" } },
+        users: { alice: { name: "alice", group: "staff", uid: 501, gid: 20, home: join(tmpdir(), "scro-laptop-alice-home") } },
       })
 
       yield* setupLaptop({

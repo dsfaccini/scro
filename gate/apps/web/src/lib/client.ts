@@ -183,13 +183,23 @@ function isProtectedSnapshotCurrent(snap: AuthoritySnapshot): boolean {
   )
 }
 
+const isCookieFreeOrigin = (): boolean => {
+  if (typeof window === "undefined") return false
+  try {
+    const url = new URL(window.location.origin)
+    return url.protocol === "http:" && url.hostname === "scro-gate.localhost"
+  } catch {
+    return false
+  }
+}
+
 const isSessionHeaderPath = (path: string): boolean => {
   const pathname = path.split("?")[0] ?? path
   return pathname !== "/api/health" && pathname !== "/api/signin/start" && pathname !== "/api/signin/finish"
 }
 
 async function readSessionAuthHeaders(): Promise<Record<string, string>> {
-  if (typeof window === "undefined") return {}
+  if (!isCookieFreeOrigin()) return {}
   const token = await loadCookieFreeSessionToken()
   return token === null || token === "" ? {} : { "X-Scro-Session": token }
 }
@@ -204,7 +214,9 @@ export function clearSessionBinding(): void {
   activeVaultUrl = null
   sessionBootstrapInFlight = null
   vaultUrlRead = undefined
-  void clearCookieFreeSessionToken()
+  if (isCookieFreeOrigin()) {
+    void clearCookieFreeSessionToken()
+  }
 }
 
 function resolveSessionTupleFromEnvelope(
@@ -281,7 +293,7 @@ function recordSessionFromBody(body: unknown, readEpoch: number): boolean {
       (activeVaultUrl !== null && next.vaultUrl !== activeVaultUrl))
   const isAuthorityReplacement = authorityObserved || disagreesWithPrebound
   activeSignedIn = next.signedIn
-  if (next.signedIn === false) {
+  if (next.signedIn === false && isCookieFreeOrigin()) {
     void clearCookieFreeSessionToken()
   }
   activeVaultOrigin = next.vaultOrigin
@@ -419,7 +431,9 @@ const readWithSnapshot = async <T>(
       activeVaultUrl = null
       sessionBootstrapInFlight = null
       vaultUrlRead = undefined
-      void clearCookieFreeSessionToken()
+      if (isCookieFreeOrigin()) {
+        void clearCookieFreeSessionToken()
+      }
     }
     const error = decodeError(body)
     throw new RequestFailed(
@@ -455,13 +469,17 @@ async function prepareProtectedProof(
   const initEpoch = sessionEpoch
   const initResetEpoch = authorityResetEpoch
   const initObserved = authorityObserved
-  const sessionHeaders = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : {}
   const purpose = gateProofPurpose(method, path)
   if (purpose === null || purpose === "gate.signin_finish") {
-    return { headers: sessionHeaders, snap: captureSnapshot() }
+    const snap = captureSnapshot()
+    const sessionHeaders = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : {}
+    if (path !== "/api/session" && !isSnapshotCurrent(snap)) {
+      throw new StaleSessionError("Session changed while loading session token.")
+    }
+    return { headers: sessionHeaders, snap }
   }
   if (typeof window === "undefined") {
-    return { headers: sessionHeaders, snap: captureSnapshot() }
+    return { headers: {}, snap: captureSnapshot() }
   }
   if (activeBinding === null || activeVaultOrigin === null) {
     const postBootEpoch = await ensureSessionBootstrap(initEpoch, initResetEpoch, initObserved)
@@ -471,11 +489,19 @@ async function prepareProtectedProof(
   }
   const snap = captureSnapshot()
   if (snap.binding === null || snap.vaultOrigin === null) {
+    const sessionHeaders = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : {}
+    if (!isProtectedSnapshotCurrent(snap)) {
+      throw new StaleSessionError("Session changed while loading session token.")
+    }
     return { headers: sessionHeaders, snap }
   }
   const key = await loadUiDeviceKey().catch(() => null)
   if (!isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed while loading device signing key.")
+  }
+  const sessionHeaders = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : {}
+  if (!isProtectedSnapshotCurrent(snap)) {
+    throw new StaleSessionError("Session changed while loading session token.")
   }
   if (key === null) {
     return { headers: sessionHeaders, snap }
@@ -718,6 +744,9 @@ export const finishBoundSignIn = async (ceremonyId: string | null, code: string)
   }
   if (finished.sessionToken !== undefined && finished.sessionToken !== "") {
     await saveCookieFreeSessionToken(finished.sessionToken)
+    if (!isSnapshotCurrent(finishSnap)) {
+      throw new StaleSessionError("Sign-in was superseded while storing session token.")
+    }
   }
   sessionEpoch += 1
   authorityResetEpoch += 1
