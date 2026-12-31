@@ -431,12 +431,16 @@ characters, is denied: the deny says the vault page cannot show its
 approval, and tells the agent to send it with fewer fields. 16 names of up
 to 64 characters take about half of a 390 px phone screen.
 
-A Hetzner Cloud create grant covers only another create with the same
+An exact Hetzner Cloud create grant covers only another create with the same
 request body, byte for byte. The approval labels the option "This exact
-create" and the passkey signs the grant's body HMAC. Older create grants
-without a body HMAC no longer cover requests. Delete grants still match by
-server name. A standing rule from "Stop asking" covers creates of that
-server name with any request body (C-hetzner-grant-pins-body).
+create" and the passkey signs the grant's body HMAC. A `namePrefix` create
+grant pins the rest of the create body instead, letting only top-level `name`
+and its standalone copies in `user_data` (for eligible names of at least 6
+characters) vary (with tracked-ID paired deletes,
+C-hetzner-tracked-paired-delete). Older create grants without a body HMAC no
+longer cover requests. Delete grants still match by server name. A standing
+rule from "Stop asking" covers creates of that server name with any request
+body (C-hetzner-grant-pins-body).
 
 ### 6.4 What the agent gets back
 

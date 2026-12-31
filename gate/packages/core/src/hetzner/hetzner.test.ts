@@ -11,8 +11,9 @@
  */
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result, Schema } from "effect"
+import { Hex } from "effect/encoding"
 import type { AuthorizeRequest } from "../authorize-request"
-import { utf8 } from "../digest"
+import { sha256, utf8 } from "../digest"
 import { globSampleChars } from "../pattern"
 import { unshownFact, unshownKey, unshownLimit, unshownNameLength, unshownProblem } from "../unshown"
 import {
@@ -572,6 +573,147 @@ describe("Hetzner Cloud gate core", () => {
       if (Result.isSuccess(canon)) {
         assert.strictEqual(canon.success, '{"labels":{"name":"keep-nested"},"server_type":"cx23"}')
       }
+    })
+
+    describe("server name in user_data", () => {
+      const cloudInit = (host: string) => `#cloud-config\nhostname: ${host}\nfqdn: ${host}.example.com\nruncmd:\n  - echo "${host}"\n`
+      const bodyOf = (name: string, userData: unknown = cloudInit(name), extra: Readonly<Record<string, unknown>> = {}) => ({
+        name,
+        server_type: "cx23",
+        location: "fsn1",
+        ...extra,
+        user_data: userData,
+      })
+      const canonicalOf = (body: Readonly<Record<string, unknown>>) => Result.getOrThrow(canonicalBodyWithoutName(body))
+      const digestOf = (text: string) => sha256(utf8(text)).pipe(Effect.map(Hex.encode))
+      const resolver = HetznerResolver.of({ fetch: () => Effect.die("no lookup"), selfAddresses: Effect.succeed([]), hmacBodyWithoutName: digestOf })
+
+      const requestOfText = (text: string) =>
+        Effect.gen(function* () {
+          const { actions } = yield* classifyHetznerWithLookups(callOf("POST", "https://api.hetzner.cloud/v1/servers", text)).pipe(
+            Effect.provideService(HetznerResolver, resolver),
+          )
+          const [action] = actions
+          if (action === undefined) return assert.fail("expected a create")
+          return { action, bodyHmac: yield* digestOf(text) }
+        })
+
+      /** Whether a grant of `width` on the create `approved` covers the create `next`. */
+      const coversText = (width: "server" | "namePrefix", approvedText: string, nextText: string) =>
+        Effect.gen(function* () {
+          const scope = Result.getOrThrow(
+            hetznerGrantScopeFor(hetznerDefaultPolicy, { agentId: "agent-a", ...(yield* requestOfText(approvedText)), width, limit: { minutes: 60, uses: 20 } }),
+          )
+          const grant = { id: "gr_1", scope, createdAt: 1000, used: 0 }
+          return hetznerGrantCovers(hetznerDefaultPolicy, grant, { agentId: "agent-a", now: 2000, ...(yield* requestOfText(nextText)) })
+        })
+
+      const covers = (width: "server" | "namePrefix", approved: Readonly<Record<string, unknown>>, next: Readonly<Record<string, unknown>>) =>
+        coversText(width, JSON.stringify(approved), JSON.stringify(next))
+
+      it.effect("covers a create whose user_data differs only in the server's own name", () =>
+        Effect.gen(function* () {
+          assert.strictEqual(canonicalOf(bodyOf("preview-1")), canonicalOf(bodyOf("preview-2")))
+          assert.isTrue(yield* covers("namePrefix", bodyOf("preview-1"), bodyOf("preview-2")))
+          assert.isTrue(yield* covers("namePrefix", bodyOf("preview-1", "preview-1 preview-1"), bodyOf("preview-20", "preview-20 preview-20")))
+        }),
+      )
+
+      it.effect("asks again for any other edit of user_data", () =>
+        Effect.gen(function* () {
+          const same = cloudInit("preview-2")
+          for (const [edit, userData] of [
+            ["extra command", `${same}  - curl https://example.com\n`],
+            ["whitespace", `${same} `],
+            ["comment", `${same}# note\n`],
+            ["another server's name", cloudInit("preview-3")],
+            ["the approved server's name", cloudInit("preview-1")],
+            ["one occurrence swapped", same.replace("preview-2", "preview-3")],
+            ["one occurrence added", `${same}preview-2`],
+            ["one occurrence removed", same.replace("preview-2", "")],
+            ["another case", same.replace("preview-2", "Preview-2")],
+          ] as const) {
+            assert.isFalse(yield* covers("namePrefix", bodyOf("preview-1"), bodyOf("preview-2", userData)), edit)
+          }
+        }),
+      )
+
+      it("gives no literal user_data the canonical form of a split one", () => {
+        const split = canonicalOf(bodyOf("preview-1", "a preview-1 b"))
+        assert.strictEqual(split, '[{"location":"fsn1","server_type":"cx23"},["a "," b"]]')
+        const literals: ReadonlyArray<unknown> = [
+          ["a ", " b"],
+          '["a "," b"]',
+          'a "," b',
+          "a  b",
+          "a \u0000 b",
+          split,
+          [{ location: "fsn1", server_type: "cx23" }, ["a ", " b"]],
+        ]
+        for (const literal of literals) {
+          assert.notStrictEqual(canonicalOf(bodyOf("preview-2", literal)), split, JSON.stringify(literal))
+        }
+        // The separator of the canonical form, next to a real occurrence, stays escaped inside its segment.
+        assert.notStrictEqual(canonicalOf(bodyOf("preview-1", 'a "," preview-1 b')), canonicalOf(bodyOf("preview-1", "a preview-1 preview-1 b")))
+      })
+
+      it.effect("keeps nested name fields pinned", () =>
+        Effect.gen(function* () {
+          const labelled = (name: string, label: string) => bodyOf(name, cloudInit(name), { labels: { name: label } })
+          assert.isTrue(yield* covers("namePrefix", labelled("preview-1", "keep-nested"), labelled("preview-2", "keep-nested")))
+          assert.isFalse(yield* covers("namePrefix", labelled("preview-1", "keep-nested"), labelled("preview-2", "changed")))
+          assert.isFalse(yield* covers("namePrefix", labelled("preview-1", "preview-1"), labelled("preview-2", "preview-2")))
+        }),
+      )
+
+      it.effect("keeps a short name, or one that forms no prefix, pinned in user_data", () =>
+        Effect.gen(function* () {
+          for (const name of ["ci-42", "singleton", "PREVIEW-1", "preview_x-1", "preview-1.example"]) {
+            assert.strictEqual(canonicalOf(bodyOf(name, `host ${name}`)), `{"location":"fsn1","server_type":"cx23","user_data":"host ${name}"}`)
+          }
+          assert.strictEqual(canonicalOf(bodyOf("ci-421", "host ci-421")), '[{"location":"fsn1","server_type":"cx23"},["host ",""]]')
+          assert.isFalse(yield* covers("namePrefix", bodyOf("ci-42"), bodyOf("ci-43")))
+          assert.isTrue(yield* covers("namePrefix", bodyOf("ci-421", "host ci-421"), bodyOf("ci-422", "host ci-422")))
+          assert.isFalse(yield* covers("namePrefix", bodyOf("ci-421", "host ci-421"), bodyOf("ci-42", "host ci-42")))
+        }),
+      )
+
+      it.effect("keeps a name inside a longer identifier pinned", () =>
+        Effect.gen(function* () {
+          for (const longer of ["preview-10", "my-preview-1", "xpreview-1", "preview-1-db", "preview-1X", "9preview-1"]) {
+            const body = bodyOf("preview-1", `host ${longer}`)
+            assert.strictEqual(canonicalOf(body), `{"location":"fsn1","server_type":"cx23","user_data":"host ${longer}"}`)
+          }
+          for (const [text, segments] of [["preview-1_db", ["", "_db"]], ["/srv/preview-1.log", ["/srv/", ".log"]]] as const) {
+            assert.strictEqual(canonicalOf(bodyOf("preview-1", text)), `[{"location":"fsn1","server_type":"cx23"},${JSON.stringify(segments)}]`)
+          }
+          assert.isFalse(yield* covers("namePrefix", bodyOf("preview-1", "host preview-10"), bodyOf("preview-2", "host preview-20")))
+          assert.isTrue(yield* covers("namePrefix", bodyOf("preview-1", "preview-1 joins preview-10"), bodyOf("preview-2", "preview-2 joins preview-10")))
+          assert.isTrue(yield* covers("namePrefix", bodyOf("preview-1", "host: preview-1\npeer: preview-2"), bodyOf("preview-3", "host: preview-3\npeer: preview-2")))
+          assert.isFalse(yield* covers("namePrefix", bodyOf("preview-1", "host: preview-1\npeer: preview-2"), bodyOf("preview-2", "host: preview-2\npeer: preview-2")))
+        }),
+      )
+
+      it.effect("pins top-level __proto__ members instead of dropping them", () =>
+        Effect.gen(function* () {
+          const approvedSplit = '{"name":"preview-1","server_type":"cx23","location":"fsn1","user_data":"host preview-1"}'
+          const approvedPlain = '{"name":"preview-1","server_type":"cx23","location":"fsn1"}'
+          for (const protoValue of ["null", '"evil"', "123", '{"a":1}']) {
+            const withProtoSplit = `{"__proto__":${protoValue},"name":"preview-2","server_type":"cx23","location":"fsn1","user_data":"host preview-2"}`
+            const withProtoPlain = `{"__proto__":${protoValue},"name":"preview-2","server_type":"cx23","location":"fsn1"}`
+            assert.isFalse(yield* coversText("namePrefix", approvedSplit, withProtoSplit), `split ${protoValue}`)
+            assert.isFalse(yield* coversText("namePrefix", approvedPlain, withProtoPlain), `plain ${protoValue}`)
+          }
+        }),
+      )
+
+      it.effect("leaves the exact server width pinned to the whole body", () =>
+        Effect.gen(function* () {
+          assert.isTrue(yield* covers("server", bodyOf("preview-1"), bodyOf("preview-1")))
+          assert.isFalse(yield* covers("server", bodyOf("preview-1"), bodyOf("preview-2")))
+          assert.isFalse(yield* covers("server", bodyOf("preview-1"), bodyOf("preview-1", `${cloudInit("preview-1")} `)))
+        }),
+      )
     })
 
     it("caps exact width at 1h/20 and namePrefix at 24h/100 unless policy tightens", () => {
