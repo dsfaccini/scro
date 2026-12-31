@@ -649,6 +649,8 @@ html #device-stop-tap:hover:not(:disabled) {
   border-color: var(--destructive-text);
 }
 html #tap.deletes #tap-approve { background: var(--destructive); border-color: var(--destructive); color: var(--background); }
+html #ceremony-main #ceremony-approve.deletes:not(:disabled) { background: var(--destructive); border-color: var(--destructive); color: var(--background); }
+html #ceremony-main #ceremony-approve.deletes:hover:not(:disabled) { background: var(--destructive-text); border-color: var(--destructive-text); }
 html #tap.deletes #tap-approve:hover:not(:disabled) { background: var(--destructive-text); border-color: var(--destructive-text); }
 html :is(#ceremony-approve, #tap-approve, #key-store, #cc-save):disabled {
   background: var(--disabled-bg);
@@ -1556,8 +1558,10 @@ ul.advice > li + li, ul.diagnostics > li + li { margin-top: var(--space-1-5); }
 .tap-danger > * + * { margin-top: var(--space-2); }
 .tap-danger h2, .tap-danger h3 { font-size: var(--text-base); font-weight: 600; color: var(--destructive-text); }
 .flow-body > .tap-danger { margin: 0; }
+#ceremony-main > .tap-danger { margin-inline: 0; }
 .tap-danger .confirm { font-weight: 600; color: var(--destructive-text); }
 .tap-danger > * + .confirm { border-top: 1px solid var(--danger-border); padding-top: var(--space-3); }
+.tap-danger > h2 + .facts-dl, .tap-danger > h3 + .facts-dl { margin-top: var(--space-2); }
 .tap-danger .facts-dl dt { color: var(--foreground); }
 
 .tap-body { padding: var(--space-3) var(--space-4) var(--space-4); border-top: 1px solid var(--border); }

@@ -21,6 +21,7 @@ export const BOUNDS = {
     "audit.export": 8192,
     "bundle.template": 65536,
     "bundle.activate": 65536,
+    "bundle.remove": 4096,
   },
   grantScope: 4096,
   baseChange: 65536,
@@ -41,16 +42,19 @@ export const BOUNDS = {
   durationMinutes: 1440,
 };
 
-export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export", "bundle.template", "bundle.activate"];
+export const CEREMONIES = ["approval", "policy.version", "branch.unfreeze", "ui.session", "notice.recover", "audit.export", "bundle.template", "bundle.activate", "bundle.remove"];
 const AUDIT_EXPORT_ID = /^exp_[A-Za-z0-9_-]{22}$/;
 const AUDIT_EXPORT_KINDS = new Set(["decisions", "approvals", "grants", "blocks", "policy"]);
 const BUNDLE_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const BUNDLE_PROPOSAL_ID = /^bdp_[A-Za-z0-9_-]{22}$/;
 const BUNDLE_ACTIVATION_ID = /^bda_[A-Za-z0-9_-]{22}$/;
+const BUNDLE_REMOVAL_ID = /^bdr_[A-Za-z0-9_-]{22}$/;
+const BUNDLE_REMOVAL_REASON = /^[^\s\p{Cc}](?:[^\p{Cc}\u2028\u2029]*[^\s\p{Cc}])?$/u;
 const BUNDLE_AGENT_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const MAX_BUNDLE_MEMBERS = 12;
 const MAX_BUNDLE_ALLOWED_AGENTS = 32;
 const MAX_BUNDLE_DESCRIPTION = 200;
+const MAX_BUNDLE_REASON = 200;
 const MAX_BUNDLE_LOOPHOLE = 512;
 const STYLES = ["plain", "code", "agent", "time", "document"];
 const TONES = ["info", "warning", "danger"];
@@ -308,9 +312,10 @@ export function validateModel(raw, { skipSize = false } = {}) {
     "audit.export": [],
     "bundle.template": ["summary", "base"],
     "bundle.activate": ["high_impact"],
+    "bundle.remove": [],
   };
   const m = obj(raw, "", ["v", "gate", "ceremony", "signed", "view", "context", ...extra[ceremony]]);
-  if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export" || ceremony === "bundle.template" || ceremony === "bundle.activate") {
+  if (ceremony === "ui.session" || ceremony === "notice.recover" || ceremony === "audit.export" || ceremony === "bundle.template" || ceremony === "bundle.activate" || ceremony === "bundle.remove") {
     if (m.gate !== null) fail("shape", `/gate is not null for ${ceremony}`);
   } else if (!GATE_ID.test(str(m.gate, "/gate"))) fail("shape", "/gate is not a gate id");
   const signed = obj(m.signed, "/signed", ["change", "nonce"]);
@@ -522,6 +527,16 @@ export function validateModel(raw, { skipSize = false } = {}) {
       int(s.changed_count, "/summary/changed_count", 0);
       if (s.high_impact !== anyHi) fail("binding", "bundle.template summary.high_impact mismatch");
     }
+    if (ceremony === "bundle.remove") {
+      if (resolve(change, "/version") !== 1) fail("binding", "bundle.remove version must be 1");
+      if (!BUNDLE_REMOVAL_ID.test(str(resolve(change, "/removalId"), "/removalId"))) fail("binding", "bundle.remove removalId invalid");
+      if (!BUNDLE_NAME.test(str(resolve(change, "/templateName"), "/templateName"))) fail("binding", "bundle.remove templateName invalid");
+      if (!Number.isSafeInteger(resolve(change, "/templateVersion")) || resolve(change, "/templateVersion") < 1) fail("binding", "bundle.remove templateVersion invalid");
+      if (!/^[0-9a-f]{64}$/.test(str(resolve(change, "/templateDigest"), "/templateDigest"))) fail("binding", "bundle.remove templateDigest invalid");
+      if (!BUNDLE_AGENT_ID.test(str(resolve(change, "/agentId"), "/agentId"))) fail("binding", "bundle.remove agentId invalid");
+      const reason = str(resolve(change, "/reason"), "/reason");
+      if ([...reason].length > MAX_BUNDLE_REASON || !BUNDLE_REMOVAL_REASON.test(reason)) fail("binding", "bundle.remove reason invalid");
+    }
     if (ceremony === "bundle.activate") {
       if (resolve(change, "/version") !== 1) fail("binding", "bundle.activate version must be 1");
       if (!BUNDLE_ACTIVATION_ID.test(str(resolve(change, "/activationId"), "/activationId"))) fail("binding", "bundle.activate activationId invalid");
@@ -720,7 +735,7 @@ const SAFE = (s) => /^[1-9][0-9]{0,15}$/.test(s) && Number.isSafeInteger(Number(
 // The hand-offs whose fragment may end in &return=<return path>, the page
 // that sent the person (ui-states R8); an approval goes back to the page
 // after it, /approvals/<id>/next (C217), which no fragment can change.
-const RETURNS = new Set(["policy", "unfreeze", "bundle-template", "bundle-activate"]);
+const RETURNS = new Set(["policy", "unfreeze", "bundle-template", "bundle-activate", "bundle-remove"]);
 
 // parseHandoff reads the URL fragment of a hand-off into the ceremony it
 // starts and its begin body, or null when the fragment is not one. An
@@ -729,7 +744,7 @@ const RETURNS = new Set(["policy", "unfreeze", "bundle-template", "bundle-activa
 // unfreeze may name its return path in &return=; one that is not a return path
 // makes the whole hand-off invalid.
 export function parseHandoff(hash) {
-  const m = /^#(approvals|approval|policy|unfreeze|notice-recovery|audit-export|bundle-template|bundle-activate|signin|unlock)=(.*)$/s.exec(hash || "");
+  const m = /^#(approvals|approval|policy|unfreeze|notice-recovery|audit-export|bundle-template|bundle-activate|bundle-remove|signin|unlock)=(.*)$/s.exec(hash || "");
   if (!m) return null;
   const [, kind] = m;
   let value = m[2];
@@ -785,6 +800,10 @@ export function parseHandoff(hash) {
       return BUNDLE_ACTIVATION_ID.test(value)
         ? { kind, ceremony: "bundle.activate", begin: "bundle_activate.begin", finish: "bundle_activate.finish", body: { activation_id: value }, ...(returnPath === undefined ? {} : { returnPath }) }
         : { kind, invalid: true };
+    case "bundle-remove":
+      return BUNDLE_REMOVAL_ID.test(value)
+        ? { kind, ceremony: "bundle.remove", begin: "bundle_remove.begin", finish: "bundle_remove.finish", body: { removal_id: value }, ...(returnPath === undefined ? {} : { returnPath }) }
+        : { kind, invalid: true };
     case "unfreeze": {
       const u = /^([a-z0-9_.-]+\/[a-z0-9_.-]+)\/([0-9]+)\/([0-9]+)$/.exec(value);
       if (!u || !SAFE(u[2]) || !SAFE(u[3])) return { kind, invalid: true };
@@ -815,6 +834,9 @@ export function handoffMismatch(handoff, change, ceremony) {
   }
   if (ceremony === "bundle.activate" && change.activationId !== b.activation_id) {
     return "the signed change names another bundle activation than the hand-off";
+  }
+  if (ceremony === "bundle.remove" && change.removalId !== b.removal_id) {
+    return "the signed change names another bundle removal than the hand-off";
   }
   return null;
 }
@@ -874,7 +896,9 @@ export function finishAnswer(kind, data) {
           ? exactly(data, ["ok", "name", "version", "template_digest"]) && data.ok === true && typeof data.name === "string" && Number.isSafeInteger(data.version) && data.version >= 1 && /^[0-9a-f]{64}$/.test(data.template_digest)
           : kind === "bundle-activate"
             ? exactly(data, ["ok", "activation_id", "grant_ids", "already_allowed_count"]) && data.ok === true && BUNDLE_ACTIVATION_ID.test(data.activation_id) && isArray(data.grant_ids) && Number.isSafeInteger(data.already_allowed_count)
-            : kind === "approval" || kind === "approvals"
+            : kind === "bundle-remove"
+              ? exactly(data, ["ok", "name", "version", "ended"]) && data.ok === true && typeof data.name === "string" && BUNDLE_NAME.test(data.name) && Number.isSafeInteger(data.version) && data.version >= 1 && Number.isSafeInteger(data.ended) && data.ended >= 0
+              : kind === "approval" || kind === "approvals"
           ? (exactly(data, ["ok"]) && data.ok === true)
             || (exactly(data, ["ok", "auto_return"]) && data.ok === true && data.auto_return === true)
           : exactly(data, ["ok"]) && data.ok === true;

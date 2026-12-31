@@ -87,6 +87,12 @@ func TestNoticesRead(t *testing.T) {
 			Sender:    keybox.Sender{AgentID: "ci", TokenID: "CCECAwQFBgc"},
 			ExpiresAt: expires,
 		},
+		// A release, a delete and a custom request.
+		{ID: bytes.Repeat([]byte{8}, 16), Release: []string{"typesafe-k3n9x2ab"}, Sender: keybox.Sender{AgentID: "ci", TokenID: "CCECAwQFBgc"}, ExpiresAt: expires},
+		{ID: bytes.Repeat([]byte{9}, 16), Preset: "typesafe", DeleteOf: "typesafe-k3n9x2ab", Reason: "never in a notice", Sender: keybox.Sender{AgentID: "ci", TokenID: "CCECAwQFBgc"}, ExpiresAt: expires},
+		{ID: bytes.Repeat([]byte{10}, 16), Preset: "custom", Custom: &keybox.CustomProposal{Hosts: []string{"api.example.com"}}, Env: []string{"EXAMPLE_KEY"}, Sender: keybox.Sender{AgentID: "ci", TokenID: "CCECAwQFBgc"}, ExpiresAt: expires},
+		// Answered: the vault no longer holds the credential.
+		{ID: bytes.Repeat([]byte{11}, 16), Preset: "custom", DeleteOf: "custom-gone", Sender: keybox.Sender{AgentID: "ci", TokenID: "CCECAwQFBgc"}, ExpiresAt: expires},
 	}
 	hs.vaultState.set(VaultState{Vault: "locked", Since: t0, LockedBy: "start"})
 	if w := read(http.MethodGet, seamSecret); w.Code != http.StatusServiceUnavailable || w.Body.String() != `{"error":"vault locked"}`+"\n" {
@@ -98,7 +104,10 @@ func TestNoticesRead(t *testing.T) {
 		`{"kind":"credential_offer","id":"AQEBAQEBAQEBAQEBAQEBAQ","preset":"typesafe","title":"TypeSafe","agent_id":"zeppelin-claude","token_label":"Mac","code":"4821 9930","expires_at":"2026-11-26T12:14:00Z"},` +
 		`{"kind":"credential_request","id":"AgICAgICAgICAgICAgICAg","preset":"typesafe","title":"TypeSafe","agent_id":"buildbox","token_label":"","expires_at":"2026-11-26T13:14:00Z"},` +
 		`{"kind":"credential_request","id":"BQUFBQUFBQUFBQUFBQUFBQ","preset":"typesafe","title":"TypeSafe","agent_id":"ci","token_label":"","expires_at":"2026-11-26T12:14:00Z","names":true},` +
-		`{"kind":"credential_request","id":"BgYGBgYGBgYGBgYGBgYGBg","preset":"typesafe","title":"TypeSafe","agent_id":"ci","token_label":"","expires_at":"2026-11-26T12:14:00Z","rules":true}]}` + "\n"
+		`{"kind":"credential_request","id":"BgYGBgYGBgYGBgYGBgYGBg","preset":"typesafe","title":"TypeSafe","agent_id":"ci","token_label":"","expires_at":"2026-11-26T12:14:00Z","rules":true},` +
+		`{"kind":"credential_request","id":"CAgICAgICAgICAgICAgICA","agent_id":"ci","token_label":"","expires_at":"2026-11-26T12:14:00Z","add":0,"remove":1},` +
+		`{"kind":"credential_request","id":"CQkJCQkJCQkJCQkJCQkJCQ","preset":"typesafe","title":"TypeSafe","agent_id":"ci","token_label":"","expires_at":"2026-11-26T12:14:00Z","delete":true},` +
+		`{"kind":"credential_request","id":"CgoKCgoKCgoKCgoKCgoKCg","preset":"custom","title":"custom","agent_id":"ci","token_label":"","expires_at":"2026-11-26T12:14:00Z"}]}` + "\n"
 	if w.Code != http.StatusOK || w.Body.String() != want {
 		t.Fatalf("read = %d\n got %s\nwant %s", w.Code, w.Body.String(), want)
 	}

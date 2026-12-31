@@ -18,11 +18,14 @@ import {
   getBundle,
   getBundleActivation,
   getBundleProposal,
+  getBundleRemoval,
   listBundles,
   requestBundleActivation,
+  requestBundleRemoval,
   revokeBundleActivation,
   withdrawBundleActivation,
   withdrawBundleProposal,
+  withdrawBundleRemoval,
 } from "./bundles"
 import { can, getPolicy, listActions, listBlocks, listGrants, listProposals, propose, whoami, withdrawProposal } from "./handlers"
 import { authorizeStdioMcp } from "./mcp-authorize"
@@ -66,6 +69,9 @@ const bundleProposalWithdrawPath = new RegExp(`^${agentPaths.bundles}/proposals/
 const bundleActivationPath = new RegExp(`^${agentPaths.bundles}/activations/(bda_[A-Za-z0-9_-]{22})$`)
 const bundleActivationWithdrawPath = new RegExp(`^${agentPaths.bundles}/activations/(bda_[A-Za-z0-9_-]{22})/withdraw$`)
 const bundleActivationRevokePath = new RegExp(`^${agentPaths.bundles}/activations/(bda_[A-Za-z0-9_-]{22})/revoke$`)
+const bundleRemovalPath = new RegExp(`^${agentPaths.bundles}/removals/(bdr_[A-Za-z0-9_-]{22})$`)
+const bundleRemovalWithdrawPath = new RegExp(`^${agentPaths.bundles}/removals/(bdr_[A-Za-z0-9_-]{22})/withdraw$`)
+const bundleRemovalsPath = new RegExp(`^${agentPaths.bundles}/([a-z0-9][a-z0-9_-]{0,47})/removals$`)
 const bundleRequestPath = new RegExp(`^${agentPaths.bundles}/([a-z0-9][a-z0-9_-]{0,47})/requests$`)
 const bundleItemPath = new RegExp(`^${agentPaths.bundles}/([A-Za-z0-9_-]{1,64})$`)
 
@@ -92,6 +98,12 @@ const lookup = (pathname: string) => {
   if (bdaWithdraw !== undefined) return { POST: (call: AgentCall) => withdrawBundleActivation(call, bdaWithdraw) }
   const bdaRevoke = bundleActivationRevokePath.exec(pathname)?.[1]
   if (bdaRevoke !== undefined) return { POST: (call: AgentCall) => revokeBundleActivation(call, bdaRevoke) }
+  const bdrId = bundleRemovalPath.exec(pathname)?.[1]
+  if (bdrId !== undefined) return { GET: (call: AgentCall) => getBundleRemoval(call, bdrId) }
+  const bdrWithdraw = bundleRemovalWithdrawPath.exec(pathname)?.[1]
+  if (bdrWithdraw !== undefined) return { POST: (call: AgentCall) => withdrawBundleRemoval(call, bdrWithdraw) }
+  const bundleRemovalName = bundleRemovalsPath.exec(pathname)?.[1]
+  if (bundleRemovalName !== undefined) return { POST: (call: AgentCall) => requestBundleRemoval(call, bundleRemovalName) }
   const bundleReqName = bundleRequestPath.exec(pathname)?.[1]
   if (bundleReqName !== undefined) return { POST: (call: AgentCall) => requestBundleActivation(call, bundleReqName) }
   const exact = routes.get(pathname)

@@ -289,7 +289,10 @@ An action is a JSON object with a `kind` and the full content of the change.
 - `token.set_credentials` replaces a stored token's `credentials`, in the
   given order (D135). It may carry an optional 16-byte `request` id matching
   an open credential change request; committing marks that request decided
-  (`409 request_decided` on reuse). When the new list is a subset of the
+  (`409 request_decided` on reuse). With `request` it carries `stamp`, the
+  token stamp `GET /v1/tokens` served when the page built the list, and a token
+  that changed since is refused (`409 token_changed`). `stamp` never comes
+  without `request`; a record of an earlier version may have `request` alone. When the new list is a subset of the
   token's stored list (narrowing only), an approves-only passkey may sign it;
   adding any credential requires a passkey that unlocks.
   The proxy process refuses it with `403 action_off`, at the challenge and at the
@@ -299,8 +302,9 @@ An action is a JSON object with a `kind` and the full content of the change.
   `{"agent_id": …, "instance_id": …, "kind": "block.start"}`, with no
   `instance_id` for a whole machine or cloud job, appended when the vault page
   starts a block through `POST /v1/blocks`.
-- `token.release_credentials` is a proxy-written audit record (no passkey
-  assertion, like `token.bind`): `{"kind": "token.release_credentials", "id": …, "credentials": […], "agent_addr": …}` appended when an agent drops credentials from its own token through `POST /v1/credential-releases` while unlocked.
+- `token.release_credentials` is an audit record that earlier versions wrote
+  with no passkey assertion, and no version writes now (C-key-release-approval);
+  `audit verify` still takes it: `{"kind": "token.release_credentials", "id": …, "credentials": […], "agent_addr": …}`.
 - `vault.setup` and `passkey.add` carry `registration` (the new passkey's
   `create()` result) and `possession` (an assertion by the new passkey over the
   action's challenge), except a `passkey.add` that names a passkey offer

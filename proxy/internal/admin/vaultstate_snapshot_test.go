@@ -673,12 +673,11 @@ func TestVaultStateSnapshotHeldFailedBlockLiftCoherent(t *testing.T) {
 	}
 }
 
-// TestR21BindFirstUseAndReleaseCredentialsFenceCommit verifies both non-passkey
-// token writers (BindFirstUse and ReleaseCredentials) in enforced R21 mode:
-// each commits its new StateSeq/StateMAC through the external Fence CAS so
+// TestR21BindFirstUseFenceCommit verifies the non-passkey token writer
+// BindFirstUse in enforced R21 mode: it commits its new StateSeq/StateMAC through the external Fence CAS so
 // live-Fence verification and subsequent R21 actions succeed, and an
 // unverifiable Fence CAS fails closed into ModeFenced / fence_uncertain.
-func TestR21BindFirstUseAndReleaseCredentialsFenceCommit(t *testing.T) {
+func TestR21BindFirstUseFenceCommit(t *testing.T) {
 	t.Parallel()
 	var failCAS bool
 	hooks := &admin.R21TestHooks{
@@ -766,31 +765,7 @@ func TestR21BindFirstUseAndReleaseCredentialsFenceCommit(t *testing.T) {
 		t.Fatalf("post-BindFirstUse vault.extend failed live-Fence check: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 2. ReleaseCredentials advances StateSeq, AuditRecords, AND external FenceSeq coherently.
-	preRel := e.h.VaultStateSnapshot(ctlAudit.Records)
-	preRelFSeq, _ := strconv.Atoi(preRel.FenceSeq)
-	rel, _, rem, err := e.h.ReleaseCredentials(tok1, "198.51.100.7", []string{"cred-1"})
-	if err != nil || len(rel) != 1 || rel[0] != "cred-1" || len(rem) != 0 {
-		t.Fatalf("ReleaseCredentials in enforced R21 failed: rel=%v rem=%v err=%v", rel, rem, err)
-	}
-	postRel := e.h.VaultStateSnapshot(ctlAudit.Records)
-	if postRel.StateSeq != preRel.StateSeq+1 || postRel.AuditRecords != preRel.AuditRecords+1 || postRel.FenceSeq != strconv.Itoa(preRelFSeq+1) || postRel.EnforcementMode != devices.ModeEnforced {
-		t.Fatalf("postRel incoherent: pre=%+v post=%+v", preRel, postRel)
-	}
-	if lf, err := e.fence.Read(); err != nil || lf.FenceSeq != postRel.FenceSeq {
-		t.Fatalf("live Fence did not witness ReleaseCredentials: %+v err=%v", lf, err)
-	}
-	ec2, en2, ech2 := e.issueChallenge(extAct)
-	if rec := e.doJSON(http.MethodPost, "/v1/actions", map[string]any{
-		"action":       json.RawMessage(ec2),
-		"nonce":        webauthn.Base64URL(en2),
-		"assertion":    e.mustAssert(sr.passkey, ech2),
-		"device_proof": sr.deviceKey.signActionProof(t, e, admin.KindVaultExtend, sr.vaultID, ec2, en2, e.clock.Now()),
-	}, nil); rec.Code != http.StatusOK {
-		t.Fatalf("post-ReleaseCredentials vault.extend failed live-Fence check: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// 3. Unverifiable Fence CAS on BindFirstUse fails closed: returns error,
+	// 2. Unverifiable Fence CAS on BindFirstUse fails closed: returns error,
 	// preserves mutation-intent.json, and VaultStateSnapshot reports ModeFenced.
 	failCAS = true
 	if _, err := e.h.BindFirstUse(tok2, netip.MustParseAddr("198.51.100.8")); err == nil {
@@ -802,10 +777,6 @@ func TestR21BindFirstUseAndReleaseCredentialsFenceCommit(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(e.dataDir, devices.MutationIntent)); err != nil {
 		t.Fatalf("expected mutation-intent.json preserved after ambiguous Fence CAS: %v", err)
-	}
-	// Subsequent ReleaseCredentials refuses closed too.
-	if _, _, _, err := e.h.ReleaseCredentials(tok2, "198.51.100.8", []string{"cred-1"}); err == nil {
-		t.Fatal("expected ReleaseCredentials to refuse while fenceUncertain")
 	}
 }
 

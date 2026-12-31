@@ -18,7 +18,6 @@ export const keyPaths = {
   offerResult: "/v1/credential-offers/result",
   requests: "/v1/credential-requests",
   requestResult: "/v1/credential-requests/result",
-  releases: "/v1/credential-releases",
 } as const
 
 /** Opts `GET /v1/setup-lines` into public hostname `NO_PROXY` entries (such as `release-assets.githubusercontent.com`). */
@@ -46,15 +45,6 @@ export type SetupCredential = typeof SetupCredential.Type
 export const SetupLinesReply = Schema.Struct({
   lines: Schema.Array(Schema.String.check(Schema.isMaxLength(1024))).check(Schema.isMaxLength(512)),
   credentials: Schema.optional(Schema.Array(SetupCredential)),
-})
-
-/** `POST /v1/credential-releases` (`docs/design/credential-prompts.md` §4). */
-export const ReleaseReply = Schema.Struct({
-  agent_id: Schema.String,
-  released: Schema.Array(Schema.String),
-  not_used: Schema.Array(Schema.String),
-  credentials: Schema.Array(Schema.String),
-  removed_env: Schema.Array(Schema.String),
 })
 
 /** Last upstream HTTP status seen for a vaulted credential since the proxy process started. */
@@ -276,17 +266,22 @@ export const RequestReply = Schema.Struct({
   title: Schema.optional(Schema.String),
   credentials: Schema.optional(Schema.Array(Schema.String)),
   release: Schema.optional(Schema.Array(Schema.String)),
+  /** The names a release named that the token does not use. */
+  not_used: Schema.optional(Schema.Array(Schema.String)),
+  /** The vault page's link that opens the request; empty when the proxy process knows no vault origin. */
+  url: Schema.optional(Schema.String),
 })
 
 /** `POST /v1/credential-requests/result`; a closed request answers `404`. */
 export const RequestResult = Schema.Struct({
-  state: Schema.Literals(["asked", "answered", "decided"]),
+  state: Schema.Literals(["asked", "answered", "decided", "rejected"]),
   credential_id: Schema.String,
   env: Schema.Array(Schema.String),
   expires_at: Schema.String,
   agent_id: Schema.optional(Schema.String),
   credentials: Schema.optional(Schema.Array(Schema.String)),
   matched: Schema.optional(Schema.Boolean),
+  rejected: Schema.optional(Schema.Boolean),
 })
 
 /**

@@ -13,19 +13,23 @@ import { canonicalJson } from "./intent"
 export const bundleNamePattern = /^[a-z0-9][a-z0-9_-]{0,47}$/
 export const bundleProposalIdPattern = /^bdp_[A-Za-z0-9_-]{22}$/
 export const bundleActivationIdPattern = /^bda_[A-Za-z0-9_-]{22}$/
+export const bundleRemovalIdPattern = /^bdr_[A-Za-z0-9_-]{22}$/
 export const bundleMemberKeyPattern = /^m(0|[1-9][0-9]*)$/
 export const bundleAgentIdPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export const maxBundleMembers = 12
 export const maxBundleAllowedAgents = 32
 export const maxBundleDescriptionLength = 200
+export const maxBundleRemovalReasonLength = 200
 export const maxBundleLoopholeLength = 512
 export const maxBundleMemberScopeBytes = 4096
 export const maxBundleChangeBytes = 64 * 1024
 export const maxPendingBundleProposalsPerAgent = 10
 export const maxPendingBundleActivationsPerAgent = 5
+export const maxPendingBundleRemovalsPerAgent = 5
 export const bundleProposalTtlMs = 24 * 60 * 60_000
 export const bundleActivationTtlMs = 60 * 60_000
+export const bundleRemovalTtlMs = 24 * 60 * 60_000
 export const bundleTemplateCeremonyTtlMs = 30 * 60_000
 
 const Nonce16 = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{21}[AQgw]$/))
@@ -40,6 +44,9 @@ export type BundleProposalId = typeof BundleProposalId.Type
 export const BundleActivationId = Schema.String.check(Schema.isPattern(bundleActivationIdPattern))
 export type BundleActivationId = typeof BundleActivationId.Type
 
+export const BundleRemovalId = Schema.String.check(Schema.isPattern(bundleRemovalIdPattern))
+export type BundleRemovalId = typeof BundleRemovalId.Type
+
 export const BundleAgentId = Schema.String.check(Schema.isPattern(bundleAgentIdPattern))
 export const BundleMemberKey = Schema.String.check(Schema.isPattern(bundleMemberKeyPattern))
 export const BundleGateId = Schema.String.check(Schema.isPattern(gateIdPattern))
@@ -47,6 +54,12 @@ export const BundleGateId = Schema.String.check(Schema.isPattern(gateIdPattern))
 export const BundleDescription = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(maxBundleDescriptionLength),
+)
+
+/** Why an agent asks to remove a template: one line of 1 to 200 characters with no space at either end. */
+export const BundleRemovalReason = Schema.String.check(
+  Schema.makeFilter((s: string) => [...s].length <= maxBundleRemovalReasonLength, { expected: `at most ${maxBundleRemovalReasonLength} characters` }),
+  Schema.isPattern(/^[^\s\p{Cc}](?:[^\p{Cc}\u2028\u2029]*[^\s\p{Cc}])?$/u),
 )
 
 export const BundleLoophole = Schema.Struct({
@@ -75,6 +88,9 @@ export const BundleActivationStatus = Schema.Literals([
   "ended",
 ])
 export type BundleActivationStatus = typeof BundleActivationStatus.Type
+
+export const BundleRemovalStatus = Schema.Literals(["pending", "removed", "rejected", "expired", "withdrawn"])
+export type BundleRemovalStatus = typeof BundleRemovalStatus.Type
 
 /** Member entry inside a signed `bundle.template`. */
 export const BundleTemplateMember = Schema.Struct({
@@ -145,6 +161,20 @@ export const BundleActivateSignedChange = Schema.Struct({
 })
 export type BundleActivateSignedChange = typeof BundleActivateSignedChange.Type
 
+/** Canonical RFC 8785 signed payload for `bundle.remove`: it removes one template version and ends what it activated. */
+export const BundleRemoveSignedChange = Schema.Struct({
+  kind: Schema.Literal("bundle.remove"),
+  version: Schema.Literal(1),
+  removalId: BundleRemovalId,
+  templateName: BundleName,
+  templateVersion: SafeInt1,
+  templateDigest: Sha256Hex,
+  agentId: BundleAgentId,
+  reason: BundleRemovalReason,
+  nonce: Nonce16,
+})
+export type BundleRemoveSignedChange = typeof BundleRemoveSignedChange.Type
+
 /** One agent-submitted member spec for `POST /v1/agent/bundles/proposals`. */
 export const ProposeBundleMemberInput = Schema.Struct({
   gate: BundleGateId,
@@ -178,6 +208,13 @@ export const RequestBundleActivationBody = Schema.Struct({
   displayHint: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(80))),
 })
 export type RequestBundleActivationBody = typeof RequestBundleActivationBody.Type
+
+/** Body of `POST /v1/agent/bundles/{name}/removals`. */
+export const RequestBundleRemovalBody = Schema.Struct({
+  reason: BundleRemovalReason,
+  displayHint: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(80))),
+})
+export type RequestBundleRemovalBody = typeof RequestBundleRemovalBody.Type
 
 /** Structured policy-floor violation reported to CLI and API callers. */
 export const BundleFloorViolation = Schema.Struct({

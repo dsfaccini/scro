@@ -67,7 +67,9 @@ import { addBatch } from "./keys/add-batch"
 import { addKeyPresets } from "./keys/preset-names"
 import { locationPattern } from "./keys/google-root"
 import { googleAccessValues, googleSignInFlags, type GoogleSignInInput } from "./keys/google-sign-in"
+import { checkReason, deleteKey } from "./keys/delete-key"
 import { releaseKey } from "./keys/release-key"
+import { requestCustom, validateCustomRequest } from "./keys/request-custom"
 import { KeyInput } from "./keys/key-input"
 import { maxRequestWaitMillis, requestCredentials, requestKey } from "./keys/request-key"
 import { requestNames } from "./keys/request-names"
@@ -2338,6 +2340,19 @@ const permissionFlag = (description: string) => Flag.String("permission").pipe(F
 const warn = (warnings: ReadonlyArray<string>) =>
   Effect.forEach(warnings, (w) => Effect.forEach(escapeLines(`warning: ${w}`), (line) => Console.error(line), { discard: true }), { discard: true })
 
+/** `--timeout` of a command that waits for the person's answer to a credential request. */
+const requestTimeoutFlag = Flag.String("timeout").pipe(
+  Flag.withDescription("How long to wait: 90s, 5m (default 100s, at most 1h). The default stays under common 2 min command limits."),
+  Flag.withDefault("100s"),
+)
+
+const parseRequestTimeout = (timeout: string) =>
+  Effect.gen(function* () {
+    const timeoutMillis = yield* parseDuration(timeout)
+    if (timeoutMillis > maxRequestWaitMillis) return yield* new UsageError({ message: "--timeout is at most 1h: a request stays open 1 h" })
+    return timeoutMillis
+  })
+
 const makeReleaseKeyCommand = <const Name extends string>(name: Name, argvPrefix: ReadonlyArray<string>) =>
   Command.make(
     name,
@@ -2346,11 +2361,20 @@ const makeReleaseKeyCommand = <const Name extends string>(name: Name, argvPrefix
         Argument.withDescription("Stored credential id(s) or preset name(s) to take off this machine's token"),
         Argument.variadic({ min: 1 }),
       ),
+      timeout: requestTimeoutFlag,
     },
-    ({ credentials }) =>
-      reported(exited(withEnvFileLoaded([...argvPrefix, ...credentials], releaseKey(credentials)))),
+    ({ credentials, timeout }) =>
+      reported(
+        exited(
+          Effect.flatMap(parseRequestTimeout(timeout), (timeoutMillis) =>
+            withEnvFileLoaded([...argvPrefix, ...credentials, "--timeout", timeout], releaseKey(credentials, timeoutMillis)),
+          ),
+        ),
+      ),
   ).pipe(
-    Command.withDescription("Take credentials off this machine's token; no tap"),
+    Command.withDescription(
+      "Ask the person to take credentials off this machine's token, for every agent that uses it. To run one command with fewer credentials, use scro run --only, which asks no one. Exit 0 once released, 2 not yet (run it again to keep waiting), 3 rejected or changed by the person, 1 error.",
+    ),
     Command.withExamples([
       { command: "scro key release hetzner-cloud-k3n9x2ab tailscale-p4m7c2xd", description: "Take two credentials off this machine's token" },
       { command: "scro key release tailscale", description: "Take every Tailscale credential off this machine's token" },
@@ -2360,6 +2384,32 @@ const makeReleaseKeyCommand = <const Name extends string>(name: Name, argvPrefix
 const keyReleaseCommand = makeReleaseKeyCommand("release", ["key", "release"])
 const releaseKeyCommand = makeReleaseKeyCommand("release-key", ["release-key"]).pipe(Command.unlisted)
 
+const keyDeleteCommand = Command.make(
+  "delete",
+  {
+    credential: Argument.String("credential-id").pipe(Argument.withDescription("The stored credential to delete, such as openai-k3n9x2ab; this machine's token need not use it")),
+    reason: Flag.String("reason").pipe(Flag.withDescription("Why nothing needs it any more, in one line of at most 200 characters. The person reads it before they decide.")),
+    timeout: requestTimeoutFlag,
+  },
+  ({ credential, reason, timeout }) =>
+    reported(
+      exited(
+        Effect.gen(function* () {
+          const timeoutMillis = yield* parseRequestTimeout(timeout)
+          const why = yield* checkReason(reason)
+          return yield* withEnvFileLoaded(["key", "delete", credential, "--reason", why, "--timeout", timeout], deleteKey(credential, why, timeoutMillis))
+        }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "Ask the person to delete a stored credential for good. The vault page shows them your reason and each machine that uses it; every one of them loses it. To take it off this machine alone, use scro key release. Exit 0 once deleted, 2 not yet (run it again to keep waiting), 3 rejected, 1 error.",
+  ),
+  Command.withExamples([
+    { command: "scro key delete openai-k3n9x2ab --reason 'replaced by openai-p4m7c2xd'", description: "Propose deleting a credential nothing needs any more" },
+  ]),
+)
+
 const presetSet: ReadonlySet<string> = new Set(addKeyPresets)
 
 const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix: ReadonlyArray<string>) =>
@@ -2367,7 +2417,7 @@ const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix
     name,
     {
       targets: Argument.String("preset-or-id").pipe(
-        Argument.withDescription("A preset of a key to ask for (such as openai or typesafe), or one or more stored credential ids to add"),
+        Argument.withDescription("A preset of a key to ask for (such as openai or typesafe), custom for a service with no preset, or one or more stored credential ids to add"),
         Argument.variadic({ min: 1 }),
       ),
       release: Flag.String("release").pipe(
@@ -2379,22 +2429,51 @@ const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix
       ),
       env: Flag.String("env").pipe(
         Flag.withDescription(
-          "A placeholder name the key is to take in place of the preset's, such as CLOUDFLARE_WORKERS_AI_API_TOKEN. Repeat for several. With it, a machine that has a key of the preset asks for a second one.",
+          "A placeholder name the key is to take in place of the preset's, such as CLOUDFLARE_WORKERS_AI_API_TOKEN. Repeat for several. With it, a machine that has a key of the preset asks for a second one. For custom: the name you read the key from, required.",
         ),
         Flag.atLeast(0),
       ),
-      timeout: Flag.String("timeout").pipe(
-        Flag.withDescription("How long to wait: 90s, 5m (default 100s, at most 1h). The default stays under common 2 min command limits."),
-        Flag.withDefault("100s"),
+      host: Flag.String("host").pipe(Flag.withDescription("For custom: a host the key reaches, such as api.example.com. Repeat for several."), Flag.atLeast(0)),
+      allow: Flag.String("allow").pipe(
+        Flag.withDescription("For custom: what the key may call, as METHODS host/path, such as \"GET api.example.com/v1/**\". Repeat for several."),
+        Flag.atLeast(0),
       ),
+      ask: Flag.String("ask").pipe(Flag.withDescription("For custom: a call that asks the person each time, as METHODS host/path. Repeat for several."), Flag.atLeast(0)),
+      deny: Flag.String("deny").pipe(Flag.withDescription("For custom: a call the key may never make, as METHODS host/path. Repeat for several."), Flag.atLeast(0)),
+      inject: Flag.String("inject").pipe(
+        Flag.withDescription(
+          "For custom: how the key is sent, as \"host scheme [name]\", such as \"api.example.com header x-api-key\", or \"scheme [name]\" for every --host. Schemes: bearer, token, key, basic, header. Repeat for several.",
+        ),
+        Flag.atLeast(0),
+      ),
+      label: Flag.String("label").pipe(Flag.withDescription("For custom: the name the vault page shows for the key, such as the service's. The person can change it."), Flag.optional),
+      timeout: requestTimeoutFlag,
     },
-    ({ targets, release, permission, env, timeout }) =>
+    ({ targets, release, permission, env, host, allow, ask, deny, inject, label, timeout }) =>
       reported(
         exited(
           Effect.gen(function* () {
-            const timeoutMillis = yield* parseDuration(timeout)
-            if (timeoutMillis > maxRequestWaitMillis) return yield* new UsageError({ message: "--timeout is at most 1h: a request stays open 1 h" })
+            const timeoutMillis = yield* parseRequestTimeout(timeout)
             const first = targets[0] ?? ""
+            const customFlags = [
+              ...host.flatMap((x) => ["--host", x]),
+              ...allow.flatMap((x) => ["--allow", x]),
+              ...ask.flatMap((x) => ["--ask", x]),
+              ...deny.flatMap((x) => ["--deny", x]),
+              ...inject.flatMap((x) => ["--inject", x]),
+              ...(Option.isNone(label) ? [] : ["--label", label.value]),
+            ]
+            if (first === "custom" && targets.length === 1) {
+              if (release.length > 0 || permission.length > 0) return yield* new UsageError({ message: "scro key request custom takes no --release or --permission" })
+              const request = yield* validateCustomRequest({ host, allow, ask, deny, inject, env, label: Option.getOrElse(label, () => host[0] ?? "") })
+              return yield* withEnvFileLoaded(
+                [...argvPrefix, "custom", ...customFlags, ...env.flatMap((n) => ["--env", n]), "--timeout", timeout],
+                requestCustom(request, timeoutMillis),
+              )
+            }
+            if (customFlags.length > 0) {
+              return yield* new UsageError({ message: "--host, --allow, --ask, --deny, --inject and --label go with scro key request custom: a preset's key takes its preset's hosts and rules" })
+            }
             const byIds = release.length > 0 || targets.length > 1 || (permission.length === 0 && env.length === 0 && !presetSet.has(first))
             if (byIds) {
               if (permission.length > 0 || env.length > 0) {
@@ -2418,10 +2497,14 @@ const makeRequestKeyCommand = <const Name extends string>(name: Name, argvPrefix
       ),
   ).pipe(
     Command.withDescription(
-      "Ask the person for a key of a preset, or for stored credential ids (with optional --release at one tap). Exit 0 as asked, 2 not yet, 3 decided otherwise, 1 error.",
+      "Ask the person for a key of a preset, for a key of a service with no preset (custom), or for stored credential ids (with optional --release at one tap). Exit 0 as asked, 2 not yet, 3 rejected or decided otherwise, 1 error.",
     ),
     Command.withExamples([
       { command: "scro key request deepseek", description: "Ask for a DeepSeek key" },
+      {
+        command: "scro key request custom --host api.example.com --allow 'GET api.example.com/v1/**' --inject bearer --env EXAMPLE_API_KEY --label Example",
+        description: "Ask for a key of a service with no preset; the person reviews its hosts and rules, then pastes it on the vault page",
+      },
       {
         command: "scro key request hetzner-cloud-k3n9x2ab tailscale-p4m7c2xd --release hetzner-cloud tailscale",
         description: "Swap credentials on this machine's token at one tap",
@@ -2616,7 +2699,7 @@ const keyPresetsCommand = Command.make("presets", {}, () =>
 
 const keyCommand = Command.make("key").pipe(
   Command.withDescription(
-    "Manage vaulted credentials: list lists this token's keys, presets lists the presets add takes, add sends a new key, add-batch sends several for one tap, replace rotates a stored key in place, request asks the person for a key or stored credential ids, names asks to change placeholder names, rules proposes route-rule changes, release takes keys off this token, import moves local keys into the vault.",
+    "Manage vaulted credentials: list lists this token's keys, presets lists the presets add takes, add sends a new key, add-batch sends several for one tap, replace rotates a stored key in place, request asks the person for a key or stored credential ids, names asks to change placeholder names, rules proposes route-rule changes, release asks to take keys off this token, delete asks to delete a stored credential for good, import moves local keys into the vault.",
   ),
   Command.withSubcommands([
     keyListCommand,
@@ -2628,6 +2711,7 @@ const keyCommand = Command.make("key").pipe(
     keyNamesCommand,
     keyRulesCommand,
     keyReleaseCommand,
+    keyDeleteCommand,
     keyImportCommand,
   ]),
 )

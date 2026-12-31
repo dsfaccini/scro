@@ -24,8 +24,12 @@ export const sentence = (message: string) => {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}${text.endsWith(".") ? "" : "."}`
 }
 
+/** Where the person reviews a request: its link, or the vault page's list when the proxy process knows no vault origin. */
+export const reviewLink = (url: string | undefined) =>
+  url === undefined || url === "" ? "They review it under Waiting on the vault page." : `Give them this link: ${e(url)}`
+
 /** The token uses a credential of the preset now: `scro setup env`, then what the agent does next. */
-const answered = (result: typeof RequestResult.Type) =>
+export const answered = (result: typeof RequestResult.Type) =>
   Effect.gen(function* () {
     const id = e(result.credential_id)
     if (result.env.length === 0) {
@@ -146,6 +150,10 @@ export const requestCredentials = (
       (until) => `Not decided yet. The request stays open until ${until}. Run the same command again to keep waiting.`,
     )
     if (typeof result === "number") return result
+    if (result.rejected === true) {
+      yield* say("The person rejected the change. Nothing changed.")
+      return 3
+    }
     const list = result.credentials ?? []
     const agent = e(result.agent_id ?? "this token")
     const done = yield* setupEnv()
@@ -173,7 +181,7 @@ export const requestCredentials = (
   })
 
 /**
- * Reads a request's result every 2 s until it is answered, `timeoutMillis` passes (exit 2, after
+ * Reads a request's result every 2 s until it is answered, decided or rejected, `timeoutMillis` passes (exit 2, after
  * `notYet` with the request's end) or it closes (exit 1).
  */
 export const waitAnswered = (
@@ -195,7 +203,7 @@ export const waitAnswered = (
         client.call("POST", keyPaths.requestResult, RequestResult, { noNonce: true, body: { request_id: asked.request_id } }),
       )
       if (Result.isSuccess(answer)) {
-        if (answer.success.state === "answered" || answer.success.state === "decided") return answer.success
+        if (answer.success.state !== "asked") return answer.success
         expiresAt = answer.success.expires_at
       } else if (answer.failure.error === "vault_locked") {
         yield* say("The request closed: the vault locked. Ask again once it is unlocked.")

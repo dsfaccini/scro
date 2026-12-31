@@ -50,6 +50,9 @@ const (
 	RequestChange     = "change"
 	RequestNames      = "names"
 	RequestRules      = "rules"
+	RequestRelease    = "release"
+	RequestCustom     = "custom"
+	RequestDelete     = "delete"
 )
 
 // Machine offer outcomes.
@@ -78,7 +81,7 @@ const (
 // its map; an unknown key is dropped before it reaches the answer.
 var (
 	RecoveryTransitions  = []string{RecoveryStarted, RecoveryActivated, RecoveryCancelled, RecoveryRevoked}
-	RequestKinds         = []string{RequestPlain, RequestSecretPage, RequestNamed, RequestChange, RequestNames, RequestRules}
+	RequestKinds         = []string{RequestPlain, RequestSecretPage, RequestNamed, RequestChange, RequestNames, RequestRules, RequestRelease, RequestCustom, RequestDelete}
 	BatchOutcomes        = []string{"stored", "rejected", "closed"}
 	MachineOfferOutcomes = []string{MachineOfferAccepted, MachineOfferDismissed}
 	SearchConsoleModes   = []string{SearchConsoleRead, SearchConsoleWrite, SearchConsoleAuthorizedUser}

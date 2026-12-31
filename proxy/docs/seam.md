@@ -1316,10 +1316,13 @@ Authorization: Bearer {seam secret}
   `preset` and `title` are its credential's preset's. A rules request, an
   agent's ask to change a credential's route rules (`scro key rules propose`),
   is a `credential_request` with `"rules": true`, absent otherwise, whose
-  `preset` and `title` are its credential's preset's (or `custom`). A credential change
+  `preset` and `title` are its credential's preset's (or `custom`). A delete
+  request (`scro key delete`) is a `credential_request` with `"delete": true`,
+  absent otherwise, whose `preset` and `title` are its credential's preset's;
+  it never carries the agent's reason. A credential change
   request (`docs/design/credential-prompts.md` §3) is a `credential_request`
   with integer `add` and `remove` counts instead of `preset` and `title` (no
-  credential ids). No other member: no
+  credential ids); a credential release has `add` 0. No other member: no
   sealed bytes, token id, credential id, placeholder name or agent address.
 - A `passkey_offer` comes first: the passkey offer the vault page's
   Passkeys view lists, once possessed and while open, on a proxy process

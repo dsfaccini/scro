@@ -363,6 +363,10 @@ type tokenSetCredentialsAction struct {
 	// Request is the credential request id this change answers, omitted when
 	// not from a request (docs/design/credential-prompts.md §5.3).
 	Request webauthn.Base64URL `json:"request,omitempty"`
+	// Stamp is the token stamp the page read before it built the list, with
+	// Request alone: the list replaces the stored one, so a token that changed
+	// since is refused.
+	Stamp string `json:"stamp,omitempty"`
 }
 
 // credentialSetFolderAction moves the credentials ids names into folder; ""
@@ -1508,6 +1512,14 @@ func (a *tokenSetCredentialsAction) check(limits) error {
 	}
 	if len(a.Request) > 0 && len(a.Request) != keybox.IDSize {
 		return errors.New("request must be a 16-byte credential request id")
+	}
+	// An audit log may hold a request without a stamp, from an earlier version;
+	// the commit refuses a new one.
+	if a.Stamp != "" && len(a.Request) == 0 {
+		return errors.New("stamp goes with request")
+	}
+	if a.Stamp != "" && !tokenStampPattern.MatchString(a.Stamp) {
+		return errors.New("stamp must be 32 lowercase hex digits")
 	}
 	return checkCredentialIDs(a.Credentials)
 }

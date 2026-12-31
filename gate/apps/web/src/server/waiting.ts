@@ -182,6 +182,7 @@ export const proxyItems = (sources: ProxySources, now: number): ProxyPart => {
           title: notice.title,
           names: notice.names === true,
           ...(notice.rules === true ? { rules: true } : {}),
+          ...(notice.delete === true ? { delete: true } : {}),
           expiresAt,
         })
       }
@@ -284,6 +285,9 @@ export const waitingSummary = Effect.gen(function* () {
     }
     for (const a of yield* bundlesOpt.value.listPendingActivations) {
       if (a.deadline > now) bundleWaiting.push({ kind: "bundle_activate", id: waitingId.bundleActivate(a.id), agentId: a.agentId, at: a.createdAt })
+    }
+    for (const r of yield* bundlesOpt.value.listPendingRemovals) {
+      if (r.deadline > now) bundleWaiting.push({ kind: "bundle_remove", id: waitingId.bundleRemove(r.id), agentId: r.agentId, at: r.createdAt })
     }
   }
   const entries = orderWaiting<Entry>(

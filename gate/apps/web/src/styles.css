@@ -2046,7 +2046,7 @@ a.list-row:active .queue-action {
   align-self: flex-start;
 }
 
-/* The Now page (C226): each row is one sentence, which opens its details; its end line under it, its one button beside it. */
+/* The Now page (C226): each row is one sentence, which opens its details; its end line under it, its one button beside it. Keep template stands under the text. */
 .now-details > summary {
   position: relative;
   display: flex;

@@ -41,6 +41,7 @@ var RelayNames = []string{
 	"audit_export.begin", "audit_export.finish",
 	"bundle_template.begin", "bundle_template.finish",
 	"bundle_activate.begin", "bundle_activate.finish",
+	"bundle_remove.begin", "bundle_remove.finish",
 	"signin.begin", "signin.finish",
 	"settings.skip_approval_done",
 }

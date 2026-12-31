@@ -392,6 +392,7 @@ describe("scro run", () => {
           ["bundle", "show", "demo"],
           ["bundle", "request", "demo"],
           ["bundle", "revoke", "demo"],
+          ["bundle", "delete", "demo", "--reason", "unused"],
           ["vault", "wait"],
           ["key", "list"],
           ["branch", "unfreeze", "o/r#1"],

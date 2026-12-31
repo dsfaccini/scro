@@ -10,11 +10,17 @@
 - When no preset covers the service, scro still holds its key as a custom
   credential, however the service takes it: as a bearer token, `token`,
   Basic auth, a header of its own name or a query parameter, and as several
-  values, such as an API key and an app key. `scro key request` takes
-  presets only, so give the person the `scro key add custom` command for
-  their computer (`references/commands.md`), with the hosts, the narrowest allow rules
-  and the placeholder name the task needs.
-- For a service that needs several values, or takes its key in the URL, name
+  values, such as an API key and an app key.
+- For one key sent as a bearer token, `token`, Basic auth or a header, ask
+  with the hosts, the narrowest allow rules and the placeholder name the task
+  needs:
+  `scro key request custom --host api.example.com --allow 'GET api.example.com/v1/**' --inject 'header x-api-key' --env EXAMPLE_API_KEY --label Example`.
+  Add `--ask` for a call the person should approve each time and `--deny` for
+  one the key must never make. The person reviews all of it in red, pastes the
+  key on the vault page and signs it once.
+- For a service that needs several values, or takes its key in the URL,
+  `scro key request custom` does not work. Give the person the
+  `scro key add custom` command for their computer. Name
   each value with `--field` and each place with `--inject`:
   `scro key add custom --label search --host api.example.com --allow 'GET api.example.com/v1/**' --field 'app_key secret env=EXAMPLE_APP_KEY' --inject 'query apikey <- app_key'`.
   Use a header when the service takes one: a URL reaches the service's logs,
@@ -50,11 +56,22 @@
 - Run `scro key list` (or `scro whoami`) to see which credential ids this
   machine's token currently uses, along with their services, labels and
   placeholder names.
-- When you no longer need a credential on this machine's token, drop it
-  yourself with `scro key release CREDENTIAL_ID_OR_PRESET ...`. It takes
-  effect immediately with no passkey tap and rewrites the env file. If a
-  later call fails with a message that names a credential you released, ask
-  for it back with `scro key request CREDENTIAL_ID`.
+- To run one command with fewer credentials, use
+  `scro run --only CREDENTIAL_ID -- COMMAND`. It asks no one and leaves other
+  agents alone.
+- When no agent on this machine needs a credential any more, run
+  `scro key release CREDENTIAL_ID_OR_PRESET ...`. The person approves it with
+  a passkey, since every agent that uses this token loses it. Exit 0:
+  released, and the env file is rewritten. Exit 2: not decided yet; run it
+  again to keep waiting. Exit 3: the person rejected it or kept some; do not
+  ask again. If a later call fails with a message that names a released
+  credential, ask for it back with `scro key request CREDENTIAL_ID`.
+- When nothing anywhere needs a stored credential any more, such as after you
+  moved a service to a new key, propose deleting it for good:
+  `scro key delete CREDENTIAL_ID --reason 'replaced by openai-p4m7c2xd'`. The
+  person reads your reason and every machine that uses it. Exit 0: deleted.
+  Exit 2: not decided yet; the same command reads the answer. Exit 3: the
+  person kept it; do not ask again unless something changed.
 - When you know the stored credential id(s) this machine's token needs added
   (and optionally dropped at the same time), run
   `scro key request CREDENTIAL_ID ... [--release ID_OR_PRESET ...]`. It opens
@@ -76,8 +93,8 @@
   characters never takes an encoded `/`: `/@scope*` does not cover
   `/@scope%2fname`, the form npm sends to publish a scoped package.
 - Never write the person step-by-step instructions for clicking through the
-  vault page to tick or untick credentials: run `scro key release` to drop
-  them, or `scro key request` to send a one-tap prompt.
+  vault page to tick or untick credentials: run `scro key release` to ask
+  to drop them, or `scro key request` to send a one-tap prompt.
 
 ## Move this machine's keys with scro key import
 

@@ -100,6 +100,10 @@ describe("key notices, from one poll", () => {
       title: "Mac asks to change its credentials",
       body: "Add 3, remove 2 on the vault page.",
     })
+    assert.deepStrictEqual(keyNoticeText({ ...change, add: 0, remove: 1 }), { title: "Mac asks to release a credential", body: "Review it on the vault page." })
+    assert.deepStrictEqual(keyNoticeText({ ...change, add: 0, remove: 2 }), { title: "Mac asks to release 2 credentials", body: "Review it on the vault page." })
+    const deletion: KeyNotice = { kind: "credential_request", id: "R5".padEnd(22, "A"), preset: "deepseek", title: "DeepSeek", agent_id: "buildbox", token_label: "", expires_at: "2026-11-26T13:14:00Z", delete: true }
+    assert.deepStrictEqual(keyNoticeText(deletion), { title: "buildbox asks to delete a DeepSeek key", body: "Review it on the vault page." })
     assert.deepStrictEqual(keyNoticeText(passkeyOffer("P1")), {
       title: "A passkey offer waits",
       body: "Code 0584 9215. Add it on the vault page if the offer printed this code.",

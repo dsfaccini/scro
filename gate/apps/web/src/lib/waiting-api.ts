@@ -52,6 +52,8 @@ export const WaitingItem = Schema.Union([
     names: Schema.Boolean,
     /** A rules request from `scro key rules propose`: proposed allow/ask/deny rule changes for a stored key. */
     rules: Schema.optionalKey(Schema.Boolean),
+    /** A delete request from `scro key delete`: a stored key to delete for good. */
+    delete: Schema.optionalKey(Schema.Boolean),
     /** A change-by-ids request from `scro key request ID... [--release ...]` (docs/design/credential-prompts.md §5.2). */
     change: Schema.optionalKey(Schema.Struct({ add: Schema.Int, remove: Schema.Int })),
     expiresAt: Schema.Number,
@@ -91,6 +93,19 @@ export const WaitingItem = Schema.Union([
     memberCount: Schema.Int,
     gates: Schema.Array(Schema.String),
     highImpact: Schema.Boolean,
+    displayHint: Schema.NullOr(Schema.String),
+  }),
+  /** An agent's pending request to remove a bundle template (`docs/design/grant-bundles.md`). */
+  Schema.Struct({
+    kind: Schema.Literal("bundle_remove"),
+    ...item,
+    removalId: Schema.String,
+    templateName: Schema.String,
+    templateVersion: Schema.Int,
+    /** The agent's words. */
+    reason: Schema.String,
+    /** The active bundles the removal ends. */
+    activeCount: Schema.Int,
     displayHint: Schema.NullOr(Schema.String),
   }),
   /** A capability token at an expiry alert, or expired. `label` is `""` for none. */
@@ -192,6 +207,7 @@ export const waitingId = {
   auditExport: (id: string) => `audit-export:${id}`,
   bundleTemplate: (id: string) => `bundle-template:${id}`,
   bundleActivate: (id: string) => `bundle-activate:${id}`,
+  bundleRemove: (id: string) => `bundle-remove:${id}`,
   token: (token: { readonly id: string; readonly expires_at: string }, stage: TokenStage) => `token:${token.id}@${token.expires_at}:${stage}`,
   locked: (since: string) => `vault:locked@${since}`,
   window: (endsAt: string) => `vault:window@${endsAt}`,

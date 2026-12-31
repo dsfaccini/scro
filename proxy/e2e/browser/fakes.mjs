@@ -504,6 +504,9 @@ function begin(name, body) {
   if (name === "bundle_template.begin") {
     return body.proposal_id === "bdp_BBBBBBBBBBBBBBBBBBBBBB" ? structuredClone(cases["bundle-template-v1"].model) : null;
   }
+  if (name === "bundle_remove.begin") {
+    return body.removal_id === "bdr_CCCCCCCCCCCCCCCCCCCCCC" ? structuredClone(cases["bundle-remove"].model) : null;
+  }
   if (name === "bundle_activate.begin") {
     return body.activation_id === "bda_AAAAAAAAAAAAAAAAAAAAAA" ? structuredClone(cases["bundle-activate"].model) : null;
   }
@@ -586,6 +589,10 @@ async function finish(name, body) {
     const s = c.model.summary;
     if ((s.loosens || s.too_large || c.model.base === null) && body.confirm_loosening !== true) return [409, { error: "loosening_unconfirmed", message: "this version needs the loosening confirm" }];
     return [200, { ok: true, version: c.model.base === null ? 1 : c.model.base.version + 1 }];
+  }
+  if (name === "bundle_remove.finish") {
+    const { templateName, templateVersion } = JSON.parse(c.model.signed.change);
+    return [200, { ok: true, name: templateName, version: templateVersion, ended: 1 }];
   }
   if (name === "signin.finish") {
     const code = newID();

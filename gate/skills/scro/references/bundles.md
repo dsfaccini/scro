@@ -27,9 +27,9 @@ itself.
 5. Run `scro bundle revoke bda_…` as soon as the task is done or abandoned.
    It ends all the grants of that activation. Do not leave them to expire.
 6. When nobody will need the template again in the same or a similar form,
-   ask the person to remove it: **Remove** on the gate app's `/bundles` page.
-   Only the person can remove a template. Remove one you proposed for a
-   single task the same day.
+   run `scro bundle delete NAME --reason 'migration finished'`. The person
+   removes it with one tap or keeps it. When they keep it, do not ask again.
+   Ask the same day for a template you proposed for a single task.
 
 A request waits 1 hour for the person, a proposal 24 hours. Ask for less than
 the template allows with `--minutes N`, `--uses N` or

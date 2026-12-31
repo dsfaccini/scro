@@ -2,11 +2,13 @@ package admin_test
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/dsfaccini/scro/proxy/internal/admin"
+	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/audit"
 	"github.com/dsfaccini/scro/proxy/internal/keybox"
 	"github.com/dsfaccini/scro/proxy/internal/store"
@@ -30,79 +32,230 @@ func putSimpleCred(t *testing.T, e *env, vaultKey []byte, signer *softpasskey.Cr
 	e.mustAct(a, signer, nil, map[string]any{"ciphertext": webauthn.Base64URL(ct)})
 }
 
-// TestReleaseCredentials covers credential releases without a passkey tap
-// (docs/design/credential-prompts.md §4): unlocked only, keeps record and
-// state MACs, writes token.release_credentials, leaves other tokens untouched,
-// and locks the vault if audit append fails.
-func TestReleaseCredentials(t *testing.T) {
+// openRequest is the path of the credential request r on the vault page's API,
+// and its id as an action names it.
+func openRequest(r keybox.Request, err error) (path, id string) {
+	if err != nil {
+		panic(err)
+	}
+	id = base64.RawURLEncoding.EncodeToString(r.ID)
+	return "/v1/credential-requests/" + id, id
+}
+
+// tokenStamp is the stamp of the token id as the vault page reads it now.
+func tokenStamp(t *testing.T, e *env, id string) string {
+	t.Helper()
+	_, resp := e.do("GET", "/v1/tokens", nil)
+	for _, v := range resp["tokens"].([]any) {
+		if tok := v.(map[string]any); tok["id"] == id {
+			return tok["stamp"].(string)
+		}
+	}
+	t.Fatalf("no token %s", id)
+	return ""
+}
+
+// TestReleaseRequest covers a release (docs/design/credential-prompts.md §4):
+// the request alone changes nothing, a rejected one can no longer be signed,
+// and a signed one is remembered for the refusal message.
+func TestReleaseRequest(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	hp := e.runHappyPath()
 	first := hp.second
 	putSimpleCred(t, e, hp.vaultKey, first.cred, "openai", "api.openai.com", "sk-openai-test-secret-012345")
-	putSimpleCred(t, e, hp.vaultKey, first.cred, "tailscale", "api.tailscale.com", "tskey-api-test-secret-012345")
+	tokID := e.mintFor(first, "agent-one", "github-main", "openai")
+	sender := keybox.Sender{AgentID: "agent-one", TokenID: tokID, AgentAddr: "127.0.0.1"}
 
-	minted1 := e.mustAct(map[string]any{
-		"kind": admin.KindTokenMint, "agent_id": "agent-one",
-		"credentials": []string{"github-main", "openai", "tailscale"}, "source_cidrs": []string{"127.0.0.1/32"}, "ttl_s": 3600,
-	}, first.cred, nil, nil)
-	id1, _, _ := store.ParseToken(minted1["token"].(string))
-	minted2 := e.mustAct(map[string]any{
-		"kind": admin.KindTokenMint, "agent_id": "agent-two",
-		"credentials": []string{"github-main", "tailscale"}, "source_cidrs": []string{"127.0.0.1/32"}, "ttl_s": 3600,
-	}, first.cred, nil, nil)
-	id2, _, _ := store.ParseToken(minted2["token"].(string))
-
-	// Locked vault refuses without changing anything.
-	e.mustAct(map[string]any{"kind": admin.KindVaultLock}, first.cred, nil, nil)
-	if _, _, _, err := e.h.ReleaseCredentials(id1, "127.0.0.1", []string{"tailscale"}); err != vault.ErrLocked {
-		t.Fatalf("locked release err = %v, want vault.ErrLocked", err)
+	req, _, err := e.keys.AskCredentials(nil, []string{"openai"}, sender)
+	path, id := openRequest(req, err)
+	if status, view := e.do("GET", path, nil); status != 200 || view["answered"] != false || !reflect.DeepEqual(view["release"], []any{"openai"}) {
+		t.Fatalf("GET request = %d %v", status, view)
 	}
-	e.unlock(first, 600)
+	if tok, _ := e.store.Token(tokID); !reflect.DeepEqual(tok.Credentials, []string{"github-main", "openai"}) {
+		t.Fatalf("an undecided release changed the token: %v", tok.Credentials)
+	}
+	action := setCredentials(tokID, "github-main")
+	action["request"] = id
+	status, resp := e.act(action, first.cred, nil, nil)
+	wantError(t, "a request with no stamp", status, resp, 400, "bad_request")
+	action["stamp"] = tokenStamp(t, e, tokID)
 
-	seq := e.store.Snapshot().StateSeq
-	rel, notUsed, rem, err := e.h.ReleaseCredentials(id1, "198.51.100.7", []string{"tailscale", "openai", "nonexistent"})
+	if status, resp := e.do("DELETE", path, nil); status != 200 {
+		t.Fatalf("reject = %d %v", status, resp)
+	}
+	status, resp = e.do("DELETE", path, nil)
+	wantError(t, "rejected twice", status, resp, 409, "request_decided")
+	if _, resp := e.do("GET", "/v1/credential-requests", nil); len(resp["requests"].([]any)) != 0 {
+		t.Fatalf("a rejected request still waits: %v", resp)
+	}
+	status, resp = e.act(action, first.cred, nil, nil)
+	wantError(t, "signing a rejected request", status, resp, 409, "request_decided")
+	if got := e.keys.ReleasesFor(tokID); len(got) != 0 {
+		t.Fatalf("a rejected release was recorded: %v", got)
+	}
+
+	// The same ask again reads the rejection; it opens no second request.
+	again, created, err := e.keys.AskCredentials(nil, []string{"openai"}, sender)
+	if _, againID := openRequest(again, err); created || againID != id || again.State != keybox.RequestRejected {
+		t.Fatalf("asked again: created %v, %+v", created, again)
+	}
+
+	// A token that changed since the page read it refuses the stale list,
+	// which would put back or drop what changed.
+	req, _, err = e.keys.AskCredentials(nil, []string{"github-main"}, sender)
+	_, id = openRequest(req, err)
+	stale := setCredentials(tokID, "openai")
+	stale["request"], stale["stamp"] = id, tokenStamp(t, e, tokID)
+	putSimpleCred(t, e, hp.vaultKey, first.cred, "extra", "api.extra.example", "sk-extra-test-secret-0123456")
+	e.mustAct(setCredentials(tokID, "github-main", "openai", "extra"), first.cred, nil, nil)
+	status, resp = e.act(stale, first.cred, nil, nil)
+	wantError(t, "a stale list", status, resp, 409, "token_changed")
+
+	fresh := setCredentials(tokID, "openai", "extra")
+	fresh["request"], fresh["stamp"] = id, tokenStamp(t, e, tokID)
+	e.mustAct(fresh, first.cred, nil, nil)
+	if tok, _ := e.store.Token(tokID); !reflect.DeepEqual(tok.Credentials, []string{"openai", "extra"}) {
+		t.Fatalf("after the release: %v", tok.Credentials)
+	}
+	if got := e.keys.ReleasesFor(tokID); len(got) != 1 || got[0].CredentialID != "github-main" {
+		t.Fatalf("releases = %v", got)
+	}
+}
+
+// TestDeleteRequest covers a delete request (docs/design/credential-prompts.md
+// §5.7): it carries the agent's reason, changes nothing until credential.delete
+// is signed, and is decided by it.
+func TestDeleteRequest(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	hp := e.runHappyPath()
+	first := hp.second
+	putSimpleCred(t, e, hp.vaultKey, first.cred, "openai", "api.openai.com", "sk-openai-test-secret-012345")
+	tokID := e.mintFor(first, "agent-one", "github-main")
+	other := e.mintFor(first, "agent-two", "openai")
+	req, _, err := e.keys.AskDelete("openai", "openai", "replaced by openai-2", keybox.Sender{AgentID: "agent-one", TokenID: tokID, AgentAddr: "127.0.0.1"})
+	path, _ := openRequest(req, err)
+	if status, view := e.do("GET", path, nil); status != 200 || view["answered"] != false || view["delete_of"] != "openai" || view["reason"] != "replaced by openai-2" {
+		t.Fatalf("GET request = %d %v", status, view)
+	}
+	del := map[string]any{"kind": admin.KindCredentialDelete, "id": "openai"}
+	// A tap open on one device cannot delete what the person kept on another.
+	kept, _, err := e.keys.AskDelete("openai", "openai", "a first reason", keybox.Sender{AgentID: "agent-two", TokenID: other, AgentAddr: "127.0.0.1"})
+	keptPath, keptID := openRequest(kept, err)
+	if status, resp := e.do("DELETE", keptPath, nil); status != 200 {
+		t.Fatalf("reject = %d %v", status, resp)
+	}
+	status, resp := e.act(del, first.cred, nil, map[string]any{"request": keptID})
+	wantError(t, "deleting for a rejected request", status, resp, 409, "request_decided")
+	// A request for another credential or another kind is refused as not_found.
+	otherDel, _, err := e.keys.AskDelete("github-main", "github", "wrong target", keybox.Sender{AgentID: "agent-one", TokenID: tokID, AgentAddr: "127.0.0.1"})
+	_, otherDelID := openRequest(otherDel, err)
+	status, resp = e.act(del, first.cred, nil, map[string]any{"request": otherDelID})
+	wantError(t, "deleting with another credential's request", status, resp, 404, "not_found")
+	_, id := openRequest(req, nil)
+	e.mustAct(del, first.cred, nil, map[string]any{"request": id})
+	if tok, _ := e.store.Token(other); len(tok.Credentials) != 0 {
+		t.Fatalf("agent-two still lists %v", tok.Credentials)
+	}
+	if status, view := e.do("GET", path, nil); status != 200 || view["answered"] != true || view["decided"] != true {
+		t.Fatalf("GET decided request = %d %v", status, view)
+	}
+	if r, ok := e.keys.DeletedFor(tokID, "openai"); !ok || r.State != keybox.Decided {
+		t.Fatalf("DeletedFor = %+v %v", r, ok)
+	}
+	status, resp = e.do("DELETE", path, nil)
+	wantError(t, "rejecting a decided request", status, resp, 409, "request_decided")
+}
+
+// TestRejectRequestKinds: a request for a preset's key cannot be rejected,
+// since the CLI that asks one reads no rejection; a custom request can.
+func TestRejectRequestKinds(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	hp := e.runHappyPath()
+	tokID := e.mintFor(hp.second, "agent-one", "github-main")
+	sender := keybox.Sender{AgentID: "agent-one", TokenID: tokID, AgentAddr: "127.0.0.1"}
+	plain, _, err := e.keys.Ask("tailscale", "", nil, sender)
+	path, _ := openRequest(plain, err)
+	status, resp := e.do("DELETE", path, nil)
+	wantError(t, "rejecting a preset request", status, resp, 404, "not_found")
+	custom, _, err := e.keys.AskCustom(keybox.CustomProposal{Hosts: []string{"api.example.com"}, Label: "Example"}, []string{"EXAMPLE_API_KEY"}, sender)
+	path, _ = openRequest(custom, err)
+	status, view := e.do("GET", path, nil)
+	proposal, ok := view["custom"].(map[string]any)
+	if status != 200 || !ok || !reflect.DeepEqual(proposal["hosts"], []any{"api.example.com"}) || proposal["label"] != "Example" {
+		t.Fatalf("GET custom request = %d %v", status, view)
+	}
+	if status, resp := e.do("DELETE", path, nil); status != 200 {
+		t.Fatalf("reject = %d %v", status, resp)
+	}
+	if status, view := e.do("GET", path, nil); status != 200 || view["rejected"] != true || view["answered"] != true {
+		t.Fatalf("GET rejected request = %d %v", status, view)
+	}
+}
+
+// TestCustomRequestDecideAndKindCheck verifies that credential.add naming a
+// custom request refuses non-custom request ids, transitions the custom
+// request out of Asked (freeing its open slot and stopping later rejection),
+// and marks it answered in the vault view even when stored without the asking
+// token ticked.
+func TestCustomRequestDecideAndKindCheck(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	hp := e.runHappyPath()
+	first := hp.second
+	tokID := e.mintFor(first, "agent-one", "github-main")
+	sender := keybox.Sender{AgentID: "agent-one", TokenID: tokID, AgentAddr: "127.0.0.1"}
+
+	allow := []allowlist.Rule{{Host: "api.example.com", Methods: []string{"GET"}, Path: "/v1/app-*"}}
+	inject := []store.Injection{{Host: "api.example.com", Scheme: store.SchemeBearer}}
+	custom, _, err := e.keys.AskCustom(keybox.CustomProposal{
+		Hosts: []string{"api.example.com"}, Allow: allow, Inject: inject, Label: "Example",
+	}, []string{"EXAMPLE_API_KEY"}, sender)
+	path, reqID := openRequest(custom, err)
+
+	delReq, _, err := e.keys.AskDelete("github-main", "github", "old", sender)
+	_, delReqID := openRequest(delReq, err)
+
+	const credID = "custom-c1234567"
+	enc, ct, err := vault.SealToKey(e.sealKey(), vault.AddInfo(credID), []byte("example-secret-value-012345"))
 	if err != nil {
-		t.Fatalf("ReleaseCredentials: %v", err)
+		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(rel, []string{"openai", "tailscale"}) || !reflect.DeepEqual(notUsed, []string{"nonexistent"}) || !reflect.DeepEqual(rem, []string{"github-main"}) {
-		t.Fatalf("rel=%v notUsed=%v rem=%v", rel, notUsed, rem)
+	sum := vault.SealedSHA256(enc, ct)
+	add := map[string]any{
+		"kind": admin.KindCredentialAdd, "id": credID, "sealed_sha256": hex.EncodeToString(sum[:]),
+		"allow": allow, "deny": []allowlist.Rule{}, "inject": inject, "gate": "", "group": "",
+		"env": []string{"EXAMPLE_API_KEY"}, "placeholder": "scro-" + credID, "label": "Example",
 	}
-	tok1, _ := e.store.Token(id1)
-	if !reflect.DeepEqual(tok1.Credentials, []string{"github-main"}) || store.CheckTokenMAC(e.vault, tok1) != nil || e.store.Snapshot().StateSeq != seq+1 {
-		t.Fatalf("tok1=%+v seq=%d (was %d)", tok1, e.store.Snapshot().StateSeq, seq)
-	}
-	// Other token stays untouched.
-	tok2, _ := e.store.Token(id2)
-	if !reflect.DeepEqual(tok2.Credentials, []string{"github-main", "tailscale"}) {
-		t.Fatalf("tok2 changed: %+v", tok2.Credentials)
-	}
-	// Audit log verifies with the token.release_credentials record.
-	if _, _, err := audit.Verify(filepath.Join(e.dir, "audit.jsonl")); err != nil {
-		t.Fatalf("audit.Verify: %v", err)
-	}
-	// Releasing nothing writes no state bump or audit record.
-	seq = e.store.Snapshot().StateSeq
-	rel, notUsed, rem, err = e.h.ReleaseCredentials(id1, "198.51.100.7", []string{"tailscale"})
-	if err != nil || len(rel) != 0 || !reflect.DeepEqual(notUsed, []string{"tailscale"}) || !reflect.DeepEqual(rem, []string{"github-main"}) {
-		t.Fatalf("noop release = rel=%v notUsed=%v rem=%v err=%v", rel, notUsed, rem, err)
-	}
-	if e.store.Snapshot().StateSeq != seq {
-		t.Fatalf("noop release bumped state_seq to %d", e.store.Snapshot().StateSeq)
-	}
+	sealed := map[string]any{"enc": webauthn.Base64URL(enc), "ciphertext": webauthn.Base64URL(ct)}
 
-	// Failed audit append locks the vault and leaves the token unchanged.
-	e.audit.Close()
-	if _, _, _, err := e.h.ReleaseCredentials(id1, "198.51.100.7", []string{"github-main"}); err == nil {
-		t.Fatal("release with broken audit succeeded")
+	// Passing a delete request id to credential.add fails closed.
+	status, resp := e.act(add, first.cred, nil, map[string]any{"sealed": sealed, "request": delReqID})
+	wantError(t, "adding with a delete request id", status, resp, 404, "not_found")
+
+	// Storing for no tokens still decides the custom request, freeing its slot and stopping later rejection.
+	e.mustAct(add, first.cred, nil, map[string]any{"sealed": sealed, "request": reqID})
+	if status, view := e.do("GET", path, nil); status != 200 || view["answered"] != true || view["decided"] != true {
+		t.Fatalf("GET decided custom request = %d %v", status, view)
 	}
-	if e.vault.State() != vault.Locked {
-		t.Fatalf("vault state = %v, want Locked after failed audit append", e.vault.State())
+	status, resp = e.do("DELETE", path, nil)
+	wantError(t, "rejecting a decided custom request", status, resp, 409, "request_decided")
+	const credID2 = "custom-c2234567"
+	enc2, ct2, err := vault.SealToKey(e.sealKey(), vault.AddInfo(credID2), []byte("example-secret-value-987654"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	tok1, _ = e.store.Token(id1)
-	if !reflect.DeepEqual(tok1.Credentials, []string{"github-main"}) {
-		t.Fatalf("failed audit changed tok1: %+v", tok1.Credentials)
+	sum2 := vault.SealedSHA256(enc2, ct2)
+	add2 := map[string]any{
+		"kind": admin.KindCredentialAdd, "id": credID2, "sealed_sha256": hex.EncodeToString(sum2[:]),
+		"allow": allow, "deny": []allowlist.Rule{}, "inject": inject, "gate": "", "group": "",
+		"env": []string{"EXAMPLE_API_KEY"}, "placeholder": "scro-" + credID2, "label": "Example 2",
 	}
+	sealed2 := map[string]any{"enc": webauthn.Base64URL(enc2), "ciphertext": webauthn.Base64URL(ct2)}
+	status, resp = e.act(add2, first.cred, nil, map[string]any{"sealed": sealed2, "request": reqID})
+	wantError(t, "reusing a decided custom request", status, resp, 409, "request_decided")
 }
 
 // TestSetCredentialsRequestAndApprovesOnly covers Q3/Q5:
@@ -155,7 +308,7 @@ func TestSetCredentialsRequestAndApprovesOnly(t *testing.T) {
 	}
 	action := map[string]any{
 		"kind": admin.KindTokenSetCredentials, "id": tokID,
-		"credentials": []string{"tailscale"}, "request": reqB64,
+		"credentials": []string{"tailscale"}, "request": reqB64, "stamp": tokenStamp(t, e, tokID),
 	}
 	e.mustAct(action, first.cred, nil, nil)
 	// Second commit naming the same request is refused.

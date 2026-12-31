@@ -1,6 +1,7 @@
 /**
  * `bundle_template.begin` / `bundle_template.finish` and
- * `bundle_activate.begin` / `bundle_activate.finish`
+ * `bundle_activate.begin` / `bundle_activate.finish`, and
+ * `bundle_remove.begin` / `bundle_remove.finish`
  * (`docs/design/grant-bundles.md` §5, §7; `decisions/grant-bundles.md`).
  *
  * Security invariants:
@@ -11,7 +12,9 @@
  *   reads activation members strictly from the stored signed template bytes,
  *   and commits all minted grants + C243 replacements + settlements atomically
  *   through `linearizeRelayFinish`.
- * - Neither ceremony honors `skip_approval_done` / `auto_return`.
+ * - `bundle.remove` verifies any passkey (`verifiedSigner`), since it only
+ *   narrows; it binds `templateDigest` + `templateVersion`.
+ * - No ceremony here honors `skip_approval_done` / `auto_return`.
  */
 import {
   type BundleActivateModel,
@@ -22,7 +25,11 @@ import {
   type BundleTemplateModel,
   BundleTemplateSignedChange,
   BundleProposalId,
+  BundleRemovalId,
+  type BundleRemoveModel,
+  BundleRemoveSignedChange,
   bundleActivateView,
+  bundleRemoveView,
   bundleTemplateView,
   canonicalJson,
   contextLine,
@@ -757,6 +764,152 @@ export const bundleActivateFinish = vaultCall(
       }
       return result
     }),
+)
+
+const RemoveCeremony = Schema.fromJsonString(
+  Schema.Struct({
+    removalId: BundleRemovalId,
+    templateName: Schema.String,
+    templateVersion: Schema.Int,
+    templateDigest: Schema.String,
+    change: Schema.String,
+    nonce: Schema.String,
+  }),
+)
+
+const staleRemoval = (name: string, version: number) => `Bundle template ${name} v${version} was removed or replaced.`
+
+export const bundleRemoveBegin = vaultCall(Schema.Struct({ removal_id: BundleRemovalId }), ({ removal_id }) =>
+  Effect.gen(function* () {
+    const bundles = yield* GrantBundles
+    yield* bundles.expireOverdue
+    const found = yield* bundles.findRemoval(removal_id)
+    if (Option.isNone(found)) return yield* vaultError("not_found", "No such request to remove a bundle template.")
+    const removal = found.value
+    if (removal.status !== "pending") {
+      return yield* vaultError("not_pending", `This request to remove a bundle template is already ${removal.status}.`)
+    }
+    const template = yield* bundles.findActiveTemplate(removal.templateName)
+    if (
+      Option.isNone(template) ||
+      template.value.version !== removal.templateVersion ||
+      template.value.templateDigest !== removal.templateDigest
+    ) {
+      return yield* vaultError("template_stale", staleRemoval(removal.templateName, removal.templateVersion))
+    }
+    const { change, nonce } = yield* signableChange((n) => ({
+      kind: "bundle.remove",
+      version: 1,
+      removalId: removal.id,
+      templateName: removal.templateName,
+      templateVersion: removal.templateVersion,
+      templateDigest: removal.templateDigest,
+      agentId: removal.agentId,
+      reason: removal.reason,
+      nonce: n,
+    }))
+    if (Result.isFailure(Schema.decodeUnknownResult(Schema.fromJsonString(BundleRemoveSignedChange))(change))) {
+      return yield* vaultError("bad_request", "Bundle removal canonical change is invalid.")
+    }
+    const now = yield* Clock.currentTimeMillis
+    const activeCount = yield* bundles.countActiveActivationsForTemplate(removal.templateName, removal.templateVersion, now)
+    const machines = template.value.allowedAgents
+    // Six names of 64 characters fit one context line whole.
+    const machineLines = Array.from({ length: Math.ceil(machines.length / 6) }, (_, i) =>
+      contextLine("Machines that lose it", machines.slice(i * 6, i * 6 + 6).join(", "), "warning"),
+    )
+    const context: Array<ContextLine> = [
+      ...(activeCount === 0
+        ? []
+        : [contextLine("Ends now", `${activeCount} active ${activeCount === 1 ? "bundle" : "bundles"}, with every grant left in ${activeCount === 1 ? "it" : "them"}.`, "danger")]),
+      ...machineLines,
+      contextLine("Template", `${template.value.members.length} member ${template.value.members.length === 1 ? "action" : "actions"}`, "info"),
+      ...(removal.displayHint === null ? [] : [contextLine("Session label (untrusted)", revealInvisible(removal.displayHint), "info")]),
+    ]
+    const model: BundleRemoveModel = {
+      v: renderModelVersion,
+      gate: null,
+      ceremony: "bundle.remove",
+      signed: { change, nonce },
+      view: bundleRemoveView(),
+      context,
+    }
+    yield* checkedModel(model)
+    const ceremonyId = yield* (yield* Ceremonies).begin({
+      kind: "bundle-remove",
+      schema: RemoveCeremony,
+      data: {
+        removalId: removal.id,
+        templateName: removal.templateName,
+        templateVersion: removal.templateVersion,
+        templateDigest: removal.templateDigest,
+        change,
+        nonce,
+      },
+    })
+    return { ceremony_id: ceremonyId, model }
+  }),
+)
+
+export const bundleRemoveFinish = vaultCall(Schema.Struct({ ceremony_id: Id128, assertion: VaultAssertion }), (body) =>
+  Effect.gen(function* () {
+    const ceremony = yield* (yield* Ceremonies).take({ id: body.ceremony_id, kind: "bundle-remove", schema: RemoveCeremony })
+    if (Option.isNone(ceremony)) return yield* ceremonyGone
+    const data = ceremony.value
+    const signer = yield* verifiedSigner(body.assertion, changeChallenge(data.change))
+    const signature = JSON.stringify(body.assertion)
+    const now = yield* Clock.currentTimeMillis
+    const bundles = yield* GrantBundles
+    const sql = yield* SqlClient.SqlClient
+    const payloadJson = Result.getOrThrow(
+      canonicalJson({
+        change: data.change,
+        nonce: data.nonce,
+        removal_id: data.removalId,
+        signature,
+        signer: {
+          alg: signer.alg,
+          credential_id: signer.credentialId,
+          kind: signer.kind,
+          public_key: signer.publicKey,
+        },
+      }),
+    )
+    const Reply = Schema.Struct({ ok: Schema.Literal(true), name: Schema.String, version: Schema.Int, ended: Schema.Int })
+    return yield* linearizeRelayFinish({
+      relayName: "bundle_remove.finish",
+      ceremonyId: body.ceremony_id,
+      targetScope: `bundle_remove:${data.removalId}`,
+      signerCredentialId: signer.credentialId,
+      payloadJson,
+      payloadSha256: sha256Hex(payloadJson),
+      validatePrepareInTx: Effect.gen(function* () {
+        const template = yield* bundles.findActiveTemplate(data.templateName)
+        if (
+          Option.isNone(template) ||
+          template.value.version !== data.templateVersion ||
+          template.value.templateDigest !== data.templateDigest
+        ) {
+          return yield* vaultErrorToFence("template_stale", staleRemoval(data.templateName, data.templateVersion))
+        }
+        const removal = yield* bundles.findRemoval(data.removalId)
+        if (Option.isNone(removal) || removal.value.status !== "pending") {
+          return yield* vaultErrorToFence("not_pending", "This request to remove a bundle template is no longer pending.")
+        }
+      }),
+      applyEffect: bundles.commitRemoval({ removalId: data.removalId, signer, nonce: data.nonce, signature, now }).pipe(
+        sql.withTransaction,
+        Effect.catchTag("SqlError", Effect.die),
+        Effect.catchTag("BundleConflict", (err) =>
+          Effect.fail(vaultError(err.code === "template_stale" ? "template_stale" : "not_pending", err.message)),
+        ),
+        Effect.map((res) => ({ ok: true as const, name: data.templateName, version: data.templateVersion, ended: res.endedActivations })),
+      ),
+      serializeResult: JSON.stringify,
+      deserializeResult: (raw) => Schema.decodeUnknownSync(Reply)(JSON.parse(raw)),
+      mapFenceError,
+    })
+  }),
 )
 
 const vaultErrorToFence = (code: string, message: string): FenceError =>
