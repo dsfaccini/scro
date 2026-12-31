@@ -47,11 +47,17 @@ Other ways to run it:
 - **Coolify, Dokploy, CapRover, Kamal, Dokku, Elestio**: each runs on a VM
   of yours, and its own proxy holds 80 and 443. Follow `vm.md` on that VM
   instead.
+- **Laptop deployment**: `laptop.md`. Runs the proxy and gate processes on
+  your own Linux or macOS machine under a dedicated OS user (`scro` or
+  `_scro`) with private Unix-socket seams and whole-agent confinement
+  (`bwrap --unshare-net` on Linux, deny-default `system.sb` Seatbelt on
+  macOS).
 - **Not supported**: Cloudflare Workers and Containers, a TLS-terminating
   proxy or tunnel in front, Cloudflare One private networks, platforms that
   take only HTTP (Render, DigitalOcean App Platform, Heroku, Cloud Run and
   others), platforms without a disk for SQLite, platforms that stop idle
-  instances, and either process on a machine agents work on.
+  instances, and either process on an unconfined machine agents work on or on
+  an agent factory.
   `unsupported.md` says why.
 
 ## What every model needs
@@ -247,7 +253,7 @@ late custody transfer".
 
 ### An agent user on the scro VM
 
-A deviation from "Either process on a machine agents work on" (`unsupported.md`,
+A deviation from "Either process on an unconfined agent machine or agent factory" (`unsupported.md`,
 C127): pipe the agents' Ed25519 or ECDSA public keys into
 `sudo scro-host set-agent-key NAME`, which creates the user and records it in
 `deploy/.env`, then run `sudo scro-host install`. Agents then log into the

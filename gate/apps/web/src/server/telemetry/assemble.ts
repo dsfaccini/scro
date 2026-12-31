@@ -107,6 +107,8 @@ export const assembleReport = ({ installId, week, described, arch, config, count
     deployment: config.deployment ?? "other",
     network: config.hostNetwork ?? "unknown",
     gate_seam_secret_file: config.seamSecretFromFile ?? false,
+    ...(config.seamSocket !== undefined ? { gate_uds_seam: true } : {}),
+    ...(config.cookieFreeSession === true ? { gate_cookie_free_session: true } : {}),
     ...counts.settings,
     ntfy: config.ntfyUrl !== undefined,
     ntfy_token: config.ntfyToken !== undefined && Redacted.value(config.ntfyToken) !== "",

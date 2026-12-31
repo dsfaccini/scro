@@ -488,6 +488,7 @@ describe("laptop deployment unit renderers", () => {
       uiPort: 8444,
       mode: "magicdns",
     })
+    assert.include(magicGateSvc, "SCRO_GATE_DEPLOYMENT=laptop")
     assert.include(magicGateSvc, "SCRO_GATE_COOKIE_FREE_SESSION=true")
     assert.include(magicGateSvc, "SCRO_GATE_UI_ONLY=true")
     assert.include(magicGateSvc, "SCRO_GATE_TRUST_PROXY=false")
@@ -537,6 +538,8 @@ describe("laptop deployment unit renderers", () => {
       uiPort: 8444,
       logPath: "/Library/Logs/scro/gate.log",
     })
+    assert.include(gatePlist, "<key>SCRO_GATE_DEPLOYMENT</key>")
+    assert.include(gatePlist, "<string>laptop</string>")
     assert.include(gatePlist, "<key>HOST</key>")
     assert.include(gatePlist, "<string>127.0.0.1</string>")
     assert.include(gatePlist, "<key>PORT</key>")
