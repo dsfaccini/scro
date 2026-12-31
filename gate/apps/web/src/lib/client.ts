@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { ApiErrorBody, DraftCreated, SessionStatus } from "./api"
+import { isCookieFreeOriginUrl } from "./cookie-free"
 import {
   EnforcementDowngradeError,
   type R21SessionEnvelope,
@@ -8,6 +9,7 @@ import {
   type SessionBinding,
   checkGateSessionEnvelopeDowngrade,
   clearCookieFreeSessionToken,
+  clearCookieFreeSessionTokenIfMatches,
   clearSignInTx,
   computeHandoffBindingId,
   computeUiBindNonceHash,
@@ -185,12 +187,7 @@ function isProtectedSnapshotCurrent(snap: AuthoritySnapshot): boolean {
 
 const isCookieFreeOrigin = (): boolean => {
   if (typeof window === "undefined") return false
-  try {
-    const url = new URL(window.location.origin)
-    return url.protocol === "http:" && url.hostname === "scro-gate.localhost"
-  } catch {
-    return false
-  }
+  return isCookieFreeOriginUrl(window.location.origin)
 }
 
 const isSessionHeaderPath = (path: string): boolean => {
@@ -198,13 +195,21 @@ const isSessionHeaderPath = (path: string): boolean => {
   return pathname !== "/api/health" && pathname !== "/api/signin/start" && pathname !== "/api/signin/finish"
 }
 
-async function readSessionAuthHeaders(): Promise<Record<string, string>> {
-  if (!isCookieFreeOrigin()) return {}
-  const token = await loadCookieFreeSessionToken()
-  return token === null || token === "" ? {} : { "X-Scro-Session": token }
+interface SessionAuthHeaders {
+  readonly headers: Record<string, string>
+  readonly sessionToken: string | null
 }
 
-export function clearSessionBinding(): void {
+const EMPTY_SESSION_AUTH: SessionAuthHeaders = { headers: {}, sessionToken: null }
+
+async function readSessionAuthHeaders(): Promise<SessionAuthHeaders> {
+  if (!isCookieFreeOrigin()) return EMPTY_SESSION_AUTH
+  const token = await loadCookieFreeSessionToken()
+  if (token === null || token === "") return EMPTY_SESSION_AUTH
+  return { headers: { "X-Scro-Session": token }, sessionToken: token }
+}
+
+export function clearSessionBinding(retire?: { readonly token: string | null } | "all"): void {
   sessionEpoch += 1
   authorityResetEpoch += 1
   authorityObserved = false
@@ -215,7 +220,11 @@ export function clearSessionBinding(): void {
   sessionBootstrapInFlight = null
   vaultUrlRead = undefined
   if (isCookieFreeOrigin()) {
-    void clearCookieFreeSessionToken()
+    if (retire === "all") {
+      void clearCookieFreeSessionToken().catch(() => undefined)
+    } else if (retire !== undefined) {
+      void clearCookieFreeSessionTokenIfMatches(retire.token).catch(() => undefined)
+    }
   }
 }
 
@@ -273,12 +282,15 @@ function matchesColdBootstrap(body: unknown, initObserved: boolean, initResetEpo
   return sameAuthorityTuple(candidate, currentAuthorityTuple())
 }
 
-function recordSessionFromBody(body: unknown, readEpoch: number): boolean {
+function recordSessionFromBody(body: unknown, readEpoch: number, requestToken: string | null = null): boolean {
   if (readEpoch !== sessionEpoch) return false
   const env = observeGateSessionEnvelope(body)
   if (env === null || readEpoch !== sessionEpoch) return false
   const fallback = authorityObserved ? currentAuthorityTuple() : EMPTY_AUTHORITY
   const next = resolveSessionTupleFromEnvelope(env, fallback)
+  if (next.signedIn === false && isCookieFreeOrigin()) {
+    void clearCookieFreeSessionTokenIfMatches(requestToken).catch(() => undefined)
+  }
   const prev = currentAuthorityTuple()
   if (authorityObserved && sameAuthorityTuple(prev, next)) {
     return false
@@ -293,9 +305,6 @@ function recordSessionFromBody(body: unknown, readEpoch: number): boolean {
       (activeVaultUrl !== null && next.vaultUrl !== activeVaultUrl))
   const isAuthorityReplacement = authorityObserved || disagreesWithPrebound
   activeSignedIn = next.signedIn
-  if (next.signedIn === false && isCookieFreeOrigin()) {
-    void clearCookieFreeSessionToken()
-  }
   activeVaultOrigin = next.vaultOrigin
   activeVaultUrl = next.vaultUrl
   activeBinding = next.binding
@@ -347,7 +356,8 @@ async function ensureSessionBootstrap(
   const bootObserved = initObserved
   const run = (async (): Promise<number | null> => {
     try {
-      const response = await fetch("/api/session", { headers: await readSessionAuthHeaders() })
+      const sessionAuth = await readSessionAuthHeaders()
+      const response = await fetch("/api/session", { headers: sessionAuth.headers })
       if (!response.ok) {
         return sessionEpoch === bootEpoch ? bootEpoch : null
       }
@@ -356,7 +366,7 @@ async function ensureSessionBootstrap(
       }
       const body: unknown = await response.json().catch(() => null)
       if (sessionEpoch === bootEpoch) {
-        recordSessionFromBody(body, bootEpoch)
+        recordSessionFromBody(body, bootEpoch, sessionAuth.sessionToken)
         return sessionEpoch
       }
       if (matchesColdBootstrap(body, bootObserved, bootResetEpoch)) {
@@ -409,6 +419,7 @@ const readWithSnapshot = async <T>(
   schema: Schema.Decoder<T>,
   path: string,
   snap: AuthoritySnapshot,
+  requestToken: string | null = null,
 ): Promise<{ readonly value: T; readonly postSnap: AuthoritySnapshot }> => {
   const body: unknown = await response.json().catch(() => null)
   const snapCurrent =
@@ -432,7 +443,7 @@ const readWithSnapshot = async <T>(
       sessionBootstrapInFlight = null
       vaultUrlRead = undefined
       if (isCookieFreeOrigin()) {
-        void clearCookieFreeSessionToken()
+        void clearCookieFreeSessionTokenIfMatches(requestToken).catch(() => undefined)
       }
     }
     const error = decodeError(body)
@@ -444,7 +455,7 @@ const readWithSnapshot = async <T>(
     )
   }
   if (path === "/api/session" && !coldSessionMatch) {
-    recordSessionFromBody(body, snap.epoch)
+    recordSessionFromBody(body, snap.epoch, requestToken)
   }
   const postSnap = path === "/api/session" ? captureSnapshot() : snap
   const decoded = Schema.decodeUnknownOption(schema)(body)
@@ -459,27 +470,32 @@ const read = async <T>(
   schema: Schema.Decoder<T>,
   path: string,
   snap: AuthoritySnapshot,
-): Promise<T> => (await readWithSnapshot(response, schema, path, snap)).value
+  requestToken: string | null = null,
+): Promise<T> => (await readWithSnapshot(response, schema, path, snap, requestToken)).value
 
 async function prepareProtectedProof(
   method: string,
   path: string,
   rawBody: string,
-): Promise<{ readonly headers: Record<string, string>; readonly snap: AuthoritySnapshot }> {
+): Promise<{
+  readonly headers: Record<string, string>
+  readonly sessionToken: string | null
+  readonly snap: AuthoritySnapshot
+}> {
   const initEpoch = sessionEpoch
   const initResetEpoch = authorityResetEpoch
   const initObserved = authorityObserved
   const purpose = gateProofPurpose(method, path)
   if (purpose === null || purpose === "gate.signin_finish") {
     const snap = captureSnapshot()
-    const sessionHeaders = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : {}
+    const sessionAuth = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : EMPTY_SESSION_AUTH
     if (path !== "/api/session" && !isSnapshotCurrent(snap)) {
       throw new StaleSessionError("Session changed while loading session token.")
     }
-    return { headers: sessionHeaders, snap }
+    return { headers: sessionAuth.headers, sessionToken: sessionAuth.sessionToken, snap }
   }
   if (typeof window === "undefined") {
-    return { headers: {}, snap: captureSnapshot() }
+    return { headers: {}, sessionToken: null, snap: captureSnapshot() }
   }
   if (activeBinding === null || activeVaultOrigin === null) {
     const postBootEpoch = await ensureSessionBootstrap(initEpoch, initResetEpoch, initObserved)
@@ -489,22 +505,22 @@ async function prepareProtectedProof(
   }
   const snap = captureSnapshot()
   if (snap.binding === null || snap.vaultOrigin === null) {
-    const sessionHeaders = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : {}
+    const sessionAuth = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : EMPTY_SESSION_AUTH
     if (!isProtectedSnapshotCurrent(snap)) {
       throw new StaleSessionError("Session changed while loading session token.")
     }
-    return { headers: sessionHeaders, snap }
+    return { headers: sessionAuth.headers, sessionToken: sessionAuth.sessionToken, snap }
   }
   const key = await loadUiDeviceKey().catch(() => null)
   if (!isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed while loading device signing key.")
   }
-  const sessionHeaders = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : {}
+  const sessionAuth = isSessionHeaderPath(path) ? await readSessionAuthHeaders() : EMPTY_SESSION_AUTH
   if (!isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed while loading session token.")
   }
   if (key === null) {
-    return { headers: sessionHeaders, snap }
+    return { headers: sessionAuth.headers, sessionToken: sessionAuth.sessionToken, snap }
   }
   const header = await signGateHttpHeader(key, {
     purpose,
@@ -523,20 +539,24 @@ async function prepareProtectedProof(
   if (!isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed while signing request proof.")
   }
-  return { headers: { ...sessionHeaders, "X-Scro-Device-Proof": header }, snap }
+  return {
+    headers: { ...sessionAuth.headers, "X-Scro-Device-Proof": header },
+    sessionToken: sessionAuth.sessionToken,
+    snap,
+  }
 }
 
 export const getJson = async <T>(path: string, schema: Schema.Decoder<T>): Promise<T> => {
-  const { headers, snap } = await prepareProtectedProof("GET", path, "")
+  const { headers, sessionToken, snap } = await prepareProtectedProof("GET", path, "")
   if (path !== "/api/session" && !isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed before request dispatch.")
   }
-  return read(await fetch(path, { headers }), schema, path, snap)
+  return read(await fetch(path, { headers }), schema, path, snap, sessionToken)
 }
 
 export const postJson = async <T>(path: string, body: unknown, schema: Schema.Decoder<T>): Promise<T> => {
   const rawBody = JSON.stringify(body)
-  const { headers: proof, snap } = await prepareProtectedProof("POST", path, rawBody)
+  const { headers: proof, sessionToken, snap } = await prepareProtectedProof("POST", path, rawBody)
   if (path !== "/api/session" && !isProtectedSnapshotCurrent(snap)) {
     throw new StaleSessionError("Session changed before request dispatch.")
   }
@@ -549,9 +569,12 @@ export const postJson = async <T>(path: string, body: unknown, schema: Schema.De
     schema,
     path,
     snap,
+    sessionToken,
   )
-  if (path === "/api/logout" || path === "/api/logout-everywhere") {
-    clearSessionBinding()
+  if (path === "/api/logout") {
+    clearSessionBinding({ token: sessionToken })
+  } else if (path === "/api/logout-everywhere") {
+    clearSessionBinding("all")
   }
   return result
 }
@@ -589,7 +612,8 @@ export const startBoundSignIn = async (
   let vaultOrigin = vaultUrlKnown !== null ? new URL(vaultUrlKnown).origin : activeVaultOrigin
   if (vaultOrigin === null) {
     try {
-      const response = await fetch("/api/session", { headers: await readSessionAuthHeaders() })
+      const sessionAuth = await readSessionAuthHeaders()
+      const response = await fetch("/api/session", { headers: sessionAuth.headers })
       assertStartCurrent("while resolving vault origin")
       if (response.ok) {
         const body: unknown = await response.json().catch(() => null)
@@ -842,8 +866,11 @@ const vaultUrl = (): Promise<ResolvedVaultUrl> => {
   const entry: { readonly initEpoch: number; readonly promise: Promise<ResolvedVaultUrl> } = {
     initEpoch,
     promise: readSessionAuthHeaders()
-      .then((headers) => fetch("/api/session", { headers }))
-      .then((response) => readWithSnapshot(response, SessionStatus, "/api/session", reqSnap))
+      .then((auth) =>
+        fetch("/api/session", { headers: auth.headers }).then((response) =>
+          readWithSnapshot(response, SessionStatus, "/api/session", reqSnap, auth.sessionToken),
+        ),
+      )
       .then(({ value: status, postSnap }) => {
         if (status.vaultUrl === null) {
           throw new Error("scro has no vault page address: set SCRO_GATE_VAULT_URL, then try again.")

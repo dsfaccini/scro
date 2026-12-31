@@ -353,8 +353,14 @@ import { resolveSystemdActivatedFds, startSeamActivatedListener, startUiActivate
 const meta = JSON.parse(process.argv[3])
 const activated = resolveSystemdActivatedFds(process.env, process.pid, { requireSeam: true })
 const remaining = ["SCRO_SOCKET_ACTIVATED", "LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"].filter((k) => k in process.env)
-const seam = await startSeamActivatedListener(activated.seamFd, async (req) =>
-  Response.json({ surface: "seam", method: req.method, path: new URL(req.url).pathname }),
+const seamCalls = []
+const seam = await startSeamActivatedListener(
+  activated.seamFd,
+  async (req) => {
+    seamCalls.push(req.method + " " + new URL(req.url).pathname)
+    return Response.json({ surface: "seam", method: req.method, path: new URL(req.url).pathname })
+  },
+  { expectedUnixPath: ${JSON.stringify(sockPath)} },
 )
 const ui = await startUiActivatedListeners(activated.uiFds, { uiOnly: true }, async (req) =>
   Response.json({ surface: "ui", method: req.method, path: new URL(req.url).pathname }),
@@ -366,6 +372,7 @@ console.log(JSON.stringify({
   ports: ui.ports,
   uiKeepAlive: ui.servers.map((s) => s.keepAliveTimeout),
   seamKeepAlive: seam.server.keepAliveTimeout,
+  seamCalls,
   meta,
 }))
 const rl = readline.createInterface({ input: process.stdin })
@@ -428,6 +435,7 @@ console.log(JSON.stringify({ closed: true }))
           ports: Array<number>
           uiKeepAlive: Array<number>
           seamKeepAlive: number
+          seamCalls: Array<string>
         } = JSON.parse(readyLine)
 
         assert.deepStrictEqual(ready.uiFds, [3, 4])
@@ -437,6 +445,7 @@ console.log(JSON.stringify({ closed: true }))
         assert.ok((ready.ports[0] ?? 0) > 0 && (ready.ports[1] ?? 0) > 0)
         assert.deepStrictEqual(ready.uiKeepAlive, [5_000, 5_000])
         assert.strictEqual(ready.seamKeepAlive, 5_000)
+        assert.deepStrictEqual(ready.seamCalls, [], "activation probe must not reach baseFetch")
 
         const [port0, port1] = ready.ports
         assert.strictEqual(await httpGet("127.0.0.1", port0 ?? 0, "/approvals"), 200)
@@ -684,6 +693,94 @@ console.log(JSON.stringify({ threw, connectError }))
       const result: { threw: string; connectError: string } = JSON.parse(stdout.trim())
       assert.match(result.threw, /must be a Unix domain socket, not a TCP socket/)
       assert.strictEqual(result.connectError, "ECONNREFUSED")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("rejects a miswired Unix seam fd whose path differs from expectedUnixPath and closes it", async () => {
+    const dir = makeTempDir("scro-sa-seam-miswire-")
+    const sockA = join(dir, "seam-a.sock")
+    const sockB = join(dir, "seam-b.sock")
+    try {
+      const bundlePath = await buildListenersBundle(dir)
+      const scriptPath = join(dir, "seam-miswire.mjs")
+      writeFileSync(
+        scriptPath,
+        `
+import { resolveSystemdActivatedFds, startSeamActivatedListener } from ${JSON.stringify(bundlePath)}
+const activated = resolveSystemdActivatedFds(process.env, process.pid, { requireSeam: true })
+const calls = []
+let threw = ""
+try {
+  await startSeamActivatedListener(
+    activated.seamFd,
+    async (req) => {
+      calls.push(req.method + " " + new URL(req.url).pathname)
+      return new Response("should-not-accept")
+    },
+    { expectedUnixPath: ${JSON.stringify(sockB)} },
+  )
+} catch (err) {
+  threw = err instanceof Error ? err.message : String(err)
+}
+console.log(JSON.stringify({ threw, calls }))
+`,
+      )
+      const spec = {
+        fds: [
+          { kind: "tcp", host: "127.0.0.1" },
+          { kind: "unix", path: sockA },
+          { kind: "unix", path: sockB },
+        ],
+        env: { SCRO_SOCKET_ACTIVATED: "1", LISTEN_FDS: "3", LISTEN_FDNAMES: "ui:seam:ui" },
+      }
+      const { stdout } = await execFileAsync("python3", ["-c", pythonLauncher, JSON.stringify(spec), scriptPath, bundlePath])
+      const result: { threw: string; calls: Array<string> } = JSON.parse(stdout.trim())
+      assert.match(result.threw, /does not serve expected SCRO_GATE_SEAM_SOCKET/)
+      assert.deepStrictEqual(result.calls, [])
+
+      // Positive control: sockA fd with expectedUnixPath === sockA succeeds without invoking baseFetch for the probe.
+      const okSockDir = makeTempDir("scro-sa-seam-match-")
+      const okSockA = join(okSockDir, "seam-a.sock")
+      const okScriptPath = join(okSockDir, "seam-match.mjs")
+      writeFileSync(
+        okScriptPath,
+        `
+import { resolveSystemdActivatedFds, startSeamActivatedListener } from ${JSON.stringify(bundlePath)}
+const activated = resolveSystemdActivatedFds(process.env, process.pid, { requireSeam: true })
+const calls = []
+const seam = await startSeamActivatedListener(
+  activated.seamFd,
+  async (req) => {
+    calls.push(req.method + " " + new URL(req.url).pathname)
+    return new Response("matched", { status: 200 })
+  },
+  { expectedUnixPath: ${JSON.stringify(okSockA)} },
+)
+await seam.close()
+console.log(JSON.stringify({ ok: true, calls }))
+`,
+      )
+      try {
+        const okSpec = {
+          fds: [
+            { kind: "tcp", host: "127.0.0.1" },
+            { kind: "unix", path: okSockA },
+          ],
+          env: { SCRO_SOCKET_ACTIVATED: "1", LISTEN_FDS: "2", LISTEN_FDNAMES: "ui:seam" },
+        }
+        const okOut = await execFileAsync("python3", [
+          "-c",
+          pythonLauncher,
+          JSON.stringify(okSpec),
+          okScriptPath,
+          bundlePath,
+        ])
+        assert.deepStrictEqual(JSON.parse(okOut.stdout.trim()), { ok: true, calls: [] })
+      } finally {
+        rmSync(okSockDir, { recursive: true, force: true })
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

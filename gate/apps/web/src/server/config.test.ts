@@ -6,6 +6,7 @@ import { promisify } from "node:util"
 import { assert, describe, it } from "@effect/vitest"
 import { ConfigProvider, Effect, Layer, Redacted } from "effect"
 import { vi } from "vitest"
+import { isCookieFreeOriginUrl } from "../lib/cookie-free"
 import { WebConfig } from "./config"
 import { retryKey } from "./crypto"
 
@@ -389,11 +390,28 @@ describe("UDS seam, uiOnly, trustProxy and native TLS config", () => {
       const httpsRemote = yield* fromEnv({ SCRO_GATE_ORIGIN: "https://gate.example.com" })
       assert.strictEqual(httpsRemote.cookieFreeSession, false)
 
+      for (const origin of [
+        "http://scro-gate.localhost:8444",
+        "http://SCRO-GATE.LOCALHOST:8444",
+        "http://scro-gate.localhost",
+        "http://localhost:3000",
+        "http://localhost:8444",
+        "https://localhost:8444",
+        "https://scro-gate.localhost:8444",
+        "https://gate.example.com",
+      ]) {
+        const cfg = yield* fromEnv({ SCRO_GATE_ORIGIN: origin })
+        assert.strictEqual(cfg.cookieFreeSession, isCookieFreeOriginUrl(origin), origin)
+      }
+
       for (const badEnv of [
         { SCRO_GATE_ORIGIN: "http://other.localhost:8444" },
         { SCRO_GATE_ORIGIN: "http://sub.scro-gate.localhost:8444" },
         { SCRO_GATE_ORIGIN: "http://127.0.0.1:8444" },
         { SCRO_GATE_ORIGIN: "http://scro-gate.localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "false" },
+        { SCRO_GATE_ORIGIN: "http://localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "true" },
+        { SCRO_GATE_ORIGIN: "https://localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "true" },
+        { SCRO_GATE_ORIGIN: "https://scro-gate.localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "true" },
         { SCRO_GATE_ORIGIN: "https://gate.example.com", SCRO_GATE_COOKIE_FREE_SESSION: "true" },
         { SCRO_GATE_ORIGIN: "http://scro-gate.localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "yes" },
       ]) {
