@@ -23,6 +23,9 @@
 }
 
 {$SCRO_GATE_HOST} {
+	tls {
+		key_type p384
+	}
 	import hsts
 	import restarting
 	# /v1/ is the seam side of the gate process: /v1/authorize, /v1/agent/ and /v1/vault/.
@@ -47,6 +50,9 @@
 # The unlock request carries the vault key in its body (proxy/docs/deploy.md).
 # Caddy reads it to forward it; it never logs it.
 {$SCRO_VAULT_HOST} {
+	tls {
+		key_type p384
+	}
 	import hsts
 	import restarting
 	# On R21 hosts, use host-owned :443 custody (deploy/admission-fence/Caddyfile.host +

@@ -2529,9 +2529,10 @@ async function saveJwtTrust(ev) {
   const algs = form.algorithms.value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
   const claims = parseJwtTrustClaims(form.claims.value);
   const creds = [...form.querySelectorAll('input[name="credential"]:checked')].map((el) => el.value).sort();
-  const ttlS = Number(form.ttl_s.value);
-  if (!Number.isSafeInteger(ttlS) || ttlS < 60) {
-    throw new PageError("bad_ttl", "ephemeral token lifetime must be at least 60 seconds");
+  const rawTTL = form.ttl_s.value.trim();
+  const ttlS = /^\d+$/.test(rawTTL) ? Number(rawTTL) : Number.NaN;
+  if (!Number.isSafeInteger(ttlS) || ttlS < 60 || ttlS > 3600) {
+    throw new PageError("bad_ttl", "ephemeral token lifetime must be a whole number from 60 to 3600 seconds");
   }
   const action = {
     kind: "jwt_trust.put",

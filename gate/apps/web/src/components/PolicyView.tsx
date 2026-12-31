@@ -942,14 +942,16 @@ function CapEditor({ policy, action, edit }: { readonly policy: Policy; readonly
         noValidate
         onSubmit={(event) => {
           event.preventDefault()
-          const mins = Number(minutes)
-          const count = Number(uses)
-          if (!Number.isInteger(mins) || mins < 1) {
+          const rawMinutes = minutes.trim()
+          const rawUses = uses.trim()
+          const mins = /^\d+$/.test(rawMinutes) ? Number(rawMinutes) : Number.NaN
+          const count = /^\d+$/.test(rawUses) ? Number(rawUses) : Number.NaN
+          if (!Number.isSafeInteger(mins) || mins < 1) {
             setFieldError({ field: "minutes", message: "Enter a whole number of minutes (at least 1)." })
             focusField(minutesRef.current)
             return
           }
-          if (!Number.isInteger(count) || count < 1) {
+          if (!Number.isSafeInteger(count) || count < 1) {
             setFieldError({ field: "uses", message: "Enter a whole number of uses (at least 1)." })
             focusField(usesRef.current)
             return
@@ -963,9 +965,9 @@ function CapEditor({ policy, action, edit }: { readonly policy: Policy; readonly
             ref={minutesRef}
             aria-label={`${action} cap in minutes`}
             aria-invalid={fieldError?.field === "minutes" || undefined}
-            type="number"
+            type="text"
             inputMode="numeric"
-            min={1}
+            pattern="[0-9]*"
             value={minutes}
             onChange={(e) => {
               setMinutes(e.target.value)
@@ -982,9 +984,9 @@ function CapEditor({ policy, action, edit }: { readonly policy: Policy; readonly
             ref={usesRef}
             aria-label={`${action} cap in uses`}
             aria-invalid={fieldError?.field === "uses" || undefined}
-            type="number"
+            type="text"
             inputMode="numeric"
-            min={1}
+            pattern="[0-9]*"
             value={uses}
             onChange={(e) => {
               setUses(e.target.value)

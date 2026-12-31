@@ -58,6 +58,81 @@ r21_bridge_controls() (
   echo "ok: R21 accepts the default bridge, explicit br-* and docker0 and refuses a wrong device or source"
 )
 
+# Exercise Caddy P-384 key_type config, P-384 SSH host-key generation, and
+# PQ-first KexAlgorithms probing (including graceful fallback without PQ KEX).
+# shellcheck disable=SC2034,SC2317,SC2329
+ssh_caddy_hardening_controls() (
+  local kit=$1 fixture=$2 deploy_dir=$3 out fp_before fp_after mode
+  # shellcheck source=/dev/null
+  source "$kit"
+  mkdir -p "$fixture/prefix"
+  DEPLOY=$deploy_dir
+
+  for mode in public tailnet; do
+    network() { printf '%s\n' "$mode"; }
+    env_get() {
+      case $1 in
+        SCRO_TAILNET_IP) printf '100.100.10.3\n' ;;
+        *) return 1 ;;
+      esac
+    }
+    out=$(r21_caddy_config)
+    grep -Eq '^[[:space:]]*key_type[[:space:]]+p384$' <<<"$out" ||
+      fail "r21_caddy_config ($mode) omitted key_type p384"
+  done
+  grep -Eq '^[[:space:]]*key_type[[:space:]]+p384$' "$deploy_dir/caddy-dns/Caddyfile" ||
+    fail "caddy-dns/Caddyfile omitted key_type p384"
+  grep -Eq '^[[:space:]]*key_type[[:space:]]+p384$' "$deploy_dir/Caddyfile" ||
+    fail "deploy/Caddyfile omitted key_type p384"
+  grep -Eq '^[[:space:]]*key_type[[:space:]]+p384$' "$deploy_dir/admission-fence/Caddyfile.host" ||
+    fail "admission-fence/Caddyfile.host omitted key_type p384"
+  echo "ok: Caddy configs request ECDSA P-384 keys"
+
+  ensure_ssh_host_keys "$fixture/prefix"
+  [[ -f $fixture/prefix/etc/ssh/ssh_host_ecdsa_key ]] || fail "ECDSA host key missing"
+  [[ -f $fixture/prefix/etc/ssh/ssh_host_ed25519_key ]] || fail "Ed25519 host key missing"
+  out=$(ssh-keygen -l -f "$fixture/prefix/etc/ssh/ssh_host_ecdsa_key")
+  [[ $out == 384\ *"(ECDSA)" ]] || fail "expected 384-bit ECDSA host key, got: $out"
+  fp_before=$(awk '{print $2}' <<<"$out")
+  ensure_ssh_host_keys "$fixture/prefix"
+  fp_after=$(ssh-keygen -l -f "$fixture/prefix/etc/ssh/ssh_host_ecdsa_key" | awk '{print $2}')
+  [[ $fp_before == "$fp_after" ]] || fail "ensure_ssh_host_keys rotated an existing host key"
+  echo "ok: ensure_ssh_host_keys generates P-384 ECDSA and preserves existing host keys"
+
+  # Probe with stub sshd/ssh covering full PQ, single PQ, and classical-only hosts.
+  local mock_kex='' mock_sshd_rc=0 mock_ssh_kex=''
+  sshd() {
+    [[ $mock_sshd_rc -eq 0 ]] || return "$mock_sshd_rc"
+    printf 'kexalgorithms %s\n' "$mock_kex"
+  }
+  ssh() {
+    printf '%s\n' "$mock_ssh_kex"
+  }
+
+  mock_kex='ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,curve25519-sha256,curve25519-sha256@libssh.org,sntrup761x25519-sha512,mlkem768x25519-sha256'
+  out=$(ssh_kex_line "$fixture/prefix/etc/ssh/ssh_host_ed25519_key") || fail "full PQ probe failed"
+  [[ $out == 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,ecdh-sha2-nistp384,ecdh-sha2-nistp521,curve25519-sha256,curve25519-sha256@libssh.org' ]] ||
+    fail "unexpected full PQ KexAlgorithms line: $out"
+
+  mock_kex='curve25519-sha256,ecdh-sha2-nistp384,sntrup761x25519-sha512'
+  out=$(ssh_kex_line "$fixture/prefix/etc/ssh/ssh_host_ed25519_key") || fail "sntrup-only PQ probe failed"
+  [[ $out == 'KexAlgorithms sntrup761x25519-sha512,ecdh-sha2-nistp384,curve25519-sha256' ]] ||
+    fail "unexpected sntrup-only KexAlgorithms line: $out"
+
+  mock_kex='curve25519-sha256,ecdh-sha2-nistp256,ecdh-sha2-nistp384'
+  mock_ssh_kex=$'mlkem768x25519-sha256\ncurve25519-sha256'
+  if out=$(ssh_kex_line "$fixture/prefix/etc/ssh/ssh_host_ed25519_key"); then
+    fail "classical-only sshd should not emit KexAlgorithms even if ssh client supports PQ: $out"
+  fi
+
+  mock_sshd_rc=1
+  mock_ssh_kex=$'curve25519-sha256\necdh-sha2-nistp256'
+  if out=$(ssh_kex_line "$fixture/prefix/etc/ssh/ssh_host_ed25519_key"); then
+    fail "classical-only ssh fallback should not emit KexAlgorithms: $out"
+  fi
+  echo "ok: ssh_kex_line orders PQ KEX first and degrades gracefully without PQ support"
+)
+
 # Exercise Gate health checks, R21 admission probing, wait_for_unlock ordering,
 # and boundary reporting without mutating host state.
 # shellcheck disable=SC2034,SC2317,SC2329
@@ -1261,6 +1336,7 @@ out=$(reinstall) || fail "install failed: $out"
 first=$(ids)
 r21_bridge_controls "$kit"
 r21_admission_controls "$kit" "$t/r21-admission"
+ssh_caddy_hardening_controls "$kit" "$t/ssh-caddy" "$deploy"
 upgrade_finish_controls "$kit" "$t/upgrade-finish"
 inspect_label_controls "$kit" "$t/inspect-labels"
 telemetry_controls "$kit" "$t/telemetry"

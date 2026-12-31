@@ -472,7 +472,7 @@ r21_caddy_group_ok() {
 
 r21_caddy_config() {
   if [[ $(network) == tailnet ]]; then
-    printf '{\n\tadmin off\n\tdefault_bind %s\n\tauto_https disable_redirects\n\tacme_dns cloudflare {env.CF_API_TOKEN}\n\tservers {\n\t\t0rtt off\n\t}\n}\n\n' "$(env_get SCRO_TAILNET_IP)"
+    printf '{\n\tadmin off\n\tkey_type p384\n\tdefault_bind %s\n\tauto_https disable_redirects\n\tacme_dns cloudflare {env.CF_API_TOKEN}\n\tservers {\n\t\t0rtt off\n\t}\n}\n\n' "$(env_get SCRO_TAILNET_IP)"
     cat <<'EOF'
 http://{$SCRO_GATE_HOST}, http://{$SCRO_VAULT_HOST} {
 	redir https://{host}{uri} permanent
@@ -480,7 +480,7 @@ http://{$SCRO_GATE_HOST}, http://{$SCRO_VAULT_HOST} {
 
 EOF
   else
-    printf '{\n\tadmin off\n\tservers {\n\t\t0rtt off\n\t}\n}\n\n'
+    printf '{\n\tadmin off\n\tkey_type p384\n\tservers {\n\t\t0rtt off\n\t}\n}\n\n'
   fi
   cat "$DEPLOY/admission-fence/Caddyfile.host"
 }
@@ -1518,15 +1518,67 @@ EOF
   systemctl reload-or-restart scro-host-agent-net.service
 }
 
+# Probe the installed OpenSSH server for supported post-quantum key exchange
+# algorithms and emit a PQ-first KexAlgorithms line ahead of classical fallbacks.
+# Returns non-zero if neither PQ algorithm is supported so older sshd versions
+# keep their default and stay valid under sshd -t.
+ssh_kex_line() {
+  local host_key=$1 supported='' raw='' alg has_pq=0
+  local -a out=()
+  if supported=$(sshd -T -f /dev/null -h "$host_key" 2>/dev/null | awk '$1 == "kexalgorithms" { print $2 }') && [[ -n $supported ]]; then
+    raw=${supported//,/$'\n'}
+  elif supported=$(ssh -Q kex 2>/dev/null) && [[ -n $supported ]]; then
+    raw=$supported
+  else
+    return 1
+  fi
+  for alg in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com; do
+    if grep -Fxq "$alg" <<<"$raw"; then
+      out+=("$alg")
+      has_pq=1
+    fi
+  done
+  [[ $has_pq -eq 1 ]] || return 1
+  for alg in ecdh-sha2-nistp384 ecdh-sha2-nistp521 curve25519-sha256 curve25519-sha256@libssh.org; do
+    if grep -Fxq "$alg" <<<"$raw"; then
+      out+=("$alg")
+    fi
+  done
+  local IFS=,
+  printf 'KexAlgorithms %s\n' "${out[*]}"
+}
+
+ensure_ssh_host_keys() {
+  local prefix=${1:-}
+  local ssh_dir="$prefix/etc/ssh"
+  mkdir -p "$ssh_dir"
+  # Pre-create the ECDSA host key as P-384 so ssh-keygen -A does not generate a P-256 key.
+  # Leave an existing host key intact on upgrade to avoid changing the server's pinned fingerprint.
+  if [[ ! -e $ssh_dir/ssh_host_ecdsa_key ]]; then
+    ssh-keygen -q -t ecdsa -b 384 -f "$ssh_dir/ssh_host_ecdsa_key" -N ""
+  fi
+  # Makes only the host keys that are missing.
+  if [[ -n $prefix ]]; then
+    ssh-keygen -A -f "$prefix"
+  else
+    ssh-keygen -A
+  fi
+}
+
 harden_ssh() {
   log "sshd"
-  # Makes only the host keys that are missing.
-  ssh-keygen -A
+  ensure_ssh_host_keys ""
+  local kex_line=''
+  kex_line=$(ssh_kex_line /etc/ssh/ssh_host_ed25519_key || true)
   # sshd keeps the first value it reads, and Ubuntu includes sshd_config.d/ before its own lines.
   # HostKey replaces sshd's default list, which loads the RSA host key too.
-  cat >/etc/ssh/sshd_config.d/00-scro-host.conf <<EOF
-HostKey /etc/ssh/ssh_host_ed25519_key
-HostKey /etc/ssh/ssh_host_ecdsa_key
+  {
+    printf 'HostKey /etc/ssh/ssh_host_ed25519_key\n'
+    printf 'HostKey /etc/ssh/ssh_host_ecdsa_key\n'
+    if [[ -n $kex_line ]]; then
+      printf '%s\n' "$kex_line"
+    fi
+    cat <<EOF
 PubkeyAcceptedAlgorithms -ssh-rsa*,rsa-sha2-*
 PermitRootLogin no
 PasswordAuthentication no
@@ -1543,6 +1595,7 @@ AllowStreamLocalForwarding no
 PermitTunnel no
 LoginGraceTime 30
 EOF
+  } >/etc/ssh/sshd_config.d/00-scro-host.conf
   sshd -t
   systemctl try-reload-or-restart ssh.service
 }
