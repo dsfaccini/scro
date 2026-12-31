@@ -24,9 +24,11 @@ import (
 // (docs/design/key-onboarding.md §4.4, docs/design/credential-prompts.md §5).
 type KeyRequests interface {
 	Ask(preset, secretPage string, env []string, s keybox.Sender) (keybox.Request, bool, error)
+	AskWithFormat(preset, secretPage string, env []string, placeholderFormat string, s keybox.Sender) (keybox.Request, bool, error)
 	AskNames(id, preset string, env []string, s keybox.Sender) (keybox.Request, bool, error)
 	AskRules(id, preset string, prop keybox.RulesProposal, s keybox.Sender) (keybox.Request, bool, error)
 	AskCustom(prop keybox.CustomProposal, env []string, s keybox.Sender) (keybox.Request, bool, error)
+	AskCustomWithFormat(prop keybox.CustomProposal, env []string, placeholderFormat string, s keybox.Sender) (keybox.Request, bool, error)
 	AskDelete(id, preset, reason string, s keybox.Sender) (keybox.Request, bool, error)
 	DeletedFor(tokenID, id string) (keybox.Request, bool)
 	AskCredentials(credentials, release []string, s keybox.Sender) (keybox.Request, bool, error)
@@ -149,16 +151,17 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 	switch path {
 	case requestsPath:
 		var in struct {
-			Preset      string          `json:"preset,omitempty"`
-			SecretPage  json.RawMessage `json:"secret_page,omitempty"`
-			Env         []string        `json:"env,omitempty"`
-			Credential  string          `json:"credential,omitempty"`
-			Credentials []string        `json:"credentials,omitempty"`
-			Release     []string        `json:"release,omitempty"`
-			Rules       *rulesAskBody   `json:"rules,omitempty"`
-			Custom      *customAskBody  `json:"custom,omitempty"`
-			Delete      string          `json:"delete,omitempty"`
-			Reason      string          `json:"reason,omitempty"`
+			Preset            string          `json:"preset,omitempty"`
+			SecretPage        json.RawMessage `json:"secret_page,omitempty"`
+			Env               []string        `json:"env,omitempty"`
+			PlaceholderFormat string          `json:"placeholder_format,omitempty"`
+			Credential        string          `json:"credential,omitempty"`
+			Credentials       []string        `json:"credentials,omitempty"`
+			Release           []string        `json:"release,omitempty"`
+			Rules             *rulesAskBody   `json:"rules,omitempty"`
+			Custom            *customAskBody  `json:"custom,omitempty"`
+			Delete            string          `json:"delete,omitempty"`
+			Reason            string          `json:"reason,omitempty"`
 		}
 		if err := intake.DecodeStrict(body, &in); err != nil {
 			return refuse(keysBadBody, "")
@@ -166,30 +169,33 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 		others := in.Preset != "" || in.SecretPage != nil || in.Credential != "" || len(in.Credentials) > 0 || len(in.Release) > 0 || in.Rules != nil
 		if in.Custom != nil {
 			if others || in.Delete != "" || in.Reason != "" {
-				return refuse(keysBadBody, "a custom request names custom and env alone")
+				return refuse(keysBadBody, "a custom request names custom, env and optional placeholder_format alone")
 			}
-			return p.askCustom(*in.Custom, in.Env, tok, sender, answer, refuse, fail)
+			if problem := checkOfferPlaceholderFormat(presets.Custom, in.PlaceholderFormat); problem != "" {
+				return refuse(intakeRefusal{http.StatusBadRequest, "bad_request", problem}, "")
+			}
+			return p.askCustom(*in.Custom, in.Env, in.PlaceholderFormat, tok, sender, answer, refuse, fail)
 		}
 		if in.Delete != "" || in.Reason != "" {
-			if others || len(in.Env) > 0 {
+			if others || len(in.Env) > 0 || in.PlaceholderFormat != "" {
 				return refuse(keysBadBody, "a delete request names delete and reason alone")
 			}
 			return p.askDelete(in.Delete, in.Reason, sender, answer, refuse, fail)
 		}
 		if in.Rules != nil {
-			if in.Credential == "" || in.Preset != "" || in.SecretPage != nil || len(in.Env) > 0 || len(in.Credentials) > 0 || len(in.Release) > 0 {
+			if in.Credential == "" || in.Preset != "" || in.SecretPage != nil || len(in.Env) > 0 || in.PlaceholderFormat != "" || len(in.Credentials) > 0 || len(in.Release) > 0 {
 				return refuse(keysBadBody, "a rules request names a credential and rules, and no preset, env, credentials or release")
 			}
 			return p.askRules(in.Credential, *in.Rules, tok, sender, answer, refuse, fail)
 		}
 		if len(in.Credentials) > 0 || len(in.Release) > 0 {
-			if in.Preset != "" || in.SecretPage != nil || len(in.Env) > 0 || in.Credential != "" {
+			if in.Preset != "" || in.SecretPage != nil || len(in.Env) > 0 || in.PlaceholderFormat != "" || in.Credential != "" {
 				return refuse(keysBadBody, "a request by ids names credentials and release, and no preset or env")
 			}
 			return p.askCredentials(in.Credentials, in.Release, tok, sender, answer, refuse, fail)
 		}
 		if in.Credential != "" {
-			if in.Preset != "" || in.SecretPage != nil {
+			if in.Preset != "" || in.SecretPage != nil || in.PlaceholderFormat != "" {
 				return refuse(keysBadBody, "a names request names a credential and placeholder names, and no preset")
 			}
 			return p.askNames(in.Credential, in.Env, tok, sender, answer, refuse, fail)
@@ -197,6 +203,9 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 		preset, ok := presets.Named(in.Preset)
 		if !ok {
 			return refuse(noPreset(), "")
+		}
+		if problem := checkOfferPlaceholderFormat(in.Preset, in.PlaceholderFormat); problem != "" {
+			return refuse(intakeRefusal{http.StatusBadRequest, "bad_request", problem}, "")
 		}
 		page := ""
 		if in.SecretPage != nil {
@@ -225,7 +234,7 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 					name + " is a placeholder name of " + c.ID + ", which this token uses; ask under a name of its own"}, "")
 			}
 		}
-		r, created, err := p.cfg.Keys.Ask(in.Preset, page, in.Env, sender)
+		r, created, err := p.cfg.Keys.AskWithFormat(in.Preset, page, in.Env, in.PlaceholderFormat, sender)
 		if err != nil {
 			return fail(err)
 		}
@@ -460,7 +469,7 @@ type customAskBody struct {
 // person reviews. The proposal passes the checks of a custom offer. It needs a
 // placeholder name, since the agent uses the key only by its name. A key with
 // several values has no single paste, so it goes through scro key add.
-func (p *Proxy) askCustom(in customAskBody, env []string, tok store.Token, sender keybox.Sender,
+func (p *Proxy) askCustom(in customAskBody, env []string, placeholderFormat string, tok store.Token, sender keybox.Sender,
 	answer func(int, any) bool, refuse func(intakeRefusal, string) bool, fail func(error) bool) bool {
 	bad := func(msg string) bool {
 		return refuse(intakeRefusal{http.StatusBadRequest, "bad_request", msg}, "")
@@ -502,7 +511,7 @@ func (p *Proxy) askCustom(in customAskBody, env []string, tok store.Token, sende
 				name + " is a placeholder name of " + c.ID + ", which this token uses; ask under a name of its own"}, "")
 		}
 	}
-	r, created, err := p.cfg.Keys.AskCustom(prop, names, sender)
+	r, created, err := p.cfg.Keys.AskCustomWithFormat(prop, names, placeholderFormat, sender)
 	if err != nil {
 		return fail(err)
 	}

@@ -10,6 +10,7 @@ import { ScroClient } from "../client"
 import type { CloudflarePermission } from "../setup/cloudflare-token"
 import { UsageError } from "../operations"
 import { escapeTerminal as e } from "../terminal"
+import { isOlderProxyStrictBody, olderProxyMessage } from "./add-key"
 import { setupEnv } from "./setup-env"
 import { clockTime, keyPaths, pollMillis, RequestReply, RequestResult, setupLinesHeaders, SetupLinesReply, transient } from "./wire"
 
@@ -71,6 +72,7 @@ export interface RequestAsk {
   readonly permissions: ReadonlyArray<CloudflarePermission>
   readonly env: ReadonlyArray<string>
   readonly flags: ReadonlyArray<string>
+  readonly placeholderFormat?: "default" | "jwt"
 }
 
 /** `scro request-key` with the env file loaded: its exit code, after it printed why. */
@@ -81,10 +83,19 @@ export const requestKey = (preset: string, timeoutMillis: number, ask: RequestAs
       preset,
       ...(ask.permissions.length === 0 ? {} : { secret_page: { permissions: ask.permissions } }),
       ...(ask.env.length === 0 ? {} : { env: ask.env }),
+      ...(ask.placeholderFormat === "jwt" ? { placeholder_format: "jwt" } : {}),
     }
     const asked = yield* Effect.result(client.call("POST", keyPaths.requests, RequestReply, { noNonce: true, body }))
     if (Result.isFailure(asked)) {
-      if (asked.failure.error === "name_taken") {
+      if (isOlderProxyStrictBody(asked.failure)) {
+        yield* Console.error(
+          ask.placeholderFormat === "jwt"
+            ? "scro key request: this proxy process takes no --placeholder-format on credential requests yet. Ask the person to upgrade scro before requesting --placeholder-format jwt."
+            : `scro key request: ${olderProxyMessage}`,
+        )
+        return 1
+      }
+      if (asked.failure.error === "name_taken" || asked.failure.error === "bad_request") {
         yield* Console.error(e(sentence(asked.failure.message)))
         return 1
       }

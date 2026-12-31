@@ -154,6 +154,9 @@ type Offer struct {
 	// Gate is an opt-in gate requested by the offer (currently "llm" for
 	// Tier-1 direct LLM presets); "" keeps the preset's gate.
 	Gate string
+	// PlaceholderFormat requests an opt-in placeholder shape ("jwt"); ""
+	// keeps the default placeholder shape.
+	PlaceholderFormat string
 	// MCPOAuth is non-secret metadata for an MCP OAuth 2.1 enrollment offer,
 	// nil for non-OAuth offers.
 	MCPOAuth *MCPOAuthOffer

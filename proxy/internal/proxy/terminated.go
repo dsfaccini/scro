@@ -2091,13 +2091,17 @@ func gcpTokenCandidates(req *http.Request) []string {
 }
 
 // isGCPPlaceholderValue reports whether v is a gcp placeholder: prefixed with
-// "scro-gcp-" or "cram-gcp-", or equal to any stored gcp credential's
+// "scro-gcp-" or "cram-gcp-" (directly or as the third segment of a
+// JWT-shaped placeholder), or equal to any stored gcp credential's
 // placeholder.
 func (p *Proxy) isGCPPlaceholderValue(v string) bool {
 	if v == "" {
 		return false
 	}
 	if strings.HasPrefix(v, "scro-gcp-") || strings.HasPrefix(v, "cram-gcp-") {
+		return true
+	}
+	if tail, ok := store.JWTPlaceholderTail(v); ok && (strings.HasPrefix(tail, "scro-gcp-") || strings.HasPrefix(tail, "cram-gcp-")) {
 		return true
 	}
 	return slices.ContainsFunc(p.cfg.Credentials.Credentials(), func(c store.Credential) bool {

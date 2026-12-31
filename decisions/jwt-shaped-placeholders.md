@@ -1,0 +1,9 @@
+- C-jwt-shaped-placeholders [proxy,cli] Placeholders may be up to 256 characters and opt into a 3-segment unsigned JWT shape (`alg: "none"`) keeping `scro` in segment 3; incompatible presets refuse it — lets clients that parse JWT syntax accept placeholders without changing default setup lines or breaking protocol prefix checks.
+
+Header: `{"alg":"none","typ":"JWT"}` (`eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0`). Payload: `{"sub":"0","iat":0,"exp":4102444800}` (`eyJzdWIiOiIwIiwiaWF0IjowLCJleHAiOjQxMDI0NDQ4MDB9`). The third segment is the base placeholder with `.` replaced by `-`, so the token strictly keeps three dot-separated segments and still carries the `scro` (or legacy `cram`) marker word required by `store.HoldsPlaceholderMarker`, `placeholderWord`, `carriesOwnLogin`, and `isPlaceholder`.
+
+`MaxPlaceholderLen`, `PlaceholderShape`, `placeholderValid`, `PLACEHOLDER_VALUE`, and `placeholderPattern` are raised together from `128` to `256` bytes. Built-in presets leave `PlaceholderFormat` empty so existing placeholders and `setup_lines.json` do not change. Opt-in `--placeholder-format jwt` is available on `scro key add` and `scro key request` and collapsed inside the vault credential form's `#rules-details` fold.
+
+Presets whose client parser or protocol disambiguation requires a non-JWT shape (`aws`, `cloudflare-r2`, `slack`, `slack-user`, `mcp`, `mcp-oauth`, `pydantic-ai-gateway`) refuse `placeholder_format: "jwt"` in the CLI, proxy, and vault UI.
+
+`isGCPPlaceholderValue` checks the third segment of valid JWT-shaped placeholders for `scro-gcp-` and `cram-gcp-` prefixes so stale or deleted JWT-shaped GCP placeholders are still refused on unlisted `*.googleapis.com` hosts. Breach-canary sampling supports `placeholder_format: "jwt"` on both proxy (`canary-prepare`) and forwarder (`samplePlaceholderDecoy`).

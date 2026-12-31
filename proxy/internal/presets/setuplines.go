@@ -21,8 +21,8 @@ import (
 // The shapes the setup lines print, as the vault page prints them, so a
 // pasted line is one assignment.
 var (
-	// PlaceholderShape is a placeholder value a setup line prints (C106).
-	PlaceholderShape = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	// PlaceholderShape is a placeholder value a setup line prints (C106, C-jwt-shaped-placeholders).
+	PlaceholderShape = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,256}$`)
 	// SetupLineShape is a preset's setup line, filled: one assignment of an
 	// upper-case name. A placeholder line takes any D150 name (PlaceholderLine).
 	SetupLineShape = regexp.MustCompile(`^export ([A-Z_][A-Z0-9_]*)=("\$[A-Z_]+"|[A-Za-z0-9_.-]+)$`)

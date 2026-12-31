@@ -588,14 +588,37 @@ export function importFolder(folders) {
   return `folder-${Math.max(0, ...n) + 1}`;
 }
 
+// JWT_PLACEHOLDER_* matches proxy/internal/store/placeholder.go verbatim:
+// base64url of {"alg":"none","typ":"JWT"} and {"sub":"0","iat":0,"exp":4102444800}.
+export const JWT_PLACEHOLDER_HEADER = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0";
+export const JWT_PLACEHOLDER_PAYLOAD = "eyJzdWIiOiIwIiwiaWF0IjowLCJleHAiOjQxMDI0NDQ4MDB9";
+export const JWT_PLACEHOLDER_PREFIX = `${JWT_PLACEHOLDER_HEADER}.${JWT_PLACEHOLDER_PAYLOAD}.`;
+
+// Presets whose client parser or protocol disambiguation forbids JWT-shaped
+// placeholders (matches proxy/internal/presets/presets.go).
+export const JWT_INCOMPATIBLE_PRESETS = new Set([
+  "aws",
+  "cloudflare-r2",
+  "slack",
+  "slack-user",
+  "mcp",
+  "mcp-oauth",
+  "pydantic-ai-gateway",
+]);
+
+export const supportsJwtPlaceholder = (presetName) => Boolean(presetName) && !JWT_INCOMPATIBLE_PRESETS.has(presetName);
+
 // credentialPlaceholder is the placeholder the vault page gives a
 // credential (import-and-mint.md §1): {part}-{id}, part being its preset's
 // placeholder or gatewayPlaceholder's, e.g. scro-openai or
 // pylf_v1_eu_scro-pydantic-ai-gateway. After a gateway region pydantic-ai
 // reads only A-Z, a-z, 0-9, _ and - (gatewayKeyHost), so there the id's dots
-// become dashes.
-export function credentialPlaceholder(part, id) {
-  return `${part}-${part.startsWith("pylf_v") ? id.replace(/\./g, "-") : id}`;
+// become dashes. When format is "jwt", wraps the base placeholder as the third
+// dot-separated segment of an unsigned JWT shell, replacing dots with dashes so
+// the result always has exactly three segments.
+export function credentialPlaceholder(part, id, format = "") {
+  const base = `${part}-${part.startsWith("pylf_v") ? id.replace(/\./g, "-") : id}`;
+  return format === "jwt" ? `${JWT_PLACEHOLDER_PREFIX}${base.replace(/\./g, "-")}` : base;
 }
 
 // planImport sorts parsed entries by classifyEnv into what credential.put_many
@@ -1054,8 +1077,8 @@ export function fillSetup(p, values) {
 export const DEFAULT_PLACEHOLDER = "scro";
 // A placeholder value and a preset's setup line are printed into lines a
 // person pastes into a shell; only these shapes are printed, so each line
-// stays one assignment whatever the proxy process serves (C106).
-export const PLACEHOLDER_VALUE = /^[A-Za-z0-9_.-]{1,128}$/;
+// stays one assignment whatever the proxy process serves (C106, C-jwt-shaped-placeholders).
+export const PLACEHOLDER_VALUE = /^[A-Za-z0-9_.-]{1,256}$/;
 export const SETUP_LINE = /^export ([A-Z_][A-Z0-9_]*)=("\$[A-Z_]+"|[A-Za-z0-9_.-]+)$/;
 const CREDENTIAL_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

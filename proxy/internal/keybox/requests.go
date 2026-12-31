@@ -266,10 +266,13 @@ type Request struct {
 	// SecretPage is the preset's secret page built from the latest ask's
 	// params (presets.Preset.SecretPageFor); empty when it carried none.
 	SecretPage string
-	Sender     Sender
-	AskedAt    time.Time
-	ExpiresAt  time.Time
-	State      RequestState
+	// PlaceholderFormat requests an opt-in placeholder shape ("jwt"); ""
+	// keeps the default placeholder shape.
+	PlaceholderFormat string
+	Sender            Sender
+	AskedAt           time.Time
+	ExpiresAt         time.Time
+	State             RequestState
 }
 
 // IsChange reports whether r is a request to change a token's credentials by id.
@@ -343,19 +346,29 @@ func (b *Box) answersLocked(preset string, env []string, agents []string) ([]byt
 // with created false and secretPage in place of its own: the latest ask names
 // the page. It needs an unlocked vault and fewer than MaxRequests open.
 func (b *Box) Ask(preset, secretPage string, env []string, sender Sender) (Request, bool, error) {
+	return b.AskWithFormat(preset, secretPage, env, store.PlaceholderFormatDefault, sender)
+}
+
+// AskWithFormat is Ask with an explicit opt-in placeholder format ("" or "jwt").
+func (b *Box) AskWithFormat(preset, secretPage string, env []string, placeholderFormat string, sender Sender) (Request, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked()
 	if !b.o.Unlocked() {
 		return Request{}, false, ErrLocked
 	}
-	for _, r := range b.requests {
+	for i, r := range b.requests {
 		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.isPreset() && r.Preset == preset && slices.Equal(r.Env, env) {
-			r.SecretPage = secretPage
-			return r.copy(), false, nil
+			if r.PlaceholderFormat == placeholderFormat {
+				r.SecretPage = secretPage
+				return r.copy(), false, nil
+			}
+			r.State = RequestClosed
+			b.requests = slices.Delete(b.requests, i, i+1)
+			break
 		}
 	}
-	return b.openLocked(Request{Preset: preset, Env: slices.Clone(env), SecretPage: secretPage, Sender: sender})
+	return b.openLocked(Request{Preset: preset, Env: slices.Clone(env), SecretPage: secretPage, PlaceholderFormat: placeholderFormat, Sender: sender})
 }
 
 // AskNames opens a names request from sender for the credential id under
@@ -420,6 +433,11 @@ func (b *Box) DecideRulesRequests(credID string, allow, ask, deny []allowlist.Ru
 // returns it, and a different proposal closes it for a new one, so what the
 // person reads under an id never changes.
 func (b *Box) AskCustom(prop CustomProposal, env []string, sender Sender) (Request, bool, error) {
+	return b.AskCustomWithFormat(prop, env, store.PlaceholderFormatDefault, sender)
+}
+
+// AskCustomWithFormat is AskCustom with an explicit opt-in placeholder format ("" or "jwt").
+func (b *Box) AskCustomWithFormat(prop CustomProposal, env []string, placeholderFormat string, sender Sender) (Request, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked()
@@ -427,13 +445,13 @@ func (b *Box) AskCustom(prop CustomProposal, env []string, sender Sender) (Reque
 		return Request{}, false, ErrLocked
 	}
 	if r, ok := b.rejectedLocked(func(r *Request) bool {
-		return r.Sender.TokenID == sender.TokenID && r.Custom != nil && slices.Equal(r.Env, env) && r.Custom.equal(&prop)
+		return r.Sender.TokenID == sender.TokenID && r.Custom != nil && slices.Equal(r.Env, env) && r.PlaceholderFormat == placeholderFormat && r.Custom.equal(&prop)
 	}); ok {
 		return r, false, nil
 	}
 	for i, r := range b.requests {
 		if r.State == Asked && r.Sender.TokenID == sender.TokenID && r.Custom != nil && slices.Equal(r.Env, env) {
-			if r.Custom.equal(&prop) {
+			if r.PlaceholderFormat == placeholderFormat && r.Custom.equal(&prop) {
 				return r.copy(), false, nil
 			}
 			r.State = RequestClosed
@@ -441,7 +459,7 @@ func (b *Box) AskCustom(prop CustomProposal, env []string, sender Sender) (Reque
 			break
 		}
 	}
-	return b.openLocked(Request{Preset: "custom", Custom: prop.copy(), Env: slices.Clone(env), Sender: sender})
+	return b.openLocked(Request{Preset: "custom", Custom: prop.copy(), Env: slices.Clone(env), PlaceholderFormat: placeholderFormat, Sender: sender})
 }
 
 // AskDelete opens a delete request from sender for the stored credential id

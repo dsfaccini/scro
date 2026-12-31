@@ -16,14 +16,14 @@ export const intakeBounds = { entries: 64, source: 512, name: 128, value: 8192, 
 /** The rules the proxy process applies to a credential id, a placeholder name and a placeholder. */
 export const credentialIdPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/
 export const envNamePattern = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
-export const placeholderPattern = /^[A-Za-z0-9_.-]{1,128}$/
+export const placeholderPattern = /^[A-Za-z0-9_.-]{1,256}$/
 
 /**
  * Whether a value is a placeholder by the rule the proxy process applies to
  * every stored placeholder, `ValidatePlaceholder` in
- * `proxy/internal/store/records.go`: 1 to 128 of A-Z, a-z, 0-9, `_`, `.` and
+ * `proxy/internal/store/records.go`: 1 to 256 of A-Z, a-z, 0-9, `_`, `.` and
  * `-` that contain `scro`, or `cram` for one written before the scro rename
- * (C106, C147). A real key that contains either passes too.
+ * (C106, C147, C-jwt-shaped-placeholders). A real key that contains either passes too.
  */
 export const isPlaceholder = (value: string) =>
   placeholderPattern.test(value) && (value.includes("scro") || value.includes("cram"))

@@ -1891,7 +1891,7 @@ credential offers and credential requests in memory only.
   (`hf_scro` for Hugging Face, else `scro`), and a comment
   for a credential with no names. The page prints a name only by the D150
   rule, and never one the form refuses, which a credential stored before
-  the refusal may hold; a value only as `[A-Za-z0-9_.-]{1,128}` and a preset line only as
+  the refusal may hold; a value only as `[A-Za-z0-9_.-]{1,256}` and a preset line only as
   `export NAME=word` or `export NAME="$NAME"`, so a pasted line is one
   assignment; the setup command leaves out a line that could end its heredoc.
   After mint they follow the `HTTPS_PROXY` line with the token in the env file,

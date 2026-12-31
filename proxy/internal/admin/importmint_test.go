@@ -44,7 +44,7 @@ func TestCredentialPlaceholderAndFolder(t *testing.T) {
 		"empty folder":         func() map[string]any { a := put("openai", ct, "", ""); a["folder"] = ""; return a }(),
 		"placeholder space":    put("openai", ct, "scro openai", ""),
 		"placeholder shell":    put("openai", ct, "scro$(id)", ""),
-		"placeholder 129":      put("openai", ct, strings.Repeat("a", 129), ""),
+		"placeholder 257":      put("openai", ct, "scro"+strings.Repeat("a", 253), ""),
 		"placeholder unicode":  put("openai", ct, "crém", ""),
 		"placeholder not text": func() map[string]any { a := put("openai", ct, "", ""); a["placeholder"] = 7; return a }(),
 		"folder leading space": put("openai", ct, "", " folder-1"),
@@ -59,6 +59,43 @@ func TestCredentialPlaceholderAndFolder(t *testing.T) {
 		withMembers(presetItem(t, vaultKey, "gemini", presets.Gemini(), "AIza-x", false), "scro-one", ""))
 	status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": two})
 	wantError(t, "put_many items with one placeholder", status, resp, 400, "bad_request")
+
+	// Incompatible gates/schemes/presets refuse JWT-shaped placeholders.
+	jwtPAIG, err := store.FormatJWTPlaceholder("pylf_v1_eu_scro-paig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtSlack, err := store.FormatJWTPlaceholder("scro-slack-bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtAWS, err := store.FormatJWTPlaceholder("scro-aws-prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paigCT, _ := vault.SealCredential(vaultKey, "paig", []byte("pylf_v1_eu_secret"))
+	slackCT, _ := vault.SealCredential(vaultKey, "slack", []byte("xoxb-123-secret"))
+	awsCT, _ := vault.SealCredential(vaultKey, "aws-jwt", []byte("AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"))
+	for name, a := range map[string]map[string]any{
+		"jwt on pydantic-ai-gateway": func() map[string]any {
+			a := presetPut("paig", presets.PydanticAIGateway(), paigCT, []string{"PYDANTIC_AI_GATEWAY_API_KEY"})
+			a["placeholder"] = jwtPAIG
+			return a
+		}(),
+		"jwt on slack": func() map[string]any {
+			a := presetPut("slack", presets.Slack(), slackCT, []string{"SLACK_BOT_TOKEN"})
+			a["placeholder"] = jwtSlack
+			return a
+		}(),
+		"jwt on aws": func() map[string]any {
+			a := presetPut("aws-jwt", presets.AWS().Fill(map[string][]string{presets.RegionParam: {"us-east-1"}}, nil), awsCT, []string{"AWS_ACCESS_KEY_ID"})
+			a["placeholder"] = jwtAWS
+			return a
+		}(),
+	} {
+		status, resp := e.do("POST", "/v1/challenges", map[string]any{"action": a})
+		wantError(t, name, status, resp, 400, "bad_request")
+	}
 
 	e.mustAct(put("openai", ct, "scro-openai", "folder-1"), first.cred, nil, map[string]any{"ciphertext": webauthn.Base64URL(ct)})
 	c, _ := e.store.Credential("openai")
