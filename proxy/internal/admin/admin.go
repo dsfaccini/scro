@@ -434,6 +434,7 @@ func New(o Options) (*Handler, error) {
 	h.mux.HandleFunc("DELETE /v1/credential-offers/{offer_id}", h.readers(h.credentialOfferReject))
 	h.mux.HandleFunc("GET /v1/credential-requests", h.readers(h.credentialRequestList))
 	h.mux.HandleFunc("GET /v1/credential-requests/{request_id}", h.readers(h.credentialRequestRead))
+	h.mux.HandleFunc("DELETE /v1/credential-requests/{request_id}", h.readers(h.credentialRequestReject))
 	h.mux.HandleFunc("POST /v1/check-key", h.readers(h.checkKey))
 	h.mux.HandleFunc("GET /{$}", h.page)
 	h.mux.HandleFunc("GET /favicon.svg", h.favicon)

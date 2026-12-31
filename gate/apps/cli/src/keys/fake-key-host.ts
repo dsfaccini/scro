@@ -45,8 +45,6 @@ export interface FakeKeyHostOptions {
   readonly request?: Answer
   /** The answer of the `n`-th read of the request's result, from 0. */
   readonly requestResult?: (n: number) => Answer
-  /** `POST /v1/credential-releases`'s answer. */
-  readonly release?: Answer
   /** `GET /v1/token`'s answer. */
   readonly token?: Answer
   /** Serves only the P-256 `seal_key`, as an older proxy process does. */
@@ -65,8 +63,6 @@ export interface FakeKeyWorld {
   check: Record<string, unknown> | undefined
   /** The credential request's body as sent. */
   request: Record<string, unknown> | undefined
-  /** The credential release's body as sent. */
-  release: Record<string, unknown> | undefined
   /** The key as the vault page opens it. */
   opened: string | undefined
   /** Headers received on the last `GET /v1/setup-lines` call. */
@@ -105,7 +101,7 @@ export const serveFakeKeyHost = (options: FakeKeyHostOptions = {}) =>
     const pair = yield* Effect.promise(() => deriveKeyPair(bytes(sealIkm)))
     const recipient = yield* Effect.promise(() => importKeyPair(pair))
     const pqRecipient = yield* Effect.promise(() => generateMlkem768X25519Recipient())
-    const world: FakeKeyWorld = { calls: [], offer: undefined, batch: undefined, openedValues: [], check: undefined, request: undefined, release: undefined, opened: undefined, setupLinesHeaders: undefined }
+    const world: FakeKeyWorld = { calls: [], offer: undefined, batch: undefined, openedValues: [], check: undefined, request: undefined, opened: undefined, setupLinesHeaders: undefined }
     const openSealed = async (sealed: { readonly enc: Uint8Array<ArrayBuffer>; readonly ciphertext: Uint8Array<ArrayBuffer> }, info: Uint8Array<ArrayBuffer>) => {
       const options = { aead: aes256Gcm, enc: sealed.enc, info, aad: new Uint8Array(0), ciphertext: sealed.ciphertext }
       const opened =
@@ -192,16 +188,6 @@ export const serveFakeKeyHost = (options: FakeKeyHostOptions = {}) =>
         return send(
           res,
           options.requestResult?.(requestReads++) ?? { status: 200, body: { state: "asked", credential_id: "", env: [], expires_at: expiresAt } },
-        )
-      }
-      if (path === "/v1/credential-releases") {
-        world.release = body
-        return send(
-          res,
-          options.release ?? {
-            status: 200,
-            body: { agent_id: "zeppelin-claude", released: [], not_used: [], credentials: [], removed_env: [] },
-          },
         )
       }
       return send(res, { status: 404, body: { error: "not_found", message: "scro: no such route" } })

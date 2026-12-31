@@ -58,6 +58,13 @@ test("addKey: one tap from the offer to stored, a request waits for a key or han
   assert.throws(() => addKeyFlow.step("reading", "tap"), IllegalTransition);
 });
 
+test("addKey and changeCredentials: a request is rejected before the tap or after a refusal, never while a tap is under way", () => {
+  assert.equal(addKeyFlow.step("waitingForKey", "reject"), "rejected");
+  assert.equal(changeCredentialsFlow.step("ready", "reject"), "rejected");
+  assert.equal(changeCredentialsFlow.step("failed", "reject"), "rejected");
+  for (const state of ["prompting", "saving", "done", "gone"]) assert.throws(() => changeCredentialsFlow.step(state, "reject"), IllegalTransition);
+});
+
 test("addKey: a batch is rejected from the store screen or after a refusal, never while a tap or a store is under way", () => {
   assert.equal(addKeyFlow.step("ready", "reject"), "rejected");
   assert.equal(addKeyFlow.step("failed", "reject"), "rejected");
@@ -77,7 +84,7 @@ test("app.js has one view per state of the hand-off flow", () => {
 });
 
 test("changeCredentials: one tap from the request screen to saved, cancelled returns to ready, and closed or matched goes to gone", () => {
-  assert.deepEqual(Object.keys(changeCredentialsFlow.table).filter((s) => !Object.keys(changeCredentialsFlow.table[s]).length), ["done", "gone", "dismissed"]);
+  assert.deepEqual(Object.keys(changeCredentialsFlow.table).filter((s) => !Object.keys(changeCredentialsFlow.table[s]).length), ["done", "rejected", "gone", "dismissed"]);
   assert.deepEqual(pathTo(changeCredentialsFlow, "done"), ["ready", "tap", "signed", "saved"]);
   assert.equal(changeCredentialsFlow.step("prompting", "cancelled"), "ready");
   assert.equal(changeCredentialsFlow.step("ready", "gone"), "gone");

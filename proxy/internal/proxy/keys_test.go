@@ -29,7 +29,6 @@ type testKeys struct {
 	*keybox.Box
 	pk                []byte
 	pkPQ              []byte
-	release           func(tokenID, agentAddr string, credIDs []string) ([]string, []string, []string, error)
 	overlap           func(preset string, env, forAgents []string) (code, credentialID, message string)
 	setCredentialsOff *bool
 }
@@ -51,13 +50,6 @@ func (k testKeys) CheckOfferOverlap(preset string, env, forAgents []string) (cod
 }
 
 func (k testKeys) CheckBatchOverlap([]keybox.BatchEntry) (code, message string) { return "", "" }
-
-func (k testKeys) ReleaseCredentials(tokenID, agentAddr string, credIDs []string) ([]string, []string, []string, error) {
-	if k.release != nil {
-		return k.release(tokenID, agentAddr, credIDs)
-	}
-	return nil, credIDs, nil, nil
-}
 
 func (k testKeys) SetCredentialsOff() bool {
 	return k.setCredentialsOff != nil && *k.setCredentialsOff
@@ -83,34 +75,6 @@ func newKeysHarness(t *testing.T) (*harness, *keybox.Box, []byte) {
 			Box:  box,
 			pk:   sk.PublicKey().Bytes(),
 			pkPQ: skPQ.PublicKey().Bytes(),
-			release: func(tokenID, _ string, credIDs []string) ([]string, []string, []string, error) {
-				if !c.Vault.Unlocked() {
-					return nil, nil, nil, vault.ErrLocked
-				}
-				h.state.mu.Lock()
-				defer h.state.mu.Unlock()
-				tok := h.state.tokens[tokenID]
-				var released, notUsed, left []string
-				for _, cid := range credIDs {
-					if tok.MayUse(cid) {
-						released = append(released, cid)
-					} else {
-						notUsed = append(notUsed, cid)
-					}
-				}
-				for _, cid := range tok.Credentials {
-					if !slices.Contains(released, cid) {
-						left = append(left, cid)
-					}
-				}
-				if len(released) > 0 {
-					slices.Sort(released)
-					tok.Credentials = left
-					h.state.tokens[tokenID] = tok
-					box.RecordReleases(tokenID, released)
-				}
-				return released, notUsed, left, nil
-			},
 		}
 		c.Keys, c.CAHash, c.VaultOrigin = tk, "a1b2c3d4", "https://vault.example.com"
 	})

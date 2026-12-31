@@ -190,8 +190,8 @@ minutes and uses.
 2. Right before the task, run `scro bundle request NAME --wait`. The person
    activates it with one tap.
 3. As soon as the task is done, run `scro bundle revoke bda_…`.
-4. Ask the person to remove a one-off template nobody will need again, on the
-   gate app's `/bundles` page.
+4. For a one-off template nobody will need again, run
+   `scro bundle delete NAME --reason WHY`. The person removes it with one tap.
 
 ## Change the policy only by proposal
 
@@ -272,10 +272,10 @@ shapes, which rule wins, and which edits need a proposal of their own.
 `references/commands.md` says what each does.
 
 - `scro <whoami|doctor|skill|run|gateway|attest>`
-- `scro key <list|presets|request|names|rules propose|add|add-batch|replace|import|release>`
+- `scro key <list|presets|request|names|rules propose|add|add-batch|replace|import|release|delete>`
 - `scro approval <list|wait|withdraw>`, `scro grant list`, `scro block list`,
   `scro vault wait`
-- `scro bundle <list|show|request|revoke|propose|propose withdraw>`
+- `scro bundle <list|show|request|revoke|propose|propose withdraw|delete|delete withdraw>`
 - `scro policy <show|actions|check|propose|proposals|withdraw>`
 - `scro audit <export|export wait|export withdraw>`
 - `scro branch <list|unfreeze>`, `scro token request`, `scro github token-url`,

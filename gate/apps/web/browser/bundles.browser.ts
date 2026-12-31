@@ -2,6 +2,7 @@
  * Phone-width (390×844) browser checks for Grant Bundles:
  * - Now → Waiting (`bundle_template` + `bundle_activate` rows)
  * - Now → Allowed (3-member and 12-member compact bundle cards + Details ▾)
+ * - Now → Waiting (`bundle_remove` row): Keep template, then a signed removal
  * - `/bundles` read-only template list + inline Remove confirmation (Q1/Q4)
  *
  * Checks zero horizontal overflow, no nested interactive controls, WCAG 2.2 AA
@@ -37,6 +38,7 @@ const AxeResults = Schema.Struct({
 const decodeResults = Schema.decodeUnknownSync(AxeResults)
 const ProposalReply = Schema.Struct({ proposal: Schema.Struct({ id: Schema.String }) })
 const ActivationReply = Schema.Struct({ id: Schema.String })
+const RemovalReply = Schema.Struct({ id: Schema.String, status: Schema.String })
 
 const labelMember = (label: string): {
   readonly gate: string
@@ -193,5 +195,34 @@ describe("grant bundles phone layout", () => {
 
     await page.getByRole("button", { name: "Cancel" }).click()
     await page.getByRole("button", { name: "Remove template release-prep" }).waitFor()
+  })
+
+  it("shows an agent's request to remove a template, keeps it with one tap, and removes it once signed", async () => {
+    const ask = async (reason: string) =>
+      Schema.decodeUnknownSync(RemovalReply)(
+        await agentCall(origin, "laptop", "POST", "/v1/agent/bundles/release-prep/removals", { reason }),
+      )
+    const statusOf = async (id: string) =>
+      Schema.decodeUnknownSync(RemovalReply)(await agentCall(origin, "laptop", "GET", `/v1/agent/bundles/removals/${id}`)).status
+    const review = page.getByRole("button", { name: "Review removing bundle template release-prep" })
+
+    const kept = await ask("The release shipped, and a sentence long enough to wrap on a phone screen says why nothing needs this template now")
+    await page.goto(`${origin}/approvals`)
+    await review.waitFor()
+    await checkPage(page, "now-waiting-bundle-remove")
+    await page.locator(".now-details summary", { hasText: "release-prep" }).first().click()
+    const keep = page.getByRole("button", { name: "Keep template release-prep" })
+    await keep.waitFor()
+    await checkPage(page, "now-waiting-bundle-remove-expanded")
+    await keep.click()
+    await review.waitFor({ state: "detached" })
+    assert.strictEqual(await statusOf(kept.id), "rejected")
+
+    const removed = await ask("The release shipped")
+    await vault.play(`#bundle-remove=${removed.id}&return=/approvals`)
+    assert.strictEqual(await statusOf(removed.id), "removed")
+    await page.goto(`${origin}/bundles`)
+    await page.getByText("max-bundle-12").waitFor()
+    assert.strictEqual(await page.getByText("release-prep").count(), 0)
   })
 })

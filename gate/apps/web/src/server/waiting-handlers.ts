@@ -98,6 +98,22 @@ export const waitingReply = Effect.gen(function* () {
         })
       }
     }
+    for (const r of yield* bundlesOpt.value.listPendingRemovals) {
+      if (r.deadline > now) {
+        bundleWaiting.push({
+          kind: "bundle_remove",
+          id: waitingId.bundleRemove(r.id),
+          agentId: r.agentId,
+          at: r.createdAt,
+          removalId: r.id,
+          templateName: r.templateName,
+          templateVersion: r.templateVersion,
+          reason: r.reason,
+          activeCount: yield* bundlesOpt.value.countActiveActivationsForTemplate(r.templateName, r.templateVersion, now),
+          displayHint: r.displayHint,
+        })
+      }
+    }
   }
   const items = orderWaiting([...proxy.items, ...approvals, ...(yield* openProposals).map(proposalItem), ...freezes, ...exports, ...bundleWaiting], yield* seenIds)
   const reply: WaitingReply = { count: items.length, items, unread: proxy.unread, holding: proxy.holding }

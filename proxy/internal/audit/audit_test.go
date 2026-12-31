@@ -1138,3 +1138,32 @@ func TestVerifyCredentialAddMany(t *testing.T) {
 		}
 	}
 }
+
+// TestVerifyTokenReleaseCredentials: Verify takes the no-passkey release
+// records an older proxy process wrote, and refuses one that names nothing.
+func TestVerifyTokenReleaseCredentials(t *testing.T) {
+	auth := softpasskey.New("vault.test", "https://vault.test")
+	first, reg1, _ := auth.Register([]byte{0})
+	setup := signedEntry(t, first, t0, passkeyActionJSON("vault.setup", first, reg1))
+	verify := func(action string) error {
+		path := filepath.Join(t.TempDir(), "audit.jsonl")
+		l, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		for _, e := range []Entry{setup, {Time: t0.Add(time.Minute), Kind: KindTokenReleaseCredentials, Action: json.RawMessage(action)}} {
+			if err := l.Append(e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, _, err = Verify(path)
+		return err
+	}
+	if err := verify(`{"agent_addr":"198.51.100.7","credentials":["openai"],"id":"AAECAwQFBgc","kind":"token.release_credentials"}`); err != nil {
+		t.Fatalf("Verify = %v", err)
+	}
+	if err := verify(`{"agent_addr":"198.51.100.7","credentials":[],"id":"AAECAwQFBgc","kind":"token.release_credentials"}`); err == nil {
+		t.Fatal("Verify took a release that names no credential")
+	}
+}

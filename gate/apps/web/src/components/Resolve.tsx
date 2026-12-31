@@ -44,8 +44,8 @@ export function useResolve(stillWaiting: (id: string) => Promise<boolean>) {
 
 const agent = (agentId: string | null) => <code>{revealInvisible(agentId ?? "")}</code>
 
-/** What the person does on the vault page for `target`. */
-const doWords: Record<ResolveTarget["kind"], string> = {
+/** What the person does on the vault page for a target of each kind. */
+const kindWords: Record<ResolveTarget["kind"], string> = {
   offer: "Store the key",
   request: "Add the key",
   passkey_offer: "Add the passkey",
@@ -55,6 +55,15 @@ const doWords: Record<ResolveTarget["kind"], string> = {
   window: "Extend the window",
   bundle_template: "Sign the bundle template",
   bundle_activate: "Activate the bundle",
+  bundle_remove: "Remove the bundle template",
+}
+
+/** What the person does on the vault page for `target`. */
+const doWords = (target: ResolveTarget): string => {
+  if (target.kind !== "request") return kindWords[target.kind]
+  if (target.delete === true) return "Decide the deletion"
+  if (target.change !== undefined) return target.change.add === 0 ? "Decide the release" : "Review the change"
+  return target.rules === true ? "Review the rules" : target.names ? "Review the names" : kindWords.request
 }
 
 /** `target` once the list no longer holds it, whatever ended it. */
@@ -71,9 +80,13 @@ const goneWords = (target: ResolveTarget) => {
         <>
           {agent(target.agentId)}'s ask{" "}
           {target.change !== undefined
-            ? "to change its credentials"
+            ? target.change.add === 0
+              ? "to release credentials"
+              : "to change its credentials"
             : target.rules === true
               ? `to change rules of its ${target.title} key`
+              : target.delete === true
+                ? `to delete ${withArticle(target.title)} key`
               : target.names
                 ? `for new names of its ${target.title} key`
                 : `for ${withArticle(target.title)} key`}{" "}
@@ -94,6 +107,8 @@ const goneWords = (target: ResolveTarget) => {
       return <>Bundle template <code>{revealInvisible(target.name)}</code> no longer waits.</>
     case "bundle_activate":
       return <>Bundle activation <code>{revealInvisible(target.templateName)}</code> no longer waits.</>
+    case "bundle_remove":
+      return <>The request to remove bundle template <code>{revealInvisible(target.templateName)}</code> no longer waits.</>
   }
 }
 
@@ -106,7 +121,7 @@ export function ResolveStatus({ resolve, onCheck }: { readonly resolve: ResolveP
       return (
         <Banner tone="info">
           <p role="status">
-            {doWords[resolve.target.kind]} on the vault page, then close it. This page updates itself.{" "}
+            {doWords(resolve.target)} on the vault page, then close it. This page updates itself.{" "}
             <Button variant="ghost" size="sm" onClick={onCheck}>
               Check again
             </Button>

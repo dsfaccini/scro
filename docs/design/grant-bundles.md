@@ -60,8 +60,8 @@ an opaque name.
    bundle names hiding scopes, and zero truncation of members.
 5. **Now UI + minimal CLI surface:** waiting cards for template sign and
    activation, active bundle card with member list and one-click **End**,
-   read-only saved templates list with person-only **Remove**, and CLI commands
-   `propose`, `list`, `show`, `request`, and `revoke`.
+   read-only saved templates list with **Remove**, and CLI commands `propose`,
+   `list`, `show`, `request`, `revoke`, and `delete`.
 
 ### Explicit non-goals (v1)
 
@@ -86,8 +86,8 @@ an opaque name.
   or default limits exceeding the current `grantCap` fail closed with
   `409 policy_floor_failed`.
 - **No permanent policy mutation.** A bundle never alters `policy_versions`.
-- **No agent deletion of signed templates.** Removing a signed template is
-  person-only via the UI session.
+- **No agent deletion of signed templates.** Only the person removes one: from
+  `/bundles`, or by signing an agent's request to remove it (§9.4).
 
 ---
 
@@ -247,7 +247,7 @@ with `409 already_allowed` (no empty activation or pointless passkey tap).
 
 ## 5. Canonical signing, tamper resistance, and relay contract
 
-### 5.1 Two new relay ceremonies
+### 5.1 Relay ceremonies
 
 Register in `proxy/internal/admin/relay.go` (`RelayNames`),
 `gate/apps/web/src/server/vault/calls.ts`, and `proxy/docs/vault-relay.md` §1:
@@ -256,22 +256,24 @@ Register in `proxy/internal/admin/relay.go` (`RelayNames`),
 |---|---|---|---|
 | `bundle_template.begin`, `bundle_template.finish` | Sign new or updated bundle template | `#bundle-template=<proposal_id>[&return=<return path>]` | `unlocks` (`verifiedUnlocker`, `403 unlocks_required`) |
 | `bundle_activate.begin`, `bundle_activate.finish` | Activate a signed template (1-tap multi-grant) | `#bundle-activate=<activation_id>[&return=<return path>]` | `unlocks` or `approves only` (`verifiedSigner`) — open Q2 in §11 |
+| `bundle_remove.begin`, `bundle_remove.finish` | Remove a template an agent asked to remove (§9.4) | `#bundle-remove=<removal_id>[&return=<return path>]` | `unlocks` or `approves only` (`verifiedSigner`): it only narrows |
 
 Relay transport rules match `proxy/docs/vault-relay.md` §1:
 - `POST /v1/relay/{name}` forwards to `{SCRO_PROXY_GATE_URL}/v1/vault/{name}`
   with the seam secret and `X-Scro-Vault-Origin`.
-- Read cookie required on both `.begin` calls; read cookie (or
-  `X-Scro-Device-Proof` in enforced mode) on both `.finish` calls. Neither
-  ceremony receives the `allowPrivatePeer` cookie exemption.
+- Read cookie required on each `.begin` call; read cookie (or
+  `X-Scro-Device-Proof` in enforced mode) on each `.finish` call. No
+  bundle ceremony receives the `allowPrivatePeer` cookie exemption.
 - `MaxRelayBodyBytes = 64 KiB`, `RelayDeadline = 40 s`.
 - Pending ceremony TTL: `30 min` for `bundle_template` (matching
-  `policyCeremonyTtlMillis`), `5 min` for `bundle_activate` (matching
-  `ceremonyTtlMillis`). Single-use: every `.finish` consumes the ceremony.
+  `policyCeremonyTtlMillis`), `5 min` for `bundle_activate` and
+  `bundle_remove` (matching `ceremonyTtlMillis`). Single-use: every `.finish` consumes the ceremony.
 - Strict JSON objects with exact keys; unknown/missing keys return `400`.
-- Both `.finish` handlers commit through `linearizeRelayFinish` with
+- Each `.finish` handler commits through `linearizeRelayFinish` with
   `targetScope`:
   - `bundle_template:<name>`
   - `bundle_activate:<activation_id>`
+  - `bundle_remove:<removal_id>`
 
 ### 5.2 Canonical signed payloads
 
@@ -499,11 +501,11 @@ When a policy version changes on gate `G`:
 
 ## 7. Exact vault-page ceremony render model
 
-Both ceremonies extend `RenderModel` (`v: 1`) in
+`bundle.template` and `bundle.activate` (and `bundle.remove`, §9.4) extend `RenderModel` (`v: 1`) in
 `gate/packages/core/src/render-model.ts` and
 `proxy/internal/admin/assets/render-model.js`:
 
-- `ceremony`: `"bundle.template"` | `"bundle.activate"`
+- `ceremony`: `"bundle.template"` | `"bundle.activate"` | `"bundle.remove"`
 - `gate`: `null` (cross-gate, owned by core)
 - `signed`: `{ change: <RFC 8785 string <= 64 KiB>, nonce: <16-byte base64url> }`
 - `view`: `1..16` sections, `1..1024` items total, **every member rendered in full**:
@@ -579,6 +581,10 @@ Both ceremonies extend `RenderModel` (`v: 1`) in
   `200 {"ceremony_id": "…", "model": <BundleActivateModel>}`
 - **`bundle_activate.finish`** `{"ceremony_id": "…", "confirm_high_impact": bool, "assertion": {…}}` →
   `200 {"ok": true, "activation_id": "…", "grant_ids": ["gr_…", …], "already_allowed_count": <int>}`
+- **`bundle_remove.begin`** `{"removal_id": "bdr_…"}` →
+  `200 {"ceremony_id": "…", "model": <BundleRemoveModel>}`
+- **`bundle_remove.finish`** `{"ceremony_id": "…", "assertion": {…}}` →
+  `200 {"ok": true, "name": "…", "version": <int>, "ended": <int>}`
 
 ### Relay error codes
 
@@ -670,7 +676,8 @@ Reuse existing `proxy/docs/vault-relay.md` §1 errors (`400 bad_request`,
 
 ## 8. Storage schema and migration plan
 
-One new migration: `gate/apps/web/src/server/db/migrations/0052_grant_bundles.ts`.
+One new migration: `gate/apps/web/src/server/db/migrations/0052_grant_bundles.ts`. Removal requests
+have a table of their own, added by `0060_grant_bundle_removals.ts` (§9.4).
 
 ### 8.1 New additive `STRICT` tables
 
@@ -777,7 +784,7 @@ optimistic update on **End**.
 
 ### 9.1 `Now → Waiting`
 
-Add two `WaitingItem` kinds in `gate/apps/web/src/lib/waiting-api.ts`:
+These `WaitingItem` kinds, and `bundle_remove` (§9.4), are in `gate/apps/web/src/lib/waiting-api.ts`:
 - `bundle_template` (`waitingId.bundleTemplate(proposalId)`):
   - Standard two-line `QueueItem` hierarchy: title
     `Sign bundle template: publish-site`; meta line
@@ -850,6 +857,35 @@ A minimal read-only `/bundles` page linked from the menu (`Nav.tsx`):
   activations remain unaffected.
 - Zero creation, editing, or builder controls on this page.
 
+### 9.4 Requests to remove a template
+
+An agent that finished with a one-off template asks the person to remove it
+(C-removal-requests). `grant_bundle_removals` (migration `0060`) holds each
+request: `bdr_…`, the exact template version and digest, the asking agent and
+instance, a reason of 1 to 200 characters on one line, and a status:
+
+- `pending` → `removed`, `rejected`, `withdrawn` or `expired`. A request waits
+  24 h.
+- A machine asks only about a template it may use, and has at most 5 requests
+  waiting. The same ask again within its 24 h returns the request, waiting,
+  rejected or done, so an agent that stopped waiting reads the answer. Another
+  reason withdraws the waiting request and opens a new one.
+- A new version of the template, its removal from `/bundles`, a start-over and
+  a block of the machine each end the requests they cover.
+
+`Now → Waiting` shows it as `bundle_remove`: `Asks to remove bundle template:
+publish-site`, how many active bundles it ends, and **Review**, which opens
+`#bundle-remove=<removal_id>&return=/approvals`. Details holds the reason,
+marked untrusted, and **Keep template**, which calls
+`POST /api/bundles/removals/reject` `{ removalId }` (session-only: it changes
+nothing). A request sends no push notice.
+
+The vault page shows the template's name, version, reason, the machines that
+lose it and the active bundles it ends. The passkey signs `bundle.remove`
+(`removalId`, `templateName`, `templateVersion`, `templateDigest`, `agentId`,
+`reason`, `nonce`). The commit removes that version exactly as **Remove** on
+`/bundles` does, or refuses with `409 template_stale` when the version changed.
+
 ---
 
 ## 10. CLI surface and agent API
@@ -864,11 +900,14 @@ signatures (`AgentSignatures.verify`) and rate limits (`AgentRateLimits`):
 | `POST /v1/agent/bundles/proposals` | Create a template proposal (`name`, `baseVersion?`, `members`, `description?`, `allowedAgents?`, `allowSensitive?`) | Bound to `(agent_id, instance_id)`; rejects invalid/floor-violating members |
 | `GET /v1/agent/bundles/proposals/{id}[?wait=N]` | Read/wait on one proposal | Exact `(agent_id, instance_id)` match; else `404` |
 | `POST /v1/agent/bundles/proposals/{id}/withdraw` | Withdraw a pending proposal | Exact `(agent_id, instance_id)` match; else `404` |
-| `GET /v1/agent/bundles` | List templates allowed for calling agent, pending proposals/activations, and active activations | Filtered to `allowedAgents` / exact `(agent_id, instance_id)` |
+| `GET /v1/agent/bundles` | List templates allowed for calling agent, pending proposals/activations, active activations, and removal requests | Filtered to `allowedAgents` / exact `(agent_id, instance_id)` |
 | `GET /v1/agent/bundles/{nameOrId}` | Show template by name, proposal by `bdp_…`, or activation by `bda_…` | Same isolation |
 | `POST /v1/agent/bundles/{name}/requests` | Request 1-tap activation (`audience?`, `minutes?`, `uses?`, `memberLimits?`) | Caller must be in `allowedAgents`; runs full floor re-validation |
 | `GET /v1/agent/bundles/activations/{id}[?wait=N]` | Read/wait on one activation | Exact `(agent_id, instance_id)` match; else `404` |
 | `POST /v1/agent/bundles/activations/{id}/withdraw` | Withdraw a pending activation | Exact `(agent_id, instance_id)` match; else `404` |
+| `POST /v1/agent/bundles/{name}/removals` | Ask the person to remove the template (`reason`, `displayHint?`); `201`, or `200` with the request the same ask opened before | Caller must be in `allowedAgents`; else `404` |
+| `GET /v1/agent/bundles/removals/{id}` | Read one removal request | Exact `(agent_id, instance_id)` match; else `404` |
+| `POST /v1/agent/bundles/removals/{id}/withdraw` | Withdraw a pending removal request | Exact `(agent_id, instance_id)` match; else `404` |
 | `POST /v1/agent/bundles/activations/{id}/revoke` | Self-revoke an active bundle activation (all remaining live member grants, `reason: "agent"`) | Exact `(agent_id, instance_id)` match; else `404` |
 
 ### 10.2 CLI commands (`scro bundle …`)
@@ -880,10 +919,12 @@ Follows `gate/apps/cli/src/cli.ts` conventions (`escapeTerminal`, `--json`,
 |---|---|---|
 | `scro bundle propose <name>` | `--from-logs`, `--audit-file <path>`, `--since <dur\|ISO\|ms>`, `--until <dur\|ISO\|ms>`, `--gate <id>`, `--member <spec>...`, `--file <path>`, `--minutes <n>`, `--uses <n>`, `--allow-sensitive`, `--replace`, `--description <text>`, `--wait`, `--timeout <dur>`, `--json` | Inspects calling agent's own approvals (`GET /v1/agent/approvals`) and/or `--audit-file` (JSONL from `scro audit export`) plus explicit `--member` specs. Reports every skipped `grantCap = "none"` `allow` action clearly. Hard-fails on any `ask`/`deny` action lacking a grant cap, locked action, or invalid scope. Prints `bdp_…` and vault/UI review link. |
 | `scro bundle propose withdraw <proposal-id>` | `--json` | Withdraws a pending proposal. |
-| `scro bundle list` | `--templates`, `--active`, `--pending`, `--json` | Lists saved templates visible to this agent, pending proposals/activations, and active bundles. |
+| `scro bundle list` | `--templates`, `--active`, `--pending`, `--json` | Lists saved templates visible to this agent, pending proposals/activations, active bundles, and removal requests. |
 | `scro bundle show <name\|bdp_…\|bda_…>` | `--json` | Displays full member breakdown, limits, exclusions, loophole warnings, and per-member status/uses. |
 | `scro bundle request <name>` | `--audience <group\|machine>`, `--minutes <n>`, `--uses <n>`, `--member-limit <m0=15:5>...`, `--wait`, `--timeout <dur>`, `--json` | Requests 1-tap activation of a signed template. Prints `bda_…` and approval URL; with `--wait`, blocks until decided or timeout. |
 | `scro bundle revoke <bda_…\|name>` | `--json` | Self-revokes the calling agent's active bundle activation (all remaining live member grants together). |
+| `scro bundle delete <name>` | `--reason <why>`, `--wait`, `--timeout <dur>`, `--json` | Asks the person to remove a template nothing needs any more. Prints `bdr_…` and the review link; with `--wait`, blocks until decided or timeout. |
+| `scro bundle delete withdraw <bdr_…>` | `--json` | Withdraws a pending removal request. |
 
 ### 10.3 Exit codes
 

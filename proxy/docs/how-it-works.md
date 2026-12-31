@@ -312,6 +312,15 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
   of a key it uses with `scro key names <credential id> --env <NAME>`,
   which prints a link that opens **Edit placeholders** with those names in red;
   your tap decides.
+- **For a service with no preset**, an agent asks with
+  `scro key request custom` and proposes the hosts, the rules and the name it
+  reads the key from. The vault page shows each in red; you paste the key
+  there and confirm.
+- **An agent asks to give up or delete a key.** `scro key release` asks you to
+  take a credential off its machine's token, which every agent on that machine
+  then loses. `scro key delete` asks you to delete a stored credential for
+  good, and the page names each machine that uses it. Nothing changes until
+  you sign, and you can reject each without a passkey.
 - **One holder per name:** the vault page refuses, before the tap, a change
   that gives a token a placeholder name another of its credentials holds.
   Give one of them another name with **Edit placeholders**. GitHub tokens

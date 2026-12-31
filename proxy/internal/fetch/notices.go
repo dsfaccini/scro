@@ -76,6 +76,8 @@ type noticeView struct {
 	Names bool `json:"names,omitempty"`
 	// Rules marks a rules request, whose preset is its credential's.
 	Rules bool `json:"rules,omitempty"`
+	// Delete marks a delete request, whose preset is its credential's.
+	Delete bool `json:"delete,omitempty"`
 }
 
 // changeRequestNoticeView is a credential request by stored credential ids
@@ -162,7 +164,7 @@ func (h *Handler) serveNotices(w http.ResponseWriter, r *http.Request) {
 			if o.Batch != nil {
 				title = o.Batch.Title()
 			}
-			add(json.Marshal(noticeView{"credential_offer", o.ID, o.Preset, title, o.Sender.AgentID, o.Sender.TokenLabel, o.Code, utcSeconds(o.ExpiresAt), false, false}))
+			add(json.Marshal(noticeView{"credential_offer", o.ID, o.Preset, title, o.Sender.AgentID, o.Sender.TokenLabel, o.Code, utcSeconds(o.ExpiresAt), false, false, false}))
 		}
 		tokens, creds := h.cfg.Tokens.Tokens(), h.cfg.Credentials.Credentials()
 		for _, q := range h.cfg.Notices.Requests() {
@@ -178,7 +180,13 @@ func (h *Handler) serveNotices(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 				}
-				add(json.Marshal(noticeView{"credential_request", q.ID, q.Preset, presetTitle(q.Preset), q.Sender.AgentID, q.Sender.TokenLabel, "", utcSeconds(q.ExpiresAt), false, true}))
+				add(json.Marshal(noticeView{"credential_request", q.ID, q.Preset, presetTitle(q.Preset), q.Sender.AgentID, q.Sender.TokenLabel, "", utcSeconds(q.ExpiresAt), false, true, false}))
+				continue
+			}
+			if q.IsDelete() {
+				if slices.ContainsFunc(creds, func(c store.Credential) bool { return c.ID == q.DeleteOf }) {
+					add(json.Marshal(noticeView{"credential_request", q.ID, q.Preset, presetTitle(q.Preset), q.Sender.AgentID, q.Sender.TokenLabel, "", utcSeconds(q.ExpiresAt), false, false, true}))
+				}
 				continue
 			}
 			if q.IsChange() {
@@ -191,11 +199,15 @@ func (h *Handler) serveNotices(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if i := slices.IndexFunc(tokens, func(t store.Token) bool { return t.ID == q.Sender.TokenID }); i >= 0 {
-				if _, answered := presets.Answer(tokens[i], creds, q.Preset, q.Env, q.NamesOf); answered {
+				_, answered := presets.Answer(tokens[i], creds, q.Preset, q.Env, q.NamesOf)
+				if q.Custom != nil {
+					_, answered = q.Custom.AnsweredBy(presets.TokenCredentials(tokens[i], creds), q.Env)
+				}
+				if answered {
 					continue
 				}
 			}
-			add(json.Marshal(noticeView{"credential_request", q.ID, q.Preset, presetTitle(q.Preset), q.Sender.AgentID, q.Sender.TokenLabel, "", utcSeconds(q.ExpiresAt), q.NamesOf != "", false}))
+			add(json.Marshal(noticeView{"credential_request", q.ID, q.Preset, presetTitle(q.Preset), q.Sender.AgentID, q.Sender.TokenLabel, "", utcSeconds(q.ExpiresAt), q.NamesOf != "", false, false}))
 		}
 	}
 	var body []byte

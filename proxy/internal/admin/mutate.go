@@ -41,6 +41,10 @@ type actionRequest struct {
 	// Sealed is the secret the vault page sealed to the seal key, for a
 	// credential.add that names no offer.
 	Sealed *sealedSecret `json:"sealed"`
+	// Request is the credential request a credential.delete or credential.add
+	// answers, so a request the person rejected meanwhile stops it. Unsigned:
+	// it can only refuse.
+	Request webauthn.Base64URL `json:"request"`
 	// R21 optional request members (§3–§5).
 	DeviceProof *devices.DeviceProofBody `json:"device_proof"`
 	MatchNumber *string                  `json:"match_number"`
@@ -106,6 +110,9 @@ func (req *actionRequest) members(a parsedAction) error {
 	}
 	if forbidDeviceProof && req.DeviceProof != nil {
 		return badRequest("device_proof is not permitted for this action")
+	}
+	if req.Request != nil && a.kind != KindCredentialDelete && a.kind != KindCredentialAdd {
+		return badRequest("request members do not match the action kind (docs/ARCHITECTURE.md, Admin API)")
 	}
 	if len(req.Nonce) == 0 {
 		return badRequest("request has no nonce")
@@ -1216,6 +1223,9 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 	if err := h.requireUnlocked(); err != nil {
 		return err
 	}
+	if err := h.checkOpenRequest(req.Request); err != nil {
+		return err
+	}
 	st := h.o.Store.Snapshot()
 	idx := slices.IndexFunc(st.Credentials, func(c store.Credential) bool { return c.ID == body.ID })
 	if idx < 0 {
@@ -1275,6 +1285,9 @@ func (h *Handler) credentialDelete(a parsedAction, body *credentialDeleteAction,
 	}
 	if err == nil && deleted.MCPOAuth != nil && h.o.OnMCPOAuthEvict != nil {
 		h.o.OnMCPOAuthEvict(body.ID)
+	}
+	if err == nil && h.o.Keys != nil {
+		h.o.Keys.DecideDeleteRequests(body.ID)
 	}
 	return err
 }
@@ -1733,6 +1746,9 @@ func (h *Handler) tokenSetCredentials(a parsedAction, body *tokenSetCredentialsA
 		if h.o.Keys == nil {
 			return nil, keysOff()
 		}
+		if body.Stamp == "" {
+			return nil, badRequest("a change that answers a credential request names the token stamp the page read")
+		}
 		err := h.o.Keys.CheckRequest(body.Request, body.ID)
 		if errors.Is(err, keybox.ErrRequestDecided) {
 			return nil, conflict("request_decided", "this credential request was already decided")
@@ -1750,6 +1766,15 @@ func (h *Handler) tokenSetCredentials(a parsedAction, body *tokenSetCredentialsA
 	for _, id := range body.Credentials {
 		if !slices.ContainsFunc(st.Credentials, func(c store.Credential) bool { return c.ID == id }) {
 			return nil, badRequest("credentials names a credential that does not exist")
+		}
+	}
+	if body.Stamp != "" {
+		stamp, err := st.Tokens[i].Stamp(h.o.Now())
+		if err != nil {
+			return nil, err
+		}
+		if stamp != body.Stamp {
+			return nil, conflict("token_changed", fmt.Sprintf("the machine token of %s changed or expired since the page read it; nothing changed", st.Tokens[i].CanonicalAgentID()))
 		}
 	}
 	added := addedCredentials(st, body.ID, body.Credentials)
@@ -2044,97 +2069,6 @@ func (h *Handler) BindFirstUse(id string, addr netip.Addr) (store.Token, error) 
 	}
 	h.o.Logger.Info("token bound at its first use", "token", bound.ID, "agent", bound.CanonicalAgentID(), "source_cidr", prefix.String())
 	return bound, nil
-}
-
-// errNothingReleased stops a credential release whose token already uses none
-// of the named credentials, so no disk write or audit record happens.
-var errNothingReleased = errors.New("token uses none of these credentials")
-
-// ReleaseCredentials removes credIDs from token id's credential list with no
-// passkey assertion (docs/design/credential-prompts.md §4.3): narrowing only,
-// unlocked vault only, verifying and resealing the token record MAC and state
-// MAC and appending a token.release_credentials audit record before the change.
-// A failed audit append locks the vault, as BindFirstUse does.
-func (h *Handler) ReleaseCredentials(id, agentAddr string, credIDs []string) (released, notUsed, remaining []string, err error) {
-	var agentID string
-	err = func() error {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.o.Vault.State() != vault.Unlocked {
-			return vault.ErrLocked
-		}
-		return h.withLegacyFenceCommitLocked("token.release_credentials", func() error {
-			return h.o.Store.Update(func(st *store.State) error {
-				if h.o.Vault.State() != vault.Unlocked {
-					return vault.ErrLocked
-				}
-				i := slices.IndexFunc(st.Tokens, func(t store.Token) bool { return t.ID == id })
-				if i < 0 {
-					return errors.New("no token with this id")
-				}
-				tok := st.Tokens[i]
-				agentID = tok.AgentID
-				msg, err := tok.MACMessage()
-				if err != nil {
-					return err
-				}
-				if err := h.o.Vault.CheckRecordMAC(msg, tok.MAC); err != nil {
-					return err
-				}
-				rel := make([]string, 0, len(credIDs))
-				miss := make([]string, 0)
-				for _, cid := range credIDs {
-					if tok.MayUse(cid) {
-						if !slices.Contains(rel, cid) {
-							rel = append(rel, cid)
-						}
-					} else if !slices.Contains(miss, cid) {
-						miss = append(miss, cid)
-					}
-				}
-				if len(rel) == 0 {
-					notUsed = miss
-					remaining = slices.Clone(tok.Credentials)
-					return errNothingReleased
-				}
-				slices.Sort(rel)
-				left := make([]string, 0, len(tok.Credentials)-len(rel))
-				for _, cid := range tok.Credentials {
-					if !slices.Contains(rel, cid) {
-						left = append(left, cid)
-					}
-				}
-				tok.Credentials = left
-				if err := h.seal(&tok.MAC, tok.MACMessage); err != nil {
-					return err
-				}
-				entry, err := audit.TokenReleaseCredentials(h.o.Now(), tok.ID, agentAddr, rel)
-				if err != nil {
-					return err
-				}
-				if err := h.o.Audit.Append(entry); err != nil {
-					if lockErr := h.o.Vault.Lock(vault.EventErrorLock); lockErr == nil {
-						h.o.Logger.Error("audit append failed; vault locked", "err", err)
-					}
-					return err
-				}
-				st.Tokens[i] = tok
-				released, notUsed, remaining = rel, miss, left
-				return st.Seal(h.o.Vault)
-			})
-		})
-	}()
-	if errors.Is(err, errNothingReleased) {
-		return nil, notUsed, remaining, nil
-	}
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if h.o.Keys != nil {
-		h.o.Keys.RecordReleases(id, released)
-	}
-	h.o.Logger.Info("token credentials released", "token", id, "agent", agentID, "credentials", released)
-	return released, notUsed, remaining, nil
 }
 
 // passkeyAdd stores a passkey that wraps the same vault key, or one that

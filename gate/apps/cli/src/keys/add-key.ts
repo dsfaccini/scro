@@ -151,7 +151,8 @@ const isTokenRefusal = (error: ClientError): boolean =>
 export const isOlderProxyRoute = (error: ClientError): boolean =>
   (error.status === 403 && !isTokenRefusal(error)) || (error.status === 404 && error.error !== "keys_off") || error.status === 405
 
-const isOlderProxyStrictBody = (error: ClientError): boolean =>
+/** Whether a proxy process that predates a body member refused it. */
+export const isOlderProxyStrictBody = (error: ClientError): boolean =>
   error.status === 400 && error.message.includes("exactly this route's members")
 
 /** An offer waits 10 min, and so long `scro add-key` waits for a locked vault before it gives up sending. */

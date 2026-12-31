@@ -297,6 +297,19 @@ test("a model must belong to its hand-off", () => {
   assert.match(rm.handoffMismatch(rm.parseHandoff(`#bundle-activate=bda_${"Z".repeat(22)}`), ba.change, ba.ceremony), /another bundle activation/);
   assert.equal(rm.parseHandoff("#bundle-template=bad").invalid, true);
   assert.equal(rm.parseHandoff("#bundle-activate=bad").invalid, true);
+  const br = rm.validateModel(valid("bundle-remove"));
+  const bri = `bdr_${"C".repeat(22)}`;
+  assert.deepEqual(rm.parseHandoff(`#bundle-remove=${bri}&return=/approvals`), {
+    kind: "bundle-remove",
+    ceremony: "bundle.remove",
+    begin: "bundle_remove.begin",
+    finish: "bundle_remove.finish",
+    body: { removal_id: bri },
+    returnPath: "/approvals",
+  });
+  assert.equal(rm.handoffMismatch(rm.parseHandoff(`#bundle-remove=${bri}`), br.change, br.ceremony), null);
+  assert.match(rm.handoffMismatch(rm.parseHandoff(`#bundle-remove=bdr_${"Z".repeat(22)}`), br.change, br.ceremony), /another bundle removal/);
+  assert.equal(rm.parseHandoff("#bundle-remove=bad").invalid, true);
 });
 
 test("relay answers", () => {
@@ -308,8 +321,9 @@ test("relay answers", () => {
   assert.doesNotThrow(() => rm.finishAnswer("policy", { ok: true, version: 5 }));
   assert.doesNotThrow(() => rm.finishAnswer("bundle-template", { ok: true, name: "release-prep", version: 1, template_digest: "a".repeat(64) }));
   assert.doesNotThrow(() => rm.finishAnswer("bundle-activate", { ok: true, activation_id: `bda_${"A".repeat(22)}`, grant_ids: ["gr_1"], already_allowed_count: 1 }));
+  assert.doesNotThrow(() => rm.finishAnswer("bundle-remove", { ok: true, name: "release-prep", version: 1, ended: 0 }));
   assert.doesNotThrow(() => rm.finishAnswer("signin", { code: "XWRrcnmAh46VnKOqsbi_xg" }));
-  for (const [k, d] of [["approval", { ok: false }], ["approval", { ok: true, auto_return: false }], ["approval", { ok: true, x: 1 }], ["policy", { ok: true }], ["policy", { ok: true, version: 0 }], ["policy", { ok: true, version: 5, auto_return: true }], ["unfreeze", { ok: true, auto_return: true }], ["bundle-template", { ok: true, name: "x", version: 1, template_digest: "short" }], ["bundle-activate", { ok: true, activation_id: "bad", grant_ids: [], already_allowed_count: 0 }], ["signin", { code: "../x" }], ["signin", { ok: true }]]) {
+  for (const [k, d] of [["approval", { ok: false }], ["approval", { ok: true, auto_return: false }], ["approval", { ok: true, x: 1 }], ["policy", { ok: true }], ["policy", { ok: true, version: 0 }], ["policy", { ok: true, version: 5, auto_return: true }], ["unfreeze", { ok: true, auto_return: true }], ["bundle-template", { ok: true, name: "x", version: 1, template_digest: "short" }], ["bundle-activate", { ok: true, activation_id: "bad", grant_ids: [], already_allowed_count: 0 }], ["bundle-remove", { ok: true, name: "release-prep", version: 1 }], ["bundle-remove", { ok: true, name: "Bad Name", version: 1, ended: 0 }], ["signin", { code: "../x" }], ["signin", { ok: true }]]) {
     assert.throws(() => rm.finishAnswer(k, d), undefined, JSON.stringify(d));
   }
   assert.equal(rm.refusalMessage({ error: "not_pending", message: "decided" }), "decided");

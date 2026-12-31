@@ -7,24 +7,43 @@
  * - `scro bundle show <name|bdp_…|bda_…>`
  * - `scro bundle request <name>`
  * - `scro bundle revoke <bda_…|name>`
+ * - `scro bundle delete <name> --reason <why>`
+ * - `scro bundle delete withdraw <bdr_…>`
  */
 import { readFileSync } from "node:fs"
 import {
   type BundleFloorViolation,
+  BundleRemovalId,
+  BundleRemovalStatus,
   type ProposeBundleMemberInput,
   bundleActivationIdPattern,
   bundleProposalIdPattern,
+  bundleRemovalIdPattern,
   canonicalJson,
 } from "@scro/core"
 import { agentPaths } from "@scro/core/github"
 import { Clock, Console, Effect, Option, Result, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { type ClientError, ScroClient } from "./client"
+import { checkReason } from "./keys/delete-key"
 import { listApprovals, parseDuration, parseTimeBound, UsageError } from "./operations"
 import { escapeTerminal as e } from "./terminal"
 
 const UnknownRecord = Schema.Record(Schema.String, Schema.Unknown)
 const AnyJson = Schema.Unknown
+
+/** The gate process's answer about one request to remove a bundle template. */
+const RemovalReply = Schema.Struct({
+  id: BundleRemovalId,
+  templateName: Schema.String,
+  templateVersion: Schema.Int,
+  reason: Schema.String,
+  status: BundleRemovalStatus,
+  createdAt: Schema.Number,
+  deadline: Schema.Number,
+  decidedAt: Schema.NullOr(Schema.Number),
+  url: Schema.String,
+})
 
 /** A skipped logged action (e.g. an allow-mode action with `grantCap = "none"`). */
 export interface SkippedLoggedAction {
@@ -380,7 +399,7 @@ export const makeBundleCommand = <E, R = never>(deps: {
     {
       templates: Flag.Boolean("templates").pipe(Flag.withDescription("Only saved templates"), Flag.withDefault(false)),
       active: Flag.Boolean("active").pipe(Flag.withDescription("Only active bundle activations"), Flag.withDefault(false)),
-      pending: Flag.Boolean("pending").pipe(Flag.withDescription("Only pending proposals and activations"), Flag.withDefault(false)),
+      pending: Flag.Boolean("pending").pipe(Flag.withDescription("Only pending proposals, activations, and removal requests"), Flag.withDefault(false)),
     },
     (flags) =>
       Effect.gen(function* () {
@@ -391,6 +410,8 @@ export const makeBundleCommand = <E, R = never>(deps: {
         const templates = asArray(Reflect.get(obj, "templates"))
         const proposals = asArray(Reflect.get(obj, "proposals"))
         const activations = asArray(Reflect.get(obj, "activations"))
+        // A gate process before removal requests sends none.
+        const removals = asArray(Reflect.get(obj, "removals"))
         const filtered = {
           ...(all || flags.templates ? { templates } : {}),
           ...(all || flags.pending ? { proposals: flags.pending ? proposals.filter((p) => typeof p === "object" && p !== null && Reflect.get(p, "status") === "pending") : proposals } : {}),
@@ -404,6 +425,9 @@ export const makeBundleCommand = <E, R = never>(deps: {
               }
             : {}),
         }
+        const pendingOnly = (rows: ReadonlyArray<unknown>) =>
+          rows.filter((row) => typeof row === "object" && row !== null && Reflect.get(row, "status") === "pending")
+        const shownRemovals = all ? removals : flags.pending ? pendingOnly(removals) : []
         const lines: Array<string> = []
         if ("templates" in filtered) {
           lines.push("Templates:")
@@ -429,9 +453,16 @@ export const makeBundleCommand = <E, R = never>(deps: {
             lines.push(`  ${e(String(Reflect.get(p, "id")))}  ${e(String(Reflect.get(p, "name")))}  ${e(String(Reflect.get(p, "status")))}`)
           }
         }
-        yield* printJsonOr(json, filtered, lines)
+        if (shownRemovals.length > 0) {
+          lines.push("Removal requests:")
+          for (const r of shownRemovals) {
+            if (typeof r !== "object" || r === null) continue
+            lines.push(`  ${e(String(Reflect.get(r, "id")))}  ${e(String(Reflect.get(r, "templateName")))}  ${e(String(Reflect.get(r, "status")))}`)
+          }
+        }
+        yield* printJsonOr(json, { ...filtered, ...(all || flags.pending ? { removals: shownRemovals } : {}) }, lines)
       }),
-  ).pipe(Command.withDescription("List saved bundle templates, pending proposals, and activations"))
+  ).pipe(Command.withDescription("List saved bundle templates, pending proposals, activations, and removal requests"))
 
   const showCommand = Command.make(
     "show",
@@ -550,8 +581,78 @@ export const makeBundleCommand = <E, R = never>(deps: {
       }),
   ).pipe(Command.withDescription("Self-revoke an active bundle activation owned by this agent"))
 
+  const deleteWithdraw = Command.make(
+    "withdraw",
+    {
+      id: Argument.String("removal-id").pipe(Argument.withDescription("Removal request id (bdr_…)")),
+    },
+    ({ id }) =>
+      Effect.gen(function* () {
+        if (!bundleRemovalIdPattern.test(id)) {
+          return yield* new UsageError({ message: `Not a removal request id: ${id}` })
+        }
+        const reply = yield* ScroClient.use((c) => c.call("POST", `${agentPaths.bundles}/removals/${id}/withdraw`, RemovalReply))
+        const json = yield* deps.isJson
+        if (reply.status !== "withdrawn") {
+          yield* printJsonOr(json, reply, [`removal request ${e(id)} is already ${reply.status}`])
+          return yield* deps.failCode(3)
+        }
+        yield* printJsonOr(json, reply, [`withdrawn ${e(id)}`])
+      }),
+  ).pipe(Command.withDescription("Withdraw a pending request to remove a bundle template"))
+
+  const deleteCommand = Command.make(
+    "delete",
+    {
+      name: Argument.String("name").pipe(Argument.withDescription("Signed bundle template name")),
+      reason: Flag.String("reason").pipe(Flag.withDescription("Why nothing needs the template any more (one line, up to 200 characters)")),
+      wait: Flag.Boolean("wait").pipe(Flag.withDescription("Wait for the person to decide"), Flag.withDefault(false)),
+      timeout: Flag.String("timeout").pipe(Flag.withDescription("How long --wait polls before returning exit code 2"), Flag.withDefault("90s")),
+    },
+    (flags) =>
+      Effect.gen(function* () {
+        const json = yield* deps.isJson
+        const reason = yield* checkReason(flags.reason)
+        const timeoutMs = yield* parseDuration(flags.timeout)
+        const asked = yield* ScroClient.use((c) =>
+          c.call("POST", `${agentPaths.bundles}/${encodeURIComponent(flags.name)}/removals`, RemovalReply, { body: { reason } }),
+        )
+        const lines = [`removal request: ${e(asked.id)}`, `review on scro: ${e(asked.url)}`]
+        if (!flags.wait) {
+          yield* printJsonOr(json, asked, lines)
+          return
+        }
+        // The person needs the link while this waits; stderr keeps --json's stdout one document.
+        yield* Effect.forEach(lines, (line) => Console.error(line), { discard: true })
+        const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
+        while (true) {
+          const poll = yield* ScroClient.use((c) => c.call("GET", `${agentPaths.bundles}/removals/${asked.id}`, RemovalReply))
+          if (poll.status === "removed") {
+            yield* printJsonOr(json, poll, [`removed bundle template: ${e(poll.templateName)} v${poll.templateVersion}`])
+            return
+          }
+          if (poll.status !== "pending") {
+            yield* printJsonOr(json, poll, [
+              poll.status === "rejected"
+                ? `the person kept ${e(poll.templateName)}. Do not ask again unless something changed.`
+                : `removal request ${e(poll.id)} ${poll.status}`,
+            ])
+            return yield* deps.failCode(3)
+          }
+          if ((yield* Clock.currentTimeMillis) >= deadline) {
+            yield* printJsonOr(json, poll, [`still pending: ${e(poll.id)}`])
+            return yield* deps.failCode(2)
+          }
+          yield* Effect.sleep("2 seconds")
+        }
+      }),
+  ).pipe(
+    Command.withDescription("Ask the person to remove a saved bundle template that nothing needs any more"),
+    Command.withSubcommands([deleteWithdraw]),
+  )
+
   return Command.make("bundle").pipe(
-    Command.withDescription("Propose, list, inspect, activate, and revoke cross-gate grant bundles"),
-    Command.withSubcommands([proposeCommand, listCommand, showCommand, requestCommand, revokeCommand]),
+    Command.withDescription("Propose, list, inspect, activate, revoke, and ask to remove cross-gate grant bundles"),
+    Command.withSubcommands([proposeCommand, listCommand, showCommand, requestCommand, revokeCommand, deleteCommand]),
   )
 }

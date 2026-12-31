@@ -9,7 +9,7 @@ stop-asking rules for Hetzner server creates and deletes). Terms are in
 How an agent changes its own token's credentials, and gets one denied route
 through once, without writing the person a procedure for the vault page. The
 agent starts a prompt with the change filled in. The person signs it with one
-tap, or with none when the change only narrows access.
+tap.
 
 ## 1. The problem
 
@@ -27,7 +27,7 @@ What scro offers an agent today (`origin/main` after C276):
   `#offer=` and `#request=` (`parseLinkFragment` in
   `proxy/internal/admin/assets/vault.js`). None opens a token's credential
   list.
-- No CLI command changes a token's credential list. `scro request-key
+- No CLI command changes a token's credential list. `scro key request
   PRESET` asks for a credential of a preset; "Let it use this" opens Edit
   credentials with the first stored credential of that preset ticked
   (`storedOfPreset`, `handToEdit` in `app.js`).
@@ -45,13 +45,11 @@ reads about 300 words over three screens to do what the agent already knew
 ## 2. What the design keeps
 
 - **Every change on the vault listener takes a passkey assertion** (proxy
-  D7). After C275 only a passkey that unlocks signs a change to a token's
-  credentials. A credential release (§4) is no such change: the token makes
-  it on the agent host, and it only narrows.
+  D7). Only a passkey that unlocks signs a change that adds a credential to a
+  token; a change that only removes takes either kind (C486).
 - **Narrowing is never harder than widening** (proxy D45).
 - **A prompt appears only after an agent or the person asked for something
-  specific**, and it says what it signs before the button (C176). No tap for
-  a narrowing, so taps never become routine.
+  specific**, and it says what it signs before the button (C176).
 - **The prompt's content comes from the credential request the proxy
   process holds**, never from a link an agent wrote: any agent could name
   any token (`key-onboarding.md` §10).
@@ -61,122 +59,96 @@ reads about 300 words over three screens to do what the agent already knew
 
 | Need | Command | The person sees | Signs, with | The agent gets back |
 |---|---|---|---|---|
-| 1. Take credentials off | `scro release-key ID…` | nothing | nothing: no tap | the released ids and the env names gone, at once |
-| 2. Several changes, one prompt | `scro request-key ID… --release ID…` | a notice, then one screen with the boxes set (§5.2) | `token.set_credentials` with `request`, a passkey that unlocks (C275) | the token's new list, once the person signs; the env file rewritten |
+| 1. Take credentials off | `scro key release ID…` | a notice, then one screen with the Remove boxes set (§4.5) | `token.set_credentials` with `request`, either passkey kind | the released ids, once the person signs; the env file rewritten |
+| 2. Several changes, one prompt | `scro key request ID… --release ID…` | a notice, then one screen with the boxes set (§5.2) | `token.set_credentials` with `request`, a passkey that unlocks (C275) | the token's new list, once the person signs; the env file rewritten |
 | 3. A denied route, once | none: the agent sends the request | a notice, the approval page, the vault page's approval with the device looked up (§6.3) | the approval, "just once", either passkey kind | the upstream answer of the held request, or `apr_…` for `scro wait` |
+| 4. A key of a service with no preset | `scro key request custom …` | a notice, then the proposed hosts and rules in red above the paste box (§5.6) | `credential.add`, a passkey that unlocks | the placeholder names, once stored |
+| 5. An obsolete credential gone | `scro key delete ID --reason …` | a notice, then the credential, the reason and the machines that use it (§5.7) | `credential.delete`, a passkey that may sign it today | exit 0 once deleted, 3 when kept |
 
 The denied route needs ask rules and four additions to them (§6.2).
 
-## 4. Taking credentials off: `scro release-key`
+## 4. Taking credentials off: `scro key release`
 
 ### 4.1 The command
 
 ```
-scro release-key <credential id|preset>...
+scro key release <credential id|preset>... [--timeout <duration>]
 ```
-
-Help, under "For agents": `release-key   Take credentials off this machine's token; no tap`
 
 - Each argument is a credential id the token uses, or a preset: every
   credential the token uses on that preset's hosts (`presets.TokenUses`).
-- `POST /v1/credential-releases {credentials}` on the agent host, served by
-  the proxy process under the key routes' rules: strict JSON, ids in the
-  body, `{error, message}`.
-- The answer names what came off, the ids the token did not use, and the
-  list left. Then the CLI runs `scro setup env`.
+- `POST /v1/credential-requests {release}` on the agent host, with no
+  `credentials`: a change request (§5) that only removes. It lives, closes and
+  is answered as any other change request.
+- The answer names the ids that would come off, and in `not_used` the names
+  the token does not use. When the token uses none of them, the request is
+  refused (`409 not_used`) and nothing opens.
+- After the person signs, the CLI runs `scro setup env`.
+- `POST /v1/credential-releases`, which older CLIs call, answers
+  `409 approval_required` and changes nothing.
 
-### 4.2 No tap
+### 4.2 The person decides (C-key-release-approval)
 
-A release only narrows: the token's credential list after it is a subset of
-the list before. It needs no assertion, as root's lock needs none (proxy D45),
-and as the proxy process already writes a token record with none at its first
-use (`BindFirstUse`, C159, audit record `token.bind`). A tap would teach the
-person to tap for something that cannot hurt them.
+The token is the machine's: every agent that uses it loses what one session
+releases. So a release waits for a passkey, although it only narrows. A
+passkey that approves only may sign it (C486), since it gives no access.
 
-### 4.3 What a write without a passkey requires
+An agent that wants fewer credentials for one command asks no one:
+`scro run --only <id> -- <command>` narrows that command alone.
 
-- **An unlocked vault.** The token's record MAC and the state MAC are under
-  the record-MAC key, derived from the vault key. While locked the proxy
-  process cannot write a record that verifies, so a release answers
-  `409 vault_locked`. Nothing attaches while locked, but the credentials are
-  back once it unlocks; the CLI says to run it again then. Fix 5's cancel
-  while locked, which waits in `state.json` until the unlock verifies and
-  applies it (C-cancel-while-locked), is the pattern a locked release could
-  reuse later.
-- **The write of `BindFirstUse`.** Under the store's update lock: verify the
-  token's record MAC, set its credentials to the stored list minus the
-  released ones (read at the commit, so a change signed meanwhile is kept),
-  seal the token's record MAC, append the audit record, seal the state MAC
-  (`state_seq` one more).
-- **A vault audit record.** `token.release_credentials {id, credentials}`,
-  with the agent addr, and no passkey id, nonce or assertion, as `token.bind`.
-  Appended before the change; a failed append locks the vault, as for
-  `token.bind`. `audit verify` checks its shape.
-- **No record format change.** The token record keeps its members, so the
-  record MAC vectors in `proxy/docs/testdata/` stay.
-- **Only the token itself.** The call names no token: it acts on the
-  machine token that authenticates it, from its source CIDRs, as every
-  agent host call does.
-- **`SCRO_PROXY_TOKEN_SET_CREDENTIALS=off`** leaves releases on: the switch
-  keeps an agent from getting a list widened (proxy D135), and a release
-  only narrows.
-- **The invariant.** `proxy/AGENTS.md` says "Every admin mutation needs a
-  fresh assertion over its own action." It gains: the proxy process makes two
-  writes without one, each only narrowing one token: its first-use bind and
-  a credential release by the token itself.
+### 4.3 What it signs
+
+The person signs `token.set_credentials {id, credentials, request, stamp}`, as §5.3
+describes. The proxy process never takes a credential off a token without a
+signature. With `SCRO_PROXY_TOKEN_SET_CREDENTIALS=off` a release is refused
+with `403 action_off`, since the person could not sign it.
+
+An audit log written by an earlier version may hold
+`token.release_credentials` records. `audit verify` takes them, and the vault
+page's Audit view lists them as "Machine credentials released".
 
 ### 4.4 One token, every agent on the machine
 
-The machine name is the token's identity: every agent on the Mac that uses
-`zeppelin-claude` loses what one session releases.
-
 - A release names its credentials, or a preset. There is no "release all".
-- The CLI's output says every agent with the token lost them.
+- The CLI says every agent with the token loses them, before it waits.
 - The proxy process keeps each release in memory for 1 h: token id,
   credential id, time, no secret. When a request of that token matches no
   allow rule and a released credential's rules would have matched, the
-  refusal says so and names the way back:
-  `scro: no credential allows GET /v1/servers: zeppelin-claude released hetzner-cloud-k3n9x2ab at 12:05 (scro release-key); scro request-key hetzner-cloud-k3n9x2ab asks the person to put it back`.
-  The skill tells the sibling session to run that command.
-- The worst case is a session that releases what others need: a denial of
-  service, undone with one tap. An agent that needs isolation from its
-  siblings needs its own token.
+  refusal says so and names the way back, `scro key request <id>`.
+- An agent that needs a list of its own needs its own token.
 
 ### 4.5 What the person sees
 
-Nothing at the time, and no notice: there is nothing to act on. The machine's
-card shows the shorter list, and the vault page's Audit view lists "Machine
-credentials released" with the machine name and the ids.
+The key notice, `zeppelin-claude asks to release 3 credentials`, and a row
+under Waiting on the Now page and the vault page. Review opens the screen of
+§5.2 with the Remove boxes set. **Remove 3 with passkey** signs it. **Reject**
+ends the request with one tap and no passkey: it changes nothing.
 
 ### 4.6 What the agent gets back
 
-```
-$ scro release-key hetzner-cloud-k3n9x2ab tailscale-p4m7c2xd cloudflare-w8h3n6ka
-Released hetzner-cloud-k3n9x2ab, tailscale-p4m7c2xd, cloudflare-w8h3n6ka from zeppelin-claude.
-Every agent that uses this token lost them.
-~/.config/scro/env: removed HCLOUD_TOKEN, TS_API_KEY, CF_API_TOKEN, CLOUDFLARE_API_TOKEN.
-To get them back: scro request-key hetzner-cloud-k3n9x2ab tailscale-p4m7c2xd cloudflare-w8h3n6ka
-```
-
 | When | Text | Exit |
 |---|---|---|
+| signed | `Released … from zeppelin-claude.`, then how to ask for them back | 0 |
 | none on the token | `zeppelin-claude does not use tailscale-p4m7c2xd. Nothing changed.` | 0 |
+| not yet | `Not released yet: the token still uses them. The request stays open until 13:03. Run the same command again to keep waiting.` | 2 |
+| rejected | `The person rejected the release. Nothing changed.` | 3 |
+| the person kept some | `The person kept …`, after what was released | 3 |
 | vault locked | `The vault is locked, so nothing attaches now, but the token still lists them. Run this again once the person unlocks it.` | 1 |
 | unknown name | `No stored credential or preset is named tailscal.` | 1 |
 
-## 5. Several changes in one prompt: `scro request-key` by ids
+## 5. Several changes in one prompt: `scro key request` by ids
 
 ### 5.1 The command
 
 ```
-scro request-key <preset> [--timeout <duration>]
-scro request-key <credential id>... [--release <credential id|preset>...] [--timeout <duration>]
+scro key request <preset> [--timeout <duration>]
+scro key request <credential id>... [--release <credential id|preset>...] [--timeout <duration>]
 ```
 
 - The first form is today's (C222).
 - The second asks for stored credentials by id, and may name credentials to
   release at the same tap: one change, so other agents on the token never
-  see half of a swap. A release alone is `scro release-key`.
+  see half of a swap. A release alone is `scro key release` (§4).
 - `POST /v1/credential-requests {credentials, release}` on the agent host.
   The box keeps them with the request: sorted, unique, each stored; the asked
   ones not on the token yet, the released ones on it. One open request by id
@@ -188,7 +160,7 @@ scro request-key <credential id>... [--release <credential id|preset>...] [--tim
 - With `SCRO_PROXY_TOKEN_SET_CREDENTIALS=off`, `403 action_off`: the person
   could not sign it.
 - **The ids an agent knows.** Those its token holds (`scro whoami` lists
-  them, §9), those `scro release-key` printed, and those its instructions
+  them, §9), those `scro key release` printed, and those its instructions
   name. A token never lists the vault's other credentials.
 
 ### 5.2 What the person sees
@@ -217,7 +189,7 @@ Remove
 Lets zeppelin-claude use 3 more and stop using 3.
 [ Add 3, remove 3 with passkey ]
 Then confirm with a passkey that unlocks: iPhone.
-Dismiss
+[ Reject ]
 
 > Everything the passkey signs
 ```
@@ -233,8 +205,8 @@ Dismiss
 - Done, in place of everything: `zeppelin-claude now uses bltest-hetzner,
   bltest-tailscale, bltest-cloudflare and 3 others. It picks up the names at
   its next scro run.` and **Done**.
-- Dismiss hides it on this page; the request stays open until its hour ends,
-  as today.
+- Reject ends it (§5.5). Leaving the page keeps the request open until its hour
+  ends.
 
 A flow `changeCredentials` in `ui-flows.js`: `reading` → `ready` →
 `prompting` → `saving` → `done` or `failed`; `reading` or `ready` → `gone`
@@ -242,19 +214,20 @@ when the request closed or the token's list already matches it.
 
 ### 5.3 What the person signs
 
-`token.set_credentials {id, credentials, request}`:
+`token.set_credentials {id, credentials, request, stamp}`:
 
 - `credentials`, the token's whole list as the screen sets it, from the
   stored list the page read;
 - `request`, the credential request's id: a new member, absent otherwise, so
   every other `token.set_credentials` keeps its canonical form, as `offer` in
   `credential.add`.
+- `stamp`, the token stamp the page read with the list. The list replaces the
+  stored one, so a token that changed since is refused (`409 token_changed`) and
+  the page reads it again.
 
 A passkey that unlocks signs it (C275). The commit checks the request is open
 and names this token, closes it as decided, and keeps the token's new list
-readable until the request's hour ends, as an offer's `stored`. A release by
-the token between the page's read and the tap is overridden by the signed
-list, which showed that credential on; the person signed what they saw.
+readable until the request's hour ends, as an offer's `stored`.
 
 ### 5.4 What the agent gets back
 
@@ -263,7 +236,7 @@ The CLI reads `POST /v1/credential-requests/result` every 2 s up to
 it, or when the token's list holds every asked id and no released one.
 
 ```
-$ scro request-key hetzner-cloud-k3n9x2ab tailscale-p4m7c2xd cloudflare-w8h3n6ka --release hetzner-cloud tailscale cloudflare
+$ scro key request hetzner-cloud-k3n9x2ab tailscale-p4m7c2xd cloudflare-w8h3n6ka --release hetzner-cloud tailscale cloudflare
 Asked the person to add 3 credentials and remove 3. Waiting up to 100 s.
 zeppelin-claude now uses hetzner-cloud-k3n9x2ab, tailscale-p4m7c2xd, cloudflare-w8h3n6ka, and no longer hetzner-cloud, tailscale, cloudflare.
 ~/.config/scro/env: HCLOUD_TOKEN, TS_API_KEY, CF_API_TOKEN, CLOUDFLARE_API_TOKEN now hold the new placeholders.
@@ -273,10 +246,73 @@ Run commands that need them as scro run -- <command>.
 | When | Text | Exit |
 |---|---|---|
 | decided otherwise | `The person changed it otherwise: zeppelin-claude does not use tailscale-p4m7c2xd.` then the list | 3 |
+| rejected | `The person rejected the change. Nothing changed.` | 3 |
 | not yet | `Not decided yet. The request stays open until 13:03. Run the same command again to keep waiting.` | 2 |
 | closed | `The request closed: the vault locked. Ask again once it is unlocked.` | 1 |
 
 Exit codes as `scro wait`: 0 as asked, 2 pending, 3 decided otherwise.
+
+### 5.5 Reject
+
+A change request, a custom request (§5.6) and a delete request (§5.7) carry
+**Reject** on the vault page. It calls `DELETE /v1/credential-requests/{id}`,
+which takes a reader and no assertion: it ends what waits in memory and widens
+nothing. The agent reads `rejected` and its command exits 3. Under the admin
+lock a request is signed or rejected, never both: each action that answers one
+names it, and the commit refuses a request that no longer waits. The page
+sends the id beside the signed `credential.add` or `credential.delete`, since
+it can only refuse.
+
+The same ask again within the hour gives the request the person rejected, with
+their answer, so an agent that stopped waiting reads it and they are not asked
+twice. Leaving the page keeps a request open.
+
+### 5.6 A key of a service with no preset: `scro key request custom`
+
+```
+scro key request custom --host <host>... {--allow | --ask} "METHODS host/path"... \
+  [--deny …] --inject "[host] scheme [name]"... --env <NAME>... [--label <text>] [--timeout <duration>]
+```
+
+- The CLI checks every flag before any network call: each rule's syntax, that
+  each rule and injection names a `--host`, and that each host has an
+  injection. `--allow` or `--ask` is required. `--label` is the first host
+  when absent.
+- `POST /v1/credential-requests {custom: {hosts, allow, ask, deny, inject,
+  label}, env}`. The proxy process checks it as it checks a custom offer of
+  `scro key add custom`. One open custom request per token and set of names: the
+  same ask returns it, and another proposal closes it for a new one, so what
+  the person reads under a link never changes.
+- The vault page lists every host, rule, injection and placeholder name in a
+  red block, **Everything this key reaches**, with the label, above the box
+  that takes the key. The next screen shows the block again with a checkbox, and **Store**
+  stays off until the person ticks it. The tap signs `credential.add`, which
+  holds the same facts. Neither the request nor its link carries a secret.
+- A key with several values has no single paste. The CLI refuses it and names
+  `scro key add custom --field`.
+- The request is answered once the token uses a credential that has every name
+  asked for and reaches every host.
+
+### 5.7 Deleting an obsolete credential: `scro key delete`
+
+```
+scro key delete <credential id> --reason <why> [--timeout <duration>]
+```
+
+- `POST /v1/credential-requests {delete, reason}`. The id may name any stored
+  credential, also one this token does not use: the agent that finishes a
+  migration often holds only the new key. The answer says no more than that
+  the id exists, as §5.1 accepts for a request by id.
+- The reason is 1 to 200 characters on one line. The vault page shows it in a
+  box marked as the agent's text.
+- The vault page shows the credential's label and id, and names each machine and
+  each cloud job that uses it. **Delete with passkey** signs
+  `credential.delete`, as the person's own deletion does; the request adds
+  nothing to what is signed and grants no way to delete without it. **Reject** keeps the credential.
+- The notice and the Now row name the service, never the credential id or the
+  reason.
+- The request is answered once the credential is gone, by this tap or another.
+- Exit codes: 0 deleted, 2 not decided yet, 3 kept, 1 closed or an error.
 
 ## 6. A route a preset denies, once
 
@@ -428,7 +464,7 @@ its summary only.
 
 | Need | Before | After |
 |---|---|---|
-| 1. Take three off | Tokens (129 words), Edit credentials (72), the tap (86): 287 words, 7 clicks, 1 tap of a passkey that unlocks | 0 screens, 0 taps |
+| 1. Take three off | Tokens (129 words), Edit credentials (72), the tap (86): 287 words, 7 clicks, 1 tap of a passkey that unlocks | not captured: the prototype released with no tap |
 | 2. Add three, remove three | Tokens (129), Edit credentials (72), the tap with the red confirmation (107): 308 words, 11 clicks, 1 tap of a passkey that unlocks | the notice, one screen (54 words), 1 click, 1 tap of a passkey that unlocks; done (23) |
 | 3. One device delete | Credentials, Edit rules (87, the line deleted by hand), the tap with the red confirmation (198); then both again to put the rule back: 2 taps of a passkey that unlocks, the route open to every agent in between | the notice, the approval page, the vault page (56 words), 1 tap of either kind |
 
@@ -440,19 +476,13 @@ repo.
 
 - **Fix 3, G2, is built: C275** (`9aba203`). A passkey that approves only
   no longer signs `token.set_credentials`, so the request screen (§5.2)
-  names the passkeys that unlock and offers only them, as the prototype
-  does. A release signs nothing and gives no access, so it reopens nothing
-  C275 closed. An approval stays open to either kind, so the denied route's
+  names the passkeys that unlock and offers only them when the change adds a
+  credential. An approval stays open to either kind, so the denied route's
   tap does too.
-- **C275 makes the person's own narrowing harder than the agent's.**
-  `checkSignerKind` judges by kind, so a `token.set_credentials` that only
-  removes needs a passkey that unlocks, while `scro release-key` needs none.
-  Q5 asks whether either kind may sign one whose list is a subset of the
-  stored one.
+- **A change that only removes takes either passkey kind** (Q5, C486), so a
+  release reopens nothing C275 closed.
 - **Fix 5, G1, the security delay.** Token changes are not security changes
-  (`recovery.md` §6.2), so nothing here waits 24 h. A locked release could
-  later wait for the unlock as a cancel made while locked does
-  (C-cancel-while-locked).
+  (`recovery.md` §6.2), so nothing here waits 24 h.
 - **Fix 6, G8, the second witness.** A release is a write: `state_seq` goes
   up and the vault audit log gains a record, as every write does.
 - **Fix 2 (G4 to G6) and fix 8 (G3)** touch nothing here.
@@ -461,23 +491,23 @@ repo.
 
 | Where | Change |
 |---|---|
-| `proxy/internal/admin` | the release write beside `BindFirstUse`; `token.set_credentials` takes `request`; `GET /v1/credential-requests/{id}` serves `credentials` and `release` |
+| `proxy/internal/admin` | `token.set_credentials` takes `request`; `GET /v1/credential-requests/{id}` serves `credentials` and `release` |
 | `proxy/internal/keybox` | a request by ids: `credentials`, `release`, `decided`; one open per token; releases kept 1 h |
-| `proxy/internal/proxy` | `POST /v1/credential-releases`; `POST /v1/credential-requests` by ids; the refusal that names a release; `GET /v1/setup-lines` adds the token's `credentials` (id, preset, label, placeholder names) |
-| `proxy/internal/audit` | `token.release_credentials`, which `audit verify` takes |
+| `proxy/internal/proxy` | `POST /v1/credential-requests` by ids, for a custom key and for a deletion; the refusal that names a release; `GET /v1/setup-lines` adds the token's `credentials` (id, preset, label, placeholder names) |
+| `proxy/internal/audit` | `token.release_credentials`, an old record `audit verify` still takes |
 | `proxy/internal/admin/assets` | `app.js`: the screen of §5.2, Audit's row label; `ui-flows.js`: `changeCredentials` |
 | `proxy/docs/` | `formats.md`: `request` of `token.set_credentials`, the audit record; `ARCHITECTURE.md`: routes, taps per flow |
-| `proxy/AGENTS.md` | the invariant of §4.3 |
+| `proxy/AGENTS.md` | the writes without an assertion |
 | `gate/apps/web/src/server/notify` | the key notice and the Now row of a request by ids |
-| `gate/apps/cli` | `scro release-key`; `scro request-key` by ids with `--release`; `scro whoami` lists the token's credentials |
-| `gate/skills/scro/references/keys.md` | "Change this machine's credentials": request-key by ids before a run, release-key after it, the refusal that names a release; never write the person steps for the vault page |
-| `docs/design/telemetry.md` §2.4 | the key `change` in `credential_requests` for a change request; a release counts in `vault_changes` as `token.release_credentials` |
+| `gate/apps/cli` | `scro key release`; `scro key delete`; `scro key request` by ids with `--release`, and for `custom`; `scro whoami` lists the token's credentials |
+| `gate/skills/scro/references/keys.md` | "Change this machine's credentials": `scro run --only` for one command, `scro key request` by ids, `scro key release` when no agent on the machine needs a credential, the refusal that names a release; never write the person steps for the vault page |
+| `docs/design/telemetry.md` §2.4 | the keys `change`, `release`, `custom` and `delete` in `credential_requests` |
 | `GLOSSARY.md` | §11 |
 | ask rules | §6.2's four additions |
 
-Tests: a release from a token keeps the record and state MACs and writes one
-`token.release_credentials`; a locked vault refuses it; a failed audit append
-locks the vault; another token's credentials stay; a request by ids answered
+Tests: a release changes nothing until the person signs it; a locked vault
+refuses it; a rejected request cannot be signed; another token's credentials
+stay; a request by ids answered
 by the screen, by Edit credentials, and partly; the table tests of
 `changeCredentials`; `browser.mjs` asserts the button on the 390 × 844 first
 screen.
@@ -487,11 +517,13 @@ screen.
 - **A link that carries the change**, `#change=zeppelin-claude&add=…`: any
   agent could name any token (`key-onboarding.md` §10). The request id is a
   read capability and the box names the asking token.
-- **A tap for a release**: a tap for something that cannot hurt the person.
-- **A release alone sent to the person as a request**: narrowing behind a
-  tap. Beside additions it waits for their tap, so a swap is atomic (Q3).
-- **A release queued while locked, applied at the unlock**: a second write
-  path outside the record MACs, for a case where nothing attaches anyway.
+- **A release with no tap**: one session would take credentials from every
+  other agent on the token (C-key-release-approval).
+- **A policy rule that lets some releases through**: `scro run --only` already
+  narrows one command with no tap, and a standing rule would bring the shared
+  loss back.
+- **A release queued while locked, applied at the unlock**: nothing attaches
+  while locked anyway.
 - **An allow-once exception the proxy process keeps**, armed by a tap before
   the request: a second approval path beside the gate process's, with no Now
   row, no fingerprint and no re-check.
@@ -505,25 +537,21 @@ screen.
 
 ## 11. Terms
 
-New or changed in `GLOSSARY.md`:
+`GLOSSARY.md` defines credential request, credential release, custom request
+and delete request. Also new there:
 
 | Term | Meaning |
 |---|---|
-| credential release | A token taking credentials off its own list with `scro release-key`: no passkey, only while unlocked, the vault audit record `token.release_credentials`. Always "credential release", never a bare "release", which is a CLI version. |
-| credential request | An agent's ask, from `scro request-key`, for a credential of one preset, or for stored credentials by id with others to release at the same tap: no secret, in proxy process memory for 1 h. A preset's is answered once the asking token uses a credential on its hosts; one by id once the person signs its `token.set_credentials`, or the token's list holds what it asked. Not a request record. |
 | ask rule | `{host, methods, path}` of a credential's allowlist that holds a matching request for the person's approval. Beside allow and deny rules; a deny rule wins over it. |
 
 The generic gate is the gate `route` that answers an ask rule's request (C486).
 
 ## 12. Questions for the owner
 
-1. **Q1. Should `scro release-key` take credentials off the token with no
-   tap?** The proxy process writes the token record and an audit record
-   without an assertion, only to narrow the caller's own list, only while
-   unlocked, and `proxy/AGENTS.md`'s invariant names it beside the first-use
-   bind. Every agent on the token loses the credentials at once.
-   **Recommended: yes.** Narrowing is never harder than widening (D45), and
-   a tap for it would make taps routine.
+1. **Q1. Should `scro key release` take credentials off the token with no
+   tap?** No (C-key-release-approval): every agent on the token loses the
+   credentials, so the person decides. `scro run --only` narrows one command
+   with no tap.
 2. **Q2. Should the request screen drop the red second confirmation that
    Edit credentials asks before adding a credential (D92)?** **Recommended:
    yes**, as K2 did for `credential.add`: the additions are the screen's
@@ -531,7 +559,7 @@ The generic gate is the gate `route` that answers an ask rule's request (C486).
 3. **Q3. In one request, should the removals wait for the person's tap with
    the additions, as one change?** The other way, they apply at once and only
    the additions wait. **Recommended: wait**, so a swap is atomic for every
-   agent on the token. A removal that should not wait is `scro release-key`.
+   agent on the token.
 4. **Q4. For ask rules: may a preset route that only destroys or stops something
    move from deny to ask, while every route that hands out access, or changes
    who may join or what a device may reach, stays deny?** The Tailscale
@@ -541,10 +569,10 @@ The generic gate is the gate `route` that answers an ask rule's request (C486).
    node behind a danger line.
 5. **Q5. After C275, may a passkey that approves only sign a
    `token.set_credentials` that only removes credentials?** **Recommended:
-   yes.** An agent can narrow with no passkey (Q1), and a thief holding such
-   a passkey gains no access by removing credentials.
-6. **Q6. Should a put-back carry an end, `scro request-key ID… --for 2h`,
+   yes.** A thief holding such a passkey gains no access by removing
+   credentials.
+6. **Q6. Should a put-back carry an end, `scro key request ID… --for 2h`,
    after which the credentials stop attaching with no release?**
-   **Recommended: no, not now.** `scro release-key` covers the run. An end
+   **Recommended: no, not now.** `scro run --only` covers the run. An end
    needs a new member in the token record and its record MAC, and a lapse
    can cut a run short.

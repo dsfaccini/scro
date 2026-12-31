@@ -11,6 +11,8 @@
  *   `confirm_high_impact` server-side 409, `policy_changed` between begin/finish)
  * - `policy-ends.ts` tightening/loosening on bundle-minted grants (`approval_id = NULL`)
  * - C243 replacement isolation strictly within same `(agentId, groupId)`
+ * - `bundle.remove`: an agent's request to remove a template, its passkey tap,
+ *   its rejection, withdrawal, expiry and stale version
  * - Q4 template removal ends only activations minted from that exact `(name, version)`
  * - machine/group block revocation (`revokeForBlockInTx`)
  * - agent API `(agent_id, instance_id)` isolation + self-revoke (`EndReason: "agent"`)
@@ -23,7 +25,8 @@ import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { awsCallActions, awsGrantScopeFor, classifyAwsCall } from "@scro/core/aws"
 import { cloudflareDefaultPolicy, type CloudflarePolicy } from "@scro/core/cloudflare"
 import { defaultPolicy, type Policy } from "@scro/core/github"
-import { Clock, Effect, Option, Result, Schema } from "effect"
+import { Clock, Duration, Effect, Option, Result, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { SqlClient } from "effect/sql"
 import { A, form, formHeaders, metadata, module } from "../../../../../packages/core/src/cloudflare/requests.fixture"
 import { TestAgent } from "../../../test/agent"
@@ -51,8 +54,11 @@ import { handlerFor } from "../authorize/flow"
 import { sha256Base64Url } from "../crypto"
 import { createPolicyDraft } from "../policy/handlers"
 import type { ProxyCredential } from "../proxy-credentials"
+import { createGateStartupCallbacks } from "../session-routes"
 import { evaluateScopeMode } from "./floor"
-import { listSavedTemplates, removeSavedTemplate, revokeActiveBundle } from "./handlers"
+import { getWaiting } from "../waiting-handlers"
+import { WaitingReply } from "../../lib/waiting-api"
+import { listSavedTemplates, rejectBundleRemoval, removeSavedTemplate, revokeActiveBundle } from "./handlers"
 import { GrantBundles } from "./store"
 
 const awsFlow = handlerFor(testAwsGate)
@@ -669,6 +675,233 @@ describe("grant bundles", () => {
       if (bundleRow?.kind === "bundle") {
         assert.strictEqual(bundleRow.activeCount, 4)
       }
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+})
+
+const RemovalResp = Schema.Struct({
+  id: Schema.String,
+  templateName: Schema.String,
+  templateVersion: Schema.Int,
+  reason: Schema.String,
+  status: Schema.String,
+  url: Schema.String,
+})
+
+const RemovalBegun = Schema.Struct({
+  ceremony_id: Schema.String,
+  model: Schema.Struct({
+    signed: Schema.Struct({ change: Schema.String, nonce: Schema.String }),
+    context: Schema.Array(Schema.Struct({ label: Schema.String, text: Schema.String, tone: Schema.String })),
+  }),
+})
+
+describe("an agent's request to remove a bundle template", () => {
+  const savedTemplate = (agent: TestAgent, phone: ReturnType<typeof newAuthenticator>, name: string, base: number | null = null) =>
+    Effect.gen(function* () {
+      const proposed = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", { name, baseVersion: base, members: [labelMember("bug")] })
+      const { proposal } = Schema.decodeUnknownSync(ProposalResp)(proposed.body)
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, proposal.id)).status, 200)
+    })
+  const ask = (agent: TestAgent, name: string, instanceId?: string, reason = "The release is out") =>
+    agentCall(agent, "POST", `/v1/agent/bundles/${name}/removals`, { reason, displayHint: "release run" }, instanceId)
+  const asked = (agent: TestAgent, name: string, instanceId?: string, reason?: string) =>
+    Effect.flatMap(ask(agent, name, instanceId, reason), decode(RemovalResp))
+  const statusOf = (agent: TestAgent, id: string) =>
+    Effect.map(Effect.flatMap(agentCall(agent, "GET", `/v1/agent/bundles/removals/${id}`), decode(RemovalResp)), (r) => r.status)
+  const waitingRemovals = (browser: TestBrowser) =>
+    Effect.map(Effect.flatMap(browser.get(getWaiting, "/api/waiting"), decode(WaitingReply)), (list) =>
+      list.items.flatMap((item) => (item.kind === "bundle_remove" ? [item] : [])),
+    )
+  const finish = (signer: ReturnType<typeof newAuthenticator>, begun: typeof RemovalBegun.Type) =>
+    Effect.gen(function* () {
+      return yield* vaultCall("bundle_remove.finish", {
+        ceremony_id: begun.ceremony_id,
+        assertion: yield* tap(signer, sha256Base64Url(begun.model.signed.change)),
+      })
+    })
+
+  it.effect("waits for the person, says what it ends, and one tap of any passkey removes the template and ends its grants", () =>
+    Effect.gen(function* () {
+      const { browser, phone, approvesOnly, agent } = yield* setupWorld
+      yield* savedTemplate(agent, phone, "ops")
+      const activation = Schema.decodeUnknownSync(ActivationResp)((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops/requests", {})).body)
+      assert.strictEqual(Result.getOrThrow(yield* activateWith(phone, activation.id)).status, 200)
+
+      const first = yield* ask(agent, "ops")
+      assert.strictEqual(first.status, 201)
+      const removal = yield* decode(RemovalResp)(first)
+      assert.strictEqual(removal.status, "pending")
+      // The same ask again joins the open request.
+      const again = yield* ask(agent, "ops")
+      assert.strictEqual(again.status, 200)
+      assert.strictEqual((yield* decode(RemovalResp)(again)).id, removal.id)
+
+      // The request changes nothing by itself.
+      assert.strictEqual((yield* agentCall(agent, "GET", "/v1/agent/bundles/ops")).status, 200)
+      const rows = yield* waitingRemovals(browser)
+      assert.lengthOf(rows, 1)
+      assert.strictEqual(rows[0]?.reason, "The release is out")
+      assert.strictEqual(rows[0]?.activeCount, 1)
+
+      const begun = yield* Effect.flatMap(vaultCall("bundle_remove.begin", { removal_id: removal.id }), decode(RemovalBegun))
+      assert.deepStrictEqual(begun.model.context.map((line) => [line.label, line.tone]), [
+        ["Ends now", "danger"],
+        ["Machines that lose it", "warning"],
+        ["Template", "info"],
+        ["Session label (untrusted)", "info"],
+      ])
+      const done = yield* finish(approvesOnly, begun)
+      assert.deepStrictEqual(done.body, { ok: true, name: "ops", version: 1, ended: 1 })
+      assert.strictEqual(yield* statusOf(agent, removal.id), "removed")
+      assert.strictEqual((yield* agentCall(agent, "GET", "/v1/agent/bundles/ops")).status, 404)
+      assert.lengthOf((yield* nowRead(browser)).allowed.filter((x) => x.kind === "bundle"), 0)
+      assert.lengthOf(yield* waitingRemovals(browser), 0)
+
+      const sql = yield* SqlClient.SqlClient
+      const logged = yield* sql`SELECT signature, json_extract(data, '$.removalId') AS removal FROM audit WHERE kind = 'bundle.template_remove'`
+      assert.lengthOf(logged, 1)
+      assert.strictEqual(Reflect.get(logged[0] ?? {}, "removal"), removal.id)
+      assert.isString(Reflect.get(logged[0] ?? {}, "signature"))
+
+      // An agent that stopped waiting asks again and reads that it is gone.
+      const settled = yield* ask(agent, "ops")
+      assert.strictEqual(settled.status, 200)
+      assert.strictEqual((yield* decode(RemovalResp)(settled)).status, "removed")
+
+      // A second tap has nothing left to sign.
+      assert.strictEqual((yield* vaultCall("bundle_remove.begin", { removal_id: removal.id })).status, 409)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("the person's rejection, the agent's withdrawal and the deadline each end it with the template kept", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      yield* savedTemplate(agent, phone, "ops")
+
+      const rejected = yield* asked(agent, "ops")
+      const open = yield* Effect.flatMap(vaultCall("bundle_remove.begin", { removal_id: rejected.id }), decode(RemovalBegun))
+      assert.strictEqual((yield* browser.post(rejectBundleRemoval, "/api/bundles/removals/reject", { removalId: rejected.id })).status, 200)
+      assert.strictEqual((yield* browser.post(rejectBundleRemoval, "/api/bundles/removals/reject", { removalId: rejected.id })).status, 409)
+      assert.strictEqual(yield* statusOf(agent, rejected.id), "rejected")
+      // A ceremony begun before the rejection removes nothing.
+      assert.strictEqual((yield* finish(phone, open)).status, 409)
+
+      // The same ask reads the rejection. Another reason asks anew, and a third takes the second back.
+      const again = yield* asked(agent, "ops")
+      assert.deepStrictEqual([again.id, again.status], [rejected.id, "rejected"])
+      const second = yield* asked(agent, "ops", undefined, "Nobody runs it any more")
+      const withdrawn = yield* asked(agent, "ops", undefined, "🧹".repeat(200))
+      assert.strictEqual(yield* statusOf(agent, second.id), "withdrawn")
+      assert.lengthOf(yield* waitingRemovals(browser), 1)
+      assert.strictEqual((yield* agentCall(agent, "POST", `/v1/agent/bundles/removals/${withdrawn.id}/withdraw`)).status, 200)
+      assert.strictEqual((yield* vaultCall("bundle_remove.begin", { removal_id: withdrawn.id })).status, 409)
+
+      const late = yield* asked(agent, "ops", undefined, "The migration is over")
+      yield* TestClock.adjust(Duration.hours(24))
+      assert.strictEqual(yield* statusOf(agent, late.id), "expired")
+      assert.strictEqual((yield* agentCall(agent, "GET", "/v1/agent/bundles/ops")).status, 200)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("names every machine that loses the template", () =>
+    Effect.gen(function* () {
+      const { phone, agent } = yield* setupWorld
+      const machines = ["laptop", ...Array.from({ length: 31 }, (_, i) => `m${String(i).padStart(2, "0")}`.padEnd(64, "x"))]
+      const proposed = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "wide",
+        baseVersion: null,
+        allowedAgents: machines,
+        members: [labelMember("bug")],
+      })
+      const { proposal } = Schema.decodeUnknownSync(ProposalResp)(proposed.body)
+      assert.strictEqual(Result.getOrThrow(yield* signProposal(phone, proposal.id)).status, 200)
+      const removal = yield* asked(agent, "wide")
+      const begun = yield* Effect.flatMap(vaultCall("bundle_remove.begin", { removal_id: removal.id }), decode(RemovalBegun))
+      const named = begun.model.context.flatMap((line) => (line.label === "Machines that lose it" ? line.text.split(", ") : []))
+      assert.sameMembers(named, machines)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("names one version: a newer one, or a removal on the Bundles page, settles the request", () =>
+    Effect.gen(function* () {
+      const { browser, phone, agent } = yield* setupWorld
+      yield* savedTemplate(agent, phone, "ops")
+      const stale = yield* asked(agent, "ops")
+      const open = yield* Effect.flatMap(vaultCall("bundle_remove.begin", { removal_id: stale.id }), decode(RemovalBegun))
+      yield* savedTemplate(agent, phone, "ops", 1)
+      const refused = yield* finish(phone, open)
+      assert.strictEqual(refused.status, 409)
+      assert.deepInclude(refused.body, { error: "template_stale" })
+      assert.strictEqual(yield* statusOf(agent, stale.id), "expired")
+      assert.strictEqual((yield* agentCall(agent, "GET", "/v1/agent/bundles/ops")).status, 200)
+
+      const direct = yield* asked(agent, "ops")
+      assert.strictEqual(direct.templateVersion, 2)
+      assert.strictEqual((yield* browser.post(removeSavedTemplate, "/api/bundles/templates/remove", { name: "ops", version: 2 })).status, 200)
+      assert.strictEqual(yield* statusOf(agent, direct.id), "removed")
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("a removal the proxy process committed before a crash is applied once at the next start, even past its deadline", () =>
+    Effect.gen(function* () {
+      const { phone, agent } = yield* setupWorld
+      yield* savedTemplate(agent, phone, "ops")
+      const removal = yield* asked(agent, "ops")
+      const begun = yield* Effect.flatMap(vaultCall("bundle_remove.begin", { removal_id: removal.id }), decode(RemovalBegun))
+      const assertion = yield* tap(phone, sha256Base64Url(begun.model.signed.change))
+      const payload = JSON.stringify({
+        change: begun.model.signed.change,
+        nonce: begun.model.signed.nonce,
+        removal_id: removal.id,
+        signature: JSON.stringify(assertion),
+        signer: { alg: -7, credential_id: assertion.id, kind: "approves only", public_key: "" },
+      })
+      const entry = {
+        commit_id: "commit-1",
+        commit_seq: "1",
+        commit_class: "historic_decision",
+        committed_fence_seq: "1",
+        enforcement_generation: "1",
+        op_kind: "bundle_remove.finish",
+        passkey_id: assertion.id,
+        device_id: null,
+        payload_sha256: null,
+        redo_payload_json: payload,
+      } as const
+      yield* TestClock.adjust(Duration.hours(25))
+      assert.strictEqual(yield* statusOf(agent, removal.id), "expired")
+      const { applyHistoricRedo } = yield* createGateStartupCallbacks()
+      if (applyHistoricRedo === undefined) return assert.fail("no redo applier")
+      // Another passkey's redo, or a change that names another request, applies nothing.
+      assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...entry, passkey_id: "someone-else" }))))
+      const otherRequest = JSON.stringify({ ...JSON.parse(payload), removal_id: `bdr_${"Z".repeat(22)}` })
+      assert.isTrue(Result.isFailure(yield* Effect.result(applyHistoricRedo({ ...entry, redo_payload_json: otherRequest }))))
+      assert.strictEqual((yield* agentCall(agent, "GET", "/v1/agent/bundles/ops")).status, 200)
+      yield* applyHistoricRedo(entry)
+      yield* applyHistoricRedo(entry)
+      assert.strictEqual(yield* statusOf(agent, removal.id), "removed")
+      assert.strictEqual((yield* agentCall(agent, "GET", "/v1/agent/bundles/ops")).status, 404)
+    }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
+  )
+
+  it.effect("keeps to the machine's own templates and requests, and bounds the reason and the open requests", () =>
+    Effect.gen(function* () {
+      const { phone, agent } = yield* setupWorld
+      const other = new TestAgent("desktop")
+      for (const n of [1, 2, 3, 4, 5, 6]) yield* savedTemplate(agent, phone, `ops-${n}`)
+      assert.strictEqual((yield* ask(other, "ops-1")).status, 404)
+      assert.strictEqual((yield* ask(agent, "no-such")).status, 404)
+      for (const reason of ["", " padded", "two\nlines", "x".repeat(201)]) {
+        assert.strictEqual((yield* agentCall(agent, "POST", "/v1/agent/bundles/ops-1/removals", { reason })).status, 400, JSON.stringify(reason))
+      }
+      const mine = yield* asked(agent, "ops-1", "fw:abc:g_one/m_1")
+      for (const [who, session] of [[other, undefined], [agent, "fw:abc:g_two/m_2"]] as const) {
+        assert.strictEqual((yield* agentCall(who, "GET", `/v1/agent/bundles/removals/${mine.id}`, undefined, session)).status, 404)
+        assert.strictEqual((yield* agentCall(who, "POST", `/v1/agent/bundles/removals/${mine.id}/withdraw`, undefined, session)).status, 404)
+      }
+      for (const n of [2, 3, 4, 5]) assert.strictEqual((yield* ask(agent, `ops-${n}`)).status, 201)
+      assert.strictEqual((yield* ask(agent, "ops-6")).status, 429)
     }).pipe(Effect.provide(worldLayer(new TestWorld("signed")))),
   )
 })

@@ -61,3 +61,84 @@ describe("scro bundle request --wait", () => {
     }).pipe(Effect.scoped),
   )
 })
+
+describe("scro bundle delete", () => {
+  const id = `bdr_${"A".repeat(22)}`
+  const removal = (status: string) => ({
+    id,
+    templateName: "demo",
+    templateVersion: 2,
+    reason: "Nothing uses it",
+    status,
+    createdAt: 1,
+    deadline: 2,
+    decidedAt: null,
+    url: "https://ui.example/approvals",
+  })
+  /** A gate process that opens the request as pending, then reads `status`, and what it was sent. */
+  const gate = (status: string) =>
+    Effect.gen(function* () {
+      const seen: Array<string> = []
+      const server = createServer((req, res) => {
+        let body = ""
+        req.on("data", (chunk) => (body += String(chunk)))
+        req.on("end", () => {
+          seen.push(`${req.method} ${req.url?.replace(/\?nonce=.*$/, "")} ${body}`.trim())
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end(JSON.stringify(removal(req.url?.endsWith("/removals") === true ? "pending" : status)))
+        })
+      })
+      yield* Effect.promise(() => new Promise<void>((done) => server.listen(0, "127.0.0.1", done)))
+      yield* Effect.addFinalizer(() => Effect.promise(() => new Promise<void>((done) => server.close(() => done()))))
+      const address = server.address()
+      if (address === null || typeof address === "string") return assert.fail("the server has no port")
+      return { url: `http://127.0.0.1:${address.port}`, seen }
+    })
+
+  it.effect("sends the reason and prints the link; it needs no wait", () =>
+    Effect.gen(function* () {
+      const { url, seen } = yield* gate("pending")
+      const ran = yield* runCli({ url }, "bundle", "delete", "demo", "--reason", " Nothing uses it ")
+      assert.strictEqual(ran.code, 0)
+      assert.deepStrictEqual(ran.out, [`removal request: ${id}`, "review on scro: https://ui.example/approvals"])
+      assert.deepStrictEqual(seen, ['POST /v1/agent/bundles/demo/removals {"reason":"Nothing uses it"}'])
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("--wait exits 0 once removed, 3 once the person kept it, 2 while it still waits", () =>
+    Effect.gen(function* () {
+      for (const [status, code, line] of [
+        ["removed", 0, "removed bundle template: demo v2"],
+        ["rejected", 3, "the person kept demo. Do not ask again unless something changed."],
+        ["expired", 3, `removal request ${id} expired`],
+        ["pending", 2, `still pending: ${id}`],
+      ] as const) {
+        const { url } = yield* gate(status)
+        const ran = yield* runCli({ url }, "bundle", "delete", "demo", "--reason", "Nothing uses it", "--wait", "--timeout", "0s")
+        assert.strictEqual(ran.code, code, status)
+        assert.deepStrictEqual(ran.out, [line])
+      }
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("refuses an empty or multi-line reason before it sends anything", () =>
+    Effect.gen(function* () {
+      const { url, seen } = yield* gate("pending")
+      for (const reason of ["  ", "a\nb", "x".repeat(201)]) {
+        assert.strictEqual((yield* runCli({ url }, "bundle", "delete", "demo", "--reason", reason)).code, 1)
+      }
+      assert.deepStrictEqual(seen, [])
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("withdraw takes the request back, and exits 3 when it had already ended", () =>
+    Effect.gen(function* () {
+      const open = yield* gate("withdrawn")
+      const ran = yield* runCli({ url: open.url }, "bundle", "delete", "withdraw", id)
+      assert.strictEqual(ran.code, 0)
+      assert.deepStrictEqual(open.seen, [`POST /v1/agent/bundles/removals/${id}/withdraw`])
+      const ended = yield* gate("removed")
+      assert.strictEqual((yield* runCli({ url: ended.url }, "bundle", "delete", "withdraw", id)).code, 3)
+    }).pipe(Effect.scoped),
+  )
+})

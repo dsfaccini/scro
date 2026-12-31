@@ -87,6 +87,7 @@ import { Route as V1HetznerCreateOutcomeRouteImport } from './routes/v1/hetzner/
 import { Route as V1VaultNameRouteImport } from './routes/v1/vault/$name'
 import { Route as ApiBundlesActivationsDenyRouteImport } from './routes/api/bundles/activations/deny'
 import { Route as ApiBundlesProposalsRejectRouteImport } from './routes/api/bundles/proposals/reject'
+import { Route as ApiBundlesRemovalsRejectRouteImport } from './routes/api/bundles/removals/reject'
 import { Route as ApiBundlesTemplatesIndexRouteImport } from './routes/api/bundles/templates/index'
 import { Route as ApiBundlesTemplatesRemoveRouteImport } from './routes/api/bundles/templates/remove'
 import { Route as ApiPushApnsIndexRouteImport } from './routes/api/push/apns/index'
@@ -503,6 +504,12 @@ const ApiBundlesProposalsRejectRoute =
     path: '/api/bundles/proposals/reject',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiBundlesRemovalsRejectRoute =
+  ApiBundlesRemovalsRejectRouteImport.update({
+    id: '/api/bundles/removals/reject',
+    path: '/api/bundles/removals/reject',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiBundlesTemplatesIndexRoute =
   ApiBundlesTemplatesIndexRouteImport.update({
     id: '/api/bundles/templates/',
@@ -694,6 +701,7 @@ export interface FileRoutesByFullPath {
   '/api/waiting/': typeof ApiWaitingIndexRoute
   '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
   '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
+  '/api/bundles/removals/reject': typeof ApiBundlesRemovalsRejectRoute
   '/api/bundles/templates/remove': typeof ApiBundlesTemplatesRemoveRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
@@ -794,6 +802,7 @@ export interface FileRoutesByTo {
   '/api/waiting': typeof ApiWaitingIndexRoute
   '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
   '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
+  '/api/bundles/removals/reject': typeof ApiBundlesRemovalsRejectRoute
   '/api/bundles/templates/remove': typeof ApiBundlesTemplatesRemoveRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
@@ -895,6 +904,7 @@ export interface FileRoutesById {
   '/api/waiting/': typeof ApiWaitingIndexRoute
   '/api/bundles/activations/deny': typeof ApiBundlesActivationsDenyRoute
   '/api/bundles/proposals/reject': typeof ApiBundlesProposalsRejectRoute
+  '/api/bundles/removals/reject': typeof ApiBundlesRemovalsRejectRoute
   '/api/bundles/templates/remove': typeof ApiBundlesTemplatesRemoveRoute
   '/api/push/apns/muted': typeof ApiPushApnsMutedRoute
   '/api/push/apns/unregister': typeof ApiPushApnsUnregisterRoute
@@ -997,6 +1007,7 @@ export interface FileRouteTypes {
     | '/api/waiting/'
     | '/api/bundles/activations/deny'
     | '/api/bundles/proposals/reject'
+    | '/api/bundles/removals/reject'
     | '/api/bundles/templates/remove'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
@@ -1097,6 +1108,7 @@ export interface FileRouteTypes {
     | '/api/waiting'
     | '/api/bundles/activations/deny'
     | '/api/bundles/proposals/reject'
+    | '/api/bundles/removals/reject'
     | '/api/bundles/templates/remove'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
@@ -1197,6 +1209,7 @@ export interface FileRouteTypes {
     | '/api/waiting/'
     | '/api/bundles/activations/deny'
     | '/api/bundles/proposals/reject'
+    | '/api/bundles/removals/reject'
     | '/api/bundles/templates/remove'
     | '/api/push/apns/muted'
     | '/api/push/apns/unregister'
@@ -1298,6 +1311,7 @@ export interface RootRouteChildren {
   ApiWaitingIndexRoute: typeof ApiWaitingIndexRoute
   ApiBundlesActivationsDenyRoute: typeof ApiBundlesActivationsDenyRoute
   ApiBundlesProposalsRejectRoute: typeof ApiBundlesProposalsRejectRoute
+  ApiBundlesRemovalsRejectRoute: typeof ApiBundlesRemovalsRejectRoute
   ApiBundlesTemplatesRemoveRoute: typeof ApiBundlesTemplatesRemoveRoute
   ApiPushApnsMutedRoute: typeof ApiPushApnsMutedRoute
   ApiPushApnsUnregisterRoute: typeof ApiPushApnsUnregisterRoute
@@ -1868,6 +1882,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiBundlesProposalsRejectRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/bundles/removals/reject': {
+      id: '/api/bundles/removals/reject'
+      path: '/api/bundles/removals/reject'
+      fullPath: '/api/bundles/removals/reject'
+      preLoaderRoute: typeof ApiBundlesRemovalsRejectRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/bundles/templates/': {
       id: '/api/bundles/templates/'
       path: '/api/bundles/templates'
@@ -2090,6 +2111,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiWaitingIndexRoute: ApiWaitingIndexRoute,
   ApiBundlesActivationsDenyRoute: ApiBundlesActivationsDenyRoute,
   ApiBundlesProposalsRejectRoute: ApiBundlesProposalsRejectRoute,
+  ApiBundlesRemovalsRejectRoute: ApiBundlesRemovalsRejectRoute,
   ApiBundlesTemplatesRemoveRoute: ApiBundlesTemplatesRemoveRoute,
   ApiPushApnsMutedRoute: ApiPushApnsMutedRoute,
   ApiPushApnsUnregisterRoute: ApiPushApnsUnregisterRoute,

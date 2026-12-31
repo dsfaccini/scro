@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/counters"
@@ -24,14 +26,21 @@ type KeyRequests interface {
 	Ask(preset, secretPage string, env []string, s keybox.Sender) (keybox.Request, bool, error)
 	AskNames(id, preset string, env []string, s keybox.Sender) (keybox.Request, bool, error)
 	AskRules(id, preset string, prop keybox.RulesProposal, s keybox.Sender) (keybox.Request, bool, error)
+	AskCustom(prop keybox.CustomProposal, env []string, s keybox.Sender) (keybox.Request, bool, error)
+	AskDelete(id, preset, reason string, s keybox.Sender) (keybox.Request, bool, error)
+	DeletedFor(tokenID, id string) (keybox.Request, bool)
 	AskCredentials(credentials, release []string, s keybox.Sender) (keybox.Request, bool, error)
 	Request(id []byte) (keybox.Request, error)
 	RequestFor(id []byte, tokenID string) (keybox.Request, error)
 }
 
 var (
-	keysReqsFull  = intakeRefusal{http.StatusConflict, "requests_full", "16 requests already wait for the person. Ask again later"}
-	keysNoRequest = intakeRefusal{http.StatusNotFound, "not_found", "the request is closed: it was not answered within an hour, the vault locked, or the proxy process restarted. Ask again once the vault is unlocked"}
+	keysReqsFull = intakeRefusal{http.StatusConflict, "requests_full", "16 requests already wait for the person. Ask again later"}
+	// keysReleaseAsks answers POST /v1/credential-releases, which an older CLI
+	// still calls: a release needs the person's tap. That CLI reads a 403 as a
+	// proxy process older than itself, so this is a 409.
+	keysReleaseAsks = intakeRefusal{http.StatusConflict, "approval_required", "taking a credential off this token needs the person's approval. Update the scro CLI on this machine, then run scro key release again"}
+	keysNoRequest   = intakeRefusal{http.StatusNotFound, "not_found", "the request is closed: it was not answered within an hour, the vault locked, or the proxy process restarted. Ask again once the vault is unlocked"}
 )
 
 // answersView is the open request an offer answers.
@@ -60,6 +69,8 @@ type requestResultView struct {
 	AgentID      string    `json:"agent_id,omitempty"`
 	Credentials  []string  `json:"credentials,omitempty"`
 	Matched      *bool     `json:"matched,omitempty"`
+	// Rejected reports that the person rejected the request.
+	Rejected bool `json:"rejected,omitempty"`
 }
 
 // resolveReleaseArgs resolves each argument (a stored credential id or a
@@ -108,65 +119,6 @@ func safeName(s string) string {
 	return b.String()
 }
 
-// serveRelease serves POST /v1/credential-releases: removes the named
-// credentials (by id or preset) from tok with no passkey tap, while unlocked
-// (docs/design/credential-prompts.md §4).
-func (p *Proxy) serveRelease(body []byte, tok store.Token, sender keybox.Sender,
-	answer func(int, any) bool, refuse func(intakeRefusal, string) bool, fail func(error) bool) bool {
-	var in struct {
-		Credentials []string `json:"credentials"`
-	}
-	if err := intake.DecodeStrict(body, &in); err != nil {
-		return refuse(keysBadBody, "")
-	}
-	if len(in.Credentials) == 0 || len(in.Credentials) > 64 {
-		return refuse(intakeRefusal{http.StatusBadRequest, "bad_request", "name between 1 and 64 credential ids or presets"}, "")
-	}
-	creds := p.cfg.Credentials.Credentials()
-	ids, notUsedPresets, unknown := resolveReleaseArgs(in.Credentials, tok, creds)
-	if unknown != "" {
-		return refuse(intakeRefusal{http.StatusBadRequest, "unknown_credential", "no stored credential or preset is named " + safeName(unknown)}, "")
-	}
-	released, notUsedIDs, remaining, err := p.cfg.Keys.ReleaseCredentials(tok.ID, sender.AgentAddr, ids)
-	if err != nil {
-		return fail(err)
-	}
-	notUsed := append([]string{}, notUsedPresets...)
-	for _, id := range notUsedIDs {
-		if !slices.Contains(notUsed, id) {
-			notUsed = append(notUsed, id)
-		}
-	}
-	if remaining == nil {
-		remaining = tok.Credentials
-	}
-	stillEnv := map[string]bool{}
-	for _, c := range creds {
-		if slices.Contains(remaining, c.ID) {
-			for _, name := range c.Env {
-				stillEnv[name] = true
-			}
-		}
-	}
-	var removedEnv []string
-	for _, id := range released {
-		if i := slices.IndexFunc(creds, func(c store.Credential) bool { return c.ID == id }); i >= 0 {
-			for _, name := range creds[i].Env {
-				if !stillEnv[name] && !slices.Contains(removedEnv, name) {
-					removedEnv = append(removedEnv, name)
-				}
-			}
-		}
-	}
-	return answer(http.StatusOK, struct {
-		AgentID     string   `json:"agent_id"`
-		Released    []string `json:"released"`
-		NotUsed     []string `json:"not_used"`
-		Credentials []string `json:"credentials"`
-		RemovedEnv  []string `json:"removed_env"`
-	}{tok.CanonicalAgentID(), nonNil(released), nonNil(notUsed), nonNil(remaining), nonNil(removedEnv)})
-}
-
 // serveRequests serves POST /v1/credential-requests, which asks for a key of
 // a preset the token uses no credential of, and its result, which answers
 // "answered" once the token uses one: answered is read, never stored. The ask
@@ -177,7 +129,9 @@ func (p *Proxy) serveRelease(body []byte, tok store.Token, sender keybox.Sender,
 // token uses a credential of the preset whose names hold them, and refused
 // when another credential the token uses holds one of them. With credential
 // in place of preset, it is a names request: new placeholder names for
-// a credential the token uses, answered once the credential has them.
+// a credential the token uses, answered once the credential has them. With
+// custom, it asks for a key of a service with no preset. With delete, it asks
+// to delete a stored credential.
 type rulesAskBody struct {
 	Replace     bool              `json:"replace,omitempty"`
 	Allow       []allowlist.Rule  `json:"allow,omitempty"`
@@ -202,9 +156,25 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 			Credentials []string        `json:"credentials,omitempty"`
 			Release     []string        `json:"release,omitempty"`
 			Rules       *rulesAskBody   `json:"rules,omitempty"`
+			Custom      *customAskBody  `json:"custom,omitempty"`
+			Delete      string          `json:"delete,omitempty"`
+			Reason      string          `json:"reason,omitempty"`
 		}
 		if err := intake.DecodeStrict(body, &in); err != nil {
 			return refuse(keysBadBody, "")
+		}
+		others := in.Preset != "" || in.SecretPage != nil || in.Credential != "" || len(in.Credentials) > 0 || len(in.Release) > 0 || in.Rules != nil
+		if in.Custom != nil {
+			if others || in.Delete != "" || in.Reason != "" {
+				return refuse(keysBadBody, "a custom request names custom and env alone")
+			}
+			return p.askCustom(*in.Custom, in.Env, tok, sender, answer, refuse, fail)
+		}
+		if in.Delete != "" || in.Reason != "" {
+			if others || len(in.Env) > 0 {
+				return refuse(keysBadBody, "a delete request names delete and reason alone")
+			}
+			return p.askDelete(in.Delete, in.Reason, sender, answer, refuse, fail)
 		}
 		if in.Rules != nil {
 			if in.Credential == "" || in.Preset != "" || in.SecretPage != nil || len(in.Env) > 0 || len(in.Credentials) > 0 || len(in.Release) > 0 {
@@ -271,6 +241,26 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 		if err != nil {
 			return fail(err)
 		}
+		if r.IsDelete() {
+			v := requestResultView{State: "asked", CredentialID: r.DeleteOf, Env: []string{}, ExpiresAt: r.ExpiresAt}
+			_, stored := p.storedCredentialByID(r.DeleteOf)
+			switch {
+			case r.State == keybox.Decided, !stored:
+				v.State = "answered"
+			case r.State == keybox.RequestRejected:
+				v.State, v.Rejected = "rejected", true
+			}
+			return answer(http.StatusOK, v)
+		}
+		if r.Custom != nil {
+			v := requestResultView{State: "asked", Env: []string{}, ExpiresAt: r.ExpiresAt}
+			if c, ok := r.Custom.AnsweredBy(presets.TokenCredentials(tok, p.cfg.Credentials.Credentials()), r.Env); ok {
+				v.State, v.CredentialID, v.Env = "answered", c.ID, nonNil(c.Env)
+			} else if r.State == keybox.RequestRejected {
+				v.State, v.Rejected = "rejected", true
+			}
+			return answer(http.StatusOK, v)
+		}
 		if r.IsRules() {
 			v := requestResultView{State: "asked", Env: []string{}, ExpiresAt: r.ExpiresAt}
 			creds := p.cfg.Credentials.Credentials()
@@ -298,6 +288,10 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 			if r.State == keybox.Decided {
 				decided = true
 				list = nonNil(r.DecidedCredentials)
+			} else if r.State == keybox.RequestRejected {
+				// A CLI that knows no rejection reads it as decided otherwise.
+				decided, v.Rejected = true, true
+				list = nonNil(tok.Credentials)
 			} else if changeMatched(tok.Credentials, r.Credentials, r.Release) {
 				decided = true
 				list = nonNil(tok.Credentials)
@@ -319,7 +313,7 @@ func (p *Proxy) serveRequests(path string, body []byte, tok store.Token, sender 
 // askedView is the answer to a request asked: its id, its end, the vault
 // page's link that opens it, empty when this proxy process knows no vault
 // origin, and the title of the preset it asks a key of, which scro
-// request-key prints, empty for a names request.
+// request-key prints, empty for a names, rules, change or delete request.
 type askedView struct {
 	RequestID   webauthn.Base64URL `json:"request_id"`
 	ExpiresAt   time.Time          `json:"expires_at"`
@@ -327,12 +321,19 @@ type askedView struct {
 	Title       string             `json:"title"`
 	Credentials []string           `json:"credentials,omitempty"`
 	Release     []string           `json:"release,omitempty"`
+	NotUsed     []string           `json:"not_used,omitempty"`
 }
 
 // countRequest counts an opened request by kind. A preset request with a
 // secret page and placeholder names counts under both.
 func (p *Proxy) countRequest(r keybox.Request) {
 	switch {
+	case r.IsRelease():
+		p.cfg.Counters.CredentialRequest(counters.RequestRelease)
+	case r.Custom != nil:
+		p.cfg.Counters.CredentialRequest(counters.RequestCustom)
+	case r.IsDelete():
+		p.cfg.Counters.CredentialRequest(counters.RequestDelete)
 	case r.IsChange():
 		p.cfg.Counters.CredentialRequest(counters.RequestChange)
 	case r.IsRules():
@@ -363,12 +364,12 @@ func (p *Proxy) asked(r keybox.Request, created bool) (int, askedView) {
 		url = p.cfg.VaultOrigin + "/#request=" + base64.RawURLEncoding.EncodeToString(r.ID)
 	}
 	title := ""
-	if r.NamesOf == "" && !r.IsChange() && !r.IsRules() {
+	if r.NamesOf == "" && !r.IsChange() && !r.IsRules() && !r.IsDelete() {
 		if preset, ok := presets.Named(r.Preset); ok {
 			title = preset.Title
 		}
 	}
-	return status, askedView{r.ID, r.ExpiresAt, url, title, r.Credentials, r.Release}
+	return status, askedView{RequestID: r.ID, ExpiresAt: r.ExpiresAt, URL: url, Title: title, Credentials: r.Credentials, Release: r.Release}
 }
 
 func changeMatched(have, wantAdd, wantRelease []string) bool {
@@ -385,13 +386,10 @@ func changeMatched(have, wantAdd, wantRelease []string) bool {
 	return true
 }
 
-// askCredentials serves a request by stored credential ids, with optional
-// releases at the same tap (docs/design/credential-prompts.md §5.1).
+// askCredentials serves a request by stored credential ids to add, release
+// or both at one tap (docs/design/credential-prompts.md §4, §5.1).
 func (p *Proxy) askCredentials(credentials, release []string, tok store.Token, sender keybox.Sender,
 	answer func(int, any) bool, refuse func(intakeRefusal, string) bool, fail func(error) bool) bool {
-	if len(credentials) == 0 {
-		return refuse(intakeRefusal{http.StatusBadRequest, "bad_request", "a release alone needs no tap: run scro key release"}, "")
-	}
 	if len(credentials) > 64 || len(release) > 64 {
 		return refuse(intakeRefusal{http.StatusBadRequest, "bad_request", "name at most 64 credentials to add and 64 to release"}, "")
 	}
@@ -408,7 +406,7 @@ func (p *Proxy) askCredentials(credentials, release []string, tok store.Token, s
 			addIDs = append(addIDs, id)
 		}
 	}
-	releaseIDs, _, unknown := resolveReleaseArgs(release, tok, creds)
+	releaseIDs, notUsed, unknown := resolveReleaseArgs(release, tok, creds)
 	if unknown != "" {
 		return refuse(intakeRefusal{http.StatusBadRequest, "unknown_credential", "no stored credential or preset is named " + safeName(unknown)}, "")
 	}
@@ -425,13 +423,109 @@ func (p *Proxy) askCredentials(credentials, release []string, tok store.Token, s
 	}
 	slices.Sort(toAdd)
 	slices.Sort(releaseIDs)
+	if len(credentials) == 0 && len(releaseIDs) == 0 {
+		return refuse(intakeRefusal{http.StatusConflict, "not_used", tok.CanonicalAgentID() + " does not use " + strings.Join(notUsed, ", ") + ". Nothing changed"}, "")
+	}
 	if len(toAdd) == 0 && len(releaseIDs) == 0 {
 		return refuse(intakeRefusal{http.StatusConflict, "has_credential", "this token already has these credentials. If the env file lacks them, run scro setup env"}, "")
 	}
-	if len(toAdd) == 0 {
+	if len(credentials) > 0 && len(toAdd) == 0 {
 		return refuse(intakeRefusal{http.StatusBadRequest, "bad_request", "this token already uses those credentials; to only remove credentials, run scro key release"}, "")
 	}
 	r, created, err := p.cfg.Keys.AskCredentials(toAdd, releaseIDs, sender)
+	if err != nil {
+		return fail(err)
+	}
+	status, v := p.asked(r, created)
+	v.NotUsed = notUsed
+	return answer(status, v)
+}
+
+// customAskBody is a custom request's proposal, as scro key request custom
+// writes it.
+type customAskBody struct {
+	Hosts  []string          `json:"hosts"`
+	Allow  []allowlist.Rule  `json:"allow,omitempty"`
+	Ask    []allowlist.Rule  `json:"ask,omitempty"`
+	Deny   []allowlist.Rule  `json:"deny,omitempty"`
+	Inject []store.Injection `json:"inject"`
+	Label  string            `json:"label"`
+}
+
+// askCustom serves a custom request: a key of a service with no preset, whose
+// hosts, rules, injections and placeholder names the agent proposes and the
+// person reviews. The proposal passes the checks of a custom offer. It needs a
+// placeholder name, since the agent uses the key only by its name. A key with
+// several values has no single paste, so it goes through scro key add.
+func (p *Proxy) askCustom(in customAskBody, env []string, tok store.Token, sender keybox.Sender,
+	answer func(int, any) bool, refuse func(intakeRefusal, string) bool, fail func(error) bool) bool {
+	bad := func(msg string) bool {
+		return refuse(intakeRefusal{http.StatusBadRequest, "bad_request", msg}, "")
+	}
+	if len(env) == 0 {
+		return bad("name at least one placeholder name with --env")
+	}
+	if err := store.ValidateLabel(in.Label); err != nil {
+		return bad(err.Error())
+	}
+	if strings.IndexFunc(in.Label, func(r rune) bool { return unicode.Is(unicode.Cf, r) || breaksLine(r) }) >= 0 {
+		return bad("the label holds an invisible character")
+	}
+	for _, inj := range in.Inject {
+		if inj.Scheme == store.SchemeFields {
+			return bad("a key with several values cannot be pasted on the vault page: ask the person to run scro key add custom")
+		}
+		if !isCustomInjectScheme(inj.Scheme) {
+			return bad("inject supports bearer, token, key, basic or header only")
+		}
+	}
+	names := slices.Sorted(slices.Values(env))
+	if err := p.cfg.Keys.CheckCustomOffer(keybox.Offer{Preset: presets.Custom, Hosts: in.Hosts, Allow: in.Allow, Ask: in.Ask, Deny: in.Deny, Inject: in.Inject, Env: names}); err != nil {
+		return bad(err.Error())
+	}
+	prop := keybox.CustomProposal{Hosts: sortedUnique(in.Hosts), Allow: in.Allow, Ask: in.Ask, Deny: in.Deny, Inject: in.Inject, Label: in.Label}
+	creds := p.cfg.Credentials.Credentials()
+	if c, ok := prop.AnsweredBy(presets.TokenCredentials(tok, creds), names); ok {
+		return refuse(intakeRefusal{http.StatusConflict, "has_credential",
+			"this token already uses " + c.ID + " (" + strings.Join(c.Env, ", ") + "). If the env file lacks it, run scro setup env"}, "")
+	}
+	for _, name := range names {
+		if c, ok := presets.NameHolder(tok, creds, name, store.Credential{}); ok {
+			return refuse(intakeRefusal{http.StatusConflict, "name_taken",
+				name + " is a placeholder name of " + c.ID + ", which this token uses; ask under a name of its own"}, "")
+		}
+	}
+	r, created, err := p.cfg.Keys.AskCustom(prop, names, sender)
+	if err != nil {
+		return fail(err)
+	}
+	return answer(p.asked(r, created))
+}
+
+// breaksLine reports a control character or a Unicode line or paragraph
+// separator.
+func breaksLine(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }
+
+// maxReasonLen bounds a delete request's reason, in characters.
+const maxReasonLen = 200
+
+// askDelete serves a delete request: the agent names a stored credential and
+// why it is obsolete, and the person deletes it with a tap or rejects it. The
+// credential need not be one the asking token uses.
+func (p *Proxy) askDelete(id, reason string, sender keybox.Sender,
+	answer func(int, any) bool, refuse func(intakeRefusal, string) bool, fail func(error) bool) bool {
+	reason = strings.TrimSpace(reason)
+	if reason == "" || !utf8.ValidString(reason) || utf8.RuneCountInString(reason) > maxReasonLen || strings.IndexFunc(reason, breaksLine) >= 0 {
+		return refuse(intakeRefusal{http.StatusBadRequest, "bad_request", "give a reason of 1 to 200 characters on one line"}, "")
+	}
+	c, ok := p.storedCredentialByID(id)
+	if !ok {
+		if r, deleted := p.cfg.Keys.DeletedFor(sender.TokenID, id); deleted {
+			return answer(p.asked(r, false))
+		}
+		return refuse(intakeRefusal{http.StatusBadRequest, "unknown_credential", "no stored credential is named " + safeName(id)}, "")
+	}
+	r, created, err := p.cfg.Keys.AskDelete(c.ID, presets.PresetOf(c), reason, sender)
 	if err != nil {
 		return fail(err)
 	}

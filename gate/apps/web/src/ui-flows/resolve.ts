@@ -10,7 +10,7 @@ import { noReads, type Reads, type Transition, uiFlow, watchSince } from "./flow
 /** An item the vault page resolves. */
 export type ResolveTarget = Extract<
   WaitingItem,
-  { readonly kind: "offer" | "request" | "passkey_offer" | "machine_offer" | "token" | "locked" | "window" | "bundle_template" | "bundle_activate" }
+  { readonly kind: "offer" | "request" | "passkey_offer" | "machine_offer" | "token" | "locked" | "window" | "bundle_template" | "bundle_activate" | "bundle_remove" }
 >
 
 export type ResolvePage =
@@ -81,5 +81,7 @@ export const resolveFragment = (target: ResolveTarget): string => {
       return `bundle-template=${target.proposalId}&return=/approvals`
     case "bundle_activate":
       return `bundle-activate=${target.activationId}&return=/approvals`
+    case "bundle_remove":
+      return `bundle-remove=${target.removalId}&return=/approvals`
   }
 }

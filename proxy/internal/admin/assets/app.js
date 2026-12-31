@@ -76,6 +76,8 @@ class PageError extends Error {
 }
 
 class Cancelled extends Error {}
+// Declined says the person pressed a tap's decline button.
+class Declined extends Error {}
 
 // ---- API ----
 
@@ -1072,6 +1074,7 @@ const FIELD_LABELS = {
   replaces: "Replaces",
   revokes: "Revokes",
   sealed_sha256: "Sealed secret",
+  stamp: "Token stamp",
   tokens: "Machines that use it",
   source_cidrs: "Source CIDRs",
   bind_first_use: "Binds to",
@@ -1151,6 +1154,7 @@ async function describeField(key, value, action) {
       // Each token's stamp only ties the change to the token as the page read it.
       return list(value.map((t) => tokenNodes(t.id)));
     case "offer":
+    case "stamp":
       return mono(value);
     case "name":
       // Whoever opened a passkey offer wrote its name.
@@ -1170,7 +1174,7 @@ async function describeField(key, value, action) {
     case "folder":
       return value || (action.kind === "credential.set_folder" ? "No folder" : "none");
     case "label":
-      return value || (action.kind === "credential.set_label" ? "none: the label is cleared" : "none");
+      return rm.reveal(value) || (action.kind === "credential.set_label" ? "none: the label is cleared" : "none");
     case "replaces":
       return h("span", { class: "warn-text" }, `yes: the stored credential ${action.id}, whose id and label stay`);
     case "source_cidrs":
@@ -1551,7 +1555,7 @@ const SIGNS_TITLE = "What this tap signs";
 // cancelTap cancels the tap that waits for its Approve, if any.
 let cancelTap = () => {};
 
-function tap({ title, intro, rows = [], rowsTitle = SIGNS_TITLE, warnings = [], dangerRows = [], danger = false, deletes = false, foldable = false, step, prompt, describeApprove = false, approveLabel }, start) {
+function tap({ title, intro, rows = [], rowsTitle = SIGNS_TITLE, warnings = [], dangerRows = [], danger = false, deletes = false, foldable = false, step, prompt, describeApprove = false, approveLabel, decline }, start) {
   const dialog = $("tap");
   dialog.classList.toggle("deletes", deletes);
   const named = step ? step.names[step.n - 1] : approveLabel;
@@ -1599,6 +1603,13 @@ function tap({ title, intro, rows = [], rowsTitle = SIGNS_TITLE, warnings = [], 
         facts);
     }
     const cancelBtn = danger ? h("button", { type: "button", class: "secondary", onclick: () => cancelDialog(dialog) }, "Cancel") : null;
+    // decline is the tap's No, such as Reject on a request: it runs in place of the prompt.
+    const declineBtn = decline ? h("button", { type: "button", class: "secondary", id: "tap-decline", onclick: () => {
+      if (!waiting) return;
+      waiting = false;
+      close();
+      reject(new Declined());
+    } }, decline) : null;
     fill(dialog, ...[
       h("header", { class: "tap-head" },
         step ? tapStepList(step, describeApprove) : null,
@@ -1609,7 +1620,7 @@ function tap({ title, intro, rows = [], rowsTitle = SIGNS_TITLE, warnings = [], 
       body,
       h("footer", { class: "tap-foot" },
         h("p", { id: describeApprove && promptText ? "tap-prompt" : null, class: "hint" }, promptText),
-        h("div", { class: "row" }, approve, cancelBtn)),
+        h("div", { class: "row" }, approve, declineBtn, cancelBtn)),
     ].filter(Boolean));
     dialog.dataset.presentation = !danger && !foldable && rows.length <= 4 ? "sheet" : "view";
     dialog.setAttribute("aria-describedby", warnings.length ? "tap-intro tap-warn" : "tap-intro");
@@ -2018,7 +2029,7 @@ const DELETES = new Set(["token.revoke", "jwt_trust.remove", "credential.delete"
 // confirmation. needsUnlocks names what only a passkey that unlocks may sign,
 // and asks only those; a kind in WIDENING asks only those too. only names the
 // one passkey that may sign, by id.
-async function signed(action, { extra = {}, contextRows = [], dangerRows = [], danger = false, step, notes, title: titleOverride, intro: introOverride, needsUnlocks, approveLabel, only, warning } = {}) {
+async function signed(action, { extra = {}, contextRows = [], dangerRows = [], danger = false, step, notes, title: titleOverride, intro: introOverride, needsUnlocks, approveLabel, only, warning, decline } = {}) {
   const { title, intro, rows, foldable } = await describeAction(action, notes);
   const warnings = warning ? [warning] : action.kind.startsWith("credential.") ? actionMintWarnings(await loadPresets(), action) : [];
   const ch = await challengeFor(action);
@@ -2027,7 +2038,7 @@ async function signed(action, { extra = {}, contextRows = [], dangerRows = [], d
   const onlyName = only ? (status.passkeys.find((p) => p.credential_id === only) || { name: "the passkey that started it" }).name : null;
   const prompt = onlyName ? `Then confirm with ${onlyName}, the passkey that started it.` : unlocksOnly ? unlocksPrompt() : undefined;
   const cred = await tap(
-    { title: titleOverride || title, intro: introOverride || intro, step, rows: [...contextRows, ...rows], warnings, dangerRows, danger, deletes: DELETES.has(action.kind), foldable, prompt, approveLabel: approveLabel || TAP_VERBS[action.kind] },
+    { title: titleOverride || title, intro: introOverride || intro, step, rows: [...contextRows, ...rows], warnings, dangerRows, danger, deletes: DELETES.has(action.kind), foldable, prompt, approveLabel: approveLabel || TAP_VERBS[action.kind], decline },
     unlocksOnly ? () => byUnlocks(unlocksOnly, assert) : assert,
   );
   const payload = { action, nonce: ch.nonce, assertion: assertionJSON(cred), ...extra };
@@ -5995,17 +6006,20 @@ function renderDrafts() {
 // deleteCredential names what else the delete changes before the tap: the
 // tokens that drop it (C463) and, for a gated credential, the policy that
 // may name it.
-async function deleteCredential(id) {
+async function deleteCredential(id, { rows: asked = [], decline, request } = {}) {
   const c = credentials.find((x) => x.id === id);
   const users = tokens.filter((t) => t.credentials.includes(id));
+  const jobs = c ? trustsUsing(c) : [];
   const policy = rm.returnHref(status && status.ui_origin, "/policy");
   const rows = [
+    ...asked,
     ["Machines", users.length ? [mono(users.map(tokenName).join(", ")), " drop it."] : "No machine uses it."],
+    jobs.length ? ["Cloud jobs", [mono(jobs.map((t) => t.id).join(", ")), " drop it."]] : null,
     c && c.gate === "github" ? ["GitHub policy", ["If it maps this credential or reads GitHub with it, change it first: the gate's reads with it fail. ",
       policy ? h("a", { href: policy, rel: "noreferrer" }, "Open the policy") : null]] : null,
     c && c.gate ? ["To rotate", "Edit secret keeps the id, its machines and the policy that names it."] : null,
   ].filter(Boolean);
-  await signed({ kind: "credential.delete", id }, { contextRows: rows });
+  await signed({ kind: "credential.delete", id }, { contextRows: rows, decline, extra: request ? { request } : {} });
   notice(`Credential ${id} deleted.`);
 }
 
@@ -9298,6 +9312,9 @@ function rulesRequestSummary(p) {
   return parts.join(", ") || "rules change";
 }
 
+// isChangeRequest reports whether r changes the asking token's credentials: it adds, releases or both.
+const isChangeRequest = (r) => (r.credentials || []).length + (r.release || []).length > 0;
+
 function renderKeysWaiting() {
   $("keys-waiting").hidden = !keyOffers.length && !keyRequests.length;
   fill($("keys-waiting-list"), keyOffers.map((o) => h("li", null,
@@ -9306,10 +9323,23 @@ function renderKeysWaiting() {
       h("p", { class: "meta" }, `${clock(o.sent_at)} · code `, h("span", { class: "mono", translate: "no" }, o.code), o.gate === LLM_GATE ? " · gate llm" : "", ` · waits until ${clock(o.expires_at)}`)),
     h("div", { class: "item-actions" },
       h("button", { type: "button", class: "small", onclick: () => openKey({ offerId: o.offer_id }) }, "Review")))),
-  keyRequests.map((r) => (r.credentials && r.credentials.length) ? h("li", null,
+  keyRequests.map((r) => r.delete_of ? h("li", null,
     h("div", { class: "item-main" },
-      h("p", { class: "item-title" }, `${requesterName(r)} asks to change its credentials`),
-      h("p", { class: "meta" }, `${changeCountWords(r.credentials.length, (r.release || []).length)} · open until ${clock(r.expires_at)}`)),
+      h("p", { class: "item-title" }, `${requesterName(r)} asks to delete ${r.delete_of}`),
+      h("p", { class: "meta" }, `${clock(r.asked_at)} · open until ${clock(r.expires_at)}`)),
+    h("div", { class: "item-actions" },
+      h("button", { type: "button", class: "small", onclick: run(() => openDeleteRequest(r)) }, "Review"))) : r.custom ? h("li", null,
+    h("div", { class: "item-main" },
+      h("p", { class: "item-title" }, `${requesterName(r)} asks for a custom key for ${r.custom.hosts.join(", ")}`),
+      h("p", { class: "meta" }, `${clock(r.asked_at)} · open until ${clock(r.expires_at)}`)),
+    h("div", { class: "item-actions" },
+      h("button", { type: "button", class: "small", onclick: () => openKey({ requestId: r.request_id }) }, "Review"))) : isChangeRequest(r) ? h("li", null,
+    h("div", { class: "item-main" },
+      ...((r.credentials || []).length === 0
+        ? [h("p", { class: "item-title" }, `${requesterName(r)} asks to release ${(r.release || []).length === 1 ? "a credential" : `${(r.release || []).length} credentials`}`),
+          h("p", { class: "meta" }, `${clock(r.asked_at)} · open until ${clock(r.expires_at)}`)]
+        : [h("p", { class: "item-title" }, `${requesterName(r)} asks to change its credentials`),
+          h("p", { class: "meta" }, `${changeCountWords(r.credentials.length, (r.release || []).length)} · open until ${clock(r.expires_at)}`)])),
     h("div", { class: "item-actions" },
       h("button", { type: "button", class: "small", onclick: () => openChangeCredentials(r.request_id) }, "Review"))) : r.rules_of && r.rules_proposal ? h("li", null,
     h("div", { class: "item-main" },
@@ -9425,10 +9455,15 @@ async function readKey(flow) {
       k.request = await api("GET", `/v1/credential-requests/${k.source.requestId}`);
       if (k.request.answered) return live() && sendKey("gone");
       // A change-by-ids request opens the change-credentials view (docs/design/credential-prompts.md §5.2).
-      if (k.request.credentials && k.request.credentials.length) {
+      if (isChangeRequest(k.request)) {
         if (!live()) return;
         closeKeyView({ dismiss: false });
         return openChangeCredentials(k.source.requestId);
+      }
+      if (k.request.delete_of) {
+        if (!live()) return;
+        closeKeyView({ dismiss: false });
+        return openDeleteRequest(k.request).catch(showError);
       }
       // A rules request opens Edit rules prefilled with the proposed diff.
       if (k.request.rules_of && k.request.rules_proposal) {
@@ -9460,6 +9495,8 @@ async function readKey(flow) {
   }
   const p = o && o.preset === CUSTOM_PRESET
     ? customPreset(o)
+    : !o && k.request.custom
+      ? customPreset(k.request)
     : o && o.preset === "mcp"
       ? mcpOfferPreset(o)
       : (presetCache || []).find((x) => x.name === (o ? o.preset : k.request.preset));
@@ -9474,6 +9511,7 @@ async function readKey(flow) {
   } else {
     k.id = credentialIdForKeyRun(k.source, p.name);
   }
+  if (!o && k.request.custom) k.label = k.request.custom.label;
   if (o) await takeOffer(k, o);
   else if (setCredentialsOn() && tokens.some((t) => t.id === k.request.token_id)) k.proposed.add(k.request.token_id);
   k.picked = new Set(k.proposed);
@@ -10178,7 +10216,9 @@ async function storeKey(k) {
   }
   sendKey("signed");
   try {
-    k.res = await api("POST", "/v1/actions", { action: ch.action, nonce: ch.nonce, assertion: assertionJSON(cred), ...sealed });
+    const payload = { action: ch.action, nonce: ch.nonce, assertion: assertionJSON(cred), ...sealed, ...(k.request && k.request.custom ? { request: k.request.request_id } : {}) };
+    await attachActionDeviceProof(ch.action, ch.nonce, payload);
+    k.res = await api("POST", "/v1/actions", payload);
   } catch (err) {
     k.error = err;
     return sendKey("refused");
@@ -10353,7 +10393,8 @@ const ADD_KEY_VIEWS = {
     if (k.batch) box.focus();
   },
   rejected: (k) => {
-    $("key-dialog-title").textContent = `Rejected ${count(k.batch.length, "credential")}`;
+    stopKeyPoll();
+    $("key-dialog-title").textContent = k.batch ? `Rejected ${count(k.batch.length, "credential")}` : "Rejected";
     fill($("key-main"), h("div", { id: "key-done", tabindex: "-1" },
       h("p", null, "Nothing was stored."),
       h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
@@ -10365,8 +10406,10 @@ const ADD_KEY_VIEWS = {
     $("key-dialog-title").textContent = "Store a key";
     const r = k.request;
     fill($("key-main"),
-      h("p", null, r
-        ? `This request is closed: ${requesterName(r)} has ${v.withArticle(r.title)} key, it was not answered by ${clock(r.expires_at)}, or the vault locked.`
+      h("p", null, r && r.delete_of
+        ? `This request is closed: ${r.delete_of} was deleted, it was rejected, it was not answered by ${clock(r.expires_at)}, or the vault locked.`
+        : r
+        ? `This request is closed: ${requesterName(r)} has ${v.withArticle(r.title)} key, it was rejected, it was not answered by ${clock(r.expires_at)}, or the vault locked.`
         : "This offer no longer waits: it was stored or rejected, it was not stored within 10 minutes of sending, or the vault locked."),
       h("p", null, h("button", { type: "button", "data-close": "" }, "Back to credentials")));
   },
@@ -10452,7 +10495,7 @@ function changeCredsAction(c) {
   const stored = c.token.credentials;
   const picked = [...c.picked];
   const ids = [...stored.filter((id) => picked.includes(id)), ...picked.filter((id) => !stored.includes(id))];
-  return { kind: "token.set_credentials", id: c.token.id, credentials: ids, request: c.requestId };
+  return { kind: "token.set_credentials", id: c.token.id, credentials: ids, request: c.requestId, stamp: c.token.stamp };
 }
 
 function changeCredsDiff(c) {
@@ -10523,7 +10566,9 @@ function updateChangeCredsFooter(c) {
 function showChangeCredsBusy(c, on, note) {
   const btn = $("cc-save");
   const el = $("cc-tap-note");
+  const reject = $("cc-reject");
   if (btn) btn.disabled = on || !c.ch;
+  if (reject) reject.disabled = on && cc.state !== "failed";
   if (el) fill(el, note || null);
   if (!on) updateChangeCredsFooter(c);
 }
@@ -10610,7 +10655,11 @@ function renderChangeCredsReady(c) {
       h("p", { class: "hint", id: "cc-tap-note" }),
       h("div", { id: "cc-failed", hidden: true })),
     h("footer", { class: "tap-foot key-foot" },
-      h("div", { class: "row" }, save)));
+      h("div", { class: "row" }, save,
+        h("button", { type: "button", class: "secondary", id: "cc-reject", onclick: run(async () => {
+          await rejectKeyRequest(c.requestId);
+          if (cc && cc.data === c) sendChangeCreds("reject");
+        }) }, "Reject"))));
   updateChangeCredsFooter(c);
   prepareChangeCreds(c).catch(showError);
   renderChangeCredsFold(c).catch(showError);
@@ -10631,7 +10680,9 @@ async function saveChangeCreds(c) {
   }
   sendChangeCreds("signed");
   try {
-    c.res = await api("POST", "/v1/actions", { action: ch.action, nonce: ch.nonce, assertion: assertionJSON(cred) });
+    const payload = { action: ch.action, nonce: ch.nonce, assertion: assertionJSON(cred) };
+    await attachActionDeviceProof(ch.action, ch.nonce, payload);
+    c.res = await api("POST", "/v1/actions", payload);
   } catch (err) {
     c.error = err;
     return sendChangeCreds("refused");
@@ -10699,13 +10750,22 @@ const CHANGE_CREDS_VIEWS = {
       h("details", { class: "error-details" }, h("summary", null, "Details"), h("p", { class: "code" }, h("code", { translate: "no" }, err instanceof PageError ? err.code : "error"))));
     box.hidden = false;
   },
+  rejected: (c) => {
+    clearTimeout(ccChallengeTimer);
+    $("change-creds-title").textContent = "Rejected";
+    fill($("change-creds-main"), h("div", { id: "cc-done", tabindex: "-1" },
+      h("p", null, `${machineName(c.token)} keeps the credentials it has.`),
+      h("div", { class: "row" }, h("button", { type: "button", "data-close": "" }, "Done"))));
+    $("cc-done").focus();
+    loadKeys().catch(showError);
+  },
   gone: (c) => {
     clearTimeout(ccChallengeTimer);
     $("change-creds-title").textContent = "Change credentials";
     const r = c.request;
     fill($("change-creds-main"),
       h("p", null, r
-        ? `This request is closed: ${requesterName(r)}'s list already matches it, it was not decided by ${clock(r.expires_at)}, or the vault locked.`
+        ? `This request is closed: ${requesterName(r)}'s list already matches it, it was rejected, it was not decided by ${clock(r.expires_at)}, or the vault locked.`
         : "This request is closed: it was not decided within an hour, or the vault locked."),
       h("p", null, h("button", { type: "button", "data-close": "" }, "Back to credentials")));
   },
@@ -10796,6 +10856,9 @@ function flyToken(secret) {
   return s;
 }
 
+// customOffer is what a custom request proposes, in the members a custom credential offer has.
+const customOffer = (c) => ({ preset: CUSTOM_PRESET, hosts: c.hosts, allow: c.allow, ask: c.ask, deny: c.deny, inject: c.inject, fields: [] });
+
 // pasteKey seals a key pasted on this page to the seal key for the run's
 // credential id: the store screen then signs a credential.add with it.
 async function pasteKey(k, field) {
@@ -10809,7 +10872,8 @@ async function pasteKey(k, field) {
   field._resetSecretMask?.();
   const r = k.request;
   k.offer = { pasted: true, sealed: { enc: v.b64u(enc), ciphertext: v.b64u(ciphertext) }, sealed_sha256: await v.sealedSha256(enc, ciphertext),
-    length: secret.length, title: r.title, preset: r.preset, regions: [], allow: [], drop_deny: [], env: requestEnv(r), for: [r.agent_id] };
+    length: secret.length, title: r.title, preset: r.preset, regions: [], allow: [], drop_deny: [], env: requestEnv(r), for: [r.agent_id],
+    ...(r.custom ? customOffer(r.custom) : {}) };
   if (ak && ak.data === k && ak.state === "waitingForKey") sendKey("pasted");
 }
 
@@ -10837,7 +10901,65 @@ const shellWord = (s) => (/^[A-Za-z0-9_.,:/@%+=-]+$/.test(s) ? s : `'${s.replace
 const addKeyCommand = (p, r, label) =>
   [`scro key add ${p.name}`, ...(anyHost(p) ? ["--host HOST"] : []), `--label ${label ? shellWord(label) : "LABEL"}`, ...requestEnv(r).map((n) => `--env ${n}`)].join(" ");
 
+// rejectKeyRequest ends a change, custom or delete request. It needs no tap: nothing changes.
+const rejectKeyRequest = (id) => api("DELETE", `/v1/credential-requests/${id}`);
+
+// renderCustomWaiting is the screen of a custom request: everything the agent
+// proposes in red, then the field the person pastes the key into. The store
+// screen shows the same again, with the confirmation the tap needs.
+function renderCustomWaiting(k) {
+  const r = k.request;
+  $("key-dialog-title").textContent = "Add a custom key";
+  const field = h("input", { id: "key-paste", type: "password", autocomplete: "off", spellcheck: "false", autocapitalize: "none" });
+  fill($("key-main"),
+    h("p", null, `${requesterName(r)} asked at ${clock(r.asked_at)}.`),
+    h("section", { class: "tap-danger", "aria-labelledby": "key-danger-title" },
+      h("h2", { id: "key-danger-title" }, "Everything this key reaches"),
+      factList([["Label", h("p", { class: "danger" }, rm.reveal(r.custom.label))], ...widenings({ ...customOffer(r.custom), env: requestEnv(r) })])),
+    h("div", { class: "field" }, h("label", { for: "key-paste" }, "Paste the key"),
+      h("div", { class: "control-row" },
+        h("div", { class: "secret-wrap" }, field, secretToggleButton(field, "key")),
+        h("button", { type: "button", id: "key-paste-use", onclick: run(() => pasteKey(k, field)) }, "Use this key"))),
+    h("div", { class: "row" },
+      h("button", { type: "button", class: "secondary", id: "key-request-reject", onclick: run(async () => {
+        await rejectKeyRequest(r.request_id);
+        if (ak && ak.data === k) sendKey("reject");
+      }) }, "Reject")));
+}
+
+// openDeleteRequest shows the tap that deletes the credential an agent asked
+// to delete, with why it asks and each machine that loses it, or Reject.
+async function openDeleteRequest(r) {
+  const lists = await Promise.all([readList("/v1/tokens"), readList("/v1/credentials"), readList("/v1/jwt-trusts")]);
+  if (lists.includes(null)) return;
+  tokens = lists[0].tokens;
+  credentials = lists[1].credentials;
+  jwtTrusts = lists[2].jwt_trusts || [];
+  const c = credentials.find((x) => x.id === r.delete_of);
+  if (!c) throw new PageError("not_found", `${r.delete_of} is already deleted`);
+  try {
+    await deleteCredential(c.id, {
+      decline: "Reject",
+      request: r.request_id,
+      rows: [
+        ["Asked by", mono(requesterName(r))],
+        ["Reason", uncheckedText(rm.reveal(r.reason))],
+        ...(c.label ? [["Label", rm.reveal(c.label)]] : []),
+      ],
+    });
+  } catch (err) {
+    if (!(err instanceof Declined)) throw err;
+    await rejectKeyRequest(r.request_id);
+    notice(`Rejected. ${c.id} stays.`);
+  }
+  await loadKeys();
+}
+
 function renderKeyWaiting(k) {
+  if (k.request.custom) {
+    renderCustomWaiting(k);
+    return pollWhileWaiting();
+  }
   const r = k.request;
   const p = k.preset;
   $("key-dialog-title").textContent = `Add ${v.withArticle(r.title)} key`;
@@ -10874,6 +10996,10 @@ function renderKeyWaiting(k) {
         k.stored = stored;
         sendKey("useStored");
       } }, "Let it use this")) : null);
+  pollWhileWaiting();
+}
+
+function pollWhileWaiting() {
   stopKeyPoll();
   const flow = ak;
   keyPollTimer = setInterval(() => pollKeyRequest(flow), 2000);
@@ -11015,6 +11141,11 @@ const CEREMONY_TEXT = {
     lede: "",
     approve: "Activate grants with passkey",
   },
+  "bundle.remove": {
+    title: "Remove bundle template",
+    lede: "",
+    approve: "Remove template with passkey",
+  },
   "ui.session": {
     title: "Sign in to scro",
     lede: "Signing in lets this browser read and narrow access on scro's UI. Every approval still takes its own tap.",
@@ -11034,6 +11165,7 @@ const AFTER_UNLOCK = {
   "audit.export": "approve this audit export",
   "bundle.template": "sign this bundle template",
   "bundle.activate": "activate this bundle",
+  "bundle.remove": "remove this bundle template",
   "ui.session": "sign in",
 };
 
@@ -11050,6 +11182,7 @@ const DONE_TEXT = {
     const n = res.grant_ids.length;
     return `Activated ${n} ${n === 1 ? "grant" : "grants"}.`;
   },
+  "bundle-remove": (c, res) => `Removed template ${rm.reveal(res.name)} v${res.version}${res.ended === 0 ? "" : ` and ended ${res.ended} active ${res.ended === 1 ? "bundle" : "bundles"}`}.`,
   signin: () => "Signed in. Going back to scro…",
 };
 
@@ -12262,6 +12395,36 @@ function renderBundleTemplate(c, unlocked, rows) {
     h("div", { id: "ceremony-error", class: "banner danger", role: "alert", tabindex: "-1", hidden: true }));
 }
 
+// renderBundleRemove shows an agent's request to remove a bundle template: who
+// asks and why, then in red what the gate says the removal ends. The person
+// keeps the template on scro's Now page.
+function renderBundleRemove(c, unlocked, rows) {
+  const ch = c.v.change;
+  ceremonyHeading(
+    `Remove bundle template: ${rm.reveal(ch.templateName)}`,
+    `v${ch.templateVersion} · asked by ${rm.reveal(ch.agentId)}`,
+  );
+  c.confirmNeeded = false;
+  c.highImpactNeeded = false;
+  const keepHref = rm.returnHref(status && status.ui_origin, "/approvals");
+  fill($("ceremony-main"),
+    unlocked,
+    h("section", { class: "signed-box", "aria-label": "Why the agent asks" },
+      h("dl", { class: "facts-dl" },
+        h("dt", null, "Reason (untrusted)"),
+        h("dd", null, breakable(rm.reveal(ch.reason))))),
+    h("section", { class: "tap-danger", "aria-labelledby": "bundle-remove-title" },
+      h("h2", { id: "bundle-remove-title" }, "This removes the template for good")),
+    gateBox(c.model),
+    foldDialog("ceremony-signed", "Everything the passkey signs",
+      h("div", { class: "signed-box" }, signedRows(rows))),
+    h("div", { class: "row" },
+      h("button", { type: "button", id: "ceremony-approve", onclick: run(tapCeremony) }, "Remove template with passkey"),
+      keepHref ? h("a", { class: "deny-escape", href: keepHref, rel: "noreferrer" }, "Keep it on scro") : null),
+    h("p", { class: "hint", id: "ceremony-note" }, TAP_NOTE),
+    h("div", { id: "ceremony-error", class: "banner danger", role: "alert", tabindex: "-1", hidden: true }));
+}
+
 function renderBundleActivate(c, unlocked, rows) {
   const ch = c.v.change;
   const mintCount = ch.members.filter((m) => m.disposition === "mint").length;
@@ -13349,6 +13512,8 @@ function renderReady(c) {
     renderBundleTemplate(c, unlocked, rows);
   } else if (kind === "bundle.activate") {
     renderBundleActivate(c, unlocked, rows);
+  } else if (kind === "bundle.remove") {
+    renderBundleRemove(c, unlocked, rows);
   } else {
     const signedBox = h("section", { class: "signed-box", "aria-labelledby": "signed-title" },
       h("h2", { id: "signed-title" }, "What the passkey signs"),
@@ -13640,7 +13805,7 @@ async function tapCeremony() {
   const live = () => ho === flow && flow.data === c;
   if (!tapReady(c)) return;
   const ho0 = c.handoff;
-  if ((ho0.kind === "policy" || ho0.kind === "unfreeze" || ho0.kind === "audit-export" || ho0.kind === "bundle-template" || ho0.kind === "bundle-activate") && !hasReadStatus(status)) {
+  if ((ho0.kind === "policy" || ho0.kind === "unfreeze" || ho0.kind === "audit-export" || ho0.kind === "bundle-template" || ho0.kind === "bundle-activate" || ho0.kind === "bundle-remove") && !hasReadStatus(status)) {
     sendHandoff("unread", { ...newCeremony(ho0), signInNotice: expiredSignIn(ho0) });
     return;
   }

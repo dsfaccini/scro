@@ -35,7 +35,6 @@ type KeyBox interface {
 	StoreBatch(id []byte, results []keybox.StoredResult) error
 	Reject(id []byte) error
 	KeyRequests
-	RecordReleases(tokenID string, ids []string)
 	Close()
 }
 
@@ -489,6 +488,9 @@ type addedToToken struct {
 // offer it names moves to stored, so scro add-key reads the result.
 func (h *Handler) credentialAdd(a parsedAction, body *credentialAddAction, req *actionRequest, signer store.Passkey) (any, error) {
 	if err := h.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	if err := h.checkOpenRequest(req.Request); err != nil {
 		return nil, err
 	}
 	st := h.o.Store.Snapshot()

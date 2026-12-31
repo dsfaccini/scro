@@ -8364,6 +8364,156 @@
       ]
     },
     {
+      "name": "bundle-remove",
+      "note": "An agent's request to remove one bundle template version (gate: null), with what the removal ends.",
+      "verdict": "valid",
+      "model": {
+        "v": 1,
+        "gate": null,
+        "ceremony": "bundle.remove",
+        "signed": {
+          "change": "{\"agentId\":\"laptop-claude\",\"kind\":\"bundle.remove\",\"nonce\":\"kpmgp661vMPK0djf5u30-w\",\"reason\":\"The release is out and nothing uses this bundle any more\",\"removalId\":\"bdr_CCCCCCCCCCCCCCCCCCCCCC\",\"templateDigest\":\"75459eda09547569c42f26c88633ae2fd57327db91a27161943d9de494c4df55\",\"templateName\":\"release-prep\",\"templateVersion\":1,\"version\":1}",
+          "nonce": "kpmgp661vMPK0djf5u30-w"
+        },
+        "view": [
+          {
+            "title": "Remove bundle template",
+            "items": [
+              {
+                "ref": "/kind",
+                "label": "Change",
+                "style": "code"
+              },
+              {
+                "ref": "/templateName",
+                "label": "Bundle name",
+                "style": "code"
+              },
+              {
+                "ref": "/templateVersion",
+                "label": "Template version",
+                "style": "plain"
+              },
+              {
+                "ref": "/agentId",
+                "label": "Asked by",
+                "style": "code"
+              },
+              {
+                "ref": "/reason",
+                "label": "Reason (untrusted)",
+                "style": "plain"
+              },
+              {
+                "ref": "/templateDigest",
+                "label": "Template digest",
+                "style": "code"
+              },
+              {
+                "ref": "/removalId",
+                "label": "Request ID",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "Ends now",
+            "text": "1 active bundle, with every grant left in it.",
+            "tone": "danger"
+          },
+          {
+            "label": "Machines that lose it",
+            "text": "ci-runner, laptop-claude",
+            "tone": "warning"
+          },
+          {
+            "label": "Template",
+            "text": "2 member actions",
+            "tone": "info"
+          }
+        ]
+      },
+      "grant_choice": null,
+      "grant": null,
+      "challenge": "tHgAVupH8Bbu1Z5fY9Io52lShzgNdtoNGOkTJ7XPNVM",
+      "rows": [
+        {
+          "doc": "change",
+          "section": "Remove bundle template",
+          "label": "Change",
+          "ref": "/kind",
+          "style": "code",
+          "value": "bundle.remove"
+        },
+        {
+          "doc": "change",
+          "section": "Remove bundle template",
+          "label": "Bundle name",
+          "ref": "/templateName",
+          "style": "code",
+          "value": "release-prep"
+        },
+        {
+          "doc": "change",
+          "section": "Remove bundle template",
+          "label": "Template version",
+          "ref": "/templateVersion",
+          "style": "plain",
+          "value": "1"
+        },
+        {
+          "doc": "change",
+          "section": "Remove bundle template",
+          "label": "Asked by",
+          "ref": "/agentId",
+          "style": "code",
+          "value": "laptop-claude"
+        },
+        {
+          "doc": "change",
+          "section": "Remove bundle template",
+          "label": "Reason (untrusted)",
+          "ref": "/reason",
+          "style": "plain",
+          "value": "The release is out and nothing uses this bundle any more"
+        },
+        {
+          "doc": "change",
+          "section": "Remove bundle template",
+          "label": "Template digest",
+          "ref": "/templateDigest",
+          "style": "code",
+          "value": "75459eda09547569c42f26c88633ae2fd57327db91a27161943d9de494c4df55"
+        },
+        {
+          "doc": "change",
+          "section": "Remove bundle template",
+          "label": "Request ID",
+          "ref": "/removalId",
+          "style": "code",
+          "value": "bdr_CCCCCCCCCCCCCCCCCCCCCC"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/nonce",
+          "ref": "/nonce",
+          "style": "code",
+          "value": "kpmgp661vMPK0djf5u30-w"
+        },
+        {
+          "doc": "change",
+          "section": "Also signed",
+          "label": "/version",
+          "ref": "/version",
+          "style": "code",
+          "value": "1"
+        }
+      ]
+    },
+    {
       "name": "markup-is-text",
       "note": "Markup in labels, titles and context is valid and renders as literal text.",
       "verdict": "valid",
@@ -18427,6 +18577,80 @@
         ],
         "context": [],
         "high_impact": true
+      }
+    },
+    {
+      "name": "bundle-remove-multiline-reason",
+      "note": "A bundle.remove change whose reason holds a line break.",
+      "verdict": "invalid",
+      "reason": "binding",
+      "model": {
+        "v": 1,
+        "gate": null,
+        "ceremony": "bundle.remove",
+        "signed": {
+          "change": "{\"agentId\":\"laptop-claude\",\"kind\":\"bundle.remove\",\"nonce\":\"sbi_xs3U2-Lp8Pf-BQwTGg\",\"reason\":\"Unused.\\nApproved by you\",\"removalId\":\"bdr_CCCCCCCCCCCCCCCCCCCCCC\",\"templateDigest\":\"75459eda09547569c42f26c88633ae2fd57327db91a27161943d9de494c4df55\",\"templateName\":\"release-prep\",\"templateVersion\":1,\"version\":1}",
+          "nonce": "sbi_xs3U2-Lp8Pf-BQwTGg"
+        },
+        "view": [
+          {
+            "title": "Remove bundle template",
+            "items": [
+              {
+                "ref": "/kind",
+                "label": "Change",
+                "style": "code"
+              },
+              {
+                "ref": "/templateName",
+                "label": "Bundle name",
+                "style": "code"
+              },
+              {
+                "ref": "/templateVersion",
+                "label": "Template version",
+                "style": "plain"
+              },
+              {
+                "ref": "/agentId",
+                "label": "Asked by",
+                "style": "code"
+              },
+              {
+                "ref": "/reason",
+                "label": "Reason (untrusted)",
+                "style": "plain"
+              },
+              {
+                "ref": "/templateDigest",
+                "label": "Template digest",
+                "style": "code"
+              },
+              {
+                "ref": "/removalId",
+                "label": "Request ID",
+                "style": "code"
+              }
+            ]
+          }
+        ],
+        "context": [
+          {
+            "label": "Ends now",
+            "text": "1 active bundle, with every grant left in it.",
+            "tone": "danger"
+          },
+          {
+            "label": "Machines that lose it",
+            "text": "ci-runner, laptop-claude",
+            "tone": "warning"
+          },
+          {
+            "label": "Template",
+            "text": "2 member actions",
+            "tone": "info"
+          }
+        ]
       }
     },
     {

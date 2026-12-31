@@ -7,9 +7,10 @@
  * - `POST /api/bundles/revoke` — session-only one-click End of active bundle
  * - `POST /api/bundles/proposals/reject` — reject a pending template proposal
  * - `POST /api/bundles/activations/deny` — deny a pending activation request
+ * - `POST /api/bundles/removals/reject` — keep a template an agent asks to remove
  */
 import { Clock, Effect, Option, Schema } from "effect"
-import { BundleName, BundleActivationId, BundleProposalId } from "@scro/core"
+import { BundleName, BundleActivationId, BundleProposalId, BundleRemovalId } from "@scro/core"
 import { GrantBundles } from "./store"
 import { ApiError, respond } from "../http"
 import { protectedRead, readAuthenticatedJson } from "../sessions"
@@ -25,6 +26,10 @@ const RevokeBundleRequest = Schema.Struct({
 
 const RejectProposalRequest = Schema.Struct({
   proposalId: BundleProposalId,
+})
+
+const RejectRemovalRequest = Schema.Struct({
+  removalId: BundleRemovalId,
 })
 
 /** `GET /api/bundles/templates`. */
@@ -115,6 +120,19 @@ export const denyBundleActivation = (request: Request) =>
       const ok = yield* (yield* GrantBundles).denyActivation(body.activationId)
       if (!ok) {
         return yield* new ApiError({ status: 409, message: "This bundle activation request is no longer pending." })
+      }
+      return Response.json({ ok: true })
+    }),
+  )
+
+/** `POST /api/bundles/removals/reject`: keeps the template; it changes nothing an agent may do, so no passkey signs it. */
+export const rejectBundleRemoval = (request: Request) =>
+  respond(
+    Effect.gen(function* () {
+      const { body } = yield* readAuthenticatedJson(RejectRemovalRequest, request)
+      const ok = yield* (yield* GrantBundles).rejectRemoval(body.removalId)
+      if (!ok) {
+        return yield* new ApiError({ status: 409, message: "This request to remove a bundle template is no longer pending." })
       }
       return Response.json({ ok: true })
     }),

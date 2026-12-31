@@ -19,6 +19,8 @@ import {
   bundleAgentIdPattern,
   bundleNamePattern,
   bundleProposalIdPattern,
+  BundleRemovalReason,
+  bundleRemovalIdPattern,
   maxBundleAllowedAgents,
   maxBundleDescriptionLength,
   maxBundleLoopholeLength,
@@ -42,6 +44,7 @@ export const ceremonies = [
   "audit.export",
   "bundle.template",
   "bundle.activate",
+  "bundle.remove",
 ] as const
 export type Ceremony = (typeof ceremonies)[number]
 
@@ -63,6 +66,7 @@ export const renderBounds = {
     "audit.export": 8192,
     "bundle.template": 64 * 1024,
     "bundle.activate": 64 * 1024,
+    "bundle.remove": 4096,
   },
   grantScope: 4096,
   baseChange: 64 * 1024,
@@ -363,6 +367,8 @@ const BundleActivateShape = Schema.Struct({
   high_impact: Schema.Boolean,
 })
 
+const BundleRemoveShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("bundle.remove") })
+
 const AuditExportShape = Schema.Struct({ ...common, gate: Schema.Null, ceremony: Schema.Literal("audit.export") })
 
 export type ApprovalModel = typeof ApprovalShape.Type
@@ -373,6 +379,7 @@ export type NoticeRecoverModel = typeof NoticeRecoverShape.Type
 export type AuditExportModel = typeof AuditExportShape.Type
 export type BundleTemplateModel = typeof BundleTemplateShape.Type
 export type BundleActivateModel = typeof BundleActivateShape.Type
+export type BundleRemoveModel = typeof BundleRemoveShape.Type
 export type AnyRenderModel =
   | ApprovalModel
   | PolicyModel
@@ -382,6 +389,7 @@ export type AnyRenderModel =
   | AuditExportModel
   | BundleTemplateModel
   | BundleActivateModel
+  | BundleRemoveModel
 
 // ---------------------------------------------------------------- the rules of section 5.4
 
@@ -617,6 +625,19 @@ const bundleTemplateProblem = (model: BundleTemplateModel, change: JsonObject): 
   return undefined
 }
 
+const isRemovalReason = Schema.is(BundleRemovalReason)
+
+const bundleRemoveProblem = (change: JsonObject): string | undefined => {
+  if (change.version !== 1) return "bundle.remove version must be 1"
+  if (typeof change.removalId !== "string" || !bundleRemovalIdPattern.test(change.removalId)) return "bundle.remove removalId invalid"
+  if (typeof change.templateName !== "string" || !bundleNamePattern.test(change.templateName)) return "bundle.remove templateName invalid"
+  if (!isSafePositiveInt(change.templateVersion)) return "bundle.remove templateVersion invalid"
+  if (typeof change.templateDigest !== "string" || !/^[0-9a-f]{64}$/.test(change.templateDigest)) return "bundle.remove templateDigest invalid"
+  if (typeof change.agentId !== "string" || !bundleAgentIdPattern.test(change.agentId)) return "bundle.remove agentId invalid"
+  if (!isRemovalReason(change.reason)) return "bundle.remove reason invalid"
+  return undefined
+}
+
 const bundleActivateProblem = (model: BundleActivateModel, change: JsonObject): string | undefined => {
   if (change.version !== 1) return "bundle.activate version must be 1"
   if (typeof change.activationId !== "string" || !bundleActivationIdPattern.test(change.activationId)) {
@@ -795,6 +816,7 @@ const ruleProblem = (model: AnyRenderModel): string | undefined => {
               },
               () => (model.ceremony === "bundle.template" ? bundleTemplateProblem(model, change) : undefined),
               () => (model.ceremony === "bundle.activate" ? bundleActivateProblem(model, change) : undefined),
+              () => (model.ceremony === "bundle.remove" ? bundleRemoveProblem(change) : undefined),
             ])
       if (bound !== undefined) return bound
       for (const section of model.view) {
@@ -821,6 +843,7 @@ export const RenderModel = Schema.Union([
   AuditExportShape,
   BundleTemplateShape,
   BundleActivateShape,
+  BundleRemoveShape,
 ]).check(
   Schema.makeFilter(ruleProblem),
 )
@@ -885,6 +908,22 @@ export const bundleTemplateView = (change: {
       ],
     }),
   ),
+]
+
+/** The view of a `bundle.remove` change. */
+export const bundleRemoveView = (): ReadonlyArray<ViewSection> => [
+  {
+    title: "Remove bundle template",
+    items: [
+      { ref: "/kind", label: "Change", style: "code" },
+      { ref: "/templateName", label: "Bundle name", style: "code" },
+      { ref: "/templateVersion", label: "Template version", style: "plain" },
+      { ref: "/agentId", label: "Asked by", style: "code" },
+      { ref: "/reason", label: "Reason (untrusted)", style: "plain" },
+      { ref: "/templateDigest", label: "Template digest", style: "code" },
+      { ref: "/removalId", label: "Request ID", style: "code" },
+    ],
+  },
 ]
 
 /** The view of a `bundle.activate` change: header section + one section per member (concise risk inline; narrower in Also signed). */

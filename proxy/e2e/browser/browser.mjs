@@ -6268,6 +6268,127 @@ expect("cloud jobs: the page says it removed one", checks.trustRemovedNotice.ok,
   }
 }
 
+// ---- release, custom and delete requests (docs/design/credential-prompts.md §4, §5) ----
+{
+  const resultOf = async (ask) => (await agentJSON("/v1/credential-requests/result", { request_id: ask.body.request_id })).body;
+  const laptop = async () => (await vaultRead("/v1/tokens")).tokens.find((t) => t.agent_id === "laptop-claude");
+  const setUV = (isUserVerified) => cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified });
+  const waiting = async () => {
+    await openLink("#credentials");
+    await page.waitForSelector("#keys-waiting:not([hidden]) li", { timeout: 15000 });
+    return text("#keys-waiting-list li");
+  };
+
+  // A release alone: rejected once, then signed. The old route changes nothing.
+  const releaseId = (await laptop()).credentials[0];
+  const old = await agentJSON("/v1/credential-releases", { names: [releaseId] });
+  expect("release: the route that took no tap refuses", old.status === 409 && old.body.error === "approval_required" && (await laptop()).credentials.includes(releaseId), old);
+  const releaseAsk = await agentJSON("/v1/credential-requests", { release: [releaseId] });
+  checks.releaseWaiting = await waiting();
+  expect("release: Waiting names the change", checks.releaseWaiting.some((t) => t.startsWith("laptop-claude asks to release a credential")), [releaseAsk, checks.releaseWaiting]);
+  await openLink(`#request=${releaseAsk.body.request_id}`);
+  await page.waitForSelector("#change-creds-view:not([hidden]) #cc-save:not([disabled])", { timeout: 15000 });
+  checks.releaseScreen = { button: (await text("#cc-save"))[0], legends: await text("#change-creds-main legend"), line: (await text("#cc-line"))[0] };
+  expect("release: the screen shows what goes, and its tap is the release alone", checks.releaseScreen.button === "Remove 1 with passkey"
+    && JSON.stringify(checks.releaseScreen.legends) === '["Remove"]' && checks.releaseScreen.line === "Stops laptop-claude from using 1.", checks.releaseScreen);
+  await capture("release-request");
+  await page.click("#cc-reject");
+  await page.waitForSelector('#change-creds-view[data-state="rejected"] #cc-done');
+  await capture("release-rejected");
+  const releaseRejected = await resultOf(releaseAsk);
+  expect("release: a rejected one changes nothing and tells the agent", releaseRejected.rejected === true && releaseRejected.state === "decided" && (await laptop()).credentials.includes(releaseId), releaseRejected);
+  await page.click("#cc-done button[data-close]");
+  // The same ask reads the rejection and asks no one again, so the signed release names another credential.
+  const releaseSame = await agentJSON("/v1/credential-requests", { release: [releaseId] });
+  expect("release: the same ask again reads the rejection", releaseSame.status === 200 && releaseSame.body.request_id === releaseAsk.body.request_id, releaseSame);
+  const nextReleaseId = (await laptop()).credentials[1];
+  const releaseAgain = await agentJSON("/v1/credential-requests", { release: [nextReleaseId] });
+  await openLink(`#request=${releaseAgain.body.request_id}`);
+  await page.waitForSelector("#change-creds-view:not([hidden]) #cc-save:not([disabled])", { timeout: 15000 });
+  await page.click("#cc-save");
+  await page.waitForSelector('#change-creds-view[data-state="done"] #cc-done', { timeout: 15000 });
+  const released = await resultOf(releaseAgain);
+  expect("release: the tap takes it off the token", released.state === "decided" && released.matched === true && !(await laptop()).credentials.includes(nextReleaseId), released);
+  await page.click("#cc-done button[data-close]");
+
+  // A custom key: everything proposed is red, then a paste and a tap.
+  const custom = { hosts: ["api.browser-custom.example"], allow: [{ host: "api.browser-custom.example", methods: ["GET"], path: "/v1/**" }],
+    deny: [{ host: "api.browser-custom.example", methods: ["GET"], path: "/v1/secrets/**" }],
+    inject: [{ host: "api.browser-custom.example", scheme: "header", name: "x-api-key" }], label: "Browser custom" };
+  const askCustom = (more = {}) => agentJSON("/v1/credential-requests", { custom: { ...custom, ...more }, env: ["BROWSER_CUSTOM_API_KEY"] });
+  const customAsk = await askCustom({ label: "First try" });
+  checks.customWaiting = await waiting();
+  expect("custom: Waiting names the host", checks.customWaiting.some((t) => t.startsWith("laptop-claude asks for a custom key for api.browser-custom.example")), [customAsk, checks.customWaiting]);
+  await openLink(`#request=${customAsk.body.request_id}`);
+  await keyAt("waitingForKey");
+  checks.customScreen = { red: await text("#key-main .tap-danger .danger"), terms: await text("#key-main .tap-danger dt") };
+  expect("custom: the label, hosts, rules, how the key is sent and names show in red before the paste field",
+    ["First try", "api.browser-custom.example", "/v1/**", "/v1/secrets/**", "x-api-key", "BROWSER_CUSTOM_API_KEY"].every((want) => checks.customScreen.red.some((t) => t.includes(want)))
+    && (await visible("#key-paste")) && !(await page.locator("#key-store").count()), checks.customScreen);
+  await capture("custom-request");
+  await page.click("#key-request-reject");
+  await keyAt("rejected");
+  await capture("custom-rejected");
+  const customRejected = await resultOf(customAsk);
+  expect("custom: a rejected request tells the agent", customRejected.state === "rejected", customRejected);
+  await page.click("#key-done button[data-close]");
+  const customAgain = await askCustom();
+  await openLink(`#request=${customAgain.body.request_id}`);
+  await keyAt("waitingForKey");
+  await page.fill("#key-paste", "browser-custom-key-0000");
+  await page.click("#key-paste-use");
+  await keyAt("ready");
+  await page.waitForSelector("#key-widen");
+  checks.customStore = { label: await page.inputValue("#key-label"), disabled: await page.locator("#key-store").isDisabled() };
+  await capture("custom-store");
+  await page.check("#key-widen");
+  await page.waitForFunction(() => !document.getElementById("key-store").disabled, null, { timeout: 15000 });
+  await page.click("#key-store");
+  await keyAt("done");
+  const customStored = await resultOf(customAgain);
+  expect("custom: the store tap waits for the red confirmation, keeps the proposed label, and answers the request",
+    checks.customStore.label === "Browser custom" && checks.customStore.disabled && customStored.state === "answered"
+    && JSON.stringify(customStored.env) === '["BROWSER_CUSTOM_API_KEY"]' && (await laptop()).credentials.includes(customStored.credential_id), [checks.customStore, customStored]);
+  await page.click('#key-done button:has-text("Done")');
+
+  // A delete request: the reason, the machines, cancel, reject, then the tap.
+  const doomed = customStored.credential_id;
+  const askDelete = (reason = "The test service was shut down") => agentJSON("/v1/credential-requests", { delete: doomed, reason });
+  // A cloud job that uses it too: the delete takes it from the job.
+  const trustsURL = "https://broker.test/v1/jwt-trusts";
+  const trusts = await vaultRead("/v1/jwt-trusts");
+  await setRoute(trustsURL, (route) => route.fulfill({ json: { ...trusts, jwt_trusts: trusts.jwt_trusts.map((t) => ({ ...t, credentials: [...t.credentials, doomed] })) } }));
+  const deleteAsk = await askDelete();
+  checks.deleteWaiting = await waiting();
+  expect("delete: Waiting names the credential", checks.deleteWaiting.some((t) => t.startsWith(`laptop-claude asks to delete ${doomed}`)), [deleteAsk, checks.deleteWaiting]);
+  await openLink(`#request=${deleteAsk.body.request_id}`);
+  await page.waitForSelector("#tap[open]");
+  checks.deleteTap = { rows: await text("#tap .facts-dl"), agent: await text("#tap .agent-text-body"), button: (await text("#tap-approve"))[0], red: await page.locator("#tap.deletes").count() };
+  expect("delete: the tap names the cloud jobs that lose it", trusts.jwt_trusts.length > 0 && trusts.jwt_trusts.every((t) => checks.deleteTap.rows[0].includes(t.id)) && checks.deleteTap.rows[0].includes("Cloud jobs"), [checks.deleteTap, trusts.jwt_trusts.map((t) => t.id)]);
+  await clearRoute(trustsURL);
+  expect("delete: the tap shows the reason as the agent's text, each machine that loses it, and a red button",
+    checks.deleteTap.agent.includes("The test service was shut down") && checks.deleteTap.rows[0].includes("laptop-claude") && checks.deleteTap.rows[0].includes(doomed)
+    && checks.deleteTap.button === "Delete with passkey" && checks.deleteTap.red === 1, checks.deleteTap);
+  await capture("delete-request");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#tap:not([open])", { state: "attached" });
+  expect("delete: leaving the tap keeps the request open", (await resultOf(deleteAsk)).state === "asked");
+  await openLink(`#request=${deleteAsk.body.request_id}`);
+  await page.waitForSelector("#tap[open]");
+  await page.click("#tap-decline");
+  checks.deleteRejected = await settle(() => text("#notice"), (t) => t.some((x) => x.startsWith("Rejected.")));
+  const deleteRejected = await resultOf(deleteAsk);
+  expect("delete: Reject keeps the credential and tells the agent", checks.deleteRejected.ok && deleteRejected.state === "rejected" && (await laptop()).credentials.includes(doomed), deleteRejected);
+  const deleteAgain = await askDelete("Nothing calls the service any more");
+  await openLink(`#request=${deleteAgain.body.request_id}`);
+  await page.waitForSelector("#tap[open]");
+  await setUV(true);
+  await tapApprove();
+  checks.deleted = await settle(() => text("#notice"), (t) => t.some((x) => x.startsWith(`Credential ${doomed} deleted.`)));
+  const deleteDone = await resultOf(deleteAgain);
+  expect("delete: the tap deletes it for every machine and answers the request", checks.deleted.ok && deleteDone.state === "answered" && !(await laptop()).credentials.includes(doomed), deleteDone);
+}
+
 // ---- a pending passkey change: the banner, Finish and Cancel (C289) ----
 const laptopId = "AAAAAAAAAAAAAAAAAAAAAA";
 const hoursFromNow = (h) => new Date(Date.now() + h * 3600e3).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -7094,6 +7215,18 @@ await page.click('#nav a[href="#vault"]');
   await open("#bundle-activate=bda_AAAAAAAAAAAAAAAAAAAAAA");
   await page.waitForSelector('button[data-fold-for="ceremony-signed"]', { timeout: 15000 });
   await checkMobile("ceremony-bundle-activate");
+
+  // An agent's request to remove a template: the reason and what ends show before the button, and one tap removes it.
+  await open("#bundle-remove=bdr_CCCCCCCCCCCCCCCCCCCCCC");
+  await page.waitForSelector("#bundle-remove-title", { timeout: 15000 });
+  await checkMobile("ceremony-bundle-remove");
+  await capture("ceremony-bundle-remove");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("#ceremony-approve");
+  await page.waitForSelector("#ceremony-done, #ceremony-error:not([hidden])", { timeout: 30000 });
+  checks.bundleRemoved = { done: await text("#ceremony-done"), error: await visible("#ceremony-error") ? await text("#ceremony-error") : null };
+  expect("bundle removal: one tap removes the template and says what ended", /Removed template \S+ v\d+ and ended 1 active bundle\./.test(checks.bundleRemoved.done ?? ""), checks.bundleRemoved);
+  await capture("ceremony-bundle-remove-done");
 
   // F4: Tab bar links (incl. Vault) keep >=44px touch target width at 320px when icons hide.
   await page.goto("about:blank");

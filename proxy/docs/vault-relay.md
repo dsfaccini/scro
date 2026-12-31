@@ -39,6 +39,7 @@ name list:
 | `audit_export.begin`, `audit_export.finish` | passkey-approved one-off frozen-snapshot audit export | `#audit-export=<export id>` |
 | `bundle_template.begin`, `bundle_template.finish` | sign a new or updated grant bundle template | `#bundle-template=<proposal id>[&return=<return path>]` |
 | `bundle_activate.begin`, `bundle_activate.finish` | activate a signed grant bundle template | `#bundle-activate=<activation id>[&return=<return path>]` |
+| `bundle_remove.begin`, `bundle_remove.finish` | remove a grant bundle template an agent asked to remove | `#bundle-remove=<removal id>[&return=<return path>]` |
 | `signin.begin`, `signin.finish` | UI sign-in | `#signin=<sign-in nonce>` |
 | `settings.skip_approval_done` | save whether approval signings skip the confirmation screen | — |
 
@@ -446,8 +447,24 @@ Accepts any listed passkey (`verifiedSigner`), enforces `confirm_high_impact`
 server-side, re-verifies each gate's `policySha256` and template digest inside
 `validatePrepareInTx` (`409 policy_changed` / `409 template_stale`), and
 atomically commits minted grants, same-`(agentId, groupId)` replacements, and
-waiting settlements through `linearizeRelayFinish`. Neither bundle ceremony
+waiting settlements through `linearizeRelayFinish`. No bundle ceremony
 honors `skip_approval_done` / `auto_return`.
+
+**`bundle_remove.begin`** `{"removal_id": "bdr_…"}` →
+`200 {"ceremony_id": "…", "model": <render model, ceremony "bundle.remove">}`.
+
+Checks that the request still waits (`409 not_pending`) and that the template
+version it names is still in force (`409 template_stale`). The context lines
+name the active bundles the removal ends and the machines that lose the
+template.
+
+**`bundle_remove.finish`** `{"ceremony_id": "…", "assertion": {…}}` →
+`200 {"ok": true, "name": "…", "version": <int>, "ended": <int>}`.
+
+Accepts any listed passkey (`verifiedSigner`), since a removal only narrows,
+and through `linearizeRelayFinish` removes that template version, ends the
+bundles active from it and settles the request in one transaction. `ended`
+counts those bundles.
 
 ### UI sign-in
 
@@ -561,8 +578,8 @@ A model has exactly the members of its ceremony.
 | Member | Ceremonies | Type and bound |
 |---|---|---|
 | `v` | all | `1`. Any other value refuses the model, whatever else it holds. |
-| `gate` | all | a gate id, `^[a-z][a-z0-9]{0,31}$`; `null` for `ui.session`, `notice.recover`, `audit.export`, `bundle.template` and `bundle.activate`, which the core owns |
-| `ceremony` | all | `"approval"`, `"policy.version"`, `"branch.unfreeze"`, `"ui.session"`, `"notice.recover"`, `"audit.export"`, `"bundle.template"` or `"bundle.activate"` |
+| `gate` | all | a gate id, `^[a-z][a-z0-9]{0,31}$`; `null` for `ui.session`, `notice.recover`, `audit.export`, `bundle.template`, `bundle.activate` and `bundle.remove`, which the core owns |
+| `ceremony` | all | `"approval"`, `"policy.version"`, `"branch.unfreeze"`, `"ui.session"`, `"notice.recover"`, `"audit.export"`, `"bundle.template"`, `"bundle.activate"` or `"bundle.remove"` |
 | `signed` | all | `{"change": <signed text>, "nonce": <string>}` |
 | `view` | all | 1 to 16 sections, 1 to 1024 items in all |
 | `context` | all | 0 to 32 context lines |
@@ -574,7 +591,8 @@ A model has exactly the members of its ceremony.
 | `high_impact` | bundle.activate | boolean |
 
 - `signed.change` bound: approval 192 KiB; policy.version, bundle.template and
-  bundle.activate 64 KiB; branch.unfreeze, ui.session and notice.recover 4 KiB;
+  bundle.activate 64 KiB; branch.unfreeze, ui.session, notice.recover and
+  bundle.remove 4 KiB;
   audit.export 8 KiB.
 - `signed.nonce`: approval `^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`, base64url
   of 32 bytes; otherwise `^[A-Za-z0-9_-]{21}[AQgw]$`, of 16 bytes.
