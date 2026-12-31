@@ -13,6 +13,7 @@ import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
 import { getPolicy } from "../policy/handlers"
 import { brokerSlackResolver, type SlackAnswers } from "./read-through"
+import type { FetchListener } from "../github/read-through/broker-fetch"
 
 const flow = handlerFor(testSlackGate)
 const layer = () => worldLayer(new TestWorld(), undefined, withSlackGate)
@@ -238,7 +239,7 @@ describe("the Slack gate", () => {
 describe("the Slack lookups", () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  const listener = { url: new URL("http://127.0.0.1:1/v1/fetch"), secret: Redacted.make("s"), timeout: Duration.seconds(1) }
+  const listener: FetchListener = { target: { _tag: "Tcp", url: new URL("http://127.0.0.1:1/v1/fetch") }, secret: Redacted.make("s"), timeout: Duration.seconds(1) }
   const url = "https://slack.com/api/auth.test"
   const stamped = (stamp: string) => ({ credential_stamps: { [slackCredential]: stamp } })
 

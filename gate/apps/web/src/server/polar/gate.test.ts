@@ -156,7 +156,7 @@ describe("the Polar lookups", () => {
     Effect.gen(function* () {
       vi.stubGlobal("fetch", async () => Response.json({ status: 429, headers: { "retry-after": "30" }, body_b64: "", credential_stamp: "5b".repeat(16) }))
       yield* TestClock.adjust("1 second")
-      const resolver = brokerPolarResolver({ url: new URL("http://127.0.0.1:1/v1/fetch"), secret: Redacted.make("s"), timeout: Duration.seconds(1) })
+      const resolver = brokerPolarResolver({ target: { _tag: "Tcp", url: new URL("http://127.0.0.1:1/v1/fetch") }, secret: Redacted.make("s"), timeout: Duration.seconds(1) })
       const answer = yield* resolver.fetch(polarCredential, `https://api.polar.sh/v1/orders/${polarIds.order}`)
       assert.deepStrictEqual([answer.status, answer.retryAt], [429, 31_000])
     }),

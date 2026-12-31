@@ -6,7 +6,7 @@ import { generateRequestDetails } from "web-push"
 import type { NoticeKind } from "../../lib/approval-api"
 import { WebConfig } from "../config"
 import { randomBase64Url } from "../crypto"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget, fetchProxySeam } from "../fetch-listener"
 import { FrozenBranches } from "../github/frozen-branches"
 import { ProxyDevices } from "../proxy-devices"
 import { ProxyReads } from "../proxy-reads"
@@ -505,18 +505,18 @@ export class OrdinaryNotifyProxySeam extends Context.Service<
     Effect.gen(function* () {
       const config = yield* WebConfig
       const outbound = yield* OutboundFetch
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return OrdinaryNotifyProxySeam.of({
           checkOrdinaryNotify: () => Effect.succeed(Option.none()),
         })
       }
-      const url = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/devices/check-ordinary-notify").pipe(Effect.orDie)
+      const target = yield* fetchListenerTarget(config.brokerFetch, "/v1/devices/check-ordinary-notify").pipe(Effect.orDie)
       const secret = config.seamSecret
       return OrdinaryNotifyProxySeam.of({
         checkOrdinaryNotify: (request) =>
           Effect.tryPromise({
             try: async (signal) => {
-              const response = await outbound.fetch(url.toString(), {
+              const init: RequestInit = {
                 method: "POST",
                 headers: {
                   authorization: `Bearer ${Redacted.value(secret)}`,
@@ -525,7 +525,8 @@ export class OrdinaryNotifyProxySeam extends Context.Service<
                 body: JSON.stringify(request),
                 redirect: "manual",
                 signal,
-              })
+              }
+              const response = target._tag === "Tcp" ? await outbound.fetch(target.url.toString(), init) : await fetchProxySeam(target, init)
               if (!response.ok) return Option.none<SignedOrdinaryDispatchAllow>()
               const text = await response.text()
               return decodeSignedOrdinaryDispatchAllow(text)

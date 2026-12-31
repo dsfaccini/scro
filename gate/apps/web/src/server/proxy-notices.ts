@@ -8,7 +8,7 @@
  */
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
-import { fetchListenerUrl } from "./fetch-listener"
+import { fetchListenerTarget, fetchProxySeam } from "./fetch-listener"
 import { UtcSeconds } from "./proxy-vault-state"
 
 /** An offer's or a request's 128-bit id, base64url. */
@@ -120,18 +120,18 @@ export class ProxyNotices extends Context.Service<
     ProxyNotices,
     Effect.gen(function* () {
       const config = yield* WebConfig
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return ProxyNotices.of({
           read: Effect.fail(
             new NoticesUnavailable({ detail: "SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_SEAM_SECRET are needed to read the notices", locked: false }),
           ),
         })
       }
-      const url = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/notices").pipe(Effect.orDie)
+      const target = yield* fetchListenerTarget(config.brokerFetch, "/v1/notices").pipe(Effect.orDie)
       const secret = config.seamSecret
       const read = Effect.tryPromise({
         try: async (signal) => {
-          const response = await fetch(url, {
+          const response = await fetchProxySeam(target, {
             headers: { authorization: `Bearer ${Redacted.value(secret)}` },
             redirect: "manual",
             signal,

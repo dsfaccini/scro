@@ -254,3 +254,113 @@ describe("the retry key (spar-13 §4)", () => {
     }),
   )
 })
+
+describe("UDS seam, uiOnly, trustProxy and native TLS config", () => {
+  const secret = "test-seam-secret-0123456789abcdef"
+
+  it.effect("sets brokerFetch as a discriminated union and refuses both URL and socket", () =>
+    Effect.gen(function* () {
+      const tcp = yield* fromEnv({ SCRO_GATE_PROXY_FETCH_URL: "http://127.0.0.1:8082", SCRO_GATE_SEAM_SECRET: secret })
+      assert.deepStrictEqual(tcp.brokerFetch, { _tag: "Tcp", url: "http://127.0.0.1:8082" })
+      assert.strictEqual(tcp.brokerFetchUrl, "http://127.0.0.1:8082")
+
+      const uds = yield* fromEnv({ SCRO_GATE_PROXY_FETCH_SOCKET: "/tmp/scro-test/proxy.sock", SCRO_GATE_SEAM_SECRET: secret })
+      assert.deepStrictEqual(uds.brokerFetch, { _tag: "Unix", socketPath: "/tmp/scro-test/proxy.sock" })
+      assert.isUndefined(uds.brokerFetchUrl)
+
+      const both = yield* Effect.flip(
+        fromEnv({
+          SCRO_GATE_PROXY_FETCH_URL: "http://127.0.0.1:8082",
+          SCRO_GATE_PROXY_FETCH_SOCKET: "/tmp/scro-test/proxy.sock",
+          SCRO_GATE_SEAM_SECRET: secret,
+        }),
+      )
+      assert.strictEqual(both._tag, "InvalidWebConfig")
+      assert.include(both.message, "Set only one of SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_PROXY_FETCH_SOCKET")
+
+      for (const env of [
+        { SCRO_GATE_PROXY_FETCH_URL: "http://127.0.0.1:8082" },
+        { SCRO_GATE_PROXY_FETCH_SOCKET: "/tmp/scro-test/proxy.sock" },
+      ]) {
+        const missingSecret = yield* Effect.flip(fromEnv(env))
+        assert.strictEqual(missingSecret._tag, "InvalidWebConfig")
+        assert.include(missingSecret.message, "SCRO_GATE_SEAM_SECRET")
+      }
+    }),
+  )
+
+  it.effect("validates Unix socket paths for both SCRO_GATE_PROXY_FETCH_SOCKET and SCRO_GATE_SEAM_SOCKET", () =>
+    Effect.gen(function* () {
+      const badPaths = [
+        "relative.sock",
+        "/",
+        "/tmp/dir/",
+        "/tmp/a/../b.sock",
+        "/tmp/./b.sock",
+        "/tmp//b.sock",
+        `/${"a".repeat(104)}`,
+      ]
+      for (const path of badPaths) {
+        const errFetch = yield* Effect.flip(fromEnv({ SCRO_GATE_PROXY_FETCH_SOCKET: path, SCRO_GATE_SEAM_SECRET: secret }))
+        assert.strictEqual(errFetch._tag, "InvalidWebConfig", path)
+        const errSeam = yield* Effect.flip(fromEnv({ SCRO_GATE_SEAM_SOCKET: path }))
+        assert.strictEqual(errSeam._tag, "InvalidWebConfig", path)
+      }
+      const exact103 = `/${"a".repeat(102)}`
+      assert.strictEqual(Buffer.byteLength(exact103, "utf8"), 103)
+      const ok = yield* fromEnv({ SCRO_GATE_SEAM_SOCKET: exact103 })
+      assert.strictEqual(ok.seamSocket, exact103)
+    }),
+  )
+
+  it.effect("defaults uiOnly and trustProxy based on SCRO_GATE_SEAM_SOCKET and rejects invalid booleans", () =>
+    Effect.gen(function* () {
+      const legacy = yield* fromEnv({})
+      assert.strictEqual(legacy.uiOnly, false)
+      assert.strictEqual(legacy.trustProxy, true)
+
+      const split = yield* fromEnv({ SCRO_GATE_SEAM_SOCKET: "/tmp/scro-test/gate.sock" })
+      assert.strictEqual(split.uiOnly, true)
+      assert.strictEqual(split.trustProxy, false)
+
+      const overridden = yield* fromEnv({
+        SCRO_GATE_SEAM_SOCKET: "/tmp/scro-test/gate.sock",
+        SCRO_GATE_UI_ONLY: "false",
+        SCRO_GATE_TRUST_PROXY: "true",
+      })
+      assert.strictEqual(overridden.uiOnly, false)
+      assert.strictEqual(overridden.trustProxy, true)
+
+      for (const bad of ["1", "yes", "TRUE"]) {
+        assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_UI_ONLY: bad })))._tag, "InvalidWebConfig")
+        assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TRUST_PROXY: bad })))._tag, "InvalidWebConfig")
+      }
+    }),
+  )
+
+  it.effect("requires SCRO_GATE_TLS_CERT and SCRO_GATE_TLS_KEY together and enforces mode-0600 non-symlink key files", () =>
+    Effect.gen(function* () {
+      using dir = mkdtempDisposableSync(join(tmpdir(), "scro-tls-cfg-"))
+      const certPath = join(dir.path, "cert.pem")
+      const keyPath = join(dir.path, "key.pem")
+      const keyLink = join(dir.path, "key-link.pem")
+      const certPem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+      const keyPem = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n"
+      writeFileSync(certPath, certPem, { mode: 0o644 })
+      writeFileSync(keyPath, keyPem, { mode: 0o600 })
+      symlinkSync(keyPath, keyLink)
+
+      const loaded = yield* fromEnv({ SCRO_GATE_TLS_CERT: certPath, SCRO_GATE_TLS_KEY: keyPath })
+      assert.strictEqual(loaded.tls?.cert, certPem)
+      assert.strictEqual(loaded.tls === undefined ? undefined : Redacted.value(loaded.tls.key), keyPem)
+
+      assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_CERT: certPath })))._tag, "InvalidWebConfig")
+      assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_KEY: keyPath })))._tag, "InvalidWebConfig")
+      assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_CERT: certPath, SCRO_GATE_TLS_KEY: keyLink })))._tag, "InvalidWebConfig")
+      assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_CERT: "cert.pem", SCRO_GATE_TLS_KEY: keyPath })))._tag, "InvalidWebConfig")
+
+      chmodSync(keyPath, 0o644)
+      assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_CERT: certPath, SCRO_GATE_TLS_KEY: keyPath })))._tag, "InvalidWebConfig")
+    }),
+  )
+})

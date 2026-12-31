@@ -151,11 +151,14 @@ const makeTestLayer = (opts: {
       origin: "https://gate.example.test",
       databasePath: ":memory:",
       vault: new URL("https://vault.example.test"),
+      brokerFetch: { _tag: "Tcp", url: "http://127.0.0.1:9999" },
       brokerFetchUrl: "http://127.0.0.1:9999",
       pushRelayUrl: "https://relay.example.test",
       ...(opts.seamSecret === undefined ? {} : { seamSecret: Redacted.make(opts.seamSecret) }),
       secureCookies: true,
       sessionIdleMillis: 86_400_000,
+      uiOnly: false,
+      trustProxy: true,
     }),
   )
   const fence = Layer.succeed(NoticeFence, NoticeFence.of({ current: Effect.sync(() => opts.fenceRef.current) }))

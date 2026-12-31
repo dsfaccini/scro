@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -709,5 +710,60 @@ func TestNoGateProcess(t *testing.T) {
 func TestMintGuardBound(t *testing.T) {
 	if proxy.MintGuardMaxBytes != DefaultMaxResponseBytes {
 		t.Fatalf("mint guard bound %d, fetch bound %d", proxy.MintGuardMaxBytes, DefaultMaxResponseBytes)
+	}
+}
+
+type staticFetchResolver map[string][]netip.Addr
+
+func (r staticFetchResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	addrs, ok := r[host]
+	if !ok {
+		return nil, errors.New("unknown host")
+	}
+	return addrs, nil
+}
+
+func TestFetchDialRefusesBlockedEndpoint(t *testing.T) {
+	hs := newHarness(t)
+	blocked := proxy.NewEndpointBlocker([]netip.AddrPort{
+		netip.MustParseAddrPort("127.0.0.1:3000"),
+	}, nil)
+	var dialed []string
+	cfg := hs.h.cfg
+	cfg.BlockedEndpoints = blocked
+	cfg.Resolver = staticFetchResolver{
+		"gate.local": {netip.MustParseAddr("127.0.0.1")},
+		"ok.local":   {netip.MustParseAddr("127.0.0.1")},
+	}
+	cfg.Dial = func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := h.upstream.Transport.(*http.Transport)
+	if _, err := tr.DialContext(context.Background(), "tcp", "127.0.0.1:3000"); err == nil {
+		t.Fatal("expected blocked IP literal to be refused")
+	}
+	if _, err := tr.DialContext(context.Background(), "tcp", "[::ffff:127.0.0.1]:3000"); err == nil {
+		t.Fatal("expected blocked mapped IPv6 literal to be refused")
+	}
+	if _, err := tr.DialContext(context.Background(), "tcp", "gate.local:3000"); err == nil {
+		t.Fatal("expected blocked resolved hostname to be refused")
+	}
+	if len(dialed) != 0 {
+		t.Fatalf("unexpected dial attempts to blocked endpoints: %v", dialed)
+	}
+	c, err := tr.DialContext(context.Background(), "tcp", "ok.local:9443")
+	if err != nil {
+		t.Fatalf("expected unblocked endpoint to dial, got %v", err)
+	}
+	_ = c.Close()
+	if !slices.Equal(dialed, []string{"127.0.0.1:9443"}) {
+		t.Fatalf("unexpected dialed list: %v", dialed)
 	}
 }

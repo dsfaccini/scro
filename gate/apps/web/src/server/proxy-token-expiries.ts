@@ -7,7 +7,7 @@
  */
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
-import { fetchListenerUrl } from "./fetch-listener"
+import { fetchListenerTarget, fetchProxySeam } from "./fetch-listener"
 import { UtcSeconds } from "./proxy-vault-state"
 import { countUsage } from "./telemetry/usage"
 
@@ -51,18 +51,18 @@ export class ProxyTokenExpiries extends Context.Service<
     ProxyTokenExpiries,
     Effect.gen(function* () {
       const config = yield* WebConfig
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return ProxyTokenExpiries.of({
           read: Effect.fail(
             new TokenExpiriesUnavailable({ detail: "SCRO_GATE_PROXY_FETCH_URL and SCRO_GATE_SEAM_SECRET are needed to read the tokens" }),
           ),
         })
       }
-      const url = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/token-expiries").pipe(Effect.orDie)
+      const target = yield* fetchListenerTarget(config.brokerFetch, "/v1/token-expiries").pipe(Effect.orDie)
       const secret = config.seamSecret
       const read = Effect.tryPromise({
         try: async (signal) => {
-          const response = await fetch(url, {
+          const response = await fetchProxySeam(target, {
             headers: { authorization: `Bearer ${Redacted.value(secret)}` },
             redirect: "manual",
             signal,

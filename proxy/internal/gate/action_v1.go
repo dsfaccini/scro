@@ -299,7 +299,7 @@ func NewActionClient(p config.GateProcess, timeout time.Duration, hc *http.Clien
 	if hc != nil {
 		c = *hc
 	} else {
-		c.Transport = GateTransport()
+		c.Transport = GateTransportFor(p)
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	au := *p.URL

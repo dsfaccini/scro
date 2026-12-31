@@ -1279,8 +1279,8 @@ export class ReadThrough extends Context.Service<
     ReadThrough,
     Effect.gen(function* () {
       const web = yield* WebConfig
-      const { brokerFetchUrl, seamSecret, brokerCredentialId } = web
-      if (brokerFetchUrl === undefined) {
+      const { brokerFetch, seamSecret, brokerCredentialId } = web
+      if (brokerFetch === undefined) {
         yield* Effect.logWarning(
           "SCRO_GATE_PROXY_FETCH_URL is not set: every GitHub lookup fails, so scro denies each action that needs one.",
         )
@@ -1290,7 +1290,7 @@ export class ReadThrough extends Context.Service<
         return yield* new InvalidWebConfig({ message: "SCRO_GATE_PROXY_FETCH_URL needs SCRO_GATE_SEAM_SECRET" })
       }
       const config = yield* makeBrokerFetchConfig({
-        url: brokerFetchUrl,
+        target: brokerFetch,
         secret: seamSecret,
         ...(brokerCredentialId === undefined ? {} : { credentialId: brokerCredentialId }),
       })

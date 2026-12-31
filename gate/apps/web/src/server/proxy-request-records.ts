@@ -6,7 +6,7 @@
  */
 import { Context, Duration, Effect, Layer, Option, Redacted, Schema, type SchemaAST } from "effect"
 import { WebConfig } from "./config"
-import { fetchListenerUrl } from "./fetch-listener"
+import { fetchListenerTarget, fetchProxySeam, withSeamSuffix } from "./fetch-listener"
 
 const Kept = Schema.fromJsonString(Schema.Struct({ kept: Schema.Boolean }))
 const strict: SchemaAST.ParseOptions = { onExcessProperty: "error" }
@@ -31,7 +31,7 @@ export class ProxyRequestRecords extends Context.Service<
     ProxyRequestRecords,
     Effect.gen(function* () {
       const config = yield* WebConfig
-      if (config.brokerFetchUrl === undefined || config.seamSecret === undefined) {
+      if (config.brokerFetch === undefined || config.seamSecret === undefined) {
         return ProxyRequestRecords.of({
           kept: () =>
             Effect.fail(
@@ -39,12 +39,12 @@ export class ProxyRequestRecords extends Context.Service<
             ),
         })
       }
-      const base = yield* fetchListenerUrl(config.brokerFetchUrl, "/v1/request-records/").pipe(Effect.orDie)
+      const base = yield* fetchListenerTarget(config.brokerFetch, "/v1/request-records/").pipe(Effect.orDie)
       const secret = config.seamSecret
       const kept = (requestId: string) =>
         Effect.tryPromise({
           try: async (signal) => {
-            const response = await fetch(new URL(encodeURIComponent(requestId), base), {
+            const response = await fetchProxySeam(withSeamSuffix(base, requestId), {
               headers: { authorization: `Bearer ${Redacted.value(secret)}` },
               redirect: "manual",
               signal,

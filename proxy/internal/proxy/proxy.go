@@ -171,6 +171,9 @@ type Config struct {
 	// SelfAddrs are this VM's own public addresses. A blind tunnel never
 	// reaches them, on any port (D100).
 	SelfAddrs []netip.Prefix
+	// BlockedEndpoints refuses connections to local scro service endpoints on
+	// both blind tunnels and credentialed routes.
+	BlockedEndpoints *EndpointBlocker
 	// TunnelRatePerMin bounds sustained blind-tunnel CONNECT attempts per
 	// machine token; 0 means DefaultTunnelRatePerMin.
 	TunnelRatePerMin int
@@ -528,6 +531,8 @@ func New(cfg Config) (*Proxy, error) {
 	if cfg.GateClient != nil {
 		c := *cfg.GateClient
 		p.agentHTTP = &c
+	} else if cfg.GateProcess != nil {
+		p.agentHTTP = &http.Client{Transport: gate.GateTransportFor(*cfg.GateProcess)}
 	} else {
 		p.agentHTTP = &http.Client{Transport: gate.GateTransport()}
 	}

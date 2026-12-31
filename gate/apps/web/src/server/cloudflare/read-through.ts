@@ -16,7 +16,7 @@
 import { CloudflareLookupFailed, CloudflareResolver, makeCloudflareD1NameCache, makeCloudflareZoneCache, unavailableCloudflareResolver } from "@scro/core/cloudflare"
 import { Effect, Option } from "effect"
 import { WebConfig } from "../config"
-import { fetchListenerUrl } from "../fetch-listener"
+import { fetchListenerTarget } from "../fetch-listener"
 import { brokerFetchBytes, type FetchListener } from "../github/read-through/broker-fetch"
 import { defaultFetchTimeout } from "../github/read-through/config"
 
@@ -37,12 +37,12 @@ export const brokerCloudflareResolver = (listener: FetchListener): CloudflareRes
 
 /** The live resolver, from the gate process's settings; one that fails every lookup when no proxy process is configured. */
 export const cloudflareResolverFromConfig = Effect.gen(function* () {
-  const { brokerFetchUrl, seamSecret } = yield* WebConfig
-  if (brokerFetchUrl === undefined || seamSecret === undefined) return unavailableCloudflareResolver
-  const url = yield* Effect.option(fetchListenerUrl(brokerFetchUrl, "/v1/fetch"))
-  return Option.match(url, {
+  const { brokerFetch, seamSecret } = yield* WebConfig
+  if (brokerFetch === undefined || seamSecret === undefined) return unavailableCloudflareResolver
+  const target = yield* Effect.option(fetchListenerTarget(brokerFetch, "/v1/fetch"))
+  return Option.match(target, {
     onNone: () => unavailableCloudflareResolver,
-    onSome: (u) => brokerCloudflareResolver({ url: u, secret: seamSecret, timeout: defaultFetchTimeout }),
+    onSome: (t) => brokerCloudflareResolver({ target: t, secret: seamSecret, timeout: defaultFetchTimeout }),
   })
 })
 

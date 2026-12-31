@@ -48,13 +48,13 @@ type Relay struct {
 
 // NewRelay returns a relay to the gate process p that names vaultOrigin on
 // every call. timeout bounds each call; zero means RelayTimeout. hc carries
-// the transport; nil uses GateTransport. The relay never follows a redirect.
+// the transport; nil uses GateTransportFor(p). The relay never follows a redirect.
 func NewRelay(p config.GateProcess, vaultOrigin string, timeout time.Duration, hc *http.Client) *Relay {
 	var c http.Client
 	if hc != nil {
 		c = *hc
 	} else {
-		c.Transport = GateTransport()
+		c.Transport = GateTransportFor(p)
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if timeout <= 0 {
