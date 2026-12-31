@@ -13,6 +13,7 @@ import {
   unshownLimit,
   unshownNameLength,
   unshownProblem,
+  wholeBody,
   type ViewItem,
   type ViewSection,
 } from "@scro/core"
@@ -342,8 +343,38 @@ export function GateApprovalDeciding({
   const chips = (detail.targetChips ?? []).filter((chip) => chip.tone === "warning")
   const contextLines = detail.context
   const isGroupedCloudflare = detail.gate === "cloudflare" && contextLines !== undefined && contextLines.length > 0
-  const hasUploadCut = isGroupedCloudflare && contextLines.some((line) => line.label === "Upload cut")
-  const filteredIntentFacts = hasUploadCut ? intentFacts.filter((f) => f.key !== unshownKey) : intentFacts
+  const isWarnOrDangerLine = (line: { readonly tone: "info" | "warning" | "danger" }): boolean =>
+    line.tone === "warning" || line.tone === "danger"
+  const hasUploadCut =
+    isGroupedCloudflare &&
+    contextLines.some(
+      (line) =>
+        line.label === "Upload cut" &&
+        isWarnOrDangerLine(line) &&
+        line.text.startsWith("Part of this upload was too large for scro to read."),
+    )
+  const hasGroupedStores =
+    isGroupedCloudflare &&
+    contextLines.some((line) => line.label === "Stores" && /^The code can reach \d+ stores?: /.test(line.text))
+  const hasGroupedElevated =
+    isGroupedCloudflare &&
+    contextLines.some(
+      (line) =>
+        line.label === "Hyperdrive & AI" &&
+        isWarnOrDangerLine(line) &&
+        /^The code can use \d+ elevated bindings?: /.test(line.text),
+    )
+  const hasGroupedSecrets =
+    isGroupedCloudflare &&
+    contextLines.some(
+      (line) =>
+        line.label === "Secrets" &&
+        isWarnOrDangerLine(line) &&
+        /^The code can read \d+ secrets?: /.test(line.text),
+    )
+  const filteredIntentFacts = hasUploadCut
+    ? intentFacts.filter((f) => !(f.key === unshownKey && f.value === wholeBody))
+    : intentFacts
   const contextToneByKey = new Map<string, "info" | "warning" | "danger">(
     (contextLines ?? []).map((line) => [`${line.label}\0${line.text}`, line.tone]),
   )
@@ -375,6 +406,36 @@ export function GateApprovalDeciding({
     label.startsWith("Withheld by policy")
   const findingItems = rest.filter((section) => section.findings).flatMap((section) => section.items)
   const legacyLoopholes = findingItems.filter((resolved) => resolved.factKey?.startsWith("loophole:") === true)
+  const renderedContextLines = isGroupedCloudflare ? contextLines.filter((line) => !skippedContextLine(line.label)) : []
+  const isStoreBindingLabel = (label: string): boolean =>
+    label === "Finding: Store binding" || label === "Finding: Kept store binding"
+  const isElevatedStoreBinding = (label: string, val: string): boolean =>
+    isStoreBindingLabel(label) && /^The code can reach the (?:Hyperdrive|AI Search namespace|AI Search|AI|Agent memory)\b/i.test(val)
+  const isSecretBindingLabel = (label: string): boolean =>
+    label === "Finding: Secret binding" || label === "Finding: Kept secret binding"
+  const matchesRenderedContext = (label: string, rawVal: string): boolean => {
+    const revLabel = revealInvisible(label)
+    const revVal = revealInvisible(rawVal)
+    return renderedContextLines.some((line) => {
+      if (line.label !== label && line.label !== revLabel) return false
+      if (line.text === rawVal || line.text === revVal) return true
+      if (!line.text.endsWith("…") || line.text.length <= 1) return false
+      const prefix = line.text.slice(0, -1)
+      return rawVal.startsWith(prefix) || revVal.startsWith(prefix)
+    })
+  }
+  const unshownCloudflareFindings = isGroupedCloudflare
+    ? findingItems.filter((found) => {
+        if (found.factKey?.startsWith("loophole:") === true) return false
+        const rawVal = valueText(found.value)
+        if (matchesRenderedContext(found.item.label, rawVal)) return false
+        if (isElevatedStoreBinding(found.item.label, rawVal)) return !hasGroupedElevated
+        if (isStoreBindingLabel(found.item.label)) return !hasGroupedStores
+        if (isSecretBindingLabel(found.item.label)) return !hasGroupedSecrets
+        if (found.item.label === "Finding: Bindings not read") return !hasUploadCut
+        return true
+      })
+    : []
   const primaryPreviewOf = (items: ReadonlyArray<ResolvedItem>): string | undefined => {
     const promptItem = items.find((resolved) => resolved.factKey === "llm:latest-user" || resolved.item.ref.startsWith("/agentText/"))
     if (promptItem === undefined) return undefined
@@ -404,14 +465,21 @@ export function GateApprovalDeciding({
           {Result.isSuccess(intent) && <UnshownNotice facts={filteredIntentFacts} includePayloadCaveats={!caveatsInsidePayload} />}
           {isGroupedCloudflare
             ? [
-                ...contextLines
-                  .filter((line) => !skippedContextLine(line.label))
-                  .map((line, i) => (
-                    <AskNote key={`ctx:${i}:${line.label}`} tone={line.tone}>
-                      <span className="visually-hidden">{revealInvisible(line.label)}: </span>
-                      {revealInvisible(line.text)}
+                ...renderedContextLines.map((line, i) => (
+                  <AskNote key={`ctx:${i}:${line.label}`} tone={line.tone}>
+                    <span className="visually-hidden">{revealInvisible(line.label)}: </span>
+                    {revealInvisible(line.text)}
+                  </AskNote>
+                )),
+                ...unshownCloudflareFindings.map((found) => {
+                  const tone = toneForFinding(found.item.label, valueText(found.value))
+                  return (
+                    <AskNote key={found.item.ref} tone={tone}>
+                      <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>
+                      <ItemValue {...values} {...found} />
                     </AskNote>
-                  )),
+                  )
+                }),
                 ...legacyLoopholes.map((found) => (
                   <AskNote key={found.item.ref} tone="warning">
                     <span className="visually-hidden">{revealInvisible(found.item.label)}: </span>

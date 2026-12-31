@@ -4,7 +4,7 @@
 // picked there lets the next query through; "from now on" signs a version
 // that settles the waiting query.
 import { assert, beforeEach, describe, it } from "@effect/vitest"
-import { canonicalJson, sentenceText } from "@scro/core"
+import { canonicalJson, renderBounds, sentenceText, unshownKey, wholeBody } from "@scro/core"
 import { CloudflareGrantScope } from "@scro/core/cloudflare"
 import { Effect, Fiber, Option, Result, Schema } from "effect"
 import { SqlClient } from "effect/sql"
@@ -14,7 +14,7 @@ import { cloudflareCall, testCloudflare, testCloudflareGate, withCloudflareGate 
 import { approvalDetail, approve, newAuthenticator, pendingApprovals, setUp, signDraft, TestBrowser, TestWorld, worldLayer } from "../../../test/harness"
 import { GateApprovalDeciding } from "../../components/GateApprovalView"
 import { pickOnce } from "../../ui-flows/approval"
-import { StopAskingReply } from "../../lib/approval-api"
+import { type ApprovalDetail, StopAskingReply } from "../../lib/approval-api"
 import { chooseRoute, stopAskingRoute } from "../approvals/handlers"
 import { handlerFor } from "../authorize/flow"
 import { cloudflareStateJson, cloudflareStores } from "./pages"
@@ -443,4 +443,107 @@ describe("a Cloudflare approval's options", () => {
       assert.isTrue((deployReach?.parts ?? []).some((p) => p.axis === undefined && p.kind === "fact" && p.text === "whose code can read no secret"))
     }).pipe(Effect.provide(layer())),
   )
+
+  it("renders Cloudflare signed findings past renderBounds.context, unrepresented Hyperdrive bindings, and non-whole-body unshown facts on Gate Web", () => {
+    const extraFindings = Array.from({ length: renderBounds.context + 3 }, (_, i) => ({
+      key: `finding:${i}:custom-risk`,
+      label: `Finding: Risk ${i}`,
+      value: `Detail for risk ${i}`,
+      code: false,
+    }))
+    const hyperdriveFact = {
+      key: `finding:${extraFindings.length}:store-binding`,
+      label: "Finding: Store binding",
+      value: 'The code can reach the Hyperdrive "DB_POOL"',
+      code: false,
+    }
+    const partialUnshownFact = {
+      key: unshownKey,
+      label: "Not shown here",
+      value: "rules[1].action_parameters",
+      code: false,
+    }
+    const wholeBodyUnshownFact = {
+      key: unshownKey,
+      label: "Not shown here",
+      value: wholeBody,
+      code: false,
+    }
+    const allFacts = [...extraFindings, hyperdriveFact, partialUnshownFact, wholeBodyUnshownFact]
+    const intent = {
+      request: { method: "PUT", url: `${A}/workers/scripts/api-worker` },
+      actions: [],
+      facts: allFacts,
+    }
+    const detail: ApprovalDetail = {
+      id: "apr_overflow_test",
+      gate: "cloudflare",
+      agentId: "laptop",
+      status: "pending",
+      createdAt: 1_700_000_000_000,
+      waiting: true,
+      deniedUntil: null,
+      denyReason: null,
+      expiredBy: null,
+      blockedUntil: null,
+      intent: Result.getOrThrow(canonicalJson(intent)),
+      summary: "Deploy Worker api-worker",
+      view: [
+        { title: "Deploy Worker", items: [{ label: "Method", ref: "/request/method", style: "code" }] },
+        {
+          title: "What scro found in the request",
+          items: [...extraFindings, hyperdriveFact].map((f, idx) => ({
+            label: f.label,
+            ref: `/facts/${idx}/value`,
+            style: "plain",
+          })),
+        },
+      ],
+      context: [
+        {
+          label: "Upload cut",
+          text: "Part of this upload was too large for scro to read. The code may reach more than is listed.",
+          tone: "warning",
+        },
+        {
+          label: "Stores",
+          text: 'The code can reach 1 store: "SESSION_KV" (KV)',
+          tone: "info",
+        },
+        ...extraFindings.slice(0, renderBounds.context - 2).map((f) => ({
+          label: f.label,
+          text: f.value,
+          tone: "warning" as const,
+        })),
+      ],
+      targetChips: [],
+      grantAction: null,
+      grantCap: null,
+      grantWidths: [],
+      noGrant: null,
+      options: null,
+      grant: null,
+      settledBy: null,
+      agentPending: [],
+      group: [],
+      repeatOf: null,
+      askContext: null,
+      next: null,
+      afterDecision: "next",
+      firstTime: { repos: [], agent: false },
+      previous: null,
+      sameAddressAsAgent: "no",
+      vaultUrl: "https://vault.example.test",
+    }
+    const html = renderToStaticMarkup(
+      <GateApprovalDeciding detail={detail} busy={false} error={null} onApprove={noop} onDeny={noop} onLiftBlock={noop} pick={pickOnce} onPick={noop} />,
+    )
+    // Findings sliced past renderBounds.context must still appear.
+    assert.include(html, `Detail for risk ${renderBounds.context}`)
+    assert.include(html, `Detail for risk ${renderBounds.context + 2}`)
+    // Hyperdrive binding must not be hidden by routine Stores line.
+    assert.include(html, "DB_POOL")
+    // Non-whole-body unshown fact must not be dropped when Upload cut is present.
+    assert.include(html, "rules[1].action_parameters")
+  })
 })
