@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/redact"
@@ -357,4 +359,95 @@ func TestRedactorBudgetExhaustionFailsClosed(t *testing.T) {
 	if len(h.hits()) != 0 {
 		t.Fatalf("upstream was called despite exhausted redactor budget")
 	}
+}
+
+func TestRedactorBudgetWaitUnblocksOnLockStopAndTimeout(t *testing.T) {
+	t.Parallel()
+	// 1. Timeout bounds wait when budget stays full (never hangs indefinitely).
+	t.Run("timeout", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.proxy.cfg.GateTimeout = 80 * time.Millisecond
+		h.proxy.redactors = redact.NewBudget(1 << 20)
+		rel, err := h.proxy.redactors.Reserve(t.Context(), 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rel()
+		start := time.Now()
+		r := h.get("/repos/o/r", nil)
+		elapsed := time.Since(start)
+		if r.status != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 (body=%s)", r.status, r.body)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("waited too long on exhausted budget: %v", elapsed)
+		}
+	})
+
+	// 2. Vault lock unblocks waiting compile immediately.
+	t.Run("vault_lock", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.proxy.cfg.GateTimeout = 10 * time.Second
+		h.proxy.redactors = redact.NewBudget(1 << 20)
+		rel, err := h.proxy.redactors.Reserve(t.Context(), 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rel()
+
+		done := make(chan result, 1)
+		go func() {
+			done <- h.get("/repos/o/r", nil)
+		}()
+		// Allow request to enter wait on budget, then close the unlock window.
+		time.Sleep(50 * time.Millisecond)
+		h.state.mu.Lock()
+		h.state.unlocked = false
+		h.state.mu.Unlock()
+		h.proxy.WindowClosed()
+
+		select {
+		case r := <-done:
+			if r.status != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503 (body=%s)", r.status, r.body)
+			}
+			if !strings.Contains(r.body, "vault locked") {
+				t.Fatalf("expected vault locked refusal, got %q", r.body)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("request did not unblock on vault lock")
+		}
+	})
+
+	// 3. Proxy stop unblocks compileRedactor immediately.
+	t.Run("proxy_stop", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.proxy.cfg.GateTimeout = 10 * time.Second
+		h.proxy.redactors = redact.NewBudget(1 << 20)
+		rel, err := h.proxy.redactors.Reserve(t.Context(), 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rel()
+
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := h.proxy.compileRedactor(context.Background(), redact.Spec{Seeds: [][]byte{[]byte("sk-stop-test-1234")}}, nil)
+			done <- err
+		}()
+		time.Sleep(50 * time.Millisecond)
+		h.proxy.Close()
+
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("expected error when proxy stopped during compile wait")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("compileRedactor did not unblock on proxy Close")
+		}
+	})
 }

@@ -100,6 +100,10 @@ func New(spec Spec, replacement []byte) *Redactor {
 			lineSafe = false
 		}
 	}
+	if len(nodes) == 1 {
+		clear(nodes)
+		return &Redactor{lineSafe: true, empty: true}
+	}
 
 	r := &Redactor{
 		states:      make([]acState, len(nodes)),
@@ -324,7 +328,9 @@ func (r *Redactor) RedactString(s string) string {
 	if r.Empty() || len(s) == 0 || !r.containsString(s) {
 		return s
 	}
-	out, _, _ := r.redactPrefix([]byte(s), len(s), nil)
+	in := []byte(s)
+	defer clear(in)
+	out, _, _ := r.redactPrefix(in, len(in), nil)
 	return string(out)
 }
 
@@ -360,6 +366,14 @@ func (r *Redactor) redactPrefixWithSteps(data []byte, cut int, dst []byte, steps
 		dst = appendZeroed(dst, data[cursor:c.start])
 		dst = appendZeroed(dst, r.replacement)
 		cursor = c.end
+	}
+	pushCand := func(c matchSpan) {
+		if head > 0 && len(cands) == cap(cands) {
+			rem := copy(cands, cands[head:])
+			cands = cands[:rem]
+			head = 0
+		}
+		cands = append(cands, c)
 	}
 
 	for i := range n {
@@ -407,11 +421,12 @@ func (r *Redactor) redactPrefixWithSteps(data []byte, cut int, dst []byte, steps
 					}
 					idx := lo
 					if idx == len(active) {
-						cands = append(cands, matchSpan{start: mStart, end: i + 1})
+						pushCand(matchSpan{start: mStart, end: i + 1})
 						break
 					}
 					if mStart <= active[idx].start {
-						cands = append(cands[:head+idx], matchSpan{start: mStart, end: i + 1})
+						cands = cands[:head+idx]
+						pushCand(matchSpan{start: mStart, end: i + 1})
 						break
 					}
 					// Otherwise active[idx].start < mStart < active[idx].end; try shorter dict match.

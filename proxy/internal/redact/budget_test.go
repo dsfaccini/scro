@@ -168,6 +168,71 @@ func TestBudgetWorstCaseConcurrentHeap(t *testing.T) {
 	}
 }
 
+func TestEstimateCompileBytesUpperBound(t *testing.T) {
+	t.Parallel()
+	repl := []byte("[scro:redacted]")
+	cases := []struct {
+		name string
+		spec Spec
+	}{
+		{name: "empty", spec: Spec{}},
+		{name: "tiny_literal", spec: Spec{Literals: [][]byte{[]byte("x")}}},
+		{name: "short_seed", spec: Spec{Seeds: [][]byte{[]byte("abc123")}}},
+		{name: "derived_only_small", spec: Spec{DerivedLiterals: [][]byte{[]byte("derived-token-123")}}},
+		{name: "derived_only_skipped", spec: Spec{DerivedLiterals: [][]byte{make([]byte, DefaultMaxStates)}}},
+		{name: "single_seed_ascii", spec: Spec{Seeds: [][]byte{[]byte("sk-proj-0123456789abcdef/+?=&<>\"")}}},
+		{name: "single_seed_all_slash_8", spec: Spec{Seeds: [][]byte{[]byte("////////")}}},
+		{name: "single_seed_all_nul_16", spec: Spec{Seeds: [][]byte{make([]byte, 16)}}},
+		{name: "single_seed_all_lt_64", spec: Spec{Seeds: [][]byte{[]byte(fmt.Sprintf("%0*s", 64, ""))}}},
+		{name: "single_seed_all_nul_512", spec: Spec{Seeds: [][]byte{make([]byte, 512)}}},
+		{name: "single_seed_all_nul_1024", spec: Spec{Seeds: [][]byte{make([]byte, 1024)}}},
+	}
+	// Replace "single_seed_all_lt_64" payload with 64 '<' chars.
+	lt64 := make([]byte, 64)
+	for i := range lt64 {
+		lt64[i] = '<'
+	}
+	cases[8].spec.Seeds[0] = lt64
+
+	// Add 8 x 4 KiB + 8 distinct placements.
+	wSeeds := make([][]byte, 0, 16)
+	for i := range 8 {
+		buf := make([]byte, 4<<10)
+		for j := range buf {
+			buf[j] = byte('!' + ((i*37 + j*13 + 7) % 90))
+		}
+		wSeeds = append(wSeeds, buf, append([]byte(fmt.Sprintf("Hdr-%d: ", i)), buf...))
+	}
+	cases = append(cases, struct {
+		name string
+		spec Spec
+	}{name: "worst_8x4kib_8placements", spec: Spec{Seeds: wSeeds}})
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			est := estimateCompileBytes(tc.spec, repl)
+			b := NewBudget(est)
+			red, rel, err := b.Compile(context.Background(), tc.spec, repl)
+			if err != nil {
+				t.Fatalf("Compile at exact est=%d failed: %v", est, err)
+			}
+			mem := red.MemoryBytes()
+			free := b.Free()
+			rel()
+			if mem > est {
+				t.Fatalf("MemoryBytes()=%d exceeded estimateCompileBytes()=%d", mem, est)
+			}
+			if free < 0 {
+				t.Fatalf("budget Free() dipped negative: %d (est=%d mem=%d)", free, est, mem)
+			}
+			if b.Free() != b.Size() {
+				t.Fatalf("budget Free()=%d != Size()=%d after release", b.Free(), b.Size())
+			}
+		})
+	}
+}
+
 func BenchmarkCompileWorstCase8x4KiB(b *testing.B) {
 	const (
 		fieldCount = 8

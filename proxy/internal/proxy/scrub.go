@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/base64"
 	"io"
 	"net/http"
@@ -27,6 +28,16 @@ func newRedactor(secrets ...[]byte) *redact.Redactor {
 // matches with Redacted.
 func newRedactorSpec(spec redact.Spec) *redact.Redactor {
 	return redact.New(spec, []byte(Redacted))
+}
+
+// compileRedactor compiles spec through p.redactors while bounding the wait
+// by p.cfg.GateTimeout, proxy shutdown, and (when non-nil) windowEnd.
+func (p *Proxy) compileRedactor(ctx context.Context, spec redact.Spec, windowEnd <-chan struct{}) (*redact.Redactor, func(), error) {
+	timeoutCtx, cancelTimeout := context.WithTimeout(ctx, p.cfg.GateTimeout)
+	defer cancelTimeout()
+	compileCtx, cancelStop := p.stopContext(timeoutCtx, windowEnd)
+	defer cancelStop()
+	return p.redactors.Compile(compileCtx, spec, []byte(Redacted))
 }
 
 // newScrubReader wraps r with a streaming Redactor. When red is nil or empty,

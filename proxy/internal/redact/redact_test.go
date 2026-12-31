@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -994,4 +995,46 @@ func TestTieredCompilationBoundsWorstCaseAndKeepsVerbatim(t *testing.T) {
 			t.Fatalf("placement %d verbatim was not redacted", i)
 		}
 	}
+}
+
+func TestCandDequeCompactsInPlaceAndAllSkippedDerivedIsEmpty(t *testing.T) {
+	// Not parallel: measures process-wide runtime.MemStats.TotalAlloc.
+	// DerivedLiterals-only spec whose single pattern exceeds DefaultMaxStates
+	// must compile to an empty Redactor cleanly.
+	oversized := bytes.Repeat([]byte("Z"), DefaultMaxStates)
+	emptyRed := New(Spec{DerivedLiterals: [][]byte{oversized}}, []byte(testRepl))
+	defer emptyRed.Clear()
+	if !emptyRed.Empty() || emptyRed.MaxPatternLen() != 0 || !emptyRed.LineSafe() {
+		t.Fatalf("expected empty Redactor when all derived literals skipped: empty=%v maxLen=%d lineSafe=%v",
+			emptyRed.Empty(), emptyRed.MaxPatternLen(), emptyRed.LineSafe())
+	}
+
+	// Long overlapping run where candidates remain active across the whole input.
+	// With compaction, cands stays bounded by ~4096 entries instead of growing
+	// to len(input) (200_000 * 16 B = 3.2 MiB, > 6 MiB across slice doublings).
+	const n = 200_000
+	pLong := strings.Repeat("a", 2048) + "B"
+	red := New(Spec{Literals: [][]byte{[]byte("a"), []byte(pLong)}}, []byte("X"))
+	defer red.Clear()
+	in := bytes.Repeat([]byte("a"), n)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
+	steps := 0
+	out, matched, _ := red.redactPrefixWithSteps(in, len(in), nil, &steps)
+	runtime.ReadMemStats(&after)
+
+	if !matched || len(out) != n {
+		t.Fatalf("unexpected result: matched=%v len=%d want %d", matched, len(out), n)
+	}
+	if steps > n {
+		t.Fatalf("steps=%d > len(in)=%d", steps, n)
+	}
+	alloc := after.TotalAlloc - before.TotalAlloc
+	if alloc > 2<<20 {
+		t.Fatalf("TotalAlloc = %d bytes (> 2 MiB), candidate deque likely grew linearly with input", alloc)
+	}
+	t.Logf("200k overlapping 'a' run: steps=%d alloc=%d bytes", steps, alloc)
 }

@@ -24,11 +24,6 @@ const MinEncodedLen = 8
 
 // Ceilings bounding compiled matcher memory and derived-variant expansion.
 const (
-	// DefaultMaxAutomatonBytes is the target ceiling on compiled automaton
-	// table bytes (states + edges + replacement) for derived expansion and
-	// conservative compile reservations.
-	DefaultMaxAutomatonBytes = 2 << 20
-
 	// DefaultMaxDerivedPatternBytes caps the total byte length of derived
 	// variants (percent-encodings, base64 alignments, JSON escapes, and
 	// DerivedLiterals) generated and admitted into a single Redactor.
@@ -38,10 +33,6 @@ const (
 	// derived patterns (~2.0 MiB at ~32 bytes per state+edge). Required
 	// verbatim Seeds and Literals are always admitted regardless of this cap.
 	DefaultMaxStates = 65536
-
-	// DefaultMaxPatternBytes is the safety ceiling on total required verbatim
-	// pattern bytes used when estimating compile reservations.
-	DefaultMaxPatternBytes = 512 << 10
 )
 
 // Spec describes the secret patterns a Redactor matches.
@@ -188,17 +179,24 @@ func appendPercentVariants(seed []byte, add func([]byte)) {
 	// Strict RFC 3986 unreserved (space -> %20) == QueryEscape with %20 for space.
 	rfc := percentEncode(seed, false, false)
 	rfcLow := lowerPercentHex(rfc)
-	rfcSame := bytes.Equal(rfcLow, rfc)
+	q := percentEncode(seed, true, false)
+	p := percentEncode(seed, false, true)
+
+	// Compare all variants against rfc before calling add, which may clear rfc
+	// if the derived budget rejects it.
+	rfcLowDiff := !bytes.Equal(rfcLow, rfc)
+	qDiff := !bytes.Equal(q, rfc)
+	pDiff := !bytes.Equal(p, rfc)
+
 	add(rfc)
-	if !rfcSame {
+	if rfcLowDiff {
 		add(rfcLow)
 	} else {
 		clear(rfcLow)
 	}
 
 	// url.QueryEscape (space -> +) upper and lower hex.
-	q := percentEncode(seed, true, false)
-	if !bytes.Equal(q, rfc) {
+	if qDiff {
 		qLow := lowerPercentHex(q)
 		qSame := bytes.Equal(qLow, q)
 		add(q)
@@ -212,8 +210,7 @@ func appendPercentVariants(seed []byte, add func([]byte)) {
 	}
 
 	// url.PathEscape upper and lower hex.
-	p := percentEncode(seed, false, true)
-	if !bytes.Equal(p, rfc) {
+	if pDiff {
 		pLow := lowerPercentHex(p)
 		pSame := bytes.Equal(pLow, p)
 		add(p)

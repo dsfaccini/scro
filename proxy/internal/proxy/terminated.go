@@ -1486,8 +1486,22 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		forms = append(forms, rootSecrets...)
 	}
 	defer clearAll(forms)
-	red, releaseRed, err := p.redactors.Compile(ctx, spec, []byte(Redacted))
+	var windowEnd <-chan struct{}
+	if s.window != nil {
+		windowEnd = s.window.closed
+	}
+	red, releaseRed, err := p.compileRedactor(ctx, spec, windowEnd)
 	if err != nil {
+		if clientGone(ctx) {
+			p.logRequest(l, "abandoned", 0, errClientGone.Error())
+			return false
+		}
+		if p.isStopping() {
+			return p.reject(bw, req, s, refRestarting, "", &l)
+		}
+		if s.window != nil && s.window.isClosed() {
+			return p.reject(bw, req, s, p.lockedRefusal(), "", &l)
+		}
 		return p.rejectWith(bw, req, s, refBodyBudget, redactorBudgetMessage, err.Error(), &l)
 	}
 	defer releaseRed()
@@ -2588,8 +2602,15 @@ func (p *Proxy) serveAgent(ctx context.Context, bw *bufio.Writer, req *http.Requ
 	out.Header = headerFrom(fwd)
 	ts := strconv.FormatInt(p.cfg.Now().Unix(), 10)
 	secret := p.cfg.GateProcess.SeamSecret.Reveal()
-	red, releaseRed, err := p.redactors.Compile(gateCtx, redact.Spec{Seeds: [][]byte{[]byte(secret)}}, []byte(Redacted))
+	red, releaseRed, err := p.compileRedactor(gateCtx, redact.Spec{Seeds: [][]byte{[]byte(secret)}}, nil)
 	if err != nil {
+		if clientGone(ctx) {
+			p.logRequest(l, "abandoned", 0, errClientGone.Error())
+			return false
+		}
+		if p.isStopping() {
+			return p.reject(bw, req, s, refRestarting, "", &l)
+		}
 		return p.rejectWith(bw, req, s, refBodyBudget, redactorBudgetMessage, err.Error(), &l)
 	}
 	defer releaseRed()

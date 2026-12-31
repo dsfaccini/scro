@@ -93,9 +93,16 @@ func (b *Budget) Compile(ctx context.Context, spec Spec, replacement []byte) (*R
 	if err := b.take(ctx, est); err != nil {
 		return nil, nil, err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			b.give(est)
+		}
+	}()
 	red := New(spec, replacement)
 	held := red.MemoryBytes()
 	b.adjust(est, held)
+	committed = true
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
@@ -106,8 +113,19 @@ func (b *Budget) Compile(ctx context.Context, spec Spec, replacement []byte) (*R
 	return red, release, nil
 }
 
+// capRoundOverhead bounds Go runtime mallocgc size-class / 8 KiB span rounding
+// for a single slice allocation of n bytes.
+func capRoundOverhead(n int64) int64 {
+	if n <= 0 {
+		return 0
+	}
+	if n <= 32<<10 {
+		return n/4 + 64
+	}
+	return 8 << 10
+}
+
 func estimateCompileBytes(spec Spec, replacement []byte) int64 {
-	bytesPerState := int64(unsafe.Sizeof(acState{}) + unsafe.Sizeof(acEdge{}))
 	var tier1Bytes int64
 	for _, s := range spec.Seeds {
 		tier1Bytes += int64(len(s))
@@ -125,7 +143,7 @@ func estimateCompileBytes(spec Spec, replacement []byte) int64 {
 	}
 	for _, s := range spec.Seeds {
 		if len(s) >= MinEncodedLen {
-			potentialDerived += min(int64(len(s))*64, int64(DefaultMaxDerivedPatternBytes))
+			potentialDerived += min(int64(len(s))*72+80, int64(DefaultMaxDerivedPatternBytes))
 		}
 	}
 	derivedCap := min(potentialDerived, int64(DefaultMaxDerivedPatternBytes))
@@ -134,9 +152,16 @@ func estimateCompileBytes(spec Spec, replacement []byte) int64 {
 	maxTier2States := max(int64(0), int64(DefaultMaxStates)-tier1States)
 	derivedBytes := min(derivedCap, maxTier2States)
 
-	return (tier1Bytes+derivedBytes)*bytesPerState +
-		int64(unsafe.Sizeof(Redactor{})) +
-		int64(len(replacement))
+	states := tier1States + derivedBytes
+	edges := max(int64(0), states-1)
+	stateBytes := states * int64(unsafe.Sizeof(acState{}))
+	edgeBytes := edges * int64(unsafe.Sizeof(acEdge{}))
+	replBytes := int64(len(replacement))
+
+	return int64(unsafe.Sizeof(Redactor{})) +
+		stateBytes + capRoundOverhead(stateBytes) +
+		edgeBytes + capRoundOverhead(edgeBytes) +
+		replBytes + capRoundOverhead(replBytes)
 }
 
 func (b *Budget) take(ctx context.Context, n int64) error {

@@ -400,8 +400,21 @@ func (p *Proxy) dialSocket(ctx context.Context, req *http.Request, u *url.URL, s
 	if err != nil {
 		return nil, nil, nil, nil, socketDialError{kind: refInjectionFailed, detail: err.Error()}
 	}
-	red, releaseRed, err := p.redactors.Compile(ctx, spec, []byte(Redacted))
+	var windowEnd <-chan struct{}
+	if s.window != nil {
+		windowEnd = s.window.closed
+	}
+	red, releaseRed, err := p.compileRedactor(ctx, spec, windowEnd)
 	if err != nil {
+		if clientGone(ctx) {
+			return nil, forms, nil, nil, errClientGone
+		}
+		if p.isStopping() {
+			return nil, forms, nil, nil, socketDialError{kind: refRestarting}
+		}
+		if s.window != nil && s.window.isClosed() {
+			return nil, forms, nil, nil, socketDialError{kind: p.lockedRefusal()}
+		}
 		return nil, forms, nil, nil, socketDialError{kind: refBodyBudget, detail: err.Error()}
 	}
 	resp, err := p.upstream.Do(out)
