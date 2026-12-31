@@ -1453,15 +1453,28 @@ rb_mig=$("$kit" upgrade --rollback 2>&1) && fail "a bundle rolled back across a 
 sed 's/"proxyStateVersion": 4/"proxyStateVersion": 5/' "$t/release.json" >"$release"
 rb_sv=$("$kit" upgrade --rollback 2>&1) && fail "a bundle rolled back across a stateVersion: $rb_sv"
 [[ $rb_sv == *"raised proxy stateVersion from 4 to 5"* ]] || fail "unexpected bundle stateVersion refusal: $rb_sv"
+# Conditional stateVersion bump (base 4, max 5): inspects live state.json version.
+sed 's/"proxyStateVersion": 4/"proxyStateVersion": 5, "proxyBaseStateVersion": 4/' "$t/release.json" >"$release"
+proxy_vol=$("$kit" compose config --format json | python3 -c 'import json, sys; c=json.load(sys.stdin); p=c["services"]["proxy"]; d=(p.get("environment") or {}).get("SCRO_PROXY_DATA_DIR") or "/data"; m=[v for v in p["volumes"] if v["target"]==d][0]; print(c["volumes"][m["source"]]["name"])')
+proxy_dir=$(docker volume inspect -f '{{.Mountpoint}}' "$proxy_vol")
+printf '{"version": 5}\n' >"$proxy_dir/state.json"
+rb_live_hi=$("$kit" upgrade --rollback 2>&1) && fail "a bundle rolled back with live state.json v5 > old max 4: $rb_live_hi"
+[[ $rb_live_hi == *"state.json is at version 5"* && $rb_live_hi == *"max stateVersion 4"* ]] || fail "unexpected live state.json refusal: $rb_live_hi"
+printf '{corrupt\n' >"$proxy_dir/state.json"
+rb_live_bad=$("$kit" upgrade --rollback 2>&1) && fail "a bundle rolled back with corrupt state.json: $rb_live_bad"
+[[ $rb_live_bad == *"could not read state.json version"* ]] || fail "unexpected corrupt state.json refusal: $rb_live_bad"
 echo '{"version": "v0.9.2"}' >"$release"
 rb_bad=$("$kit" upgrade --rollback 2>&1) && fail "a bundle without its migrations rolled back: $rb_bad"
 [[ $rb_bad == *"could not read the migrations or stateVersion"* ]] || fail "unexpected malformed release.json refusal: $rb_bad"
 rm -f "$release"
 rb_missing=$("$kit" upgrade --rollback 2>&1) && fail "a bundle missing release.json rolled back: $rb_missing"
 [[ $rb_missing == *"could not read the migrations or stateVersion"* ]] || fail "unexpected missing release.json refusal: $rb_missing"
-cp "$t/release.json" "$release"
+# Conditional stateVersion bump with live state.json at version 4 is allowed.
+sed 's/"proxyStateVersion": 4/"proxyStateVersion": 5, "proxyBaseStateVersion": 4/' "$t/release.json" >"$release"
+printf '{"version": 4}\n' >"$proxy_dir/state.json"
 [[ $(ids) == "$bundle_ids" ]] || fail "a refused rollback changed a container"
 rb_out=$("$kit" upgrade --rollback 2>&1) || fail "rollback from a bundle failed: $rb_out"
+rm -f "$proxy_dir/state.json"
 [[ $(running proxy) == "$source_proxy" && $(running gate) == "$source_gate" ]] ||
   fail "rollback from a bundle did not restore the source tree's images: $rb_out"
 echo "ok: rollback from a bundle compares release.json and restores the images built before it"

@@ -96,7 +96,11 @@ export const requestCustom = (request: CustomRequest, timeoutMillis: number) =>
         return 0
       }
       if (isOlderProxyStrictBody(asked.failure)) {
-        yield* Console.error(`scro key request: ${olderProxyMessage}`)
+        yield* Console.error(
+          request.placeholderFormat === "jwt"
+            ? "scro key request: this proxy process takes no --placeholder-format on credential requests yet. Ask the person to upgrade scro before requesting --placeholder-format jwt."
+            : `scro key request: ${olderProxyMessage}`,
+        )
         return 1
       }
       if (error === "bad_request" || error === "name_taken") {

@@ -354,8 +354,12 @@ which §3.5 turns into a wait.
   `deploy/release.json`. It refuses when
   the newer tree adds a gate migration
   (`gate/apps/web/src/server/db/migrations/`) or a proxy state version
-  (`stateVersion` in `proxy/internal/store/store.go`), and says to fix
-  forward. This upgrade added three migrations (0026 to 0028), so it would
+  (`baseStateVersion` and `stateVersion` in `proxy/internal/store/store.go`),
+  and says to fix forward. When a newer tree raises `stateVersion` only
+  conditionally (`baseStateVersion <= old.stateVersion < cur.stateVersion`),
+  rollback inspects the live `state.json` version and refuses only when
+  `state.json` is above the previous tree's `stateVersion` or cannot be
+  read. This upgrade added three migrations (0026 to 0028), so it would
   have refused. No data snapshot is restored: an older gate database would
   bring back grants the person revoked since.
 

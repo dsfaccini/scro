@@ -543,7 +543,7 @@ export function gatewayKeyHost(value) {
 
 // gatewayRegion is the region whose key pydantic-ai sends to host, or null
 // for a host no region names.
-function gatewayRegion(host) {
+export function gatewayRegion(host) {
   if (host === STAGING_HOST) return "staging";
   const m = REGION_HOST.exec(host);
   return m && !m[1].startsWith("staging") ? m[1] : null;
@@ -608,6 +608,14 @@ export const JWT_INCOMPATIBLE_PRESETS = new Set([
 
 export const supportsJwtPlaceholder = (presetName) => Boolean(presetName) && !JWT_INCOMPATIBLE_PRESETS.has(presetName);
 
+// isJwtPlaceholder reports whether p is a valid three-segment JWT-shaped
+// placeholder using the canonical header and payload prefix.
+export function isJwtPlaceholder(p) {
+  if (typeof p !== "string" || !p.startsWith(JWT_PLACEHOLDER_PREFIX)) return false;
+  const tail = p.slice(JWT_PLACEHOLDER_PREFIX.length);
+  return tail.length > 0 && !tail.includes(".") && /^[A-Za-z0-9_.-]{1,256}$/.test(p) && (p.includes("scro") || p.includes("cram"));
+}
+
 // credentialPlaceholder is the placeholder the vault page gives a
 // credential (import-and-mint.md §1): {part}-{id}, part being its preset's
 // placeholder or gatewayPlaceholder's, e.g. scro-openai or
@@ -615,10 +623,18 @@ export const supportsJwtPlaceholder = (presetName) => Boolean(presetName) && !JW
 // reads only A-Z, a-z, 0-9, _ and - (gatewayKeyHost), so there the id's dots
 // become dashes. When format is "jwt", wraps the base placeholder as the third
 // dot-separated segment of an unsigned JWT shell, replacing dots with dashes so
-// the result always has exactly three segments.
+// the result always has exactly three segments and appending "-A" when the
+// third segment length modulo 4 is 1 so all three segments are valid unpadded
+// base64url.
 export function credentialPlaceholder(part, id, format = "") {
   const base = `${part}-${part.startsWith("pylf_v") ? id.replace(/\./g, "-") : id}`;
-  return format === "jwt" ? `${JWT_PLACEHOLDER_PREFIX}${base.replace(/\./g, "-")}` : base;
+  if (format !== "jwt") return base;
+  if (base.startsWith(JWT_PLACEHOLDER_PREFIX)) {
+    throw new Error("placeholder base is already JWT-formatted");
+  }
+  let tail = base.replace(/\./g, "-");
+  if (tail.length % 4 === 1) tail += "-A";
+  return `${JWT_PLACEHOLDER_PREFIX}${tail}`;
 }
 
 // planImport sorts parsed entries by classifyEnv into what credential.put_many

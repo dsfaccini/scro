@@ -102,9 +102,13 @@ func (p *CustomProposal) equal(q *CustomProposal) bool {
 }
 
 // AnsweredBy is the first of creds that answers a request for p under names
-// env: it has every name and allows or asks on every host of p.
-func (p *CustomProposal) AnsweredBy(creds []store.Credential, env []string) (store.Credential, bool) {
+// env with placeholder format placeholderFormat: it has every name, allows or
+// asks on every host of p, and matches the requested placeholder format.
+func (p *CustomProposal) AnsweredBy(creds []store.Credential, env []string, placeholderFormat string) (store.Credential, bool) {
 	for _, c := range creds {
+		if !store.MatchesPlaceholderFormat(c, placeholderFormat) {
+			continue
+		}
 		hosts := map[string]bool{}
 		for _, r := range slices.Concat(c.Allow, c.Ask) {
 			if h, err := allowlist.CanonicalHost(r.Host); err == nil {
@@ -326,12 +330,17 @@ func (b *Box) closeRequestsLocked() {
 	b.requests = nil
 }
 
-// answersLocked is the open request of preset a new offer with names env
-// answers, nil for none, and the offer's proposed agents with that request's
-// asking agent: a request with names takes an offer with the same names.
-func (b *Box) answersLocked(preset string, env []string, agents []string) ([]byte, []string) {
+// answersLocked is the open request of preset a new offer o answers, nil for
+// none, and the offer's proposed agents with that request's asking agent: a
+// request with names takes an offer with the same names, and both must share
+// the same effective placeholder format.
+func (b *Box) answersLocked(o Offer) ([]byte, []string) {
+	agents := o.For
+	wantFormat := store.EffectivePlaceholderFormat(o.PlaceholderFormat)
 	for _, r := range b.requests {
-		if r.State == Asked && r.isPreset() && r.Preset == preset && (len(r.Env) == 0 || slices.Equal(r.Env, env)) {
+		if r.State == Asked && r.isPreset() && r.Preset == o.Preset &&
+			(len(r.Env) == 0 || slices.Equal(r.Env, o.Env)) &&
+			store.EffectivePlaceholderFormat(r.PlaceholderFormat) == wantFormat {
 			if !slices.Contains(agents, r.Sender.AgentID) {
 				agents = append(agents, r.Sender.AgentID)
 				slices.Sort(agents)
@@ -519,10 +528,13 @@ func (b *Box) DeletedFor(tokenID, id string) (Request, bool) {
 }
 
 // Matches reports whether cred satisfies the custom credential proposal p:
-// no gate or fields, matching rule and injection sets, and every rule and
-// injection host contained in p.Hosts.
-func (p *CustomProposal) Matches(cred store.Credential) bool {
+// no gate or fields, matching placeholder format, matching rule and injection
+// sets, and every rule and injection host contained in p.Hosts.
+func (p *CustomProposal) Matches(cred store.Credential, wantFormat string) bool {
 	if p == nil || cred.Gate != "" || len(cred.Fields) > 0 {
+		return false
+	}
+	if !store.MatchesPlaceholderFormat(cred, wantFormat) {
 		return false
 	}
 	if !RulesEqual(p.Allow, cred.Allow) ||
@@ -568,7 +580,7 @@ func (b *Box) CheckCustomRequest(id []byte, cred store.Credential) error {
 			if r.State != Asked {
 				return ErrRequestDecided
 			}
-			if !r.Custom.Matches(cred) {
+			if !r.Custom.Matches(cred, r.PlaceholderFormat) {
 				return ErrRequestMismatch
 			}
 			return nil

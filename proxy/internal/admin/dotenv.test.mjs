@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, JWT_PLACEHOLDER_HEADER, JWT_PLACEHOLDER_PAYLOAD, JWT_PLACEHOLDER_PREFIX, keyNameId, namedServices,
+  anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, gatewayRegion, importFolder, isJwtPlaceholder, JWT_PLACEHOLDER_HEADER, JWT_PLACEHOLDER_PAYLOAD, JWT_PLACEHOLDER_PREFIX, keyNameId, namedServices,
   mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow, globMatches,
   presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulePathError, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, offersStoreChoice, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, supportsJwtPlaceholder, templateService,
   unknownMethod, upgradeRules, wipe,
@@ -357,10 +357,37 @@ test("JWT-shaped placeholders keep 3 segments, valid JSON claims, and reject inc
   assert.deepEqual(header, { alg: "none", typ: "JWT" });
   assert.deepEqual(payload, { sub: "0", iat: 0, exp: 4102444800 });
 
+  const decodeB64Url = (seg) => {
+    const b64 = seg.replace(/-/g, "+").replace(/_/g, "/");
+    return atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+  };
   const jwt = credentialPlaceholder("scro", "api.prod", "jwt");
-  assert.equal(jwt, `${JWT_PLACEHOLDER_PREFIX}scro-api-prod`);
+  assert.equal(jwt, `${JWT_PLACEHOLDER_PREFIX}scro-api-prod-A`);
   assert.equal(jwt.split(".").length, 3);
   assert.equal(jwt.includes("scro"), true);
+  assert.equal(isJwtPlaceholder(jwt), true);
+  assert.equal(isJwtPlaceholder(JWT_PLACEHOLDER_PREFIX), false);
+  assert.equal(isJwtPlaceholder(`${JWT_PLACEHOLDER_PREFIX}scro-a.b`), false);
+  assert.equal(isJwtPlaceholder(`${JWT_PLACEHOLDER_PREFIX}no-marker`), false);
+  assert.equal(isJwtPlaceholder(`${JWT_PLACEHOLDER_PREFIX}scro-deepseek`), true);
+  assert.throws(() => credentialPlaceholder(jwt, "other", "jwt"));
+
+  for (const [part, id] of [["scro", "deepseek"], ["scro", "custom-abcde"], ["scro", "api"], ["scro", "ab"], ["scro", "abc"], ["scro", "abcd"]]) {
+    const token = credentialPlaceholder(part, id, "jwt");
+    const segs = token.split(".");
+    assert.equal(segs.length, 3);
+    for (const seg of segs) {
+      assert.notEqual(seg.length % 4, 1, `${token} segment ${seg}`);
+      assert.doesNotThrow(() => decodeB64Url(seg));
+    }
+    assert.deepEqual(JSON.parse(decodeB64Url(segs[0])), { alg: "none", typ: "JWT" });
+    assert.deepEqual(JSON.parse(decodeB64Url(segs[1])), { sub: "0", iat: 0, exp: 4102444800 });
+  }
+
+  for (const gwHost of ["gateway-us.pydantic.dev", "gateway-eu.pydantic.dev", "gateway.pydantic.info"]) {
+    assert.notEqual(gatewayRegion(gwHost), null, gwHost);
+  }
+  assert.equal(["gateway-us.pydantic.dev", "gateway-eu.pydantic.dev"].some((h) => gatewayRegion(h) !== null), true);
 
   for (const bad of ["aws", "cloudflare-r2", "slack", "slack-user", "mcp", "mcp-oauth", "pydantic-ai-gateway"]) {
     assert.equal(supportsJwtPlaceholder(bad), false, bad);

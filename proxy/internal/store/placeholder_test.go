@@ -59,7 +59,7 @@ func TestFormatAndParseJWTPlaceholder(t *testing.T) {
 	if len(parts) != 3 {
 		t.Fatalf("got %d segments in %q, want 3", len(parts), p)
 	}
-	if parts[0] != JWTPlaceholderHeader || parts[1] != JWTPlaceholderPayload || parts[2] != "scro-api-prod" {
+	if parts[0] != JWTPlaceholderHeader || parts[1] != JWTPlaceholderPayload || parts[2] != "scro-api-prod-A" {
 		t.Fatalf("unexpected segments: %q", parts)
 	}
 	if !HoldsPlaceholderMarker(p) {
@@ -68,18 +68,86 @@ func TestFormatAndParseJWTPlaceholder(t *testing.T) {
 	if !IsJWTPlaceholder(p) {
 		t.Fatalf("IsJWTPlaceholder(%q) = false, want true", p)
 	}
-	if tail, ok := JWTPlaceholderTail(p); !ok || tail != "scro-api-prod" {
-		t.Fatalf("JWTPlaceholderTail(%q) = (%q, %v), want (\"scro-api-prod\", true)", p, tail, ok)
+	if tail, ok := JWTPlaceholderTail(p); !ok || tail != "scro-api-prod-A" {
+		t.Fatalf("JWTPlaceholderTail(%q) = (%q, %v), want (\"scro-api-prod-A\", true)", p, tail, ok)
+	}
+
+	// Base64url validity across all length mod 4 cases, including 13-char and 17-char bases.
+	for _, base := range []string{"scro-deepseek", "scro-custom-abcde", "scro-api", "scro-ab", "scro-abc", "scro-abcd"} {
+		jwt, err := FormatJWTPlaceholder(base)
+		if err != nil {
+			t.Fatalf("FormatJWTPlaceholder(%q): %v", base, err)
+		}
+		segs := strings.Split(jwt, ".")
+		if len(segs) != 3 {
+			t.Fatalf("%q: got %d segments, want 3", jwt, len(segs))
+		}
+		for i, seg := range segs {
+			if len(seg)%4 == 1 {
+				t.Fatalf("base %q segment %d has invalid base64url length %d (mod 4 == 1)", base, i, len(seg))
+			}
+			dec := base64.RawURLEncoding.Strict().DecodeString
+			if i == 2 {
+				dec = base64.RawURLEncoding.DecodeString
+			}
+			if _, err := dec(seg); err != nil {
+				t.Fatalf("base %q segment %d (%q) failed raw base64url decode: %v", base, i, seg, err)
+			}
+		}
+		if len(base)%4 == 1 && !strings.HasSuffix(segs[2], "-A") {
+			t.Fatalf("base %q (len %d) expected -A padding suffix, got %q", base, len(base), segs[2])
+		}
+	}
+
+	// Double-wrapping is rejected.
+	if _, err := FormatJWTPlaceholder(p); err == nil {
+		t.Fatalf("expected double-wrapping FormatJWTPlaceholder to fail")
+	}
+
+	// Legacy valid 3-segment placeholder with len(tail)%4 == 1 remains recognized.
+	legacy := JWTPlaceholderPrefix + "scro-deepseek"
+	if !IsJWTPlaceholder(legacy) {
+		t.Fatalf("expected legacy len%%4==1 JWT placeholder %q to remain recognized", legacy)
+	}
+	if tail, ok := JWTPlaceholderTail(legacy); !ok || tail != "scro-deepseek" {
+		t.Fatalf("JWTPlaceholderTail(%q) = (%q, %v), want (\"scro-deepseek\", true)", legacy, tail, ok)
+	}
+
+	// EffectivePlaceholderFormat / CredentialPlaceholderFormat / MatchesPlaceholderFormat.
+	if got := EffectivePlaceholderFormat(""); got != PlaceholderFormatDefault {
+		t.Fatalf("EffectivePlaceholderFormat(\"\") = %q, want %q", got, PlaceholderFormatDefault)
+	}
+	if got := EffectivePlaceholderFormat("other"); got != PlaceholderFormatDefault {
+		t.Fatalf("EffectivePlaceholderFormat(\"other\") = %q, want %q", got, PlaceholderFormatDefault)
+	}
+	if got := EffectivePlaceholderFormat("jwt"); got != PlaceholderFormatJWT {
+		t.Fatalf("EffectivePlaceholderFormat(\"jwt\") = %q, want %q", got, PlaceholderFormatJWT)
+	}
+	plainCred := Credential{Placeholder: "scro-openai"}
+	jwtCred := Credential{Placeholder: p}
+	if CredentialPlaceholderFormat(plainCred) != PlaceholderFormatDefault || !MatchesPlaceholderFormat(plainCred, "") || MatchesPlaceholderFormat(plainCred, "jwt") {
+		t.Fatalf("plain credential format matching failed")
+	}
+	if CredentialPlaceholderFormat(jwtCred) != PlaceholderFormatJWT || !MatchesPlaceholderFormat(jwtCred, "jwt") || MatchesPlaceholderFormat(jwtCred, "") {
+		t.Fatalf("jwt credential format matching failed")
 	}
 
 	// Length boundary: 85-byte prefix + 171-byte tail == 256 (accepted); 172 fails.
-	maxBase := "scro-" + strings.Repeat("a", MaxPlaceholderLen-len(JWTPlaceholderPrefix)-len("scro-"))
-	maxJWT, err := FormatJWTPlaceholder(maxBase)
+	// 169-byte base has len % 4 == 1, so "-A" extends it to 171 (total 256).
+	base169 := "scro-" + strings.Repeat("a", 164)
+	if len(base169) != 169 {
+		t.Fatalf("len(base169) = %d, want 169", len(base169))
+	}
+	maxJWT, err := FormatJWTPlaceholder(base169)
 	if err != nil {
-		t.Fatalf("expected max-length JWT placeholder to pass: %v", err)
+		t.Fatalf("expected 169-byte base JWT placeholder to pass: %v", err)
 	}
 	if len(maxJWT) != MaxPlaceholderLen {
 		t.Fatalf("len(maxJWT) = %d, want %d", len(maxJWT), MaxPlaceholderLen)
+	}
+	maxBase := "scro-" + strings.Repeat("a", MaxPlaceholderLen-len(JWTPlaceholderPrefix)-len("scro-"))
+	if _, err := FormatJWTPlaceholder(maxBase); err != nil {
+		t.Fatalf("expected 171-byte base JWT placeholder to pass: %v", err)
 	}
 	if _, err := FormatJWTPlaceholder(maxBase + "a"); err == nil {
 		t.Fatalf("expected 257-byte JWT placeholder to fail")

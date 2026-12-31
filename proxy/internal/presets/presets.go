@@ -196,6 +196,41 @@ func SupportsJWTPlaceholder(presetName string) bool {
 	return p.SupportsJWTPlaceholder()
 }
 
+// CheckPlaceholderFormatEligibility checks whether format is permitted for a
+// credential with the given gate, rules, injections, and fields. When
+// store.EffectivePlaceholderFormat(format) is not "jwt", it returns nil.
+func CheckPlaceholderFormatEligibility(format, gate string, allow, ask, deny []allowlist.Rule, inject []store.Injection, fields []store.Field) error {
+	if store.EffectivePlaceholderFormat(format) != store.PlaceholderFormatJWT {
+		return nil
+	}
+	switch gate {
+	case sigv4.Gate, slack.Gate, "mcp", "pg":
+		return fmt.Errorf("JWT-shaped placeholder is not allowed for gate %s", gate)
+	}
+	for _, inj := range inject {
+		switch inj.Scheme {
+		case store.SchemeSigV4, store.SchemeMCPOAuth, store.SchemePGPassword:
+			return fmt.Errorf("JWT-shaped placeholder is not allowed for injection scheme %s", inj.Scheme)
+		}
+	}
+	for _, p := range Of(store.Credential{Allow: allow, Ask: ask, Deny: deny, Inject: inject, Gate: gate, Fields: fields}) {
+		if !p.SupportsJWTPlaceholder() {
+			return fmt.Errorf("JWT-shaped placeholder is not allowed for preset %s", p.Name)
+		}
+	}
+	for _, r := range slices.Concat(allow, ask, deny) {
+		if isPydanticGatewayHost(r.Host) {
+			return fmt.Errorf("JWT-shaped placeholder is not allowed for preset pydantic-ai-gateway")
+		}
+	}
+	for _, inj := range inject {
+		if isPydanticGatewayHost(inj.Host) {
+			return fmt.Errorf("JWT-shaped placeholder is not allowed for preset pydantic-ai-gateway")
+		}
+	}
+	return nil
+}
+
 // RequestSecretPage is the secret page of a credential request of p that
 // carries params, by p.SecretPageFor. A preset whose secret page takes no
 // params refuses any.

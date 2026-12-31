@@ -4,6 +4,8 @@ import { ClientError, ScroClient } from "../client"
 import { samplePlaceholderDecoy, jwtPlaceholderHeader, jwtPlaceholderPayload, jwtPlaceholderPrefix } from "../forwarder/canaries"
 import { isPlaceholder, placeholderPattern } from "../intake/wire"
 import { validatePlaceholderFormat } from "./add-key"
+import { isSetupLine } from "./env-file"
+import { requestCustom } from "./request-custom"
 import { requestKey } from "./request-key"
 import { keyMachine } from "./test-machine"
 
@@ -26,12 +28,58 @@ describe("JWT-shaped placeholders", () => {
     assert.deepStrictEqual(header, { alg: "none", typ: "JWT" })
     assert.deepStrictEqual(payload, { sub: "0", iat: 0, exp: 4102444800 })
 
-    const decoy = samplePlaceholderDecoy("openai", "jwt")
-    assert.isTrue(decoy.startsWith(jwtPlaceholderPrefix))
-    assert.strictEqual(decoy.split(".").length, 3)
-    assert.isTrue(placeholderPattern.test(decoy))
-    assert.isTrue(isPlaceholder(decoy))
+    for (const preset of ["openai", "a", "ab", "abc", "abcd", "deepseek", "custom-abcde"]) {
+      const decoy = samplePlaceholderDecoy(preset, "jwt")
+      assert.isTrue(decoy.startsWith(jwtPlaceholderPrefix))
+      const segs = decoy.split(".")
+      assert.strictEqual(segs.length, 3)
+      for (const seg of segs) {
+        assert.notStrictEqual(seg.length % 4, 1, `${decoy} segment ${seg}`)
+        const b64 = seg.replace(/-/g, "+").replace(/_/g, "/")
+        atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4))
+      }
+      assert.isTrue(placeholderPattern.test(decoy))
+      assert.isTrue(isPlaceholder(decoy))
+    }
   })
+
+  it("env-file assignmentLine accepts 128 and 256 char values and rejects 257", () => {
+    const val = (n: number) => `scro-${"a".repeat(n - 5)}`
+    assert.isTrue(isSetupLine(`export API_KEY=${val(128)}`))
+    assert.isTrue(isSetupLine(`export API_KEY=${val(256)}`))
+    assert.isFalse(isSetupLine(`export API_KEY=${val(257)}`))
+  })
+
+  it.effect("requestCustom exits 1 cleanly with --placeholder-format guidance on older proxy", () =>
+    Effect.gen(function* () {
+      const olderProxyLayer = Layer.succeed(ScroClient, {
+        url: "http://127.0.0.1:1",
+        call: () =>
+          Effect.fail(
+            new ClientError({
+              status: 400,
+              error: "bad_request",
+              message: "the body must be strict JSON with exactly this route's members (docs/design/key-onboarding.md §4)",
+            }),
+          ),
+      })
+      const machine = keyMachine()
+      const code = yield* requestCustom(
+        {
+          hosts: ["api.example.com"],
+          allow: [{ host: "api.example.com", methods: ["GET"], path: "/**" }],
+          ask: [],
+          deny: [],
+          inject: [{ host: "api.example.com", scheme: "bearer" }],
+          env: ["EXAMPLE_API_KEY"],
+          label: "Example",
+          placeholderFormat: "jwt",
+        },
+        1000,
+      ).pipe(Effect.provide(Layer.mergeAll(olderProxyLayer, machine.layer)))
+      assert.strictEqual(code, 1)
+    }),
+  )
 
   it.effect("returns exit 1 cleanly when an older proxy rejects placeholder_format or returns bad_request", () =>
     Effect.gen(function* () {

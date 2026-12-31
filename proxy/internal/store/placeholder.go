@@ -30,16 +30,50 @@ func ValidatePlaceholderFormat(format string) error {
 	}
 }
 
+// EffectivePlaceholderFormat normalizes a placeholder format string to its
+// canonical value: PlaceholderFormatJWT ("jwt") for "jwt", else
+// PlaceholderFormatDefault ("").
+func EffectivePlaceholderFormat(format string) string {
+	if format == PlaceholderFormatJWT {
+		return PlaceholderFormatJWT
+	}
+	return PlaceholderFormatDefault
+}
+
+// CredentialPlaceholderFormat reports the effective placeholder format of c's
+// stored placeholder.
+func CredentialPlaceholderFormat(c Credential) string {
+	if IsJWTPlaceholder(c.Placeholder) {
+		return PlaceholderFormatJWT
+	}
+	return PlaceholderFormatDefault
+}
+
+// MatchesPlaceholderFormat reports whether c's stored placeholder matches
+// wantFormat after normalization.
+func MatchesPlaceholderFormat(c Credential, wantFormat string) bool {
+	return CredentialPlaceholderFormat(c) == EffectivePlaceholderFormat(wantFormat)
+}
+
 // FormatJWTPlaceholder builds a strictly three-segment JWT-shaped placeholder
 // from base. Dots inside base are replaced with '-' so credential IDs like
-// "api.prod" never add a fourth segment. The result is checked with
-// ValidatePlaceholder so it stays printable in shell lines, holds the marker
-// word ("scro" or "cram"), and fits within MaxPlaceholderLen.
+// "api.prod" never add a fourth segment. If the third segment's length modulo 4
+// is 1, "-A" is appended so all three segments are valid unpadded base64url.
+// The result is checked with ValidatePlaceholder so it stays printable in shell
+// lines, holds the marker word ("scro" or "cram"), and fits within
+// MaxPlaceholderLen.
 func FormatJWTPlaceholder(base string) (string, error) {
 	if base == "" {
 		return "", errors.New("placeholder base must not be empty")
 	}
-	candidate := JWTPlaceholderPrefix + strings.ReplaceAll(base, ".", "-")
+	if strings.HasPrefix(base, JWTPlaceholderPrefix) {
+		return "", errors.New("placeholder base is already JWT-formatted")
+	}
+	tail := strings.ReplaceAll(base, ".", "-")
+	if len(tail)%4 == 1 {
+		tail += "-A"
+	}
+	candidate := JWTPlaceholderPrefix + tail
 	if err := ValidatePlaceholder(candidate); err != nil {
 		return "", err
 	}

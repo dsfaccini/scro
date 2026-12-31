@@ -1356,6 +1356,9 @@ func setRules(st store.State, body *credentialSetRulesAction) (store.Credential,
 	if err := checkRules(body.Allow, body.Ask, body.Deny, body.Inject, c.Gate); err != nil {
 		return store.Credential{}, badRequest(err.Error())
 	}
+	if err := presets.CheckPlaceholderFormatEligibility(store.CredentialPlaceholderFormat(c), c.Gate, body.Allow, body.Ask, body.Deny, body.Inject, c.Fields); err != nil {
+		return store.Credential{}, badRequest(err.Error())
+	}
 	c.Allow, c.Ask, c.Deny, c.Inject = body.Allow, body.Ask, body.Deny, body.Inject
 	if err := store.ValidateFields(c); err != nil {
 		return store.Credential{}, badRequest(err.Error())
