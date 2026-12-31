@@ -562,6 +562,10 @@ export interface WholeAgentChildEnvInput {
   readonly label?: string
   readonly certsDirExists?: boolean
   readonly writableRoots?: ReadonlyArray<string>
+  readonly sandboxHome?: string
+  readonly sandboxTmpDir?: string
+  readonly xcrunCachePath?: string
+  readonly extraPathPrefix?: ReadonlyArray<string>
 }
 
 const WHOLE_AGENT_RESERVED_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set([
@@ -572,6 +576,7 @@ const WHOLE_AGENT_RESERVED_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set([
   "XDG_CACHE_HOME",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
+  "XCRUN_CACHE_PATH",
   "GIT_CONFIG_PARAMETERS",
   "SCRO_SESSION_LABEL",
   "SSL_CERT_FILE",
@@ -587,10 +592,12 @@ const WHOLE_AGENT_RESERVED_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set([
  * Builds the strict allowlist child environment for whole-agent confinement:
  * - copies ONLY `PATH` (sanitized), `USER`, `LOGNAME`, `TERM`, `COLORTERM`,
  *   `LANG`, `TZ`, and safe `LC_*` keys from `parentEnv`,
- * - pins `HOME`, `PWD`, `TMPDIR=/tmp`, and isolated XDG dirs,
+ * - pins `HOME`, `PWD`, `TMPDIR`, and isolated XDG dirs (using `sandboxHome`
+ *   and `sandboxTmpDir` when supplied for macOS whole-agent),
  * - injects the proxy URL, sanitized `NO_PROXY`/`no_proxy` (excluding
- *   `scro.agent`), CA vars, safe placeholders, `GIT_CONFIG_PARAMETERS`,
- *   `SCRO_CONFINEMENT_ACTIVE=1`, and `SCRO_CONFINEMENT_PROFILE=whole-agent`.
+ *   `scro.agent`), CA vars pointing at `realHome`, safe placeholders,
+ *   `GIT_CONFIG_PARAMETERS`, `SCRO_CONFINEMENT_ACTIVE=1`, and
+ *   `SCRO_CONFINEMENT_PROFILE=whole-agent`.
  */
 export const buildWholeAgentChildEnv = (input: WholeAgentChildEnvInput): Record<string, string> => {
   const child: Record<string, string> = {}
@@ -603,16 +610,33 @@ export const buildWholeAgentChildEnv = (input: WholeAgentChildEnvInput): Record<
   }
 
   const rawPath = input.parentEnv["PATH"]
-  if (rawPath !== undefined && rawPath !== "" && !shouldStripChildEnvValue("PATH", rawPath)) {
-    const sanitizedPath = sanitizePathForSandbox(rawPath, input.writableRoots ?? [])
-    if (sanitizedPath !== "") child["PATH"] = sanitizedPath
+  const sanitizedParentPath =
+    rawPath !== undefined && rawPath !== "" && !shouldStripChildEnvValue("PATH", rawPath)
+      ? sanitizePathForSandbox(rawPath, input.writableRoots ?? [])
+      : ""
+  const sanitizedPrefix =
+    input.extraPathPrefix !== undefined && input.extraPathPrefix.length > 0
+      ? sanitizePathForSandbox(input.extraPathPrefix.join(":"), input.writableRoots ?? [])
+      : ""
+  const combinedPathSegments: Array<string> = []
+  const seenPathSegments = new Set<string>()
+  for (const seg of [...sanitizedPrefix.split(":"), ...sanitizedParentPath.split(":")]) {
+    if (seg === "" || seenPathSegments.has(seg)) continue
+    seenPathSegments.add(seg)
+    combinedPathSegments.push(seg)
   }
+  if (combinedPathSegments.length > 0) child["PATH"] = combinedPathSegments.join(":")
 
-  child["HOME"] = input.realHome
-  child["TMPDIR"] = "/tmp"
-  child["XDG_CACHE_HOME"] = join(input.realHome, ".cache")
-  child["XDG_CONFIG_HOME"] = join(input.realHome, ".config")
-  child["XDG_DATA_HOME"] = join(input.realHome, ".local", "share")
+  const effectiveHome = input.sandboxHome ?? input.realHome
+  const effectiveTmp = input.sandboxTmpDir ?? "/tmp"
+  child["HOME"] = effectiveHome
+  child["TMPDIR"] = effectiveTmp
+  child["XDG_CACHE_HOME"] = join(effectiveHome, ".cache")
+  child["XDG_CONFIG_HOME"] = join(effectiveHome, ".config")
+  child["XDG_DATA_HOME"] = join(effectiveHome, ".local", "share")
+  if (input.xcrunCachePath !== undefined && input.xcrunCachePath !== "") {
+    child["XCRUN_CACHE_PATH"] = input.xcrunCachePath
+  }
   child["PWD"] = validatePwdMatchesCwd(input.parentEnv["PWD"], input.realCwd)
 
   const effectiveProxy = applyLabelToProxyUrl(input.sessionProxyUrl, input.label)

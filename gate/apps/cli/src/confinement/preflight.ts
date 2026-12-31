@@ -341,8 +341,8 @@ export const runConfinementPreflight = async (
  * - On Linux: verifies forwarder `key_tier`, CA readability, root-owned `bwrap`,
  *   and a disposable `bwrap --unshare-net --unshare-user --unshare-pid
  *   --unshare-ipc --unshare-uts --new-session ... /usr/bin/true` probe.
- * - On macOS: fails closed cleanly reporting the Seatbelt whole-agent profile
- *   is not yet qualified.
+ * - On macOS: verifies forwarder `key_tier`, CA readability, lease pool
+ *   capacity, and a disposable deny-default Seatbelt probe.
  */
 export const runWholeAgentPreflight = async (
   input: {
@@ -364,11 +364,8 @@ export const runWholeAgentPreflight = async (
     reason,
   })
 
-  if (backend === "darwin-seatbelt") {
-    return fail("scro: macOS whole-agent Seatbelt profile is not yet qualified")
-  }
   if (backend === "unsupported") {
-    return fail(`scro: whole-agent confinement is not supported on platform ${platform} (supported: linux)`)
+    return fail(`scro: whole-agent confinement is not supported on platform ${platform} (supported: darwin, linux)`)
   }
 
   let endpoint = input.endpoint
@@ -411,6 +408,68 @@ export const runWholeAgentPreflight = async (
     )
   }
 
+  const probe = deps.runProbe ?? runProbeDefault
+
+  if (backend === "darwin-seatbelt") {
+    const probeProfile = [
+      "(version 1)",
+      "(deny default)",
+      '(import "system.sb")',
+      "(allow process-fork)",
+      "(allow process-exec)",
+      '(allow file-read* (subpath "/usr") (subpath "/bin") (subpath "/System"))',
+      '(allow file-map-executable (subpath "/usr") (subpath "/bin") (subpath "/System"))',
+    ].join("\n")
+    const probeRes = await probe(SEATBELT_BINARY, ["-p", probeProfile, "/usr/bin/true"])
+    if (probeRes.code !== 0) {
+      const detail = probeRes.stderr === "" ? `exited ${probeRes.code}` : probeRes.stderr
+      return fail(`scro: whole-agent confinement preflight failed on macOS (${SEATBELT_BINARY}): ${detail}`, {
+        agentId: listed.agent_id,
+        keyTier: listed.key_tier,
+        forwarderPort: endpoint.port,
+      })
+    }
+    const statusPath = deps.forwarderStatusPath ?? defaultForwarderPaths("darwin").statusPath
+    const status = await Effect.runPromise(readForwarderStatus(statusPath))
+    const pool = status?.lease_pool ?? { start: defaultDarwinLeasePoolStart, end: defaultDarwinLeasePoolEnd }
+    if (!Number.isInteger(pool.start) || !Number.isInteger(pool.end) || pool.start < 1024 || pool.end > 65535 || pool.start > pool.end) {
+      return fail(`scro: invalid Darwin lease pool range ${pool.start}-${pool.end}`, {
+        agentId: listed.agent_id,
+        keyTier: listed.key_tier,
+        forwarderPort: endpoint.port,
+      })
+    }
+    const checkPort = deps.checkPortAvailable ?? tryBindDualStackLoopback
+    let hasCapacity = false
+    for (let p = pool.start; p <= pool.end; p++) {
+      if (p === endpoint.port) continue
+      if (await checkPort(p)) {
+        hasCapacity = true
+        break
+      }
+    }
+    if (!hasCapacity) {
+      return fail(
+        `scro: local confinement lease pool exhausted (${pool.start}-${pool.end}); stop unused confined runs or widen the pool with sudo scro setup forwarder --upgrade --user NAME --lease-pool START-END`,
+        {
+          agentId: listed.agent_id,
+          keyTier: listed.key_tier,
+          forwarderPort: endpoint.port,
+          leasePool: pool,
+        },
+      )
+    }
+    return {
+      ok: true,
+      backend,
+      networkBoundary,
+      agentId: listed.agent_id,
+      keyTier: listed.key_tier,
+      forwarderPort: endpoint.port,
+      leasePool: pool,
+    }
+  }
+
   const resolveBwrap = deps.resolveBwrap ?? (() => resolveBwrapBinary())
   const bwrap = await resolveBwrap()
   if (bwrap === undefined) {
@@ -424,7 +483,6 @@ export const runWholeAgentPreflight = async (
     )
   }
 
-  const probe = deps.runProbe ?? runProbeDefault
   const probeRes = await probe(bwrap, [
     "--ro-bind",
     "/",

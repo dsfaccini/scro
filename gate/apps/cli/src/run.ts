@@ -15,8 +15,8 @@
  */
 import { spawn } from "node:child_process"
 import { constants as fsConstants } from "node:fs"
-import { access, lstat, readdir, readFile, realpath, stat } from "node:fs/promises"
-import { constants } from "node:os"
+import { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises"
+import { constants, tmpdir, userInfo } from "node:os"
 import { basename, dirname, isAbsolute, join } from "node:path"
 import { Console, Context, Effect, Layer, Option, Result } from "effect"
 import packageJson from "../package.json" with { type: "json" }
@@ -53,6 +53,7 @@ import {
   parseCredentialRestriction,
   parseForwarderProxyUrl,
 } from "./forwarder/session-client"
+import { checkRootOwnedPath } from "./forwarder/store"
 import { postEnrollIntentOverSocket } from "./gateway/mcp-routes"
 import { openProxyTunnel } from "./gateway/server"
 import { AgentMachine, displayPath } from "./intake/source"
@@ -452,20 +453,95 @@ const filterHostHomePathSegments = (
   return kept.length === 0 ? undefined : kept.join(":")
 }
 
+const darwinPwHome = (): string | undefined => {
+  if (process.platform !== "darwin") return undefined
+  try {
+    const home = userInfo().homedir
+    return home !== "" && isAbsolute(home) ? home : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const isAccessDeniedEperm = (target: string): Promise<boolean> =>
+  access(target, fsConstants.R_OK).then(
+    () => false,
+    (error: unknown) => errorCodeOf(error) === "EPERM",
+  )
+
+/**
+ * Kernel-backed detection for macOS whole-agent deny-default Seatbelt.
+ * Checks fixed system paths first because Bun's `os.userInfo().homedir`
+ * reflects `$HOME`, whereas `/private/var/run/syslog`, `/private/etc/sudoers`,
+ * and `/private/etc/master.passwd` cannot be spoofed via env vars
+ * (`OK` / `EACCES` outside or in command mode, `EPERM` inside whole-agent).
+ */
+const isDarwinWholeAgentSeatbeltActive = async (): Promise<boolean> => {
+  if (process.platform !== "darwin") return false
+  const [syslogDenied, sudoersDenied, masterPasswdDenied] = await Promise.all([
+    isAccessDeniedEperm("/private/var/run/syslog"),
+    isAccessDeniedEperm("/private/etc/sudoers"),
+    isAccessDeniedEperm("/private/etc/master.passwd"),
+  ])
+  if (syslogDenied || sudoersDenied || masterPasswdDenied) return true
+  const pwHome = darwinPwHome()
+  if (pwHome === undefined) return false
+  const [sshDenied, keychainsDenied] = await Promise.all([
+    isAccessDeniedEperm(join(pwHome, ".ssh")),
+    isAccessDeniedEperm(join(pwHome, "Library", "Keychains")),
+  ])
+  return sshDenied || keychainsDenied
+}
+
 /**
  * Detects whether this process is executing inside an active whole-agent
- * sandbox by checking both `SCRO_CONFINEMENT_PROFILE=whole-agent` and the
- * presence of the read-only bridge Unix socket (`/run/scro-bridge/proxy.sock`).
+ * sandbox by checking:
+ * - `SCRO_CONFINEMENT_PROFILE=whole-agent`,
+ * - presence of the Linux read-only bridge Unix socket (`/run/scro-bridge/proxy.sock`),
+ * - macOS kernel-backed deny-default Seatbelt probes, or
+ * - macOS ephemeral `$HOME` relocation where `NODE_EXTRA_CA_CERTS` /
+ *   `SSL_CERT_FILE` points to a readable `<hostHome>/.config/scro/ca*.pem`
+ *   outside `machine.home` while `~/.config/scro/env` is hidden inside `machine.home`.
  */
 export const detectActiveWholeAgentSession = async (
-  machine: { readonly env: Readonly<Record<string, string>> },
+  machine: { readonly home?: string; readonly env: Readonly<Record<string, string>> },
   bridgeSocketPath = `${WHOLE_AGENT_BRIDGE_MOUNT_DIR}/proxy.sock`,
 ): Promise<boolean> => {
   if (machine.env[CONFINEMENT_PROFILE_ENV] === "whole-agent") return true
-  return lstat(bridgeSocketPath).then(
+  const hasBridge = await lstat(bridgeSocketPath).then(
     (st) => st.isSocket(),
     () => false,
   )
+  if (hasBridge) return true
+  if (await isDarwinWholeAgentSeatbeltActive()) return true
+  const home = machine.home ?? machine.env["HOME"]
+  const scroCaSuffixes = [`/${join(".config", "scro", "ca.pem")}`, `/${join(".config", "scro", "ca-bundle.pem")}`]
+  const caCandidates = [machine.env["NODE_EXTRA_CA_CERTS"], machine.env["SSL_CERT_FILE"]].filter(
+    (v): v is string => v !== undefined && v !== "" && isAbsolute(v) && scroCaSuffixes.some((s) => v.endsWith(s)),
+  )
+  if (home !== undefined && home !== "" && caCandidates.length > 0) {
+    const envHidden = await access(envFilePath(home), fsConstants.R_OK).then(
+      () => false,
+      (error: unknown) => {
+        const code = errorCodeOf(error)
+        return code === "ENOENT" || code === "EACCES" || code === "EPERM"
+      },
+    )
+    if (envHidden) {
+      const realHome = await realpath(home).catch(() => home)
+      for (const candidate of caCandidates) {
+        const realCa = await realpath(candidate).catch(() => undefined)
+        if (realCa !== undefined && !isWithin(realCa, realHome)) {
+          const caReadable = await access(realCa, fsConstants.R_OK).then(
+            () => true,
+            () => false,
+          )
+          if (caReadable) return true
+        }
+      }
+    }
+  }
+  return false
 }
 
 const errorCodeOf = (error: unknown): string | undefined =>
@@ -474,8 +550,11 @@ const errorCodeOf = (error: unknown): string | undefined =>
 /**
  * Detects whether this process is executing inside an active confined run:
  * the inherited proxy must be a forwarder session URL, and either
- * `SCRO_CONFINEMENT_ACTIVE=1` is set or `~/.config/scro/env` is hidden
- * (`ENOENT` / `EACCES` / `EPERM`) while `~/.config/scro/ca.pem` stays readable.
+ * `SCRO_CONFINEMENT_ACTIVE=1` is set, Darwin's kernel Seatbelt blocks
+ * whole-agent system paths or `<pwHome>/.config/scro` with `EPERM`, or
+ * `~/.config/scro/env` is hidden (`ENOENT` / `EACCES` / `EPERM`) while
+ * `~/.config/scro/ca.pem` (or `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE` /
+ * `REQUESTS_CA_BUNDLE`) stays readable.
  */
 export const detectActiveConfinedSession = async (machine: {
   readonly home: string
@@ -484,6 +563,15 @@ export const detectActiveConfinedSession = async (machine: {
   const inheritedProxy = [machine.env["HTTPS_PROXY"], machine.env["https_proxy"]].find((v) => v !== undefined && v !== "")
   if (inheritedProxy === undefined || !isForwarderSessionUrl(inheritedProxy)) return false
   if (machine.env[CONFINEMENT_ACTIVE_ENV] === "1") return true
+  if (await isDarwinWholeAgentSeatbeltActive()) return true
+  const pwHome = darwinPwHome()
+  if (pwHome !== undefined) {
+    const [scroEnvDenied, scroDirDenied] = await Promise.all([
+      isAccessDeniedEperm(join(pwHome, ".config", "scro", "env")),
+      isAccessDeniedEperm(join(pwHome, ".config", "scro")),
+    ])
+    if (scroEnvDenied || scroDirDenied) return true
+  }
   const envHidden = await access(envFilePath(machine.home), fsConstants.R_OK).then(
     () => false,
     (error: unknown) => {
@@ -492,10 +580,21 @@ export const detectActiveConfinedSession = async (machine: {
     },
   )
   if (!envHidden) return false
-  return access(join(machine.home, ".config", "scro", "ca.pem"), fsConstants.R_OK).then(
-    () => true,
-    () => false,
-  )
+  const caCandidates = [
+    join(machine.home, ".config", "scro", "ca.pem"),
+    machine.env["NODE_EXTRA_CA_CERTS"],
+    machine.env["SSL_CERT_FILE"],
+    machine.env["REQUESTS_CA_BUNDLE"],
+  ]
+  for (const candidate of caCandidates) {
+    if (candidate === undefined || candidate === "" || !isAbsolute(candidate)) continue
+    const readable = await access(candidate, fsConstants.R_OK).then(
+      () => true,
+      () => false,
+    )
+    if (readable) return true
+  }
+  return false
 }
 
 const spawnInherited = (
@@ -700,11 +799,10 @@ export const runWithEnvFile = (
     }
 
     if (effectiveConfinement === "whole-agent") {
-      if (process.platform !== "linux") {
+      if (process.platform !== "linux" && process.platform !== "darwin") {
         return {
           _tag: "Refused",
-          reason:
-            "scro: whole-agent confinement is currently supported on Linux only; macOS Seatbelt profile is not yet qualified",
+          reason: `scro: whole-agent confinement is not supported on platform ${process.platform} (supported: darwin, linux)`,
         } satisfies RunOutcome
       }
       if (!inInheritedSession) {
@@ -777,6 +875,7 @@ export const runWithEnvFile = (
       }
       const caBundlePath = caBundleRes.success
 
+      const wantLease = preflight.backend === "darwin-seatbelt"
       const mode: "init" | "fork" | "spawn" =
         sessionOptions?.isolated === true ? "spawn" : mintEndpoint.isSession ? "fork" : "init"
       const mintedRes = yield* Effect.result(
@@ -787,6 +886,7 @@ export const runWithEnvFile = (
               ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
               ...(restriction.allowedCredentialIds === undefined ? {} : { allowedCredentialIds: restriction.allowedCredentialIds }),
               ...(sessionOptions?.ttlSeconds === undefined ? {} : { ttlSeconds: sessionOptions.ttlSeconds }),
+              ...(wantLease ? { lease: true } : {}),
             }),
           catch: (err) => (err instanceof Error ? err.message : String(err)),
         }),
@@ -798,6 +898,190 @@ export const runWithEnvFile = (
       const revokeSession = Effect.promise(() =>
         endForwarderSession({ ...mintEndpoint, secret: minted.secret }, {}).catch(() => 0),
       )
+
+      if (preflight.backend === "darwin-seatbelt") {
+        return yield* Effect.gen(function* () {
+          if (minted.lease === undefined) {
+            return {
+              _tag: "Refused",
+              reason: "scro: forwarder did not allocate a Darwin confinement lease port; upgrade the forwarder and retry",
+            } satisfies RunOutcome
+          }
+          const leaseInfo = minted.lease
+          const tempRes = yield* Effect.result(
+            Effect.tryPromise({
+              try: async () => {
+                // Keep Darwin sandboxTempDir under /tmp so Unix sockets inside TMPDIR/HOME
+                // stay well under macOS's 104-byte sun_path limit even with long parent TMPDIR.
+                const tempParent = process.platform === "darwin" ? "/tmp" : tmpdir()
+                const rawDir = await mkdtemp(join(tempParent, "scro-wa-"))
+                try {
+                  await chmod(rawDir, 0o700)
+                  const realDir = await realpath(rawDir)
+                  const homeDir = join(realDir, "home")
+                  const tmpDir = join(realDir, "tmp")
+                  const xcrunDir = join(tmpDir, "xcrun-cache")
+                  await mkdir(homeDir, { mode: 0o700 })
+                  await mkdir(tmpDir, { mode: 0o700 })
+                  await mkdir(xcrunDir, { mode: 0o700 })
+                  return { sandboxTempDir: realDir, sandboxHome: homeDir, sandboxTmpDir: tmpDir, xcrunCachePath: xcrunDir }
+                } catch (error) {
+                  await rm(rawDir, { recursive: true, force: true }).catch(() => undefined)
+                  throw error
+                }
+              },
+              catch: (error) => (error instanceof Error ? error.message : String(error)),
+            }),
+          )
+          if (Result.isFailure(tempRes)) {
+            return {
+              _tag: "Refused",
+              reason: `scro: could not create private whole-agent temp directory: ${tempRes.failure}`,
+            } satisfies RunOutcome
+          }
+          const { sandboxTempDir, sandboxHome, sandboxTmpDir, xcrunCachePath } = tempRes.success
+          const cleanupTemp = Effect.promise(() =>
+            rm(sandboxTempDir, { recursive: true, force: true }).catch(() => undefined),
+          )
+
+          return yield* Effect.gen(function* () {
+            const certsDirExists = yield* Effect.promise(() =>
+              stat(join(realHome, ".config", "scro", "certs")).then(
+                (s) => s.isDirectory() || s.isSymbolicLink(),
+                () => false,
+              ),
+            )
+            const cltBin = "/Library/Developer/CommandLineTools/usr/bin"
+            const cltOk = yield* Effect.promise(async () => {
+              const execOk = await access(cltBin, fsConstants.X_OK).then(
+                () => true,
+                () => false,
+              )
+              if (!execOk) return false
+              return (await checkRootOwnedPath(cltBin)) === undefined
+            })
+            const extraPathPrefix = cltOk ? [cltBin] : undefined
+
+            const basePolicyRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () =>
+                  buildConfinementPolicy({
+                    home: machine.home,
+                    cwd: realCwd,
+                    backend: "darwin-seatbelt",
+                    profile: "whole-agent",
+                    lease: leaseInfo,
+                    sandboxTempDir,
+                    refuseUnsafeCwd: true,
+                  }),
+                catch: (error) => (error instanceof Error ? error.message : String(error)),
+              }),
+            )
+            if (Result.isFailure(basePolicyRes)) {
+              return { _tag: "Refused", reason: basePolicyRes.failure } satisfies RunOutcome
+            }
+            const basePolicy = basePolicyRes.success
+
+            const childEnvRes = yield* Effect.result(
+              Effect.try({
+                try: () =>
+                  buildWholeAgentChildEnv({
+                    parentEnv: machine.env,
+                    extracted,
+                    sessionProxyUrl: minted.proxy_url,
+                    realHome: basePolicy.realHome,
+                    realCwd: basePolicy.realCwd,
+                    caBundlePath,
+                    ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
+                    certsDirExists,
+                    writableRoots: basePolicy.writableRoots,
+                    sandboxHome,
+                    sandboxTmpDir,
+                    xcrunCachePath,
+                    ...(extraPathPrefix === undefined ? {} : { extraPathPrefix }),
+                  }),
+                catch: (error) => (error instanceof Error ? error.message : String(error)),
+              }),
+            )
+            if (Result.isFailure(childEnvRes)) {
+              return { _tag: "Refused", reason: childEnvRes.failure } satisfies RunOutcome
+            }
+            const childEnv = childEnvRes.success
+
+            const { extraRoBinds, dirRoBinds, resolvedCommand } = yield* Effect.promise(() =>
+              collectWholeAgentExecAndBinds({
+                selfArgv: [],
+                command,
+                sanitizedPath: childEnv["PATH"],
+                realHome: basePolicy.realHome,
+                realScroDir: basePolicy.realScroDir,
+                checkoutRoot: basePolicy.gitLayout.checkoutRoot,
+              }),
+            )
+
+            const filteredPath = filterHostHomePathSegments(childEnv["PATH"], basePolicy.realHome, dirRoBinds)
+            if (filteredPath === undefined) delete childEnv["PATH"]
+            else childEnv["PATH"] = filteredPath
+
+            const policyRes =
+              extraRoBinds.length === 0
+                ? basePolicyRes
+                : yield* Effect.result(
+                    Effect.tryPromise({
+                      try: () =>
+                        buildConfinementPolicy({
+                          home: machine.home,
+                          cwd: realCwd,
+                          backend: "darwin-seatbelt",
+                          profile: "whole-agent",
+                          lease: leaseInfo,
+                          sandboxTempDir,
+                          extraRoBinds,
+                          refuseUnsafeCwd: true,
+                        }),
+                      catch: (error) => (error instanceof Error ? error.message : String(error)),
+                    }),
+                  )
+            if (Result.isFailure(policyRes)) {
+              return { _tag: "Refused", reason: policyRes.failure } satisfies RunOutcome
+            }
+
+            yield* Effect.promise(() =>
+              bestEffortEnrollMcpHosts({
+                home: machine.home,
+                cwd: machine.cwd,
+                env: childEnv,
+                rawProxy: minted.proxy_url,
+              }),
+            )
+
+            const profileRes = yield* Effect.result(
+              Effect.tryPromise({
+                try: () =>
+                  buildSeatbeltProfile({
+                    home: machine.home,
+                    cwd: realCwd,
+                    lease: leaseInfo,
+                    profile: "whole-agent",
+                    sandboxTempDir,
+                    extraRoBinds,
+                    policy: policyRes.success,
+                  }),
+                catch: (error) => (error instanceof Error ? error.message : String(error)),
+              }),
+            )
+            if (Result.isFailure(profileRes)) {
+              return { _tag: "Refused", reason: profileRes.failure } satisfies RunOutcome
+            }
+            const code = yield* spawnInherited(
+              SEATBELT_BINARY,
+              buildSeatbeltArgs(profileRes.success, resolvedCommand),
+              childEnv,
+            )
+            return { _tag: "Exited", code } satisfies RunOutcome
+          }).pipe(Effect.ensuring(cleanupTemp))
+        }).pipe(Effect.ensuring(revokeSession))
+      }
 
       const self = yield* SelfCommand
       return yield* Effect.gen(function* () {

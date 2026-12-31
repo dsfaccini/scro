@@ -339,7 +339,7 @@ describe("whole-agent Linux policy and bwrap args", () => {
   it("reports isolated-uds-bridge network boundary and evaluates paths/hosts accurately", async () => {
     expect(detectNetworkBoundary("linux-bwrap", "command")).toBe("shared-loopback")
     expect(detectNetworkBoundary("linux-bwrap", "whole-agent")).toBe("isolated-uds-bridge")
-    expect(detectNetworkBoundary("darwin-seatbelt", "whole-agent")).toBe("per-port-seatbelt")
+    expect(detectNetworkBoundary("darwin-seatbelt", "whole-agent")).toBe("deny-default-single-port")
 
     const home = await makeTempDir("scro-wa-pol-home-")
     const scroDir = join(home, ".config", "scro")
@@ -757,18 +757,34 @@ describe("buildWholeAgentChildEnv strict allowlist", () => {
 })
 
 describe("runWholeAgentPreflight and nested downgrade refusal", () => {
-  it("reports macOS qualification pending on Darwin and probes --unshare-net on Linux", async () => {
-    const darwin = await runWholeAgentPreflight(
-      { home: "/tmp", env: {} },
-      { platform: "darwin" },
-    )
-    expect(darwin.ok).toBe(false)
-    expect(darwin.backend).toBe("darwin-seatbelt")
-    expect(darwin.reason).toContain("macOS whole-agent Seatbelt profile is not yet qualified")
-
+  it("probes deny-default Seatbelt on Darwin and --unshare-net on Linux", async () => {
     const home = await makeTempDir("scro-wa-preflight-")
     await mkdir(join(home, ".config", "scro"), { recursive: true })
     await writeFile(join(home, ".config", "scro", "ca.pem"), "ca\n")
+
+    let capturedDarwinArgs: ReadonlyArray<string> = []
+    const darwin = await runWholeAgentPreflight(
+      {
+        home,
+        env: {},
+        endpoint: { host: "127.0.0.1", port: 49_050, agentId: "box1", secret: "scrofw_root", isSession: false },
+      },
+      {
+        platform: "darwin",
+        forwarderStatusPath: join(home, "missing-status.json"),
+        listSessions: async () => ({ agent_id: "box1", key_tier: "forwarder", sessions: [] }),
+        runProbe: async (_bin, args) => {
+          capturedDarwinArgs = args
+          return { code: 0, stderr: "" }
+        },
+        checkPortAvailable: async () => true,
+      },
+    )
+    expect(darwin.ok).toBe(true)
+    expect(darwin.backend).toBe("darwin-seatbelt")
+    expect(darwin.networkBoundary).toBe("deny-default-single-port")
+    expect(capturedDarwinArgs[0]).toBe("-p")
+    expect(capturedDarwinArgs[1]).toContain("(deny default)")
 
     let capturedArgs: ReadonlyArray<string> = []
     const linux = await runWholeAgentPreflight(
@@ -877,10 +893,10 @@ describe("runWholeAgentPreflight and nested downgrade refusal", () => {
     expect(await detectActiveWholeAgentSession({ env: {} }, join(home, "missing.sock"))).toBe(false)
   })
 
-  it.skipIf(process.platform === "linux")(
-    "fails closed on non-Linux when --confinement=whole-agent is requested",
+  it.skipIf(process.platform === "linux" || process.platform === "darwin")(
+    "fails closed on unsupported platforms when --confinement=whole-agent is requested",
     async () => {
-      const home = await makeTempDir("scro-wa-darwin-")
+      const home = await makeTempDir("scro-wa-unsupported-")
       const scroDir = join(home, ".config", "scro")
       await mkdir(scroDir, { recursive: true, mode: 0o700 })
       await writeFile(join(scroDir, "env"), "export HTTPS_PROXY=http://box1:scrofw_root@127.0.0.1:49050\n", { mode: 0o600 })
@@ -905,7 +921,7 @@ describe("runWholeAgentPreflight and nested downgrade refusal", () => {
       )
       expect(res._tag).toBe("Refused")
       if (res._tag === "Refused") {
-        expect(res.reason).toContain("supported on Linux only")
+        expect(res.reason).toContain("not supported on platform")
       }
     },
   )
