@@ -562,7 +562,8 @@ const ec2Settings = (
         outsideReference.test(n.member) ||
         n.value instanceof Uint8Array ||
         // `resolve:ssm:{parameter}`: an image id EC2 reads at launch. An S3 ARN: a flow log's bucket.
-        (typeof n.value === "string" && (n.value.startsWith("resolve:") || /^arn:[^:]*:s3/.test(n.value))),
+        (typeof n.value === "string" &&
+          (n.value.trim().toLowerCase().startsWith("resolve:") || /^arn:[^:]*:s3/i.test(n.value.trim()))),
     )
   ) {
     return undefined
@@ -930,13 +931,14 @@ const classify = (
   if (service === "ec2") {
     const pushPublicIngress = (cidr: string, where: string, rule: AwsStruct): void => {
       // EC2 clears the address bits past the prefix, so any address with prefix length 0 is every address.
-      if (!/\/0+$/.test(cidr)) return
+      const trimmed = cidr.trim()
+      if (!/\/0+$/.test(trimmed)) return
       const protocol = typeof rule["IpProtocol"] === "string" ? rule["IpProtocol"] : undefined
       const fromPort = typeof rule["FromPort"] === "number" ? rule["FromPort"] : undefined
       const toPort = typeof rule["ToPort"] === "number" ? rule["ToPort"] : undefined
       findings.push({
         kind: "public-ingress",
-        cidr: cidr.includes(":") ? "::/0" : "0.0.0.0/0",
+        cidr: trimmed.includes(":") ? "::/0" : "0.0.0.0/0",
         ...(protocol === undefined ? {} : { protocol }),
         ...(fromPort === undefined ? {} : { fromPort }),
         ...(toPort === undefined ? {} : { toPort }),

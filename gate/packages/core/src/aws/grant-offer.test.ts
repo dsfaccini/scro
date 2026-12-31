@@ -10,13 +10,14 @@ import { Base64Url, Hex } from "effect/encoding"
 import { AuthorizeRequest, authorizeRequestBody } from "../authorize-request"
 import { sha256, utf8 } from "../digest"
 import { canonicalJson } from "../intent"
+import { decodeRenderModel } from "../render-model"
 import { type AwsActionName, awsActionNames, awsActions, ec2GrantActions } from "./actions"
 import { classifyAwsCall } from "./classify"
 import { type AwsGrant, awsGrantContains, awsGrantCovers, AwsGrantScope, awsGrantScopeFor, type AwsGrantWidth, checkedAwsGrant } from "./grant"
 import { type AwsIntent, awsIntentSignedActions, buildAwsIntent, gatherAwsIntent } from "./intent"
 import { type AwsLookupAnswer, type AwsLookupRequest, AwsResolver, classifyAwsWithLookups } from "./lookup"
 import { type AwsCallAction, awsDefaultPolicy, type AwsPolicy, evaluateAws } from "./policy"
-import { awsAskedAction, awsGrantOffer, awsNoGrantReason } from "./present"
+import { awsApprovalContext, awsAskedAction, awsGrantOffer, awsNoGrantReason, awsPresenter } from "./present"
 import { awsRecheckDifference } from "./recheck"
 import type { ReadableCall } from "./read"
 import { call as testCall, captured, capturedRequests } from "./read/test-call"
@@ -198,6 +199,12 @@ describe("an S3 upload grant (C-aws-s3-upload-grants)", () => {
       assert.isFalse(covers(prefix, yield* ask(part("elsewhere/other.bin", 1))))
       assert.isTrue(awsGrantContains(prefix.scope, exact.scope))
       assert.isFalse(awsGrantContains(exact.scope, prefix.scope))
+      const subPrefix = sign(yield* ask(create("dir/sub/file.bin")), "keyPrefix")
+      const otherPrefix = sign(yield* ask(create("other/file.bin")), "keyPrefix")
+      assert.isTrue(awsGrantContains(prefix.scope, subPrefix.scope))
+      assert.isFalse(awsGrantContains(subPrefix.scope, prefix.scope))
+      assert.isFalse(awsGrantContains(prefix.scope, otherPrefix.scope))
+      assert.isFalse(awsGrantContains(otherPrefix.scope, prefix.scope))
     }),
   )
 
@@ -332,11 +339,22 @@ describe("an EC2 grant (C-aws-ec2-grant-settings)", () => {
         "launch template": ec2({ Action: "RunInstances", MinCount: "1", MaxCount: "1", "LaunchTemplate.LaunchTemplateId": "lt-1" }),
         "SSM image": ec2({ ...run, ImageId: "resolve:ssm:/golden" }),
         "public ingress by another spelling": ec2(ingress("1.2.3.4/0")),
+        "public ingress with trailing space": ec2(ingress("0.0.0.0/0 ")),
+        "public IPv6 ingress with spaces": ec2({
+          Action: "AuthorizeSecurityGroupIngress",
+          GroupId: "sg-1",
+          "IpPermissions.1.IpProtocol": "tcp",
+          "IpPermissions.1.FromPort": "443",
+          "IpPermissions.1.ToPort": "443",
+          "IpPermissions.1.Ipv6Ranges.1.CidrIpv6": " ::/0 ",
+        }),
+        "SSM image uppercase": ec2({ ...run, ImageId: "RESOLVE:ssm:/golden" }),
         "snapshot of an S3 object": ec2({ Action: "ImportSnapshot", "DiskContainer.UserBucket.S3Bucket": "b", "DiskContainer.UserBucket.S3Key": "img.raw" }),
         "snapshot of a URL": ec2({ Action: "ImportSnapshot", "DiskContainer.Url": "s3://b/img.raw" }),
         "image manifest in S3": ec2({ Action: "RegisterImage", Name: "n", ImageLocation: "b/manifest.xml" }),
         "image stored in a bucket": ec2({ Action: "CreateStoreImageTask", ImageId: "ami-1", Bucket: "b" }),
         "flow log to a bucket": ec2({ Action: "CreateFlowLogs", "ResourceId.1": "vpc-1", ResourceType: "VPC", TrafficType: "ALL", LogDestinationType: "s3", LogDestination: "arn:aws:s3:::b" }),
+        "flow log to an uppercase S3 ARN": ec2({ Action: "CreateFlowLogs", "ResourceId.1": "vpc-1", ResourceType: "VPC", TrafficType: "ALL", LogDestinationType: "s3", LogDestination: "ARN:aws:s3:::b" }),
         "too long": ec2(manyTags("x".repeat(256), 10)),
         "too long once escaped": ec2(manyTags('"'.repeat(112), 8)),
       }
@@ -350,6 +368,49 @@ describe("an EC2 grant (C-aws-ec2-grant-settings)", () => {
       }
     }),
   )
+
+  it.effect("drops the grant offer instead of breaking the render model when target + settings exceeds grantScope bounds", () =>
+    Effect.gen(function* () {
+      const opened = yield* ask(
+        ec2({
+          Action: "CreateTags",
+          "ResourceId.1": `arn:aws:ec2:us-east-1:${account}:instance/${"a".repeat(1400)}`,
+          "Tag.1.Key": "k",
+          "Tag.1.Value": "v",
+        }),
+      )
+      const offer = awsGrantOffer(policy, opened.intent)
+      assert.isNull(offer)
+      assert.include(awsNoGrantReason(policy, opened.intent) ?? "", "too long to sign")
+      const model = {
+        v: 1,
+        gate: "aws",
+        ceremony: "approval",
+        request_id: "req_1234567890123456789012",
+        signed: { change: Result.getOrThrow(canonicalJson(opened.intent)), nonce: `${"A".repeat(42)}A` },
+        view: awsPresenter.approval(opened.intent),
+        context: awsApprovalContext(policy, opened.intent, offer),
+        grant: offer,
+      }
+      assert.isTrue(Result.isSuccess(decodeRenderModel(model)))
+    }),
+  )
+
+  it("rejects an EC2 grant scope without pinned settings", () => {
+    const scope = {
+      agentId: "laptop",
+      action: "ec2.instance_write",
+      operation: "RunInstances",
+      account,
+      credential: { id: "aws-main", stamp },
+      width: "exact",
+      targets: {},
+      facts: {},
+      limit: { minutes: 10, uses: 5 },
+    }
+    assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(AwsGrantScope)(scope)))
+    assert.isTrue(Result.isFailure(Schema.decodeUnknownResult(AwsGrantScope)({ ...scope, facts: { settings: [] } })))
+  })
 
   it("lists every EC2 action with a cap, and no key pair or policy action", () => {
     assert.deepStrictEqual(awsActionNames.filter((name) => name.startsWith("ec2.") && awsActions[name].grantCap !== "none").toSorted(), ec2GrantActions.toSorted())

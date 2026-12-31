@@ -10,6 +10,7 @@
  * agent was not held, and why no grant is offered.
  */
 import { Result } from "effect"
+import { utf8 } from "../digest"
 import type { GatePresenter, GateTypes, GrantPresentation } from "../gate-module"
 import { agentIdLabel, grantOfferGroup } from "../grant"
 import { canonicalJson } from "../intent"
@@ -383,8 +384,9 @@ export const awsGrantOffer = (policy: AwsPolicy, intent: AwsIntent): GrantOffer 
     if (scope === undefined) return []
     const { limit: _limit, ...withoutLimit } = scope
     const text = canonicalJson(withoutLimit)
-    if (Result.isFailure(text)) return []
+    if (Result.isFailure(text) || utf8(text.success).length > renderBounds.grantScope) return []
     const shown = grant(intent, width, scope)
+    if (shown.items.length > renderBounds.choiceItems) return []
     return [{ choice: { width, label: shown.label, tone: shown.tone, scope: text.success, view: shown.items }, cap: widthCap }]
   })
   return offerWithChoiceCaps({ action: action.action, choices, group: grantOfferGroup(intent.instanceId) })

@@ -32,6 +32,7 @@
  * targets a selector picks.
  */
 import { Result, Schema } from "effect"
+import { utf8 } from "../digest"
 import {
   coveringGrantsWith,
   fitsCap,
@@ -45,6 +46,7 @@ import {
   groupOf,
 } from "../grant"
 import { canonicalJson } from "../intent"
+import { renderBounds } from "../render-model"
 import { type AwsActionName, ec2GrantActions } from "./actions"
 import { bedrockTargetBaseModel, isBedrockComposableAction } from "./bedrock"
 import { type AwsTargetKind } from "./classify"
@@ -295,6 +297,9 @@ export const AwsGrantScope = Schema.Struct({
     if (got.regionMatch === "exact" && scope.targets.model !== undefined && scope.targets.model.region === undefined) {
       return "an exact region grant with targets.model must keep targets.model.region"
     }
+    if (ec2GrantActions.includes(scope.action) && (scope.facts.settings === undefined || scope.facts.settings.length === 0)) {
+      return "an EC2 grant must pin the request's settings"
+    }
     return undefined
   }),
 )
@@ -341,6 +346,23 @@ const bucketOwner = (action: AwsCallAction): string | undefined =>
 
 const indefinite = (word: string): string => (/^[aeiou]/i.test(word) ? `an ${word}` : `a ${word}`)
 
+/** Budget for the action-owned fields of a grant scope, reserving headroom for agent, group, credential and limit within `renderBounds.grantScope`. */
+const maxActionScopeBytes = renderBounds.grantScope - 512
+
+const scopeSizeIssue = (action: AwsCallAction, width: AwsGrantWidth): string | undefined => {
+  const prefix = width === "keyPrefix" ? keyParent(action.targets.key?.name ?? "") : undefined
+  const payload = canonicalJson({
+    action: action.action,
+    operation: action.call.operation,
+    targets: keptTargets(action, width),
+    ...(prefix === undefined ? {} : { keyPrefix: prefix }),
+    facts: action.facts,
+  })
+  return Result.isFailure(payload) || utf8(payload.success).length > maxActionScopeBytes
+    ? "this request's grant scope is too long to sign"
+    : undefined
+}
+
 /** Why `action` can get no grant of this width, or `undefined` when it can. The cap is checked apart. */
 export const awsGrantWidthIssue = (action: AwsCallAction, width: AwsGrantWidth): string | undefined => {
   const { call, targets } = action
@@ -365,10 +387,12 @@ export const awsGrantWidthIssue = (action: AwsCallAction, width: AwsGrantWidth):
   if (call.credentialKey === undefined) {
     return "this approval does not say which key pair sent the request, and a grant keeps the key pair; send the request again"
   }
-  if (width === "exact") return undefined
+  if (width === "exact") return scopeSizeIssue(action, width)
   if (width === "keyPrefix") {
     if (!keyPrefixActions.includes(action.action)) return `${action.action} gets an exact grant only`
-    return keyParent(targets.key?.name ?? "") === undefined ? "the key has no /, so a key prefix would cover the whole bucket" : undefined
+    return keyParent(targets.key?.name ?? "") === undefined
+      ? "the key has no /, so a key prefix would cover the whole bucket"
+      : scopeSizeIssue(action, width)
   }
   // Composable Bedrock widths are strictly limited to non-destructive Bedrock inference actions (C5).
   if (!isBedrockComposableAction(action.action)) return `${action.action} gets no composable Bedrock width`
@@ -384,7 +408,7 @@ export const awsGrantWidthIssue = (action: AwsCallAction, width: AwsGrantWidth):
       return "this model identifier does not map to a verified Bedrock base model"
     }
   }
-  return undefined
+  return scopeSizeIssue(action, width)
 }
 
 const keptTarget = (action: AwsCallAction, kind: AwsTargetKind, width: AwsGrantWidth): AwsGrantScopeTarget | undefined => {
@@ -463,7 +487,7 @@ export const awsGrantScopeOf = (options: {
   const baseModel = m.modelMatch === "baseModel" ? bedrockTargetBaseModel(action.targets.model) : undefined
   if (m.modelMatch === "baseModel" && baseModel === undefined) return undefined
   const operationMatch = isUpload(action.action, action.call.operation) ? "upload" : m.operationMatch
-  return {
+  const scope: AwsGrantScope = {
     agentId,
     ...(groupId === undefined ? {} : { groupId }),
     action: action.action,
@@ -480,6 +504,8 @@ export const awsGrantScopeOf = (options: {
     facts: action.facts,
     limit,
   }
+  const text = canonicalJson(scope)
+  return Result.isFailure(text) || utf8(text.success).length > renderBounds.grantScope ? undefined : scope
 }
 
 /** The widths the approval page offers, narrowest first: each the action fits, under a cap other than `none`. */
@@ -671,6 +697,7 @@ export const awsGrantContains = (outer: AwsGrantScope, inner: AwsGrantScope): bo
     if (!targetCoveredBy(outer.targets.model, inner.targets.model, om.regionMatch)) return false
   }
   const all = new Set([...kinds(outer.targets), ...kinds(inner.targets)])
+  if (outer.width === "keyPrefix" || inner.width === "keyPrefix") all.add("key")
   for (const kind of all) {
     if (kind === "model") continue
     if (kind === "key" && outer.width === "keyPrefix") {
