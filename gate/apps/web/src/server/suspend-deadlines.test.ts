@@ -254,6 +254,7 @@ const makePgLayer = (opts?: { readonly targets?: () => Option.Option<ReadonlyArr
       sessionIdleMillis: 60_000,
       uiOnly: false,
       trustProxy: true,
+      cookieFreeSession: false,
     }),
   )
   return appLayer(cfg, {

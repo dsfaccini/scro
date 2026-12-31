@@ -963,7 +963,7 @@ func parseUIOrigin(v, rpID string) (string, error) {
 	switch u.Scheme {
 	case "https":
 	case "http":
-		if !loopbackHost(host) {
+		if !loopbackHost(host) && host != "scro-gate.localhost" {
 			return "", errors.New("scheme must be https, or http on a loopback host")
 		}
 	default:

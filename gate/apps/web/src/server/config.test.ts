@@ -363,4 +363,42 @@ describe("UDS seam, uiOnly, trustProxy and native TLS config", () => {
       assert.strictEqual((yield* Effect.flip(fromEnv({ SCRO_GATE_TLS_CERT: certPath, SCRO_GATE_TLS_KEY: keyPath })))._tag, "InvalidWebConfig")
     }),
   )
+
+  it.effect("accepts http://scro-gate.localhost with cookieFreeSession defaulted to true and rejects invalid combinations", () =>
+    Effect.gen(function* () {
+      const magic = yield* fromEnv({ SCRO_GATE_ORIGIN: "http://scro-gate.localhost:8444" })
+      assert.deepStrictEqual(
+        {
+          origin: magic.origin,
+          secureCookies: magic.secureCookies,
+          cookieFreeSession: magic.cookieFreeSession,
+        },
+        {
+          origin: "http://scro-gate.localhost:8444",
+          secureCookies: false,
+          cookieFreeSession: true,
+        },
+      )
+
+      const upper = yield* fromEnv({ SCRO_GATE_ORIGIN: "http://SCRO-GATE.LOCALHOST:8444" })
+      assert.strictEqual(upper.cookieFreeSession, true)
+
+      const legacyLocal = yield* fromEnv({ SCRO_GATE_ORIGIN: "http://localhost:3000" })
+      assert.strictEqual(legacyLocal.cookieFreeSession, false)
+
+      const httpsRemote = yield* fromEnv({ SCRO_GATE_ORIGIN: "https://gate.example.com" })
+      assert.strictEqual(httpsRemote.cookieFreeSession, false)
+
+      for (const badEnv of [
+        { SCRO_GATE_ORIGIN: "http://other.localhost:8444" },
+        { SCRO_GATE_ORIGIN: "http://sub.scro-gate.localhost:8444" },
+        { SCRO_GATE_ORIGIN: "http://127.0.0.1:8444" },
+        { SCRO_GATE_ORIGIN: "http://scro-gate.localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "false" },
+        { SCRO_GATE_ORIGIN: "https://gate.example.com", SCRO_GATE_COOKIE_FREE_SESSION: "true" },
+        { SCRO_GATE_ORIGIN: "http://scro-gate.localhost:8444", SCRO_GATE_COOKIE_FREE_SESSION: "yes" },
+      ]) {
+        assert.strictEqual((yield* Effect.flip(fromEnv(badEnv)))._tag, "InvalidWebConfig", JSON.stringify(badEnv))
+      }
+    }),
+  )
 })

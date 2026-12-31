@@ -1,0 +1,921 @@
+import { constants as fsConstants } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, assert, describe, it } from "@effect/vitest"
+import { Effect, Layer, Result, Schema } from "effect"
+import { ForwarderSystem, type OsUserInfo } from "../forwarder/setup"
+import { agentRecordPath, checkStoreDirEntry, type FileOwner, writeJsonAtomically, writeTextAtomically } from "../forwarder/store"
+import type { CommandResult } from "../gateway/setup"
+import { runCli } from "../run-cli"
+import { defaultLaptopPaths, hasForwarderServicesInstalled, hasLaptopServicesInstalled, type LaptopPaths } from "../system-services"
+import {
+  formatBlockedEndpoints,
+  LaptopConfigSchema,
+  LaptopLaunchConfigSchema,
+  readLaptopConfig,
+  readLaptopLaunchConfig,
+  validateLaptopPorts,
+  validateMagicDnsUiOrigin,
+  validateMagicDnsVaultOrigin,
+  validateTailnetIp,
+  validateUiOrigin,
+  validateVaultOrigin,
+} from "./store"
+import { laptopRootCustodyWarning, setupLaptop, LaptopSystem } from "./setup"
+import {
+  renderLaptopGateLaunchDaemon,
+  renderLaptopGateService,
+  renderLaptopGateSockets,
+  renderLaptopProxyLaunchDaemon,
+  renderLaptopProxyService,
+  renderLaptopProxySockets,
+  renderLaptopTmpfiles,
+  systemdEnvQuote,
+} from "./units"
+
+const tempDirs: Array<string> = []
+const makeTempDir = (prefix: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+const testLaptopPaths = (root: string, platform: "darwin" | "linux"): LaptopPaths => {
+  const user = platform === "darwin" ? "_scro" : "scro"
+  const baseDir = join(root, "base")
+  const installDir = join(root, "install")
+  const runDir = join(root, "run")
+  const tlsDir = join(baseDir, "tls")
+  const svcDir = join(root, "services")
+  const logDir = join(root, "logs")
+  return {
+    user,
+    baseDir,
+    installDir,
+    proxyBinaryPath: join(installDir, "scro-proxy"),
+    gateBinaryPath: join(installDir, "scro-gate"),
+    proxyDataDir: join(baseDir, "proxy"),
+    gateDataDir: join(baseDir, "gate"),
+    runDir,
+    gateSeamSocketPath: join(runDir, "gate.sock"),
+    proxyFetchSocketPath: join(runDir, "fetch.sock"),
+    configPath: join(baseDir, "laptop.json"),
+    launchConfigPath: join(baseDir, "laptop-launch.json"),
+    seamSecretPath: join(baseDir, "laptop-seam.secret"),
+    tlsDir,
+    vaultTlsCertPath: join(tlsDir, "vault.crt"),
+    vaultTlsKeyPath: join(tlsDir, "vault.key"),
+    uiTlsCertPath: join(tlsDir, "ui.crt"),
+    uiTlsKeyPath: join(tlsDir, "ui.key"),
+    ...(platform === "darwin"
+      ? {
+          logDir,
+          proxyLogPath: join(logDir, "proxy.log"),
+          gateLogPath: join(logDir, "gate.log"),
+          proxyServicePath: join(svcDir, "dev.scro.proxy.plist"),
+          gateServicePath: join(svcDir, "dev.scro.gate.plist"),
+        }
+      : {
+          proxyServicePath: join(svcDir, "scro-proxy.service"),
+          gateServicePath: join(svcDir, "scro-gate.service"),
+          proxyProxySocketUnitPath: join(svcDir, "scro-proxy-proxy.socket"),
+          proxyVaultSocketUnitPath: join(svcDir, "scro-proxy-vault.socket"),
+          proxyFetchSocketUnitPath: join(svcDir, "scro-proxy-fetch.socket"),
+          gateUiSocketUnitPath: join(svcDir, "scro-gate-ui.socket"),
+          gateSeamSocketUnitPath: join(svcDir, "scro-gate-seam.socket"),
+          tmpfilesPath: join(svcDir, "tmpfiles-scro.conf"),
+        }),
+  }
+}
+
+const makeTestLaptopSystem = (options: {
+  readonly platform?: "darwin" | "linux"
+  readonly euid?: number
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly users?: Readonly<Record<string, OsUserInfo>>
+  readonly tmutilFail?: boolean
+  readonly tmpfilesFail?: boolean
+  readonly resolvesLoopback?: boolean
+  readonly sourceCheckErr?: (srcPath: string) => string | undefined
+  readonly inspectSeamErr?: string
+}) => {
+  const platform = options.platform ?? "linux"
+  const root = makeTempDir("scro-laptop-sys-")
+  const paths = testLaptopPaths(root, platform)
+  const forwarderPaths = {
+    user: paths.user,
+    baseDir: paths.baseDir,
+    storeDir: join(paths.baseDir, "tokens"),
+    binaryPath: join(root, "bin", "scro"),
+    statusPath: join(paths.baseDir, "status.json"),
+    servicePath: join(root, "services", platform === "darwin" ? "dev.scro.forwarder.plist" : "scro-forwarder.service"),
+    ...(platform === "darwin" ? { logPath: join(root, "logs", "forwarder.log") } : {}),
+  }
+  const users = new Map<string, OsUserInfo>(Object.entries(options.users ?? {}))
+  const calls: Array<ReadonlyArray<string>> = []
+  const fileModes = new Map<string, number>()
+  const fileOwners = new Map<string, FileOwner>()
+  const dirModes = new Map<string, number>()
+  const dirOwners = new Map<string, FileOwner>()
+  const runningUnits = new Set<string>()
+  const tailscaleCertHosts: Array<string> = []
+
+  const layer = Layer.succeed(
+    LaptopSystem,
+    LaptopSystem.of({
+      platform,
+      paths,
+      forwarderPaths,
+      euid: () => options.euid ?? 0,
+      env: () => options.env ?? {},
+      execPath: () => join(root, "runtime-bun"),
+      run: (argv) => {
+        calls.push(argv)
+        if (argv[0] === "dscl" && argv[1] === "." && argv[2] === "-list") {
+          return Effect.succeed({ code: 0, stdout: "_foo 450\n", stderr: "" })
+        }
+        if (argv[0] === "sysadminctl" && argv[1] === "-addUser") {
+          users.set("_scro", { name: "_scro", group: "_scro", uid: 451, gid: 451, shell: "/usr/bin/false", home: "/var/empty" })
+        }
+        if (argv[0] === "useradd") {
+          users.set("scro", { name: "scro", group: "scro", uid: 499, gid: 499, shell: "/usr/sbin/nologin", home: "/nonexistent" })
+        }
+        if (argv[0] === "userdel" || (argv[0] === "dscl" && argv[2] === "-delete")) {
+          users.delete(paths.user)
+        }
+        if (argv[0] === "tmutil" && options.tmutilFail === true) {
+          return Effect.succeed({ code: 1, stdout: "", stderr: "tmutil unavailable" })
+        }
+        if (argv[0] === "systemd-tmpfiles" && options.tmpfilesFail === true) {
+          return Effect.succeed({ code: 127, stdout: "", stderr: "not found" })
+        }
+        if (argv[0] === "launchctl" && argv[1] === "bootout") {
+          runningUnits.delete(argv[2] ?? "")
+        }
+        if (argv[0] === "launchctl" && argv[1] === "print") {
+          return Effect.succeed(runningUnits.has(argv[2] ?? "") ? { code: 0, stdout: "state = running\n", stderr: "" } : { code: 113, stdout: "", stderr: "not found" })
+        }
+        if (argv[0] === "launchctl" && argv[1] === "bootstrap") {
+          runningUnits.add(argv[3] ?? "")
+        }
+        if (argv[0] === "systemctl" && argv[1] === "start" && argv[2] !== undefined) {
+          runningUnits.add(argv[2])
+        }
+        if (argv[0] === "systemctl" && argv[1] === "restart" && argv[2] !== undefined) {
+          runningUnits.add(argv[2])
+        }
+        if (argv[0] === "systemctl" && argv[1] === "stop") {
+          for (const unit of argv.slice(2)) runningUnits.delete(unit)
+        }
+        return Effect.succeed({ code: 0, stdout: "", stderr: "" })
+      },
+      lookupUser: (name) => Effect.succeed(users.get(name)),
+      checkSourceBinary: (srcPath) => Effect.succeed(options.sourceCheckErr?.(srcPath)),
+      readRegularNoFollow: (path) =>
+        Effect.try({
+          try: () => {
+            const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+            try {
+              return readFileSync(fd, "utf8")
+            } finally {
+              closeSync(fd)
+            }
+          },
+          catch: (error) => (error instanceof Error ? error.message : String(error)),
+        }),
+      inspectPrivateFile: (path, expectedOwner, expectedMode) => {
+        if (options.inspectSeamErr !== undefined) return Effect.fail(options.inspectSeamErr)
+        if (!existsSync(path)) return Effect.succeed(undefined)
+        const recordedOwner = fileOwners.get(path)
+        const recordedMode = fileModes.get(path)
+        if (recordedOwner !== undefined && (recordedOwner.uid !== expectedOwner.uid || recordedOwner.gid !== expectedOwner.gid)) {
+          return Effect.fail(`wrong owner on ${path}`)
+        }
+        if (recordedMode !== undefined && recordedMode !== expectedMode) {
+          return Effect.fail(`wrong mode on ${path}: ${recordedMode.toString(8)}`)
+        }
+        return Effect.succeed(readFileSync(path, "utf8"))
+      },
+      ensureRootDir: (dirPath) =>
+        Effect.sync(() => {
+          mkdirSync(dirPath, { recursive: true })
+          dirModes.set(dirPath, 0o755)
+          dirOwners.set(dirPath, { uid: 0, gid: 0 })
+        }),
+      copyBinary: (src, dest) =>
+        Effect.sync(() => {
+          mkdirSync(join(dest, ".."), { recursive: true })
+          writeFileSync(dest, readFileSync(src))
+          fileModes.set(dest, 0o755)
+          fileOwners.set(dest, { uid: 0, gid: 0 })
+          return true
+        }),
+      copyAsset: (src, dest, _targetUser, mode) =>
+        Effect.sync(() => {
+          mkdirSync(join(dest, ".."), { recursive: true })
+          writeFileSync(dest, readFileSync(src), { mode })
+          fileModes.set(dest, mode)
+          fileOwners.set(dest, { uid: 0, gid: 0 })
+          return true
+        }),
+      writeOwnedFile: (path, content, mode, owner) =>
+        Effect.tap(writeTextAtomically(path, content, mode), () =>
+          Effect.sync(() => {
+            fileModes.set(path, mode)
+            fileOwners.set(path, owner)
+          }),
+        ),
+      writeOwnedJson: (path, value, mode, owner) =>
+        Effect.tap(writeJsonAtomically(path, value, mode), () =>
+          Effect.sync(() => {
+            fileModes.set(path, mode)
+            fileOwners.set(path, owner)
+          }),
+        ),
+      writeRootFile: (path, content, mode) =>
+        Effect.tap(writeTextAtomically(path, content, mode), () =>
+          Effect.sync(() => {
+            fileModes.set(path, mode)
+            fileOwners.set(path, { uid: 0, gid: 0 })
+          }),
+        ),
+      readTextFile: (path) =>
+        Effect.sync(() => (existsSync(path) ? readFileSync(path, "utf8") : undefined)),
+      fileSha256: (path) =>
+        Effect.promise(async () => {
+          if (!existsSync(path)) return undefined
+          const { createHash } = await import("node:crypto")
+          return createHash("sha256").update(readFileSync(path)).digest("hex")
+        }),
+      chown: (path, uid, gid) =>
+        Effect.sync(() => {
+          fileOwners.set(path, { uid, gid })
+        }),
+      chmod: (path, mode) =>
+        Effect.sync(() => {
+          fileModes.set(path, mode)
+        }),
+      mkdirOwned: (dirPath, mode, owner) =>
+        Effect.sync(() => {
+          mkdirSync(dirPath, { recursive: true })
+          dirModes.set(dirPath, mode)
+          dirOwners.set(dirPath, owner)
+        }),
+      canBindIPv6: () => Effect.succeed(true),
+      issueTailscaleCert: (host) =>
+        Effect.sync(() => {
+          tailscaleCertHosts.push(host)
+          return {
+            certPem: `-----BEGIN CERTIFICATE-----\n${host}\n-----END CERTIFICATE-----\n`,
+            keyPem: `-----BEGIN PRIVATE KEY-----\n${host}-key\n-----END PRIVATE KEY-----\n`,
+          }
+        }),
+      resolvesLoopback: () => Effect.succeed(options.resolvesLoopback ?? true),
+      nowIso: () => "2026-12-31T12:00:00.000Z",
+    }),
+  )
+
+  return { root, paths, forwarderPaths, users, calls, fileModes, fileOwners, dirModes, dirOwners, tailscaleCertHosts, layer }
+}
+
+const makeBundle = (kind: "binary" | "entry", extraAsset?: string): string => {
+  const dir = makeTempDir("scro-laptop-bundle-")
+  writeFileSync(join(dir, "scro-proxy"), "proxy-binary-v1")
+  if (kind === "binary") {
+    writeFileSync(join(dir, "scro-gate"), "gate-binary-v1")
+  } else {
+    const serverDir = join(dir, "gate", "dist", "server")
+    mkdirSync(serverDir, { recursive: true })
+    writeFileSync(join(serverDir, "server.js"), "console.log('gate-v1')\n")
+    if (extraAsset !== undefined) {
+      const clientDir = join(dir, "gate", "dist", "client")
+      mkdirSync(clientDir, { recursive: true })
+      writeFileSync(join(clientDir, extraAsset), "asset-bytes")
+    }
+  }
+  return dir
+}
+
+const makeTlsFixtures = () => {
+  const dir = makeTempDir("scro-laptop-tls-")
+  const vaultCert = join(dir, "vault.crt")
+  const vaultKey = join(dir, "vault.key")
+  const uiCert = join(dir, "ui.crt")
+  const uiKey = join(dir, "ui.key")
+  writeFileSync(vaultCert, "-----BEGIN CERTIFICATE-----\nvault\n-----END CERTIFICATE-----\n")
+  writeFileSync(vaultKey, "-----BEGIN PRIVATE KEY-----\nvault-key\n-----END PRIVATE KEY-----\n")
+  writeFileSync(uiCert, "-----BEGIN CERTIFICATE-----\nui\n-----END CERTIFICATE-----\n")
+  writeFileSync(uiKey, "-----BEGIN PRIVATE KEY-----\nui-key\n-----END PRIVATE KEY-----\n")
+  return { dir, vaultCert, vaultKey, uiCert, uiKey }
+}
+
+describe("laptop deployment validation", () => {
+  it("validates vault origins matching D41 and rejects trailing dots", () => {
+    const ok = validateVaultOrigin("https://vault.example.com")
+    assert.isTrue(ok.ok)
+    if (ok.ok) {
+      assert.strictEqual(ok.origin, "https://vault.example.com")
+      assert.strictEqual(ok.host, "vault.example.com")
+      assert.strictEqual(ok.port, 443)
+    }
+    for (const bad of [
+      "",
+      "http://vault.example.com",
+      "https://localhost",
+      "https://localhost:8443",
+      "https://vault.localhost",
+      "https://127.0.0.1",
+      "https://100.64.0.1:8443",
+      "https://[::1]:8443",
+      "https://vault",
+      "https://vault.example.com.",
+      "https://user:pass@vault.example.com",
+      "https://vault.example.com/path",
+      "https://vault.example.com?x=1",
+      "https://vault.example.com?",
+      "https://vault.example.com#frag",
+    ]) {
+      const res = validateVaultOrigin(bad)
+      assert.isFalse(res.ok, `expected vault origin rejected: ${bad}`)
+    }
+  })
+
+  it("validates UI origins matching C3 and rejects trailing dots", () => {
+    assert.isTrue(validateUiOrigin("https://gate.example.com", "vault.example.com").ok)
+    for (const bad of [
+      "http://gate.example.com",
+      "https://vault.example.com",
+      "https://vault.example.com:8444",
+      "https://sub.vault.example.com",
+      "https://gate.example.com.",
+      "https://user@gate.example.com",
+      "https://gate.example.com/ui",
+      "https://gate.example.com?a=1",
+      "https://gate.example.com#top",
+    ]) {
+      const res = validateUiOrigin(bad, "vault.example.com")
+      assert.isFalse(res.ok, `expected UI origin rejected: ${bad}`)
+    }
+  })
+
+  it("validates MagicDNS vault and UI origins", () => {
+    assert.isTrue(validateMagicDnsVaultOrigin("https://laptop.example-tailnet.ts.net").ok)
+    assert.isTrue(validateMagicDnsVaultOrigin("https://laptop.example-tailnet.ts.net:8443").ok)
+    for (const bad of [
+      "https://ts.net",
+      "https://vault.example.com",
+      "http://laptop.example-tailnet.ts.net",
+      "https://laptop.example-tailnet.ts.net.",
+      "https://localhost",
+    ]) {
+      assert.isFalse(validateMagicDnsVaultOrigin(bad).ok, `expected rejected: ${bad}`)
+    }
+    assert.isTrue(validateMagicDnsUiOrigin("http://scro-gate.localhost:8444", 8444).ok)
+    for (const bad of [
+      "https://scro-gate.localhost:8444",
+      "http://scro-gate.localhost",
+      "http://scro-gate.localhost:9999",
+      "http://localhost:8444",
+      "http://other.localhost:8444",
+      "http://scro-gate.localhost:8444/path",
+    ]) {
+      assert.isFalse(validateMagicDnsUiOrigin(bad, 8444).ok, `expected rejected: ${bad}`)
+    }
+  })
+
+  it("validates distinct laptop ports and optional tailnet IP literals", () => {
+    assert.isTrue(validateLaptopPorts({ proxyPort: 8080, vaultPort: 8443, uiPort: 8444 }).ok)
+    assert.isTrue(validateLaptopPorts({ proxyPort: 8080, vaultPort: 443, uiPort: 8444 }).ok)
+    assert.isFalse(validateLaptopPorts({ proxyPort: 443, vaultPort: 8443, uiPort: 8444 }).ok)
+    assert.isFalse(validateLaptopPorts({ proxyPort: 8080, vaultPort: 8080, uiPort: 8444 }).ok)
+    assert.isFalse(validateLaptopPorts({ proxyPort: 8080, vaultPort: 443, uiPort: 443 }).ok)
+    assert.isTrue(validateTailnetIp("100.100.100.5").ok)
+    assert.isTrue(validateTailnetIp("fd7a:115c:a1e0::1").ok)
+    for (const bad of ["", "tailnet.example.com", "127.0.0.1", "0.0.0.0", "::1", "::", "::ffff:127.0.0.1", "fe80::1%en0"]) {
+      assert.isFalse(validateTailnetIp(bad).ok)
+    }
+    assert.strictEqual(
+      formatBlockedEndpoints({ vaultPort: 8443, uiPort: 8444, tailnetIp: "fd7a:115c:a1e0::1" }),
+      "127.0.0.1:8443,[::1]:8443,127.0.0.1:8444,[::1]:8444,[fd7a:115c:a1e0::1]:8443,[fd7a:115c:a1e0::1]:8444",
+    )
+  })
+})
+
+describe("laptop deployment unit renderers", () => {
+  it("quotes systemd Environment= values without doubling dollar signs and renders tmpfiles", () => {
+    assert.strictEqual(systemdEnvQuote("FOO=bar$baz"), '"FOO=bar$baz"')
+    assert.strictEqual(systemdEnvQuote("FOO=hello $world"), '"FOO=hello $world"')
+    assert.strictEqual(systemdEnvQuote("FOO=100%"), '"FOO=100%%"')
+    assert.strictEqual(
+      renderLaptopTmpfiles({ runDir: "/run/scro", user: "scro", group: "scro" }),
+      "d /run/scro 0700 scro scro -\n",
+    )
+  })
+
+  it("renders hardened Linux systemd socket and service units with serve arg, Service=, and FreeBind=yes", () => {
+    const proxySockets = renderLaptopProxySockets({
+      user: "scro",
+      group: "scro",
+      proxyPort: 8080,
+      vaultPort: 8443,
+      fetchSocketPath: "/run/scro/fetch.sock",
+      tailnetIp: "100.64.0.10",
+    })
+    assert.include(proxySockets.proxy.content, "Service=scro-proxy.service")
+    assert.notInclude(proxySockets.proxy.content, "FreeBind=yes")
+    assert.include(proxySockets.vault.content, "Service=scro-proxy.service")
+    assert.include(proxySockets.vault.content, "FreeBind=yes")
+    assert.include(proxySockets.vault.content, "ListenStream=100.64.0.10:8443")
+    assert.include(proxySockets.fetch.content, "Service=scro-proxy.service")
+
+    const proxySvc = renderLaptopProxyService({
+      user: "scro",
+      group: "scro",
+      proxyBinaryPath: "/opt/scro/laptop/scro-proxy",
+      proxyDataDir: "/var/lib/scro/proxy",
+      runDir: "/run/scro",
+      gateSeamSocketPath: "/run/scro/gate.sock",
+      proxyFetchSocketPath: "/run/scro/fetch.sock",
+      seamSecretPath: "/var/lib/scro/laptop-seam.secret",
+      vaultTlsCertPath: "/var/lib/scro/tls/vault.crt",
+      vaultTlsKeyPath: "/var/lib/scro/tls/vault.key",
+      vaultOrigin: "https://vault.example.com",
+      uiOrigin: "https://gate.example.com",
+      proxyPort: 8080,
+      vaultPort: 8443,
+      uiPort: 8444,
+      tailnetIp: "100.64.0.10",
+    })
+    assert.include(proxySvc, "ExecStart=/opt/scro/laptop/scro-proxy serve")
+    assert.include(proxySvc, "SCRO_PROXY_BLOCKED_ENDPOINTS=127.0.0.1:8443,[::1]:8443,127.0.0.1:8444,[::1]:8444,100.64.0.10:8443,100.64.0.10:8444")
+    assert.include(proxySvc, "LimitCORE=0")
+
+    // MagicDNS gate sockets stay loopback-only even when tailnetIp is given.
+    const magicGateSockets = renderLaptopGateSockets({
+      user: "scro",
+      group: "scro",
+      uiPort: 8444,
+      seamSocketPath: "/run/scro/gate.sock",
+      mode: "magicdns",
+      tailnetIp: "100.64.0.10",
+    })
+    assert.include(magicGateSockets.ui.content, "Service=scro-gate.service")
+    assert.notInclude(magicGateSockets.ui.content, "100.64.0.10")
+    assert.notInclude(magicGateSockets.ui.content, "FreeBind=yes")
+    assert.include(magicGateSockets.seam.content, "Service=scro-gate.service")
+
+    const magicGateSvc = renderLaptopGateService({
+      user: "scro",
+      group: "scro",
+      gateBinaryPath: "/opt/scro/laptop/scro-gate",
+      gateDataDir: "/var/lib/scro/gate",
+      runDir: "/run/scro",
+      gateSeamSocketPath: "/run/scro/gate.sock",
+      proxyFetchSocketPath: "/run/scro/fetch.sock",
+      seamSecretPath: "/var/lib/scro/laptop-seam.secret",
+      uiTlsCertPath: "/var/lib/scro/tls/ui.crt",
+      uiTlsKeyPath: "/var/lib/scro/tls/ui.key",
+      vaultOrigin: "https://laptop.example-tailnet.ts.net",
+      uiOrigin: "http://scro-gate.localhost:8444",
+      uiPort: 8444,
+      mode: "magicdns",
+    })
+    assert.include(magicGateSvc, "SCRO_GATE_COOKIE_FREE_SESSION=true")
+    assert.include(magicGateSvc, "SCRO_GATE_UI_ONLY=true")
+    assert.include(magicGateSvc, "SCRO_GATE_TRUST_PROXY=false")
+    assert.notInclude(magicGateSvc, "SCRO_GATE_TLS_CERT")
+    assert.notInclude(magicGateSvc, "SCRO_GATE_TLS_KEY")
+  })
+
+  it("renders macOS LaunchDaemon plists with serve arg, HOST/PORT, and SCRO_PROXY_PROXY_ADDR", () => {
+    const proxyPlist = renderLaptopProxyLaunchDaemon({
+      user: "_scro",
+      group: "_scro",
+      proxyBinaryPath: "/Library/Application Support/scro/laptop/scro-proxy",
+      proxyDataDir: "/Library/Application Support/scro/proxy",
+      runDir: "/Library/Application Support/scro/run",
+      gateSeamSocketPath: "/Library/Application Support/scro/run/gate.sock",
+      proxyFetchSocketPath: "/Library/Application Support/scro/run/fetch.sock",
+      seamSecretPath: "/Library/Application Support/scro/laptop-seam.secret",
+      vaultTlsCertPath: "/Library/Application Support/scro/tls/vault.crt",
+      vaultTlsKeyPath: "/Library/Application Support/scro/tls/vault.key",
+      vaultOrigin: "https://vault.example.com",
+      uiOrigin: "https://gate.example.com",
+      proxyPort: 8080,
+      vaultPort: 8443,
+      uiPort: 8444,
+      logPath: "/Library/Logs/scro/proxy.log",
+    })
+    assert.include(proxyPlist, "<string>serve</string>")
+    assert.include(proxyPlist, "<key>SCRO_PROXY_PROXY_ADDR</key>")
+    assert.include(proxyPlist, "<string>127.0.0.1:8080</string>")
+    assert.include(proxyPlist, "<key>SCRO_PROXY_VAULT_ADDR</key>")
+    assert.include(proxyPlist, "<string>127.0.0.1:8443</string>")
+
+    const gatePlist = renderLaptopGateLaunchDaemon({
+      user: "_scro",
+      group: "_scro",
+      gateBinaryPath: "/usr/local/bin/node",
+      gateArgs: ["/Library/Application Support/scro/laptop/gate/dist/server/server.js"],
+      gateDataDir: "/Library/Application Support/scro/gate",
+      runDir: "/Library/Application Support/scro/run",
+      gateSeamSocketPath: "/Library/Application Support/scro/run/gate.sock",
+      proxyFetchSocketPath: "/Library/Application Support/scro/run/fetch.sock",
+      seamSecretPath: "/Library/Application Support/scro/laptop-seam.secret",
+      uiTlsCertPath: "/Library/Application Support/scro/tls/ui.crt",
+      uiTlsKeyPath: "/Library/Application Support/scro/tls/ui.key",
+      vaultOrigin: "https://vault.example.com",
+      uiOrigin: "https://gate.example.com",
+      uiPort: 8444,
+      logPath: "/Library/Logs/scro/gate.log",
+    })
+    assert.include(gatePlist, "<key>HOST</key>")
+    assert.include(gatePlist, "<string>127.0.0.1</string>")
+    assert.include(gatePlist, "<key>PORT</key>")
+    assert.include(gatePlist, "<string>8444</string>")
+  })
+})
+
+describe("setupLaptop lifecycle", () => {
+  it.effect("refuses non-root, confined sessions, macOS port 443/tailnet-ip, symlink TLS, and entry bundles without --gate-runtime", () =>
+    Effect.gen(function* () {
+      const bundle = makeBundle("binary")
+      const entryBundle = makeBundle("entry")
+      const tls = makeTlsFixtures()
+      const baseUsers = { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } }
+
+      const nonRoot = makeTestLaptopSystem({ platform: "linux", euid: 1000, users: baseUsers })
+      const nonRootRes = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle, vaultOrigin: "https://vault.example.com", uiOrigin: "https://gate.example.com",
+          vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(nonRoot.layer)),
+      )
+      assert.isTrue(Result.isFailure(nonRootRes))
+
+      const confined = makeTestLaptopSystem({ platform: "linux", env: { SCRO_CONFINEMENT_ACTIVE: "1" }, users: baseUsers })
+      const confinedRes = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle, vaultOrigin: "https://vault.example.com", uiOrigin: "https://gate.example.com",
+          vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(confined.layer)),
+      )
+      assert.isTrue(Result.isFailure(confinedRes))
+
+      // macOS rejects port 443 and --tailnet-ip until launchd multi-socket activation is wired.
+      const macSys = makeTestLaptopSystem({ platform: "darwin", users: baseUsers })
+      const mac443 = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle, vaultOrigin: "https://vault.example.com", uiOrigin: "https://gate.example.com",
+          vaultPort: 443, vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(macSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(mac443))
+
+      const macTailnet = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle, vaultOrigin: "https://vault.example.com", uiOrigin: "https://gate.example.com",
+          tailnetIp: "100.64.0.9", vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(macSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(macTailnet))
+
+      // Entry bundle requires explicit --gate-runtime.
+      const linuxSys = makeTestLaptopSystem({ platform: "linux", users: baseUsers })
+      const noRuntime = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle: entryBundle, vaultOrigin: "https://vault.example.com", uiOrigin: "https://gate.example.com",
+          vaultTlsCert: tls.vaultCert, vaultTlsKey: tls.vaultKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(linuxSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(noRuntime))
+      if (Result.isFailure(noRuntime)) assert.include(noRuntime.failure.message, "--gate-runtime")
+
+      // Symlink TLS key rejected (O_NOFOLLOW).
+      const linkKey = join(tls.dir, "vault-link.key")
+      symlinkSync(tls.vaultKey, linkKey)
+      const symRes = yield* Effect.result(
+        setupLaptop({
+          user: "alice", bundle, vaultOrigin: "https://vault.example.com", uiOrigin: "https://gate.example.com",
+          vaultTlsCert: tls.vaultCert, vaultTlsKey: linkKey, uiTlsCert: tls.uiCert, uiTlsKey: tls.uiKey,
+          upgrade: false, remove: false, purgeData: false,
+        }).pipe(Effect.provide(linuxSys.layer)),
+      )
+      assert.isTrue(Result.isFailure(symRes))
+    }),
+  )
+
+  it.effect("installs with tmpfiles, restarts on Linux --upgrade, preserves seam secret and ca_path, and keeps OS user without --purge-data", () =>
+    Effect.gen(function* () {
+      const bundleV1 = makeBundle("binary")
+      const bundleV2 = makeBundle("binary")
+      writeFileSync(join(bundleV2, "scro-proxy"), "proxy-binary-v2")
+      const tls = makeTlsFixtures()
+      const sys = makeTestLaptopSystem({
+        platform: "linux",
+        tmpfilesFail: false,
+        users: { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } },
+      })
+
+      const installed = yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        caPath: "/etc/scro/public-ca.pem",
+        vaultTlsCert: tls.vaultCert,
+        vaultTlsKey: tls.vaultKey,
+        uiTlsCert: tls.uiCert,
+        uiTlsKey: tls.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+
+      assert.strictEqual(installed.action, "installed")
+      assert.include(installed.warnings, laptopRootCustodyWarning)
+      assert.isTrue(sys.paths.tmpfilesPath !== undefined && existsSync(sys.paths.tmpfilesPath))
+      if (sys.paths.tmpfilesPath !== undefined) {
+        assert.include(readFileSync(sys.paths.tmpfilesPath, "utf8"), `d ${sys.paths.runDir} 0700 scro scro -`)
+      }
+      assert.isTrue(sys.calls.some((c) => c[0] === "systemd-tmpfiles" && c[1] === "--create"))
+      assert.isTrue(yield* Effect.promise(() => hasLaptopServicesInstalled(sys.paths)))
+
+      const secretV1 = readFileSync(sys.paths.seamSecretPath, "utf8")
+      const cfgV1 = yield* Effect.promise(() => readLaptopConfig(sys.paths.configPath))
+      assert.isTrue(cfgV1 !== undefined && Result.isSuccess(Schema.decodeUnknownResult(LaptopConfigSchema)(cfgV1)))
+
+      // Upgrade restarts both services and preserves seam secret + ca_path.
+      sys.calls.length = 0
+      const upgraded = yield* setupLaptop({
+        bundle: bundleV2,
+        upgrade: true,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+      assert.strictEqual(upgraded.action, "upgraded")
+      assert.strictEqual(readFileSync(sys.paths.seamSecretPath, "utf8"), secretV1)
+      assert.isTrue(sys.calls.some((c) => c[0] === "systemctl" && c[1] === "restart" && c[2] === "scro-gate.service"))
+      assert.isTrue(sys.calls.some((c) => c[0] === "systemctl" && c[1] === "restart" && c[2] === "scro-proxy.service"))
+      const launchV2 = yield* Effect.promise(() => readLaptopLaunchConfig(sys.paths.launchConfigPath))
+      assert.strictEqual(launchV2?.ca_path, "/etc/scro/public-ca.pem")
+      assert.isTrue(launchV2 !== undefined && Result.isSuccess(Schema.decodeUnknownResult(LaptopLaunchConfigSchema)(launchV2)))
+
+      // --remove without --purge-data keeps OS user `scro` even when no forwarder exists!
+      const rmKeepData = yield* setupLaptop({
+        upgrade: false,
+        remove: true,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+      assert.strictEqual(rmKeepData.action, "removed")
+      assert.isTrue(sys.users.has("scro"))
+      assert.include(rmKeepData.lines.join("\n"), "vault and gate data directories are kept")
+      assert.isTrue(sys.paths.tmpfilesPath === undefined || !existsSync(sys.paths.tmpfilesPath))
+      assert.isTrue(existsSync(sys.paths.proxyDataDir))
+      assert.isTrue(existsSync(sys.paths.gateDataDir))
+
+      // --remove --purge-data when forwarder exists still keeps OS user.
+      mkdirSync(sys.forwarderPaths.storeDir, { recursive: true })
+      assert.isTrue(yield* Effect.promise(() => hasForwarderServicesInstalled(sys.forwarderPaths)))
+      const rmWithFw = yield* setupLaptop({
+        upgrade: false,
+        remove: true,
+        purgeData: true,
+      }).pipe(Effect.provide(sys.layer))
+      assert.isTrue(sys.users.has("scro"))
+      assert.include(rmWithFw.lines.join("\n"), "token forwarder is still installed")
+      assert.isFalse(existsSync(sys.paths.proxyDataDir))
+
+      // --remove --purge-data without forwarder deletes OS user.
+      rmSync(sys.forwarderPaths.storeDir, { recursive: true, force: true })
+      yield* setupLaptop({
+        upgrade: false,
+        remove: true,
+        purgeData: true,
+      }).pipe(Effect.provide(sys.layer))
+      assert.isFalse(sys.users.has("scro"))
+    }),
+  )
+
+  it.effect("supports --magicdns mode with tailscale cert staging, cookie-free loopback UI, and /etc/hosts warning", () =>
+    Effect.gen(function* () {
+      const bundle = makeBundle("binary")
+      const sys = makeTestLaptopSystem({
+        platform: "linux",
+        resolvesLoopback: false,
+        users: { alice: { name: "alice", group: "alice", uid: 1000, gid: 1000, home: "/home/alice" } },
+      })
+
+      const installed = yield* setupLaptop({
+        user: "alice",
+        bundle,
+        magicDns: true,
+        vaultOrigin: "https://laptop.example-tailnet.ts.net:8443",
+        tailnetIp: "100.64.0.42",
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+
+      assert.strictEqual(installed.action, "installed")
+      assert.deepStrictEqual(sys.tailscaleCertHosts, ["laptop.example-tailnet.ts.net"])
+      assert.strictEqual(sys.fileModes.get(sys.paths.vaultTlsKeyPath), 0o600)
+      assert.isFalse(existsSync(sys.paths.uiTlsKeyPath))
+      assert.isTrue(installed.warnings.some((w) => w.includes("/etc/hosts") && w.includes("scro-gate.localhost")))
+
+      const cfg = yield* Effect.promise(() => readLaptopConfig(sys.paths.configPath))
+      assert.strictEqual(cfg?.mode, "magicdns")
+      assert.strictEqual(cfg?.ui_origin, "http://scro-gate.localhost:8444")
+      const launch = yield* Effect.promise(() => readLaptopLaunchConfig(sys.paths.launchConfigPath))
+      assert.strictEqual(launch?.mode, "magicdns")
+      assert.strictEqual(launch?.ui_origin, "http://scro-gate.localhost:8444")
+
+      const gateUnit = readFileSync(sys.paths.gateServicePath, "utf8")
+      assert.include(gateUnit, "SCRO_GATE_COOKIE_FREE_SESSION=true")
+      assert.notInclude(gateUnit, "SCRO_GATE_TLS_CERT")
+      const gateUiSocket = readFileSync(sys.paths.gateUiSocketUnitPath ?? "", "utf8")
+      assert.notInclude(gateUiSocket, "100.64.0.42")
+    }),
+  )
+
+  it.effect("replaces gate/dist cleanly with 0644 assets on macOS entry bundle upgrade", () =>
+    Effect.gen(function* () {
+      const bundleV1 = makeBundle("entry", "old.js")
+      const bundleV2 = makeBundle("entry", "new.js")
+      const tls = makeTlsFixtures()
+      const sys = makeTestLaptopSystem({
+        platform: "darwin",
+        tmutilFail: true,
+        users: { alice: { name: "alice", group: "staff", uid: 501, gid: 20, home: join(tmpdir(), "scro-laptop-alice-home") } },
+      })
+
+      yield* setupLaptop({
+        user: "alice",
+        bundle: bundleV1,
+        gateRuntime: "/usr/local/bin/node",
+        vaultOrigin: "https://vault.example.com:8443",
+        uiOrigin: "https://gate.example.com:8444",
+        vaultTlsCert: tls.vaultCert,
+        vaultTlsKey: tls.vaultKey,
+        uiTlsCert: tls.uiCert,
+        uiTlsKey: tls.uiKey,
+        upgrade: false,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+
+      const oldAsset = join(sys.paths.installDir, "gate", "dist", "client", "old.js")
+      const newAsset = join(sys.paths.installDir, "gate", "dist", "client", "new.js")
+      assert.isTrue(existsSync(oldAsset))
+      assert.isTrue([...sys.fileModes.entries()].some(([p, m]) => p.endsWith("/client/old.js") && m === 0o644))
+
+      yield* setupLaptop({
+        bundle: bundleV2,
+        gateRuntime: "/usr/local/bin/node",
+        upgrade: true,
+        remove: false,
+        purgeData: false,
+      }).pipe(Effect.provide(sys.layer))
+
+      assert.isFalse(existsSync(oldAsset))
+      assert.isTrue(existsSync(newAsset))
+      assert.isTrue([...sys.fileModes.entries()].some(([p, m]) => p.endsWith("/client/new.js") && m === 0o644))
+    }),
+  )
+})
+
+describe("setupForwarder --remove preserves shared OS user when laptop services exist", () => {
+  const makeForwarderTestLayer = (platform: "darwin" | "linux", withLaptop: boolean) => {
+    const root = makeTempDir("scro-shared-fw-")
+    const user = platform === "darwin" ? "_scro" : "scro"
+    const baseDir = join(root, "base")
+    const storeDir = join(baseDir, "tokens")
+    const svcDir = join(root, "services")
+    const logDir = join(root, "logs")
+    const paths = {
+      user,
+      baseDir,
+      storeDir,
+      binaryPath: join(root, "bin", "scro"),
+      statusPath: join(baseDir, "status.json"),
+      servicePath: join(svcDir, platform === "darwin" ? "dev.scro.forwarder.plist" : "scro-forwarder.service"),
+      ...(platform === "darwin" ? { logPath: join(logDir, "forwarder.log") } : {}),
+    }
+    const laptopPaths = testLaptopPaths(root, platform)
+    mkdirSync(storeDir, { recursive: true, mode: 0o700 })
+    mkdirSync(svcDir, { recursive: true })
+    writeFileSync(paths.servicePath, "svc")
+    if (withLaptop) {
+      writeFileSync(laptopPaths.configPath, JSON.stringify({ version: 1 }))
+    }
+    const users = new Map<string, OsUserInfo>([
+      ["agent", { name: "agent", group: "agent", uid: 1001, gid: 1001, home: makeTempDir("scro-shared-home-") }],
+      [user, { name: user, group: user, uid: 450, gid: 450, shell: "/usr/bin/false", home: "/var/empty" }],
+    ])
+    const realOwner = {
+      uid: typeof process.getuid === "function" ? process.getuid() : 0,
+      gid: typeof process.getgid === "function" ? process.getgid() : 0,
+    }
+    const layer = Layer.succeed(
+      ForwarderSystem,
+      ForwarderSystem.of({
+        platform,
+        paths,
+        laptopPaths,
+        uid: () => 0,
+        execPath: () => join(root, "src-scro"),
+        isCompiledBinary: () => true,
+        run: (argv): Effect.Effect<CommandResult> => {
+          if (argv[0] === "sudo") return Effect.succeed({ code: 1, stdout: "", stderr: "User is not allowed to run sudo" })
+          if (argv[0] === "userdel" || (argv[0] === "dscl" && argv[2] === "-delete")) users.delete(user)
+          if (argv[0] === "launchctl" && argv[1] === "print") return Effect.succeed({ code: 113, stdout: "", stderr: "not found" })
+          return Effect.succeed({ code: 0, stdout: "", stderr: "" })
+        },
+        lookupUser: (name) => Effect.succeed(users.get(name)),
+        checkRootPath: () => Effect.succeed(undefined),
+        checkProtectedStore: () => Effect.promise(() => checkStoreDirEntry(storeDir, realOwner)),
+        listPrivateRecords: () => Effect.succeed([]),
+        checkSourceBinary: () => Effect.succeed(undefined),
+        ensureRootDir: (dirPath) => Effect.sync(() => { mkdirSync(dirPath, { recursive: true }) }),
+        copyBinary: () => Effect.succeed(false),
+        writeStoreJson: writeJsonAtomically,
+        writeRootFile: writeTextAtomically,
+        runUserHome: () => Effect.fail({ outcome: "refused", message: "unused" }),
+        chown: () => Effect.succeed(undefined),
+        chmod: () => Effect.succeed(undefined),
+        isServiceRunning: () => Effect.succeed(false),
+        waitForStart: () => Effect.succeed({ started: true }),
+        fetchSetupLines: () => Effect.succeed(undefined),
+        sudoUser: () => undefined,
+        readSystemFile: () => Effect.succeed(undefined),
+        tokenStatus: () => Effect.succeed("unknown"),
+      }),
+    )
+    return { paths, laptopPaths, users, layer }
+  }
+
+  it.effect("preserves _scro/scro and shared baseDir when laptop services exist, deletes otherwise", () =>
+    Effect.gen(function* () {
+      const withLaptop = makeForwarderTestLayer("darwin", true)
+      yield* writeJsonAtomically(agentRecordPath(withLaptop.paths.storeDir, "box1-claude"), {
+        agent_id: "box1-claude",
+        proxy_host: "vault.example.com",
+        proxy_port: 8080,
+        token: "tok_test",
+        ca_pem: "pem",
+        secret_sha256: "a".repeat(64),
+        user: "agent",
+      }, 0o600)
+      const kept = yield* runCli(
+        { url: "http://127.0.0.1:9", forwarderSystem: withLaptop.layer },
+        "setup",
+        "forwarder",
+        "--user",
+        "agent",
+        "--remove",
+      )
+      assert.strictEqual(kept.code, 0, kept.err.join("\n"))
+      assert.isTrue(withLaptop.users.has("_scro"))
+      assert.isTrue(existsSync(withLaptop.paths.baseDir))
+      assert.isFalse(existsSync(withLaptop.paths.storeDir))
+      assert.include(kept.out.join("\n"), "Kept OS user _scro")
+      assert.include(kept.out.join("\n"), "laptop deployment services are still installed")
+
+      const withoutLaptop = makeForwarderTestLayer("linux", false)
+      yield* writeJsonAtomically(agentRecordPath(withoutLaptop.paths.storeDir, "box1-claude"), {
+        agent_id: "box1-claude",
+        proxy_host: "vault.example.com",
+        proxy_port: 8080,
+        token: "tok_test",
+        ca_pem: "pem",
+        secret_sha256: "a".repeat(64),
+        user: "agent",
+      }, 0o600)
+      const deleted = yield* runCli(
+        { url: "http://127.0.0.1:9", forwarderSystem: withoutLaptop.layer },
+        "setup",
+        "forwarder",
+        "--user",
+        "agent",
+        "--remove",
+      )
+      assert.strictEqual(deleted.code, 0, deleted.err.join("\n"))
+      assert.isFalse(withoutLaptop.users.has("scro"))
+      assert.include(deleted.out.join("\n"), "and OS user scro.")
+      assert.strictEqual(defaultLaptopPaths("linux").tmpfilesPath, "/etc/tmpfiles.d/scro.conf")
+    }),
+  )
+})

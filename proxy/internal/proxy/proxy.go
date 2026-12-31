@@ -309,7 +309,8 @@ type Proxy struct {
 	sessions *sessionTracker
 
 	// retries serves connections kept open after a 407 (D128).
-	retries *retryListener
+	retries     *retryListener
+	retriesOnce sync.Once
 
 	mu          sync.Mutex
 	conns       map[net.Conn]struct{}
@@ -587,7 +588,7 @@ func (p *Proxy) Serve(l net.Listener) error {
 			NextProtos:     []string{"http/1.1", "h2"},
 		})
 	}
-	go p.srv.Serve(p.retries)
+	p.retriesOnce.Do(func() { go p.srv.Serve(p.retries) })
 	return p.srv.Serve(l)
 }
 

@@ -125,6 +125,14 @@ export interface WebConfigValues {
    */
   readonly trustProxy?: boolean
   /**
+   * Whether browser sessions use header transport (`X-Scro-Session` /
+   * `X-Scro-SignIn`, zero cookies) instead of `Cookie` / `Set-Cookie`
+   * (`SCRO_GATE_COOKIE_FREE_SESSION`). Defaults to `true` when `origin` is
+   * `http://scro-gate.localhost[:PORT]`, `false` otherwise. Requires R21
+   * enforced mode (`enforcementGeneration >= 1`).
+   */
+  readonly cookieFreeSession?: boolean
+  /**
    * The credential read-through fetches read with while the policy maps no
    * credential (D185). Unset, they read with the one credential with the
    * GitHub gate the proxy process holds (C149,
@@ -351,6 +359,7 @@ export class WebConfig extends Context.Service<
     readonly sessionIdleMillis: number
     readonly uiOnly: boolean
     readonly trustProxy: boolean
+    readonly cookieFreeSession: boolean
   }
 >()("@scro/web/server/config/WebConfig") {
   static readonly make = (values: WebConfigValues) =>
@@ -360,9 +369,23 @@ export class WebConfig extends Context.Service<
         catch: () => new InvalidWebConfig({ message: `SCRO_GATE_ORIGIN is not a URL: ${values.origin}` }),
       })
       const { hostname } = url
-      const localhost = hostname === "localhost"
-      if (!localhost && url.protocol !== "https:") {
+      const lowerHostname = hostname.toLowerCase()
+      const localhost = lowerHostname === "localhost"
+      const magicDnsLocalhost = lowerHostname === "scro-gate.localhost"
+      if (!localhost && !magicDnsLocalhost && url.protocol !== "https:") {
         return yield* new InvalidWebConfig({ message: "SCRO_GATE_ORIGIN must use https outside localhost" })
+      }
+      const isHttpMagicDnsLocalhost = magicDnsLocalhost && url.protocol === "http:"
+      const cookieFreeSession = values.cookieFreeSession ?? isHttpMagicDnsLocalhost
+      if (isHttpMagicDnsLocalhost && values.cookieFreeSession === false) {
+        return yield* new InvalidWebConfig({
+          message: "SCRO_GATE_COOKIE_FREE_SESSION cannot be false on http://scro-gate.localhost",
+        })
+      }
+      if (values.cookieFreeSession === true && !localhost && !magicDnsLocalhost && url.protocol === "https:") {
+        return yield* new InvalidWebConfig({
+          message: "SCRO_GATE_COOKIE_FREE_SESSION cannot be true on a non-loopback https origin",
+        })
       }
       if (values.brokerFetch !== undefined && values.brokerFetchUrl !== undefined) {
         return yield* new InvalidWebConfig({
@@ -431,10 +454,11 @@ export class WebConfig extends Context.Service<
       return WebConfig.of({
         ...values,
         origin: url.origin,
-        secureCookies: !localhost,
+        secureCookies: !localhost && !isHttpMagicDnsLocalhost,
         sessionIdleMillis,
         uiOnly,
         trustProxy,
+        cookieFreeSession,
         ...(brokerFetch === undefined ? {} : { brokerFetch }),
         ...(brokerFetchUrl === undefined ? {} : { brokerFetchUrl }),
         ...(relay === undefined ? {} : { pushRelayUrl: `${relay.origin}${relay.pathname.replace(/\/+$/, "")}` }),
@@ -484,6 +508,10 @@ export class WebConfig extends Context.Service<
       const seamSocket = yield* Config.option(Config.String("SCRO_GATE_SEAM_SOCKET"))
       const uiOnly = yield* parseBooleanOption("SCRO_GATE_UI_ONLY", yield* Config.option(Config.String("SCRO_GATE_UI_ONLY")))
       const trustProxy = yield* parseBooleanOption("SCRO_GATE_TRUST_PROXY", yield* Config.option(Config.String("SCRO_GATE_TRUST_PROXY")))
+      const cookieFreeSession = yield* parseBooleanOption(
+        "SCRO_GATE_COOKIE_FREE_SESSION",
+        yield* Config.option(Config.String("SCRO_GATE_COOKIE_FREE_SESSION")),
+      )
       const tls = yield* loadTlsConfig
       // Empty is unset: compose passes `${SCRO_GATE_PROXY_CREDENTIAL_ID:-}` from a .env that names none (C149).
       const brokerCredentialId = Option.filter(yield* Config.option(Config.String("SCRO_GATE_PROXY_CREDENTIAL_ID")), (id) => id !== "")
@@ -520,6 +548,7 @@ export class WebConfig extends Context.Service<
         ...Option.match(seamSocket, { onNone: () => ({}), onSome: (path) => ({ seamSocket: path }) }),
         ...(uiOnly === undefined ? {} : { uiOnly }),
         ...(trustProxy === undefined ? {} : { trustProxy }),
+        ...(cookieFreeSession === undefined ? {} : { cookieFreeSession }),
         ...Option.match(tls, { onNone: () => ({}), onSome: (t) => ({ tls: t }) }),
         ...Option.match(brokerCredentialId, { onNone: () => ({}), onSome: (id) => ({ brokerCredentialId: id }) }),
         ...Option.match(vaultUrl, { onNone: () => ({}), onSome: (url) => ({ vaultUrl: url }) }),

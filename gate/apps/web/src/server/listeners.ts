@@ -7,7 +7,7 @@
  * (returning `404` on `/v1` and `/v1/*` before static middleware or routing)
  * and optional native TLS 1.3.
  */
-import { chmodSync, lstatSync, unlinkSync } from "node:fs"
+import { chmodSync, fstatSync, lstatSync, unlinkSync } from "node:fs"
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http"
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https"
 import { dirname, posix } from "node:path"
@@ -18,6 +18,123 @@ import { verifyPrivateDir, verifyPrivateSocket } from "./fetch-listener"
 const hstsHeaderName = "strict-transport-security"
 const hstsHeaderValue = "max-age=31536000"
 const defaultCloseGraceMillis = 5_000
+const maxActivatedFds = 16
+const systemdActivationEnvVars = [
+  "SCRO_SOCKET_ACTIVATED",
+  "LISTEN_PID",
+  "LISTEN_FDS",
+  "LISTEN_FDNAMES",
+] as const
+
+export interface SystemdActivatedFds {
+  readonly uiFds: ReadonlyArray<number>
+  readonly seamFd?: number
+}
+
+export interface ResolveSystemdActivatedFdsOptions {
+  readonly requireSeam?: boolean
+}
+
+const assertSocketFd = (fd: number, label: string): void => {
+  if (!Number.isInteger(fd) || fd < 0) {
+    throw new Error(`SCRO_SOCKET_ACTIVATED=1 invalid file descriptor ${fd} for "${label}"`)
+  }
+  let stat
+  try {
+    stat = fstatSync(fd)
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    throw new Error(`SCRO_SOCKET_ACTIVATED=1 fd ${fd} ("${label}") cannot be inspected: ${detail}`, { cause })
+  }
+  if (!stat.isSocket()) {
+    throw new Error(`SCRO_SOCKET_ACTIVATED=1 fd ${fd} ("${label}") is not a socket`)
+  }
+}
+
+/**
+ * Parses systemd named multi-socket activation (`SCRO_SOCKET_ACTIVATED=1`,
+ * `LISTEN_PID`, `LISTEN_FDS`, `LISTEN_FDNAMES`). Allowed fd names are `"ui"`
+ * and `"seam"`. Always deletes the four activation env vars from `env` when
+ * `SCRO_SOCKET_ACTIVATED=1` is present so child processes never inherit them.
+ * Returns `undefined` when `SCRO_SOCKET_ACTIVATED` is not `"1"`; otherwise
+ * validates strictly and throws (fail closed) on any mismatch or non-socket fd.
+ */
+export const resolveSystemdActivatedFds = (
+  env: Record<string, string | undefined> = process.env,
+  pid: number = process.pid,
+  options?: ResolveSystemdActivatedFdsOptions,
+): SystemdActivatedFds | undefined => {
+  const rawActivated = env.SCRO_SOCKET_ACTIVATED
+  if (rawActivated === undefined || rawActivated === "" || rawActivated === "0") return undefined
+  const rawPid = env.LISTEN_PID
+  const rawFds = env.LISTEN_FDS
+  const rawNames = env.LISTEN_FDNAMES
+  const requireSeam =
+    options?.requireSeam ?? (env.SCRO_GATE_SEAM_SOCKET !== undefined || env.SCRO_GATE_UI_ONLY === "true")
+  for (const name of systemdActivationEnvVars) {
+    delete env[name]
+  }
+  if (rawActivated !== "1") {
+    throw new Error(`Invalid SCRO_SOCKET_ACTIVATED value "${rawActivated}" (expected "1", "0", or unset)`)
+  }
+
+  if (rawPid === undefined || !/^[0-9]+$/.test(rawPid)) {
+    throw new Error("SCRO_SOCKET_ACTIVATED=1 requires a numeric LISTEN_PID")
+  }
+  const parsedPid = Number(rawPid)
+  if (!Number.isSafeInteger(parsedPid) || parsedPid !== pid) {
+    throw new Error(`SCRO_SOCKET_ACTIVATED=1 LISTEN_PID (${rawPid}) does not match current pid (${pid})`)
+  }
+
+  if (rawFds === undefined || !/^[0-9]+$/.test(rawFds)) {
+    throw new Error("SCRO_SOCKET_ACTIVATED=1 requires a positive integer LISTEN_FDS")
+  }
+  const count = Number(rawFds)
+  if (!Number.isInteger(count) || count < 1 || count > maxActivatedFds) {
+    throw new Error(`SCRO_SOCKET_ACTIVATED=1 LISTEN_FDS must be an integer between 1 and ${maxActivatedFds}, got ${rawFds}`)
+  }
+
+  if (rawNames === undefined) {
+    throw new Error("SCRO_SOCKET_ACTIVATED=1 requires LISTEN_FDNAMES matching LISTEN_FDS")
+  }
+  const names = rawNames.split(":")
+  if (names.length !== count) {
+    throw new Error(
+      `SCRO_SOCKET_ACTIVATED=1 LISTEN_FDNAMES count (${names.length}) does not match LISTEN_FDS (${count})`,
+    )
+  }
+
+  const uiFds: Array<number> = []
+  const seamFds: Array<number> = []
+  for (let i = 0; i < count; i++) {
+    const fd = 3 + i
+    const name = names[i]
+    if (name === "ui") {
+      uiFds.push(fd)
+    } else if (name === "seam") {
+      seamFds.push(fd)
+    } else {
+      throw new Error(`SCRO_SOCKET_ACTIVATED=1 unexpected fd name "${name ?? ""}" in LISTEN_FDNAMES (allowed: "ui", "seam")`)
+    }
+  }
+
+  if (uiFds.length === 0) {
+    throw new Error('SCRO_SOCKET_ACTIVATED=1 requires at least one "ui" fd in LISTEN_FDNAMES')
+  }
+  if (seamFds.length > 1) {
+    throw new Error(`SCRO_SOCKET_ACTIVATED=1 allows at most one "seam" fd in LISTEN_FDNAMES, got ${seamFds.length}`)
+  }
+  if (requireSeam && seamFds.length === 0) {
+    throw new Error('SCRO_SOCKET_ACTIVATED=1 requires a "seam" fd in LISTEN_FDNAMES when seam socket or uiOnly is enabled')
+  }
+
+  for (let i = 0; i < count; i++) {
+    assertSocketFd(3 + i, names[i] ?? "")
+  }
+
+  const [seamFd] = seamFds
+  return seamFd === undefined ? { uiFds } : { uiFds, seamFd }
+}
 
 /** Pure pathname decoder/normalizer for route boundary checks. Returns `null` for malformed encodings or null bytes. */
 export const normalizePathname = (rawPathname: string): string | null => {
@@ -444,4 +561,144 @@ export const startUiListener = async (
   }
 
   return { server, port, close }
+}
+
+const listenOnFd = (server: HttpServer | HttpsServer, fd: number): Promise<void> =>
+  new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      server.removeListener("listening", onListening)
+      reject(err)
+    }
+    const onListening = () => {
+      server.removeListener("error", onError)
+      resolve()
+    }
+    server.once("error", onError)
+    server.once("listening", onListening)
+    server.listen({ fd })
+  })
+
+export interface SeamActivatedListener {
+  readonly server: HttpServer
+  readonly fd: number
+  readonly close: () => Promise<void>
+}
+
+export interface SeamActivatedListenerOptions {
+  readonly expectedUnixPath?: string
+}
+
+/**
+ * Adopts an externally activated seam socket file descriptor serving only
+ * `/v1/*` and `GET /api/health`. Closes gracefully on shutdown without
+ * unlinking any Unix socket path. When `expectedUnixPath` is set, rejects any
+ * TCP socket address (object) or mismatched Unix socket path string.
+ */
+export const startSeamActivatedListener = async (
+  fd: number,
+  baseFetch: (request: Request) => Promise<Response> | Response,
+  options?: SeamActivatedListenerOptions,
+): Promise<SeamActivatedListener> => {
+  assertSocketFd(fd, "seam")
+  const server = createHttpServer(toNodeHandler(createSeamHandler(baseFetch), "http"))
+  server.keepAliveTimeout = 5_000
+  await listenOnFd(server, fd)
+  if (!server.listening) {
+    await closeHttpServer(server)
+    throw new Error(`activated seam listener on fd ${fd} is not listening`)
+  }
+  const addr = server.address()
+  if (options?.expectedUnixPath !== undefined) {
+    if (typeof addr === "object" && addr !== null) {
+      await closeHttpServer(server)
+      throw new Error(
+        `activated seam listener on fd ${fd} must be a Unix domain socket, not a TCP socket (${addr.address}:${addr.port})`,
+      )
+    }
+    if (typeof addr === "string" && addr !== options.expectedUnixPath) {
+      await closeHttpServer(server)
+      throw new Error(
+        `activated seam listener on fd ${fd} bound path (${addr}) does not match expected SCRO_GATE_SEAM_SOCKET (${options.expectedUnixPath})`,
+      )
+    }
+  } else if (addr !== null && typeof addr === "object" && (!Number.isInteger(addr.port) || addr.port <= 0)) {
+    await closeHttpServer(server)
+    throw new Error(`activated seam listener on fd ${fd} must be bound to a non-zero TCP port, got ${addr.port}`)
+  }
+
+  let closing: Promise<void> | undefined
+  const close = (): Promise<void> => {
+    if (closing !== undefined) return closing
+    closing = closeHttpServer(server)
+    return closing
+  }
+
+  return { server, fd, close }
+}
+
+export interface UiActivatedListenerOptions {
+  readonly uiOnly: boolean
+  readonly tls?: { readonly cert: string; readonly key: string }
+}
+
+export interface UiActivatedListeners {
+  readonly servers: ReadonlyArray<HttpServer | HttpsServer>
+  readonly ports: ReadonlyArray<number>
+  readonly close: () => Promise<void>
+}
+
+/**
+ * Adopts one or more externally activated UI socket file descriptors over
+ * plain HTTP or native TLS 1.3. Closes all already-bound servers cleanly if
+ * adopting a later fd fails, and never unlinks Unix socket paths on close.
+ */
+export const startUiActivatedListeners = async (
+  fds: ReadonlyArray<number>,
+  opts: UiActivatedListenerOptions,
+  baseFetch: (request: Request) => Promise<Response> | Response,
+): Promise<UiActivatedListeners> => {
+  if (fds.length === 0) {
+    throw new Error("startUiActivatedListeners requires at least one file descriptor")
+  }
+  const uiFetch = createUiHandler(baseFetch, { uiOnly: opts.uiOnly, nativeTls: opts.tls !== undefined })
+  const servers: Array<HttpServer | HttpsServer> = []
+  const ports: Array<number> = []
+
+  try {
+    for (const fd of fds) {
+      assertSocketFd(fd, "ui")
+      const server =
+        opts.tls === undefined
+          ? createHttpServer(toNodeHandler(uiFetch, "http"))
+          : createHttpsServer(
+              { cert: opts.tls.cert, key: opts.tls.key, minVersion: "TLSv1.3" },
+              toNodeHandler(uiFetch, "https"),
+            )
+      server.keepAliveTimeout = 5_000
+      await listenOnFd(server, fd)
+      servers.push(server)
+      if (!server.listening) {
+        throw new Error(`activated ui listener on fd ${fd} is not listening`)
+      }
+      const addr = server.address()
+      if (typeof addr === "object" && addr !== null) {
+        if (!Number.isInteger(addr.port) || addr.port <= 0) {
+          throw new Error(`activated ui listener on fd ${fd} must be bound to a non-zero TCP port, got ${addr.port}`)
+        }
+        ports.push(addr.port)
+      }
+    }
+  } catch (cause) {
+    await Promise.allSettled(servers.map((server) => closeHttpServer(server)))
+    throw cause
+  }
+
+  let closing: Promise<void> | undefined
+  const close = (): Promise<void> => {
+    if (closing !== undefined) return closing
+    closing = Promise.all(servers.map((server) => closeHttpServer(server))).then(() => undefined)
+    return closing
+  }
+
+  return { servers, ports, close }
 }

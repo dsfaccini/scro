@@ -58,7 +58,7 @@ import {
   readLocalMeta,
   resolveGateSessionKey,
   sessionCookie,
-  sessionCookieV2,
+  sessionTokenValueV2,
   Sessions,
 } from "./sessions"
 import { signableChange } from "./signed-change"
@@ -546,8 +546,14 @@ export const startSignIn = (request: Request) =>
         return yield* new ApiError({ status: 503, message: "Vault is not set up yet." })
       }
 
-      // Staged mode (gen === 0): preserve legacy empty-body start.
+      // Staged mode (gen === 0): cookie-free mode strictly requires R21 enforced mode.
       if (meta.enforcementGeneration < 1) {
+        if (config.cookieFreeSession) {
+          return yield* new ApiError({
+            status: 403,
+            message: "cookie_free_requires_enforced: cookie-free sign-in requires R21 enforced mode.",
+          })
+        }
         const parsed = yield* Effect.try({
           try: (): unknown => JSON.parse(rawText),
           catch: () => new ApiError({ status: 400, message: "Request body is not JSON" }),
@@ -634,6 +640,13 @@ export const startSignIn = (request: Request) =>
         vault_origin: config.vault.origin,
       })
 
+      const headers = new Headers({
+        "cache-control": "no-store",
+        pragma: "no-cache",
+      })
+      if (!config.cookieFreeSession) {
+        headers.set("set-cookie", signInCookie(config.secureCookies, cookie, signInTtlMillis / 1000))
+      }
       return Response.json(
         {
           ceremony_id: body.ceremony_id,
@@ -643,14 +656,9 @@ export const startSignIn = (request: Request) =>
           vaultUrl: config.vaultUrl,
           vault_id: meta.vaultId,
           enforcement_generation: String(meta.enforcementGeneration),
+          ...(config.cookieFreeSession ? { signinToken: cookie } : {}),
         },
-        {
-          headers: {
-            "set-cookie": signInCookie(config.secureCookies, cookie, signInTtlMillis / 1000),
-            "cache-control": "no-store",
-            pragma: "no-cache",
-          },
-        },
+        { headers },
       )
     }),
   )
@@ -671,8 +679,14 @@ export const finishSignIn = (request: Request) =>
         return yield* new ApiError({ status: 503, message: "Vault is not set up yet." })
       }
 
-      // Staged mode (gen === 0): preserve legacy sign-in finish.
+      // Staged mode (gen === 0): cookie-free mode strictly requires R21 enforced mode.
       if (meta.enforcementGeneration < 1) {
+        if (config.cookieFreeSession) {
+          return yield* new ApiError({
+            status: 403,
+            message: "cookie_free_requires_enforced: cookie-free sign-in requires R21 enforced mode.",
+          })
+        }
         const parsed = yield* Effect.try({
           try: (): unknown => JSON.parse(rawText),
           catch: () => new ApiError({ status: 400, message: "Request body is not JSON" }),
@@ -730,7 +744,9 @@ export const finishSignIn = (request: Request) =>
         return yield* new ApiError({ status: 401, message: "proof_expired: request proof timestamp outside ±60s window." })
       }
 
-      const cookie = cookieValue(request, config.secureCookies) ?? ""
+      const cookie = config.cookieFreeSession
+        ? (request.headers.get("x-scro-signin")?.trim() ?? "")
+        : (cookieValue(request, config.secureCookies) ?? "")
       const dotIdx = cookie.indexOf(".")
       const signinTxBindingId = dotIdx > 0 ? cookie.slice(dotIdx + 1) : ""
 
@@ -954,22 +970,23 @@ export const finishSignIn = (request: Request) =>
           ),
         )
 
-      // ONLY AFTER Tx #3a commits: emit signed __Host-scro-session v2 cookie and clear __Host-scro-signin!
+      // ONLY AFTER Tx #3a commits: emit signed v2 session token (via JSON in cookie-free mode, else Set-Cookie)!
+      const sessionToken = yield* sessionTokenValueV2({
+        token,
+        deviceId: publishedBinding.device_id,
+        enforcementGeneration: publishedBinding.enforcement_generation,
+        deviceRevocationVersion: publishedBinding.device_revocation_version,
+        globalSignoutEpoch: publishedBinding.global_signout_epoch,
+        gateBindingId: publishedBinding.gate_binding_id,
+      })
       const headers = new Headers()
-      headers.append(
-        "set-cookie",
-        yield* sessionCookieV2({
-          token,
-          deviceId: publishedBinding.device_id,
-          enforcementGeneration: publishedBinding.enforcement_generation,
-          deviceRevocationVersion: publishedBinding.device_revocation_version,
-          globalSignoutEpoch: publishedBinding.global_signout_epoch,
-          gateBindingId: publishedBinding.gate_binding_id,
-        }),
-      )
-      headers.append("set-cookie", signInCookie(config.secureCookies, "", 0))
       headers.set("cache-control", "no-store")
       headers.set("pragma", "no-cache")
+      if (config.cookieFreeSession) {
+        return Response.json({ ok: true, sessionBinding: publishedBinding, sessionToken }, { headers })
+      }
+      headers.append("set-cookie", yield* sessionCookie(sessionToken))
+      headers.append("set-cookie", signInCookie(config.secureCookies, "", 0))
       return Response.json({ ok: true, sessionBinding: publishedBinding }, { headers })
     }),
   )

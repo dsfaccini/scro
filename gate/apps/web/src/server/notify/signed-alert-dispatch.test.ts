@@ -76,6 +76,7 @@ const makeAppTestLayer = (opts: {
       sessionIdleMillis: 86_400_000,
       uiOnly: false,
       trustProxy: true,
+      cookieFreeSession: false,
     }),
   )
   const fence = Layer.succeed(NoticeFence, NoticeFence.of({ current: Effect.sync(() => opts.fenceRef.current) }))

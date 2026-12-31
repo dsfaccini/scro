@@ -726,16 +726,18 @@ func TestUIOrigin(t *testing.T) {
 		t.Fatalf("unset: %q, %v", c.UIOrigin, err)
 	}
 	for in, want := range map[string]string{
-		"https://scro.example.com":      "https://scro.example.com",
-		"https://Scro.Example.com:8443": "https://scro.example.com:8443",
-		"https://scro.example.com/":     "https://scro.example.com",
-		"https://example.com":           "https://example.com",
-		"https://ui.example.com":        "https://ui.example.com",
-		"https://vault.example.org":     "https://vault.example.org",
-		"https://avault.example.com":    "https://avault.example.com",
-		"http://localhost:3000":         "http://localhost:3000",
-		"http://127.0.0.1:3000":         "http://127.0.0.1:3000",
-		"http://[::1]:3000":             "http://[::1]:3000",
+		"https://scro.example.com":        "https://scro.example.com",
+		"https://Scro.Example.com:8443":   "https://scro.example.com:8443",
+		"https://scro.example.com/":       "https://scro.example.com",
+		"https://example.com":             "https://example.com",
+		"https://ui.example.com":          "https://ui.example.com",
+		"https://vault.example.org":       "https://vault.example.org",
+		"https://avault.example.com":      "https://avault.example.com",
+		"http://localhost:3000":           "http://localhost:3000",
+		"http://127.0.0.1:3000":           "http://127.0.0.1:3000",
+		"http://[::1]:3000":               "http://[::1]:3000",
+		"http://scro-gate.localhost:8444": "http://scro-gate.localhost:8444",
+		"http://SCRO-GATE.LOCALHOST:8444": "http://scro-gate.localhost:8444",
 	} {
 		c, err := Parse(base("SCRO_PROXY_UI_ORIGIN=" + in))
 		if err != nil || c.UIOrigin != want {
@@ -746,6 +748,8 @@ func TestUIOrigin(t *testing.T) {
 		"",
 		"scro.example.com",
 		"http://scro.example.com",
+		"http://other.localhost:8444",
+		"http://sub.scro-gate.localhost:8444",
 		"http://10.0.0.5:3000",
 		"ftp://scro.example.com",
 		"https://scro.example.com/ui",

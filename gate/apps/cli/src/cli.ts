@@ -43,6 +43,7 @@ import { envFileOf, proxyFromEnvFile, runWithEnvFile, withEnvFileLoaded } from "
 import { proxyUrlOf, readEnvFile, storedAgentIdShape } from "./keys/env-file"
 import { AgentMachine } from "./intake/source"
 import { checkGatewayServices, runGatewayInProcess, setupGateway } from "./gateway/setup"
+import { setupLaptop } from "./laptop/setup"
 import {
   formatActions,
   formatActionsTable,
@@ -1814,9 +1815,146 @@ const setupFlyCommand = Command.make(
   ]),
 )
 
+const setupLaptopCommand = Command.make(
+  "laptop",
+  {
+    user: Flag.String("user").pipe(
+      Flag.withDescription("The OS user whose agents connect to the local proxy listener (cannot be root or _scro/scro)"),
+      Flag.optional,
+    ),
+    bundle: Flag.String("bundle").pipe(
+      Flag.withDescription("Directory holding scro-proxy and scro-gate (or gate/dist/server/server.js)"),
+      Flag.optional,
+    ),
+    magicDns: Flag.Boolean("magicdns").pipe(
+      Flag.withDescription("Use zero-custom-domain Tailscale MagicDNS mode (https://<host>.ts.net vault + loopback cookie-free http://scro-gate.localhost:<ui-port> UI)"),
+      Flag.withDefault(false),
+    ),
+    vaultOrigin: Flag.String("vault-origin").pipe(
+      Flag.withDescription("Dedicated HTTPS origin for the vault page (rejects localhost, *.localhost, IP literals, single labels)"),
+      Flag.optional,
+    ),
+    uiOrigin: Flag.String("ui-origin").pipe(
+      Flag.withDescription("HTTPS origin for the gate UI (must differ from and not sit under the vault host)"),
+      Flag.optional,
+    ),
+    proxyPort: Flag.Int("proxy-port").pipe(
+      Flag.withDescription("Loopback port for the proxy listener (1024..65535, default 8080)"),
+      Flag.optional,
+    ),
+    vaultPort: Flag.Int("vault-port").pipe(
+      Flag.withDescription("Port for the vault HTTPS listener (443 or 1024..65535, default 8443)"),
+      Flag.optional,
+    ),
+    uiPort: Flag.Int("ui-port").pipe(
+      Flag.withDescription("Port for the gate UI HTTPS listener (443 or 1024..65535, default 8444)"),
+      Flag.optional,
+    ),
+    tailnetIp: Flag.String("tailnet-ip").pipe(
+      Flag.withDescription("Optional tailnet IPv4/IPv6 address to bind browser listeners for phone approvals (never loopback or unspecified)"),
+      Flag.optional,
+    ),
+    vaultTlsCert: Flag.String("vault-tls-cert").pipe(
+      Flag.withDescription("Path to the vault HTTPS TLS certificate PEM file"),
+      Flag.optional,
+    ),
+    vaultTlsKey: Flag.String("vault-tls-key").pipe(
+      Flag.withDescription("Path to the vault HTTPS TLS private key PEM file"),
+      Flag.optional,
+    ),
+    uiTlsCert: Flag.String("ui-tls-cert").pipe(
+      Flag.withDescription("Path to the gate UI HTTPS TLS certificate PEM file"),
+      Flag.optional,
+    ),
+    uiTlsKey: Flag.String("ui-tls-key").pipe(
+      Flag.withDescription("Path to the gate UI HTTPS TLS private key PEM file"),
+      Flag.optional,
+    ),
+    caPath: Flag.String("ca-path").pipe(
+      Flag.withDescription("Public proxy CA path recorded in laptop-launch.json"),
+      Flag.optional,
+    ),
+    gateRuntime: Flag.String("gate-runtime").pipe(
+      Flag.withDescription("Runtime binary path when --bundle provides gate/dist/server/server.js"),
+      Flag.optional,
+    ),
+    upgrade: Flag.Boolean("upgrade").pipe(
+      Flag.withDescription("Replace staged binaries from --bundle while keeping existing seam secret and data directories"),
+      Flag.withDefault(false),
+    ),
+    remove: Flag.Boolean("remove").pipe(
+      Flag.withDescription("Stop and remove laptop deployment services, preserving _scro/scro when the forwarder is still installed"),
+      Flag.withDefault(false),
+    ),
+    purgeData: Flag.Boolean("purge-data").pipe(
+      Flag.withDescription("With --remove: also delete the vault data directory and gate database"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({
+    user,
+    bundle,
+    magicDns,
+    vaultOrigin,
+    uiOrigin,
+    proxyPort,
+    vaultPort,
+    uiPort,
+    tailnetIp,
+    vaultTlsCert,
+    vaultTlsKey,
+    uiTlsCert,
+    uiTlsKey,
+    caPath,
+    gateRuntime,
+    upgrade,
+    remove,
+    purgeData,
+  }) =>
+    reported(
+      Effect.gen(function* () {
+        const result = yield* setupLaptop({
+          user: Option.getOrUndefined(user),
+          bundle: Option.getOrUndefined(bundle),
+          magicDns,
+          vaultOrigin: Option.getOrUndefined(vaultOrigin),
+          uiOrigin: Option.getOrUndefined(uiOrigin),
+          proxyPort: Option.getOrUndefined(proxyPort),
+          vaultPort: Option.getOrUndefined(vaultPort),
+          uiPort: Option.getOrUndefined(uiPort),
+          tailnetIp: Option.getOrUndefined(tailnetIp),
+          vaultTlsCert: Option.getOrUndefined(vaultTlsCert),
+          vaultTlsKey: Option.getOrUndefined(vaultTlsKey),
+          uiTlsCert: Option.getOrUndefined(uiTlsCert),
+          uiTlsKey: Option.getOrUndefined(uiTlsKey),
+          caPath: Option.getOrUndefined(caPath),
+          gateRuntime: Option.getOrUndefined(gateRuntime),
+          upgrade,
+          remove,
+          purgeData,
+        })
+        if (!(yield* Json)) yield* warn(result.warnings)
+        yield* output(result, (r) => r.lines.map(escapeTerminal))
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Run as root from your own terminal: installs, upgrades, or removes scro-proxy and scro-gate system services for laptop deployment sharing _scro (macOS) / scro (Linux). Refuses to run inside confinement (SCRO_CONFINEMENT_ACTIVE=1).",
+  ),
+  Command.withExamples([
+    {
+      command:
+        "sudo scro setup laptop --user alice --bundle ./dist --vault-origin https://vault.example.com --ui-origin https://gate.example.com --vault-tls-cert vault.crt --vault-tls-key vault.key --ui-tls-cert ui.crt --ui-tls-key ui.key",
+      description: "Install laptop deployment services with dedicated HTTPS origins",
+    },
+    { command: "sudo scro setup laptop --upgrade --bundle ./dist", description: "Upgrade binaries while keeping the seam secret and data" },
+    { command: "sudo scro setup laptop --remove", description: "Remove laptop services while keeping vault data (add --purge-data to delete it)" },
+  ]),
+)
+
 const setupCommand = Command.make("setup").pipe(
   Command.withDescription(
-    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, fly, gh, hcloud and railway their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder. Alone it changes nothing.",
+    "Set up this machine: env rewrites its env file, aws the AWS config and optional managed aws shim, cloudflare, e2b, fly, gh, hcloud and railway their managed CLI shims, gcloud gcloud's config, ADC file and optional managed gcloud shim, google-workspace the placeholder file Google's SDKs read and azure the login of az for a credential in the vault, skill the agent skill for its harnesses, gateway the loopback gateway for apps, forwarder the local token forwarder, laptop scro-proxy and scro-gate system services for laptop deployment. Alone it changes nothing.",
   ),
   Command.withSubcommands([
     setupEnvCommand,
@@ -1833,6 +1971,7 @@ const setupCommand = Command.make("setup").pipe(
     setupSkillCommand,
     setupGatewayCommand,
     setupForwarderCommand,
+    setupLaptopCommand,
   ]),
 )
 
