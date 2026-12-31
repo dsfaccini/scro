@@ -354,3 +354,64 @@ func TestContinuousClockExpiresAcrossRollbackAndSuspend(t *testing.T) {
 		t.Fatal("req_nocont evicted before wall TTL")
 	}
 }
+
+// Removing interior entries from wallHeap (via Answered OutcomeAllow) preserves
+// heap indices and ordering across backward wall-clock steps.
+func TestWallClockHeapMiddleRemovalAndRollback(t *testing.T) {
+	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	c := &clock{now: base.Add(40 * time.Minute)} // 12:40
+	tab := New(c.Now, 0)
+	tab.Held(record("req_a")) // 12:40
+
+	c.now = base.Add(20 * time.Minute) // 12:20 (-20m rollback)
+	tab.Held(record("req_b"))          // 12:20
+
+	c.now = base.Add(10 * time.Minute) // 12:10 (-10m rollback)
+	tab.Held(record("req_c"))          // 12:10
+
+	c.now = base.Add(30 * time.Minute) // 12:30 (+20m forward)
+	tab.Held(record("req_d"))          // 12:30
+
+	c.now = base // 12:00 (-30m rollback)
+	tab.Held(record("req_e"))
+
+	// Remove middle-of-heap entries via OutcomeAllow.
+	if err := tab.Answered("req_c", OutcomeAllow); err != nil {
+		t.Fatalf("Answered req_c: %v", err)
+	}
+	if err := tab.Answered("req_b", OutcomeAllow); err != nil {
+		t.Fatalf("Answered req_b: %v", err)
+	}
+	if tab.Len() != 3 {
+		t.Fatalf("len %d, want 3", tab.Len())
+	}
+	if tab.Holds("req_b") || tab.Holds("req_c") {
+		t.Fatal("removed middle entries still held")
+	}
+
+	// Verify remaining entries expire in strict ArrivedAt order (req_e, req_d, req_a).
+	c.now = base.Add(TTL - time.Nanosecond) // 12:59:59.999999999
+	if !tab.Holds("req_e") || !tab.Holds("req_d") || !tab.Holds("req_a") {
+		t.Fatal("entry expired before TTL")
+	}
+	c.now = base.Add(TTL) // 13:00 (req_e expires)
+	if _, ok := tab.Lookup("req_e"); ok || tab.Len() != 2 {
+		t.Fatalf("req_e after 1h: ok=%v len=%d", ok, tab.Len())
+	}
+	if !tab.Holds("req_d") || !tab.Holds("req_a") {
+		t.Fatal("younger entry expired alongside req_e")
+	}
+
+	c.now = base.Add(30*time.Minute + TTL) // 13:30 (req_d expires)
+	if _, ok := tab.Lookup("req_d"); ok || tab.Len() != 1 {
+		t.Fatalf("req_d after 1h: ok=%v len=%d", ok, tab.Len())
+	}
+	if !tab.Holds("req_a") {
+		t.Fatal("req_a expired before 13:40")
+	}
+
+	c.now = base.Add(40*time.Minute + TTL) // 13:40 (req_a expires)
+	if _, ok := tab.Lookup("req_a"); ok || tab.Len() != 0 {
+		t.Fatalf("req_a after 1h: ok=%v len=%d", ok, tab.Len())
+	}
+}

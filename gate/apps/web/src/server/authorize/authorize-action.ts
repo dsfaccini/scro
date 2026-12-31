@@ -871,15 +871,23 @@ export const authorizeAction = (request: Request) =>
               denyDecision(action.operation.action_id, action.operation.request_id, 403, "expired", `scro: approval ${approvalId} expired; retry to ask again`, { approvalId, approvalUrl }),
             )
           }
-          if (wakeResult === "woken" && updated.value.state._tag === "Approved") {
-            if (holdDeadlineMs !== undefined && (yield* Clock.currentTimeMillis) < holdDeadlineMs) {
-              return yield* tryConsumeApproved(approvalId, holdDeadlineMs)
-            }
-          }
-          if (wakeResult === "woken" && updated.value.state._tag === "Denied") {
+          if (updated.value.state._tag === "Denied") {
             return Response.json(
               denyDecision(action.operation.action_id, action.operation.request_id, 403, "denied_by_person", "scro: approval was denied by the person", { approvalId, approvalUrl }),
             )
+          }
+          if (updated.value.state._tag === "Approved") {
+            const postHoldNow = yield* Clock.currentTimeMillis
+            const approvalEnd = approvalDeadline(updated.value.state)
+            if (approvalEnd !== undefined && postHoldNow >= approvalEnd) {
+              yield* pgGate.expireOverdue
+              return Response.json(
+                denyDecision(action.operation.action_id, action.operation.request_id, 403, "expired", `scro: approval ${approvalId} expired; retry to ask again`, { approvalId, approvalUrl }),
+              )
+            }
+            if (wakeResult === "woken" && holdDeadlineMs !== undefined && postHoldNow < holdDeadlineMs) {
+              return yield* tryConsumeApproved(approvalId, holdDeadlineMs)
+            }
           }
         }
       }

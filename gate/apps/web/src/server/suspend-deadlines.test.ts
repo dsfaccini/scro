@@ -924,6 +924,54 @@ describe("authorize-action.ts suspend/wake deadlines", () => {
       }).pipe(Effect.provideService(Clock.Clock, suspend.clock), Effect.provide(layer))
     }),
   )
+
+  it.effect("returns denied_by_person (not pending_approval) when a deny wakes after sleep passed holdMillis", () =>
+    Effect.gen(function* () {
+      const action = yield* Effect.promise(() => makePgAction({ actionId: "act_deny_after_sleep", requestId: "req_deny_after_sleep" }))
+      const layer = makePgLayer()
+      const suspend = yield* makeSuspendClock
+      yield* Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        yield* seedPgPolicy(samplePgPolicy, now)
+        const sql = yield* SqlClient.SqlClient
+        const approvals = yield* pgStores.approvals
+        const signals = yield* ApprovalSignals
+
+        const req = new Request("https://gate.example/v1/authorize-action", {
+          method: "POST",
+          headers: { authorization: `Bearer ${seamSecret}`, "content-type": "application/json" },
+          body: JSON.stringify(action),
+        })
+        const authFiber = yield* Effect.forkChild(authorizeAction(req))
+        yield* holding(1)
+        const [approvalId = ""] = yield* approvals.pendingIds(action.identity.agent_id)
+        assert.notStrictEqual(approvalId, "")
+
+        // Sleep past holdMillis with timers frozen, then deny and wake the hold.
+        yield* suspend.jumpWallClock(pgGate.module.holdMillis + 1_000)
+        const deniedAt = yield* Clock.currentTimeMillis
+        yield* approvals.apply(approvalId, { _tag: "Deny", at: deniedAt })
+        yield* signals.wake(approvalId)
+
+        const res = yield* Fiber.join(authFiber)
+        const body = Schema.decodeUnknownSync(
+          Schema.Struct({
+            decision: Schema.String,
+            status: Schema.Number,
+            reason: Schema.String,
+            pending_approval: Schema.optional(Schema.Boolean),
+          }),
+        )(yield* Effect.promise(() => res.json()))
+        assert.strictEqual(body.decision, "deny")
+        assert.strictEqual(body.status, 403)
+        assert.strictEqual(body.reason, "denied_by_person")
+        assert.notStrictEqual(body.pending_approval, true)
+
+        const execRows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM action_executions`
+        assert.strictEqual(execRows[0]?.n, 0)
+      }).pipe(Effect.provideService(Clock.Clock, suspend.clock), Effect.provide(layer))
+    }),
+  )
 })
 
 describe("restart-check.ts suspend/wake deadlines", () => {

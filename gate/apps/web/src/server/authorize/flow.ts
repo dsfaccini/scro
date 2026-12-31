@@ -332,8 +332,18 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
   ) =>
     Effect.gen(function* () {
       if (!module.intentMatchesCredential(record.intent, credential)) return Option.none<Outcome>()
-      if (holdGuard !== undefined && (yield* Clock.currentTimeMillis) >= holdGuard.deadlineMs) {
-        return Option.some(yield* holdGuard.onExpired)
+      if (holdGuard !== undefined) {
+        const now = yield* Clock.currentTimeMillis
+        const deadline = approvalDeadline(record.state)
+        if (deadline !== undefined && now >= deadline) {
+          yield* gate.expireOverdue
+          return Option.some(
+            deny(403, "expired", `scro: approval ${record.id} for ${storedApprovalSummary(record, decision)} expired\nRetry to ask again.`, record.id),
+          )
+        }
+        if (now >= holdGuard.deadlineMs) {
+          return Option.some(yield* holdGuard.onExpired)
+        }
       }
       const changed = yield* recheck(call, policy, module.signedActions(record.intent), gate.withFreshLookups)
       const sql = yield* SqlClient.SqlClient
@@ -809,6 +819,12 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       )
       switch (after.state._tag) {
         case "Approved": {
+          const now = yield* Clock.currentTimeMillis
+          const deadline = approvalDeadline(after.state)
+          if (deadline !== undefined && now >= deadline) {
+            yield* gate.expireOverdue
+            return deny(403, "expired", `scro: approval ${record.id} for ${summary} expired\nRetry to ask again.`, record.id)
+          }
           if (timedOut) {
             return yield* waitingOutcome()
           }
@@ -837,6 +853,7 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           )
         }
         case "Consumed":
+          if (timedOut) return used
           return Option.getOrElse(
             yield* spendGrants(call, policy, capturedVersion, decision, credential, hmac, signal, commitFreeze),
             () => used,
