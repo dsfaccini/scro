@@ -41,9 +41,8 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
 
 - **REST**: method plus path template. The set is finite and published in
   GitHub's OpenAPI description; a script regenerates the route table from it.
-  The few routes GitHub serves but does not publish, such as a private
-  advisory's comments, are kept by hand beside it
-  (`classify/rest-routes-unpublished.ts`, C184).
+  A route GitHub serves but does not publish can be kept by hand beside it
+  (`classify/rest-routes-unpublished.ts`, C184); none is now.
   Hand-named operations map to actions, every other write to
   `write.other:{operationId}`. A path no template matches → `deny`.
 - **GraphQL**: parse the document with a real GraphQL parser and classify every
@@ -84,7 +83,8 @@ octokit on Node 22.21 and 24 or later. Nothing to alias. Node 20 and Python's
    auto-merge off and the PR out of its merge queue, because GitHub merges
    whatever that branch holds. A chatops
    command that makes a bot merge, queue or approve the PR freezes it the same
-   way, until the PR closes, and adding a merge label (a gate label a merge
+   way, until the PR closes, as does enabling Copilot's Agent Merge
+   (C-bot-start-routes), and adding a merge label (a gate label a merge
    bot merges on) until the label is gone or the PR closes (spar-10 §1b,
    §1c); the person can unfreeze any branch with a passkey that unlocks, and an agent can
    ask them to with `scro branch unfreeze <repo>#<pr>`, whose first ask

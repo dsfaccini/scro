@@ -214,6 +214,20 @@ export const botTargets = (targets: Targets, bot: string, said: { readonly texts
   return { ...rest, bot, ...(command === undefined ? {} : { command }) }
 }
 
+/**
+ * A bot invocation without its `command`, which free text the request gives
+ * the bot takes away: no rule for one command may let that text through (D277).
+ */
+export const toldFreely = (action: ClassifiedAction): ClassifiedAction => {
+  if (action.action !== "bot.invoke") return action
+  const { command: _, ...targets } = action.targets
+  return { ...action, targets }
+}
+
+/** Whether an agent assignment tells the agent more than to start: instructions, a custom agent, a model. */
+export const assignmentTells = (assignment: JsonValue | undefined): boolean =>
+  assignment !== undefined && assignment !== null && !(isJsonObject(assignment) && Object.keys(assignment).length === 0)
+
 /** The action a chatops command found in `body` triggers, without bot texts. */
 const commandAction = (
   { command, action }: ChatopsCommand,

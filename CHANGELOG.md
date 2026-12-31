@@ -1,11 +1,28 @@
 # Changelog
 
 Each release of scro: the host (`scro-host upgrade`) and the `scro` CLI (`@scro/cli` on npm, `scro` on PyPI) share one version.
-Upgrade both. After each CLI upgrade, run `scro setup skill` on every agent machine.
+Upgrade both. After an upgrade to v0.13.3 or earlier, run `scro setup skill` on every agent machine; later versions of `scro run` update the unedited copies of the agent skill themselves.
 
 scro is at 0.x: a release may change commands, settings or behavior, and its
 notes say what changed and how to upgrade. A renamed command keeps its old name
 as a hidden alias.
+
+## v0.13.3 — 2026-12-27
+
+### Highlights
+
+- **Concurrent authorize reliability (#288):** Avoids spurious `503 start-over-uncertain` refusals when overlapping `/v1/authorize` requests reach the gate for the same unlocked vault, using a per-database post-commit start-over witness with cross-channel invalidation and bounded confirm re-reads while keeping rollback, lock, block, fence, and unauthorized-transition checks fail-closed.
+- **Policy-diff sampling & work bounds (#290):** Shares glob pattern sampling across the Hetzner Cloud (`hetzner`) and MCP (`mcp`) gates with case-folded agent sampling, nested-prefix handling, and fail-closed evaluation work caps so multi-rule policy reviews accurately surface loosenings and high-impact edits.
+
+### Upgrade
+
+`scro-host upgrade --apply` upgrades the host (no new SQLite migrations). From
+v0.13.2, only the gate process restarts and the vault stays unlocked. From an
+older release, unlock the vault once if the upgrade plan says the proxy process
+restarts.
+
+The CLI has no changes in this release. If you upgrade it anyway, run
+`scro setup skill` on every agent machine.
 
 ## v0.13.2 — 2026-12-25
 

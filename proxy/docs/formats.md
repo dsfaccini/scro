@@ -617,7 +617,9 @@ Vectors: `docs/testdata/body_hmac.json`.
 ### Deny shapes
 
 A `deny` carries `status`, `content_type`, `body` and `pending_approval`. The
-proxy returns the first three to the agent verbatim; upstream is never
+proxy returns the first three to the agent verbatim (except on
+`registry.npmjs.org`, where `internal/npm` `GateRefusal` repeats `message` in
+`error`, the member npm prints); upstream is never
 contacted. `pending_approval` is the JSON boolean `true` or `false`, required
 on a deny and absent from an allow (`docs/seam.md` §1). Off the sigv4 host
 table, `status` is 400 to 599, or 200 in exactly one of two shapes, so that

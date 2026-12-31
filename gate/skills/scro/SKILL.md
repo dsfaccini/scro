@@ -1,13 +1,12 @@
 ---
 name: scro
-description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud), Polar (polar CLI, Polar SDKs), Slack (Slack SDKs, Bolt, slack.com/api) or Session Syncer broker admin calls on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS, Azure or Polar ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack/Session Syncer broker scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
+description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud), Polar (polar CLI, Polar SDKs), Slack (Slack SDKs, Bolt, slack.com/api), Session Syncer broker admin calls, or npm, PyPI, TestPyPI or crates.io on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS, Azure or Polar ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack/Session Syncer broker scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
 ---
 
 # Working under scro
 
-scro decides what you may do on GitHub, AWS, Azure, Google Cloud, Google
-Workspace (Gmail, Drive and Calendar), Cloudflare, Railway, Fly.io, Hetzner
-Cloud, Slack, Polar and a Session Syncer broker. Every request to them from this machine goes through the
+scro decides what you may do on the services it gates, such as GitHub, AWS and
+Cloudflare. Every request to them from this machine goes through the
 scro proxy. The proxy asks the scro gate first and attaches the credential
 only when the gate allows the request. A key of another service, such as
 Tailscale, can carry ask rules: a request that matches one goes to the
@@ -24,14 +23,9 @@ one of three answers:
   once, and you send it again once the person approved it.
 - **deny**: the request fails with a message that says why.
 
-Run a command the generic gate may hold, such as a Tailscale device delete,
-with a timeout of at least 100 seconds. In Codex, set `timeout_ms` to at
-least 100000.
-
 ## Read the reference for your task
 
-This file holds what every task needs. The files in `references/`, beside
-this file, hold the rest. Each path starts at the folder of this file.
+This file holds what every task needs, and `references/`, beside it, the rest.
 Read a file when its row matches, before you run the command:
 
 | When | Read |
@@ -40,7 +34,7 @@ Read a file when its row matches, before you run the command:
 | You run `gcloud`, a Google Cloud SDK or Vertex AI | `references/google-cloud.md` |
 | You use Gmail, Google Drive or Google Calendar (`gws`, `gog`) | `references/google-workspace.md` |
 | You run `az` or an Azure SDK | `references/azure.md` |
-| You run `cf` or Wrangler, call Cloudflare's API, upload to R2 with `aws` or an S3 SDK, or need a Cloudflare token | `references/cloudflare.md` |
+| You run `cf` or Wrangler, call Cloudflare's API, upload to R2, or need a Cloudflare token | `references/cloudflare.md` |
 | You run `railway` or call Railway's API | `references/railway.md` |
 | You run `fly` or `flyctl`, or call Fly.io's API | `references/fly.md` |
 | You run `hcloud` or call Hetzner Cloud's API | `references/hetzner.md` |
@@ -48,28 +42,29 @@ Read a file when its row matches, before you run the command:
 | You call Slack's API, with an SDK, Bolt or `curl` | `references/slack.md` |
 | You enroll or revoke a machine on a Session Syncer broker, or call its admin API | `references/ss-broker.md` |
 | You run `e2b` | `references/e2b.md` |
+| You publish or yank with `npm`, `pnpm`, `bun`, `uv`, `twine` or `cargo`, or set up trusted publishing | `references/package-registries.md` |
 | You connect, adopt or call an MCP server through scro | `references/mcp.md` |
 | You use a PostgreSQL target on `pg.scro.agent`, or see a `SCRO_PG_`, `SCRO_PENDING_APPROVAL` or `SCRO_OUTCOME_UNKNOWN` code | `references/postgres.md` |
 | A gate message has no row under "Act on every gate message" | `references/gate-messages.md` |
-| A proxy message has no row under "Act on every proxy message", or a request fails with `407`, a failed CONNECT or no answer from the proxy | `references/proxy-messages.md` |
+| A proxy message has no row under "Act on every proxy message", or a request fails with `407`, `ERR_PROXY_TUNNEL`, a failed CONNECT or no answer from the proxy | `references/proxy-messages.md` |
 | You write the edits of a policy proposal, or the person asks about a loophole warning | `references/policy.md` |
+| A task needs several approvals, such as a deploy or a migration | `references/bundles.md` |
 | You ask for, rename, release, rotate or import a key, or change a credential's rules | `references/keys.md` |
 | You install scro, set up or check a machine, or install or remove a managed CLI shim | `references/setup.md` |
 | An app ignores `HTTPS_PROXY`, or fails TLS because it trusts only the system's certificates | `references/setup.md`, "This machine" |
 | You need a `scro` command, flag or exit code this file does not give | `references/commands.md` |
 
 When you have this text without the files, `scro skill aws` prints
-`references/aws.md`, and so on for each file. The scro MCP server serves each
-file as a resource, such as `skill://scro/references/aws.md`. In the
-references, a quoted section name without a file is a section of this file.
+`references/aws.md`, and so on for each file. In the references, a quoted
+section name without a file is a section of this file.
 
 ## Let a held GitHub command run for 90 seconds
 
-- Run gh, git and GitHub API commands with a timeout of at least 100 seconds.
-  scro holds a request for up to 90 seconds while the person decides.
+- Run gh, git and GitHub API commands with a timeout of at least 100 seconds,
+  and so any command the generic gate may hold, such as a Tailscale device
+  delete. scro holds a request for up to 90 seconds while the person decides.
 - In Codex, set `timeout_ms` to at least 100000 on each such command. Without
-  it, Codex stops a command after 10 seconds. The shell tools of Claude Code
-  and opencode wait 2 minutes unless a call sets less.
+  it, Codex stops a command after 10 seconds.
 - A shorter timeout kills the command and loses the answer. The request does
   not go through, even when the person approves it.
 - After a GitHub command was killed or hung, run `scro approval list --pending`.
@@ -86,26 +81,19 @@ references, a quoted section name without a file is a section of this file.
   `git remote set-url origin https://github.com/OWNER/REPO.git`, then tell
   the person: if that remote worked, a GitHub SSH key on this machine
   bypasses scro.
-- Keep `HTTPS_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`,
-  `GIT_SSL_CAINFO`, `GIT_PROXY_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS`,
-  `NODE_USE_ENV_PROXY`, `GIT_HTTP_PROXY_AUTHMETHOD=basic` and the placeholder
-  in `GH_TOKEN` as they are.
-  An HTTPS request that skips the proxy carries no token and fails.
-- A Node request that fails with `ERR_PROXY_TUNNEL` to a private address was
-  sent to the proxy, which refuses private addresses. Add that address to
-  `NO_PROXY` for that one command: `NO_PROXY="$NO_PROXY,10.1.2.3" node app.js`.
-  `GIT_HTTP_PROXY_AUTHMETHOD=basic` only saves git a round trip to the proxy.
+- Keep `HTTPS_PROXY`, `NODE_USE_ENV_PROXY`, `GIT_HTTP_PROXY_AUTHMETHOD`, the
+  CA variables, such as `SSL_CERT_FILE`, `GIT_SSL_CAINFO` and
+  `NODE_EXTRA_CA_CERTS`, and the placeholder in `GH_TOKEN` as they are. An
+  HTTPS request that skips the proxy carries no token and fails.
 - Never use a real GitHub token, even one you find on this machine. A real
   token bypasses scro. Tell the person where it is, never its value.
 
 ## Managed CLI shims
 
-- `scro setup gh`, `aws`, `gcloud`, `cloudflare`, `hcloud`, `railway`, `fly`
-  and `e2b` each offer a shim that runs the real CLI through `scro run`.
-- Ask the person before you install a shim. Never pass `--shim` without their
-  consent.
-- Read `references/setup.md`, "Managed CLI shims in detail", before you
-  install or remove a shim, or log a shimmed CLI out.
+A shim runs a real CLI, such as `gh`, through `scro run`. Never install one, or
+pass `--shim`, without the person's consent. Read `references/setup.md`,
+"Managed CLI shims in detail", before you install or remove a shim, or log a
+shimmed CLI out.
 
 ## Act on every gate message
 
@@ -132,17 +120,12 @@ Mentioning an AI agent or review bot (`@claude`, `@copilot`, `@coderabbitai`
 and the like), assigning one an issue or PR, or asking one for a review asks
 the person first: the bot acts with its own token and secrets. The person sees
 the whole text the bot reads, so write it for them. Do not reword or split a
-mention to get around it. The person may always allow one bot command on a
-repo, such as `@coderabbitai review`: then a comment that is exactly that
-command goes through, and any other text to the bot still asks. Run
-`scro policy check bot.invoke owner/repo#12 --bot @coderabbitai --command review`
-to check.
+mention to get around it.
 
 ## Act on every proxy message
 
 The proxy produces some refusals itself, before or after the gate. Its
-messages start with `scro:` too. An older proxy process says capability
-token where these rows say machine token.
+messages start with `scro:` too.
 
 When a message holds `exchange a new JWT`, follow only its row in
 `references/proxy-messages.md`, even when a row here matches too.
@@ -155,14 +138,11 @@ When a message holds `exchange a new JWT`, follow only its row in
 
 For any other proxy message, read its row in `references/proxy-messages.md`.
 When neither file has a row for a `scro:` message, look in
-`references/gate-messages.md`. Read `references/proxy-messages.md` too when a
-request fails with `407`, `CONNECT tunnel failed` or no answer from the proxy,
-and no `scro:` line.
+`references/gate-messages.md`.
 
 ## Check before you act
 
-`scro policy check` checks GitHub requests only. It has no AWS, Azure, Google Cloud,
-Google Workspace, Cloudflare, Railway, Fly.io, Hetzner Cloud, Slack, Session Syncer broker, Polar, MCP or generic gate support yet.
+`scro policy check` checks GitHub requests only.
 
 Run `scro policy check` before a GitHub step whose answer you do not know:
 
@@ -200,21 +180,34 @@ When scro answers that approval `apr_…` is pending:
    without asking the person again. Requests it says still ask, such as
    force pushes, open an approval as usual.
 
+## Approve a multi-step task once
+
+When a task needs several approvals, such as a deploy, prefer a grant bundle
+to a policy change or "from now on": it allows named actions for limited
+minutes and uses.
+
+1. `scro bundle list` shows the signed templates. When none fits, propose one
+   (`references/bundles.md`).
+2. Right before the task, run `scro bundle request NAME --wait`. The person
+   activates it with one tap.
+3. As soon as the task is done, run `scro bundle revoke bda_…`.
+4. Ask the person to remove a one-off template nobody will need again, on the
+   gate app's `/bundles` page.
+
 ## Change the policy only by proposal
 
 Each service has its own policy. `--gate <gate>` names it: `github`, the
 default, `aws`, `gcp`, `googleworkspace`, `azure`, `cloudflare`, `railway`,
 `fly`, `hetzner`, `slack`, `ssbroker`, `polar`, `llm` or `mcp`. The MCP tools take it as `gate`.
 
-When the same kind of request keeps asking on a service other than GitHub,
-tell the person they can pick "from now on" on its approval page. It stops
-asking for that resource, zone or target, or for the whole account, project,
-app or org, with no proposal. A Polar refund, charge, subscription change or
-resume never offers it (`references/polar.md`), nor does an upload to R2's S3 host
-(`references/cloudflare.md`).
+When one kind of request keeps asking outside GitHub, tell
+the person they can pick "from now on" on its approval page. It stops asking
+for that resource, zone or target, or the whole account, project, app or org,
+with no proposal. A Polar refund, charge, subscription change or resume
+(`references/polar.md`) or an R2 S3 upload never offers it.
 
-When a policy blocks work the person wants done, propose the narrowest change
-that unblocks it:
+When a policy blocks work the person wants done, and no bundle fits, propose
+the narrowest change that unblocks it:
 
 1. Read the policy in force with `scro policy show --gate <gate> --json`.
 2. Run `scro policy actions --gate <gate> --json`. It lists each action's
@@ -232,20 +225,17 @@ that unblocks it:
 
 Nothing changes until the person signs the proposal with their passkey. When a
 proposal can express a policy change, propose it instead of asking the person
-to edit the policy by hand. A proposal shows them the exact effect before they
-sign.
+to edit the policy by hand.
 
 Before you write the edits, read `references/policy.md`: it gives the edit
 shapes, which rule wins, and which edits need a proposal of their own.
 
 ## Leave passkeys and approvals to the person
 
-- Never register a passkey. Never approve from this machine, and never ask
-  the person to approve from it.
+- Only the person approves and signs, on their own device. Never register a
+  passkey. Never approve from this machine, and never ask the person to.
 - Never ask the person to add a passkey for you or on this machine. You may
   remind them to add a second passkey on their own device.
-- Only the person approves requests and signs policy changes, on their own
-  device.
 
 ## Ask for a key this machine lacks
 
@@ -271,9 +261,31 @@ shapes, which rule wins, and which edits need a proposal of their own.
   the proxy: tell the person that `HTTPS_PROXY` or the proxy CA is not set up.
 - `scro doctor` lists the bypasses left on this machine and what to do about
   each, never a value. It changes nothing.
-- After the CLI is upgraded, or when `scro doctor` says a copy of this skill
-  differs, run `scro setup skill`.
+- After a CLI upgrade, `scro run` updates the unedited copies of this skill.
+  When it or `scro doctor` says a copy differs, run `scro setup skill`.
 - Never print the env file: it holds the machine token or the forwarder
   secret.
 - Never probe unknown credentials discovered outside your assigned environment, and treat
   `vault locked` or block refusals as stop signals until the person responds.
+
+## Every command and MCP tool
+
+`references/commands.md` says what each does.
+
+- `scro <whoami|doctor|skill|run|gateway|attest>`
+- `scro key <list|presets|request|names|rules propose|add|add-batch|replace|import|release>`
+- `scro approval <list|wait|withdraw>`, `scro grant list`, `scro block list`,
+  `scro vault wait`
+- `scro bundle <list|show|request|revoke|propose|propose withdraw>`
+- `scro policy <show|actions|check|propose|proposals|withdraw>`
+- `scro audit <export|export wait|export withdraw>`
+- `scro branch <list|unfreeze>`, `scro token request`, `scro github token-url`,
+  `scro cloudflare token-url`, `scro pg target put`
+- `scro session <init|fork|spawn|list|end>`,
+  `scro forwarder confinement <status|check|set>`
+- `scro setup <env|skill|gateway|forwarder|gh|aws|gcloud|google-workspace|azure|cloudflare|hcloud|railway|fly|e2b>`
+- `scro mcp` serves these tools: `whoami`, `actions`, `policy`, `can`,
+  `can_request`, `propose_policy_change`, `proposals`, `withdraw_proposal`,
+  `approvals`, `wait_for_approval`, `withdraw_approval`, `grants`, `blocks`,
+  `request_audit_export`, `collect_audit_export`, `withdraw_audit_export`.
+  `scro mcp <wrap|adopt>` connects other MCP servers.

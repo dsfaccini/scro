@@ -81,11 +81,13 @@ the full action table.
   `environment.approve`, `secret.write`, `variable.write`, and `issue.delete`
   offer no grant.
 - **Frozen head branches:** Enabling auto-merge, adding a merge label
-  (`automerge`, `auto-merge`, `ready-to-merge`, `approved`, or `lgtm`), or
-  posting a bot merge or approve chatops command freezes the PR's head branch
-  so no unapproved commits slip in. Wait for the PR to merge or close, turn
-  auto-merge off (or remove the PR from GitHub's merge queue, since turning
-  auto-merge off does not dequeue it), or request an unfreeze with:
+  (`automerge`, `auto-merge`, `ready-to-merge`, `approved`, or `lgtm`),
+  posting a bot merge or approve chatops command, or enabling Copilot's Agent
+  Merge freezes the PR's head branch so the agent can push no unapproved
+  commits. Wait for the PR to merge or close, turn auto-merge off (or remove
+  the PR from GitHub's merge queue, since turning auto-merge off does not
+  dequeue it), or request an unfreeze. Turning Agent Merge off does not end
+  its freeze. To request an unfreeze, run:
 
   ```sh
   scro branch unfreeze OWNER/REPO#PR

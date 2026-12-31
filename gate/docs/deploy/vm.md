@@ -490,11 +490,14 @@ task, and removes the references an earlier version left there. It prints each
   directory exists.
 - Codex, opencode, Gemini CLI and pi: `~/.agents/skills/scro/SKILL.md`.
 
-No other command writes a skill. Run `scro setup skill` again after each
-upgrade of the CLI ([Install the CLI](../../apps/cli/packaging/README.md#upgrade)).
-`scro doctor` says when a copy differs from the CLI's, and names an old copy
-in `~/.codex/skills/scro/`, which Codex still reads beside
-`~/.agents/skills/`.
+After an upgrade of the CLI
+([Install the CLI](../../apps/cli/packaging/README.md#upgrade)), the next
+`scro run` updates each copy that an older CLI wrote and nobody edited, and
+says so on stderr. It leaves an edited copy, names it once, and
+`scro setup skill` replaces it. v0.13.3 and earlier do not: after an upgrade
+to one of them, run `scro setup skill` again. `scro doctor` says when a copy differs from
+the CLI's, and names an old copy in `~/.codex/skills/scro/`, which Codex still
+reads beside `~/.agents/skills/`.
 
 A harness without skills: `scro skill` prints `SKILL.md` without its front
 matter, and `scro skill REFERENCE` prints one reference, such as
@@ -505,8 +508,10 @@ the CLI finds it too: `scro --help` names `scro skill`.
 To give the agent the same operations as tools, register the MCP server with
 the harness through `scro run`, which loads the setup lines above. `scro mcp`
 speaks MCP on stdin and stdout and lists `whoami`, `actions`, `policy`,
-`can`, `can_request`, `propose_policy_change`, `proposals`, `approvals` and
-`wait_for_approval`. It also serves the skill as the resource
+`can`, `can_request`, `propose_policy_change`, `proposals`,
+`withdraw_proposal`, `approvals`, `wait_for_approval`, `withdraw_approval`,
+`grants`, `blocks`, `request_audit_export`, `collect_audit_export` and
+`withdraw_audit_export`. It also serves the skill as the resource
 `skill://scro/SKILL.md`, with each reference beside it, under the MCP Skills extension, and its
 instructions point the agent there.
 

@@ -77,7 +77,8 @@ scro CLI / MCP ──HTTPS_PROXY───▶ agent host ──signed machine nam
   machine token to a hardware or OS-isolated P-256 key under `_scro`/`scro`, or
   a direct machine token where no forwarder is installed), plus a placeholder
   `GH_TOKEN` and placeholder AWS keys. No GitHub token, no AWS key, no passkey.
-  `scro key import` moves keys from `.env` files and `~/.aws/credentials` into
+  `scro key import` moves keys from `.env` files, `~/.aws/credentials`,
+  `~/.npmrc`, `~/.pypirc` and `~/.cargo/credentials.toml` into
   the vault; `scro setup aws` points the AWS SDKs at S3's path-style hosts;
   `scro github token-url` prints GitHub's token page, filled in as the vault
   page fills it, and `scro cloudflare token-url --permission dns:edit`
@@ -113,7 +114,7 @@ model and the tamper resistance in full.
 | Mode | Actions |
 |---|---|
 | allow | Reads. In the owners you list: pull requests, comments, reactions, issues, review comments, pushes to feature branches and deleting them, labels other than ask labels, draft releases, rerunning `pull_request` CI runs, cancelling runs. |
-| ask | Merge and auto-merge, review approve and dismiss, pushes to the default branch or `release/*`, tags, publishing or deleting releases, workflow dispatch on the default branch, reruns of runs that `pull_request` did not trigger, approving a fork's workflow run, enabling or disabling a workflow, mentioning a bot or AI agent (`@claude`, `@copilot` and others), assigning it an issue or PR or asking it for a review, commit statuses and check runs, deployments and their approvals, secrets and variables, ask labels such as `safe-to-test`, creating or deleting repo labels, deleting comments and issues, repo create and fork, gists, any write the gate does not name. |
+| ask | Merge and auto-merge, review approve and dismiss, pushes to the default branch or `release/*`, tags, publishing or deleting releases, workflow dispatch on the default branch, reruns of runs that `pull_request` did not trigger, approving a fork's workflow run, enabling or disabling a workflow, mentioning a bot or AI agent (`@claude`, `@copilot` and others), assigning it an issue or PR, asking it for a review or starting it by a route of its own, commit statuses and check runs, deployments and their approvals, secrets and variables, ask labels such as `safe-to-test`, creating or deleting repo labels, deleting comments and issues, repo create and fork, gists, any write the gate does not name. |
 | deny | Repo settings, branch protection and rulesets, repo admin, org admin, account settings, workflow dispatch on any ref but the default branch unless a rule names that ref. A signed policy can change these. In an owner you did not list, every write above: a fine-grained token covers one owner, so none of your tokens reaches it, and the gate denies the write, naming the owner. List the owner and vault a token for it, and its writes ask; otherwise that action is not available through scro there. |
 | locked | Tokens and SSH, GPG or deploy keys, collaborator and org invites, webhooks, codespaces, making a repo public, deleting or transferring a repo. `deny` in every policy. |
 

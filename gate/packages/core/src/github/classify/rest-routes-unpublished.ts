@@ -7,21 +7,4 @@
  */
 import type { RestOperation } from "./rest-routes.gen"
 
-export const unpublishedOperations: ReadonlyArray<RestOperation> = [
-  // A private repository advisory's comments, which its reporter and the repo's collaborators read.
-  {
-    method: "GET",
-    path: "/repos/{owner}/{repo}/security-advisories/{ghsa_id}/comments",
-    operationId: "security-advisories/list-repository-advisory-comments",
-    category: "security-advisories/repository-advisories",
-  },
-  {
-    method: "POST",
-    path: "/repos/{owner}/{repo}/security-advisories/{ghsa_id}/comments",
-    operationId: "security-advisories/create-repository-advisory-comment",
-    category: "security-advisories/repository-advisories",
-    summary: "Create a repository security advisory comment",
-    query: [],
-    body: ["application/json"],
-  },
-]
+export const unpublishedOperations: ReadonlyArray<RestOperation> = []

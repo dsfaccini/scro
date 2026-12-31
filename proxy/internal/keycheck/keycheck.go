@@ -194,6 +194,8 @@ var simpleChecks = map[string]simpleSpec{
 	"orcarouter":    {title: "OrcaRouter", url: "https://api.orcarouter.ai/v1/models", header: "Authorization", prefix: "Bearer "},
 	"huggingface":   {title: "Hugging Face", url: "https://huggingface.co/api/whoami-v2", header: "Authorization", prefix: "Bearer "},
 	"hetzner-cloud": {title: "Hetzner Cloud", url: "https://api.hetzner.cloud/v1/servers?per_page=1", header: "Authorization", prefix: "Bearer "},
+	// GET /-/whoami answers 401 to a bad token (npm lib/utils/get-identity.js).
+	"npm":           {title: "npm", url: "https://registry.npmjs.org/-/whoami", header: "Authorization", prefix: "Bearer "},
 	"vultr":         {title: "Vultr", url: "https://api.vultr.com/v2/account", header: "Authorization", prefix: "Bearer "},
 	"e2b":           {title: "E2B", url: "https://api.e2b.app/v2/sandboxes?limit=1", header: "X-API-Key"},
 	"polar":         {title: "Polar", url: "https://api.polar.sh/v1/organizations/?limit=1", header: "Authorization", prefix: "Bearer ", forbiddenIsValid: true},

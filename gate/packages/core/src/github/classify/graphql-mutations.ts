@@ -27,7 +27,7 @@ import {
 } from "../classified-action"
 import { fold } from "../../fold"
 import { type ChatopsCommand, chatopsCommandsIn, chatopsKey, chatopsLongerWord } from "../policy"
-import { botTargets, isConfirmedNonPr, nonPrBotTargets, withLongerWord } from "./act"
+import { assignmentTells, botTargets, isConfirmedNonPr, nonPrBotTargets, toldFreely, withLongerWord } from "./act"
 import { type NodeInfo, Resolver } from "../resolver"
 import { ChatopsCommands } from "./chatops"
 import { decodeUtf8 } from "./json"
@@ -1079,7 +1079,8 @@ const loginsAt = (input: JsonObject, key: string): ReadonlyArray<string> =>
  * request names as a bot is otherwise `bot.invoke`. An id is read by its own
  * type: anything but a user is `bot.invoke`, since scro cannot name its
  * login without a lookup. `agentAssignment` hands the issue to the Copilot
- * coding agent. Each action's `command` says what the request does with the
+ * coding agent; one that tells the agent more has no `command`. Each other
+ * action's `command` says what the request does with the
  * account (`assign Copilot`), so no grant covers it (D157). An issue body the
  * request sets is what the bot reads (`bodyWhere` names it); without one the
  * approval page looks the issue up.
@@ -1122,7 +1123,7 @@ const withBots = (how: "assign" | "review request", rule: MutationRule, bodyWher
         const scope = botScope(first, "assign")
         extra.push(reading(act("bot.invoke", { ...scope, targets: botTargets(scope.targets, "@copilot", { how: "assign" }) }), reads))
       }
-      return [...actions, ...extra]
+      return [...actions, ...(assignmentTells(agent) ? extra.map(toldFreely) : extra)]
     }),
 })
 

@@ -1033,7 +1033,7 @@ const AUTH_PATH_SEGMENTS = new Set([
   "sso", "saml", "oidc", "jwt", "cookie", "cookies", "grant", "grants",
   "permission", "permissions", "role", "roles", "iam", "jwks",
   "cert", "certs", "certificate", "certificates", "ssh", "gpg", "pgp",
-  "signing", "impersonate", "sudo", "admin",
+  "signing", "impersonate", "sudo", "admin", "trust", "trusted",
 ]);
 
 export function isAuthBearingPath(path) {

@@ -33,6 +33,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/fly"
 	"github.com/dsfaccini/scro/proxy/internal/hetzner"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
+	"github.com/dsfaccini/scro/proxy/internal/npm"
 	"github.com/dsfaccini/scro/proxy/internal/polar"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
 	"github.com/dsfaccini/scro/proxy/internal/requests"
@@ -732,17 +733,12 @@ func (c *Client) reportOutcome(ctx context.Context, what, path, requestID string
 const redacted = "[scro:redacted]"
 
 // recordHeaders is h as the request record keeps it: a declared header that
-// carries a credential (cloudflare.CredentialNames, mcp.CredentialNames) keeps
-// its name, and its value is redacted, so the vault page never shows it
+// carries a credential (CredentialNames of cloudflare, mcp and npm) keeps its
+// name, and its value is redacted, so the vault page never shows it
 // (docs/seam.md §5).
 func recordHeaders(h map[string]string) map[string]string {
 	out := maps.Clone(h)
-	for _, name := range cloudflare.CredentialNames {
-		if _, ok := out[name]; ok {
-			out[name] = redacted
-		}
-	}
-	for _, name := range mcp.CredentialNames {
+	for _, name := range slices.Concat(cloudflare.CredentialNames, mcp.CredentialNames, npm.CredentialNames) {
 		if _, ok := out[name]; ok {
 			out[name] = redacted
 		}

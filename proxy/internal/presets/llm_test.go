@@ -87,7 +87,11 @@ func TestLLMInjections(t *testing.T) {
 			{Host: "searchconsole.googleapis.com", Scheme: store.SchemeGoogleOAuth},
 			{Host: "oauth2.googleapis.com", Scheme: store.SchemeGoogleOAuth},
 		},
-		"mcp": {},
+		"npm":       {bearer("registry.npmjs.org")},
+		"pypi":      {{Host: "upload.pypi.org", Scheme: store.SchemeBasic, Name: "__token__"}},
+		"testpypi":  {{Host: "test.pypi.org", Scheme: store.SchemeBasic, Name: "__token__"}},
+		"crates-io": {{Host: "crates.io", Scheme: store.SchemeHeader, Name: "Authorization"}},
+		"mcp":       {},
 	}
 	for _, p := range All() {
 		if p.Gate != "" {

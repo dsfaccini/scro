@@ -143,8 +143,8 @@ machine token. Stage 2 starts with Cloudflare if both client workflows in
   `credHelpers`, no podman `auth.json` and no `~/.ecr/cache.json`. GLOSSARY
   "bypass" says a keychain entry and a credential helper stay outside what
   it can read.
-- **`scro key import`** reads `.env` files, `~/.aws` and gh's login, not
-  Docker's (`gate/apps/cli/src/intake/sources/`). gh's login is listed as a
+- **`scro key import`** reads `.env` files, `~/.aws`, the npm, PyPI and
+  crates.io tokens and gh's login, not Docker's (`gate/apps/cli/src/intake/sources/`). gh's login is listed as a
   left-behind source and never stored (C321, C452).
 
 ## 3. Per registry

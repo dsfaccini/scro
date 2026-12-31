@@ -293,6 +293,16 @@ const PRESET_BY_ENV = new Map([
   ["SCW_SECRET_KEY", "scaleway"],
   // Pydantic AI MetaProvider and Meta Model API clients read META_API_KEY.
   ["META_API_KEY", "meta"],
+  // npm's docs name NPM_TOKEN; actions/setup-node's .npmrc reads
+  // NODE_AUTH_TOKEN and bun publish NPM_CONFIG_TOKEN.
+  ["NPM_TOKEN", "npm"],
+  ["NODE_AUTH_TOKEN", "npm"],
+  ["NPM_CONFIG_TOKEN", "npm"],
+  // uv publish and twine. A token for TestPyPI goes by the same names; only
+  // the host tells them apart, so a name alone maps to PyPI.
+  ["UV_PUBLISH_TOKEN", "pypi"],
+  ["TWINE_PASSWORD", "pypi"],
+  ["CARGO_REGISTRY_TOKEN", "crates-io"],
   ["GH_TOKEN", "github"],
   ["GITHUB_TOKEN", "github"],
   // The name GitHub's MCP server reads (github-mcp-server
@@ -360,7 +370,22 @@ const PRESET_BY_PREFIX = new Map([["ZAI_CODING_PLAN_", "zai-coding-plan"]]);
 
 const keyKind = (preset) => ({ kind: SINGLE_ONLY.has(preset) ? "single" : "bulk", preset });
 
-// presetForEnv maps an environment variable name, case-sensitive, to
+// REGISTRY_ENTRIES maps the entries scro key import names in a package
+// registry's config file (docs/intake.md §2) to the preset of the registry
+// and the placeholder name the credential takes.
+const REGISTRY_ENTRIES = new Map([
+  ["[registry.npmjs.org] _authToken", { preset: "npm", env: "NPM_TOKEN" }],
+  ["[pypi] password", { preset: "pypi", env: "TWINE_PASSWORD" }],
+  ["[testpypi] password", { preset: "testpypi", env: "TWINE_PASSWORD" }],
+  ["[registry] token", { preset: "crates-io", env: "CARGO_REGISTRY_TOKEN" }],
+]);
+
+// entryEnv is the placeholder name the value of an intake entry answers to: a
+// registry entry's (REGISTRY_ENTRIES), else the entry's own name.
+export const entryEnv = (name) => (REGISTRY_ENTRIES.get(name) || { env: name }).env;
+
+// presetForEnv maps an environment variable name, case-sensitive, or a
+// registry entry's name (REGISTRY_ENTRIES), to
 // {kind: "bulk", preset}, {kind: "single", preset} for a preset only
 // credential.put may store, {kind: "host", preset} for a base URL that sets a
 // preset's host, {kind: "refuse", reason} for a key that must not be stored,
@@ -370,6 +395,7 @@ export function presetForEnv(name) {
   if (REFUSED_BY_ENV.has(name)) return { kind: "refuse", reason: REFUSED_BY_ENV.get(name) };
   if (HOST_BY_ENV.has(name)) return { kind: "host", preset: HOST_BY_ENV.get(name) };
   if (PRESET_BY_ENV.has(name)) return keyKind(PRESET_BY_ENV.get(name));
+  if (REGISTRY_ENTRIES.has(name)) return keyKind(REGISTRY_ENTRIES.get(name).preset);
   const host = pairedName(HOST_BY_ENV, name);
   if (host) return { kind: "host", preset: HOST_BY_ENV.get(host), suffix: name.slice(host.length) };
   const upper = name.toUpperCase();
@@ -464,14 +490,17 @@ export function baseUrlHost(value) {
   return { host };
 }
 
-// rehost returns preset p's allow rules, deny rules and injection with every
+// askMember is the member ask of a credential's rules, absent when it has none.
+export const askMember = (ask) => (ask && ask.length ? { ask } : {});
+
+// rehost returns preset p's allow, ask and deny rules and injection with every
 // host replaced by host, each rule once. It throws when p's injections differ
 // between its hosts, since one host then has no single injection.
 export function rehost(p, host) {
   const once = (rules) => [...new Map(rules.map((r) => [JSON.stringify([r.methods, r.path]), { ...r, host }])).values()];
   if (new Set(p.inject.map((i) => `${i.scheme} ${i.name || ""}`)).size !== 1) throw new Error(`${p.name} injects differently per host`);
   const { scheme, name } = p.inject[0];
-  return { allow: once(p.allow), deny: once(p.deny), inject: [name ? { host, scheme, name } : { host, scheme }] };
+  return { allow: once(p.allow), ...askMember(once(p.ask || [])), deny: once(p.deny), inject: [name ? { host, scheme, name } : { host, scheme }] };
 }
 
 function sameBytes(a, b) {
@@ -864,7 +893,7 @@ export function templateService(host) {
   return "";
 }
 
-const templates = (p) => [...new Set([...p.allow, ...p.deny, ...p.inject].map((r) => r.host))];
+const templates = (p) => [...new Set([...p.allow, ...(p.ask || []), ...p.deny, ...p.inject].map((r) => r.host))];
 
 // presetServices lists the services of p's host templates, in allow order.
 export const presetServices = (p) => [...new Set(p.allow.map((r) => templateService(r.host)))];
@@ -957,7 +986,7 @@ function fillHost(p, template, values) {
   return hosts;
 }
 
-// fillPreset returns p's allow rules, deny rules and injections with every
+// fillPreset returns p's allow, ask and deny rules and injections with every
 // host template filled in for values, {param: [value, …]}, on the services
 // named, every service when services is null: the rules a credential from p
 // holds.
@@ -991,7 +1020,7 @@ export function fillPreset(p, values, services = null) {
     }
     return out;
   };
-  return { allow: fillRules(p.allow), deny: fillRules(p.deny), inject: fillInject(p.inject) };
+  return { allow: fillRules(p.allow), ...askMember(fillRules(p.ask || [])), deny: fillRules(p.deny), inject: fillInject(p.inject) };
 }
 
 // fillSetup returns p's setup lines for credentials whose host params take
@@ -1165,7 +1194,7 @@ export const presetAskUpdate = (presets, c) => {
   if (c.gate) return null;
   const have = new Set((c.ask || []).map(ruleKey));
   return (presets || []).find((p) => !p.gate && (p.ask || []).length > 0
-    && (c.allow || []).some((r) => namesHost(p, r.host))
+    && [...(c.allow || []), ...(c.ask || [])].some((r) => namesHost(p, r.host))
     && p.ask.some((r) => !have.has(ruleKey(r)))) || null;
 };
 
@@ -1459,15 +1488,15 @@ export function setupNames(presets) {
   return new Set(["HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", ...named.map((m) => m[1])]);
 }
 
-// presetPart is the preset's placeholder for a credential with allow rules
-// allow and injections inject: a Pydantic AI Gateway region's
+// presetPart is the preset's placeholder for a credential with rules, its
+// allow and ask rules, and injections inject: a Pydantic AI Gateway region's
 // (gatewayPlaceholder), else that of the first preset naming it that sets its
 // own, else scro (D163). chosen is the preset the person picked, whose own
 // placeholder comes first when it names the credential too.
-export function presetPart(presets, allow, inject, chosen) {
-  const g = gatewayPlaceholder((allow || []).map((r) => r.host));
+export function presetPart(presets, rules, inject, chosen) {
+  const g = gatewayPlaceholder((rules || []).map((r) => r.host));
   if (g && PLACEHOLDER_VALUE.test(g)) return g;
-  const own = presetsNaming(presets, { allow, inject }).filter((q) => q.placeholder && q.placeholder !== DEFAULT_PLACEHOLDER);
+  const own = presetsNaming(presets, { allow: rules, inject }).filter((q) => q.placeholder && q.placeholder !== DEFAULT_PLACEHOLDER);
   const p = own.find((q) => q.name === chosen) || own[0];
   return p && PLACEHOLDER_VALUE.test(p.placeholder) ? p.placeholder : DEFAULT_PLACEHOLDER;
 }
@@ -1475,7 +1504,7 @@ export function presetPart(presets, allow, inject, chosen) {
 // placeholderOf is the value the setup lines give credential c's placeholder
 // names: its own placeholder, or for one stored before placeholders, its
 // preset's.
-export const placeholderOf = (presets, c) => (c.placeholder && PLACEHOLDER_VALUE.test(c.placeholder) ? c.placeholder : presetPart(presets, c.allow, c.inject));
+export const placeholderOf = (presets, c) => (c.placeholder && PLACEHOLDER_VALUE.test(c.placeholder) ? c.placeholder : presetPart(presets, [...(c.allow || []), ...(c.ask || [])], c.inject));
 
 // presetLines are the setup lines of preset p for creds, the credentials it
 // applies to, in the shapes the page prints: a line that holds a host param

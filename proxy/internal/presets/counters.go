@@ -21,7 +21,7 @@ func Names() []string {
 // CounterName is the preset telemetry counts c under. The credential record
 // holds no preset: it is the longest preset name that starts c's id (an id is
 // the preset's name, "-" and a random suffix, C149), else the one preset whose
-// hosts all of c's allow rules name, else counters.Custom.
+// hosts all of c's allow and ask rules name, else counters.Custom.
 func CounterName(c store.Credential) string {
 	name := ""
 	for _, p := range All() {
@@ -32,12 +32,13 @@ func CounterName(c store.Credential) string {
 	if name != "" {
 		return name
 	}
-	if len(c.Allow) == 0 {
+	rules := slices.Concat(c.Allow, c.Ask)
+	if len(rules) == 0 {
 		return counters.Custom
 	}
 	var naming []string
 	for _, p := range All() {
-		if !p.AnyHost() && !slices.ContainsFunc(c.Allow, func(r allowlist.Rule) bool {
+		if !p.AnyHost() && !slices.ContainsFunc(rules, func(r allowlist.Rule) bool {
 			h, err := allowlist.CanonicalHost(r.Host)
 			return err != nil || !p.names(h)
 		}) {

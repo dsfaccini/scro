@@ -838,7 +838,8 @@ describe("classifyGraphql", () => {
           query: valid("mutation($input: UpdateIssueInput!) { updateIssue(input: $input) { clientMutationId } }"),
           variables: { input: { id: ids.issue, agentAssignment: { customInstructions: "be quick" } } },
         })
-        assert.deepStrictEqual(commandsOf(agent), [["@copilot", "assign"]])
+        // Custom instructions are free text, which a rule for the command "assign" must not cover.
+        assert.deepStrictEqual(commandsOf(agent), [["@copilot", undefined]])
         const created = yield* classify({
           query: valid("mutation($input: CreateIssueInput!) { createIssue(input: $input) { clientMutationId } }"),
           variables: { input: { repositoryId: ids.repo, title: "Fix CI", body: "@claude take this", assigneeIds: [copilotBot] } },

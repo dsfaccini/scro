@@ -21,7 +21,8 @@ end.
    `~/.claude/skills/scro/`, and starts Claude Code with `scro run -- claude`.
 3. **Move the keys the machine already holds into the vault**
    ([getting-started.md](../../gate/docs/getting-started.md), "Move a machine that already holds tokens").
-   `scro key import` reads the machine's `.env` files and `~/.aws` profiles,
+   `scro key import` reads the machine's `.env` files, `~/.aws` profiles and
+   npm, PyPI and crates.io tokens,
    and you seal the values you keep on the vault page. `scro doctor` then
    lists the bypasses left on the machine, such as real tokens and Claude
    Code's remote MCP servers for GitHub or AWS, never a value.

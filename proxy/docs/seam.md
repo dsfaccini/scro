@@ -141,7 +141,10 @@ Content-Type: application/json
   `null`. The gate `mcp` declares `last-event-id`,
   `mcp-protocol-version` and `mcp-session-id` (`proxy/internal/mcp`
   `DeclaredNames`, `proxy/docs/testdata/mcp_headers.json`); `mcp-session-id`
-  is redacted in request records (§5). On `gate: "mcp"` calls, two optional
+  is redacted in request records (§5). A `gate: "route"` call on
+  `registry.npmjs.org` carries `npm-otp` and `npm-auth-type`
+  (`proxy/internal/npm` `DeclaredNames`); `npm-otp` is redacted in request
+  records (§5). On `gate: "mcp"` calls, two optional
   fields are excluded from `request_hash`: `mcp_schema_sha256` (passively
   observed canonical `inputSchema` SHA-256 from `tools/list` on the same
   `(credential_id, stamp, toolName)`) and `mcp_trimmed_fields`
@@ -1009,9 +1012,10 @@ facts against them (`gate/docs/design/vault-page-rendering.md` §2).
   `signing`), plus the body HMAC (`formats.md`, "Body HMAC"), when the call
   went out and whether it is still held: held from the moment the
   call goes out until it returns, with an answer or an error. A declared
-  header that carries a session's token, `cf-preview-upload-config-token`
-  (`proxy/internal/cloudflare` `CredentialNames`) or `mcp-session-id`
-  (`proxy/internal/mcp` `CredentialNames`), keeps its name with the
+  header that carries a session's token or a one-time password,
+  `cf-preview-upload-config-token` (`proxy/internal/cloudflare`
+  `CredentialNames`), `mcp-session-id` (`proxy/internal/mcp`
+  `CredentialNames`) or `npm-otp` (`proxy/internal/npm` `CredentialNames`), keeps its name with the
   value `[scro:redacted]`, since the vault page shows the record's headers
   (C344). `url` is kept byte for byte as sent
   upstream, so the page can compare it with intent version 3's

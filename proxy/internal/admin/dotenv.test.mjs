@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
+  anyHost, baseUrlHost, checkAzureRoot, checkGoogleRoot, GIT_CREDENTIAL_LINES, classifyEnv, credentialMatches, credentialPlaceholder, entryEnv, fillPreset, fillSetup, gatewayKeyHost, gatewayPlaceholder, importFolder, keyNameId, namedServices,
   mintNoteText, mintNoteWarnings, namesHost, offerParam, pairAws, pairPlanetScale, paramError, paramValues, parseDotenv, planImport, presetAskUpdate, presetAskUpdateRules, presetForEnv, presetServices, askRuleShadowsAllow,
   presetPart, presetsNaming, presetSocketUpdate, profileRegions, rehost, RESERVED_BUCKET_SUFFIXES, RULE_METHODS, rulesAllow, serviceRules, setupLinesFor, skippedGate, slackTokenProblem, storeChoicePath, cloudflareAccountLabel, cloudflarePolicyAllows, cloudflarePolicyHref, cloudflarePolicyStatusText, templateService,
   unknownMethod, upgradeRules, wipe,
@@ -165,6 +165,10 @@ test("presetForEnv", () => {
   assert.deepEqual(presetForEnv("HUGGING_FACE_HUB_TOKEN"), { kind: "bulk", preset: "huggingface" });
   assert.deepEqual(presetForEnv("DEEPSEEK_API_KEY"), { kind: "bulk", preset: "deepseek" });
   assert.deepEqual(presetForEnv("GH_TOKEN"), { kind: "single", preset: "github" });
+  assert.deepEqual(presetForEnv("NPM_TOKEN"), { kind: "bulk", preset: "npm" });
+  assert.deepEqual(presetForEnv("NODE_AUTH_TOKEN"), { kind: "bulk", preset: "npm" });
+  assert.deepEqual(presetForEnv("UV_PUBLISH_TOKEN"), { kind: "bulk", preset: "pypi" });
+  assert.deepEqual(presetForEnv("CARGO_REGISTRY_TOKEN"), { kind: "bulk", preset: "crates-io" });
   assert.deepEqual(presetForEnv("GITHUB_TOKEN"), { kind: "single", preset: "github" });
   assert.deepEqual(presetForEnv("openai_api_key"), { kind: "unmapped" });
   assert.deepEqual(presetForEnv("AWS_SECRET_ACCESS_KEY"), { kind: "bulk", preset: "aws" });
@@ -495,6 +499,36 @@ test("baseUrlHost", () => {
     "https://gateway.example/a b",
     "gateway-us.pydantic.dev",
   ]) assert.ok(host(bad).reason, bad);
+});
+
+test("registry entries name a preset and the placeholder their value answers to", () => {
+  for (const [name, preset, env] of [
+    ["[registry.npmjs.org] _authToken", "npm", "NPM_TOKEN"],
+    ["[pypi] password", "pypi", "TWINE_PASSWORD"],
+    ["[testpypi] password", "testpypi", "TWINE_PASSWORD"],
+    ["[registry] token", "crates-io", "CARGO_REGISTRY_TOKEN"],
+  ]) {
+    assert.deepEqual(classifyEnv(name, new TextEncoder().encode("x")), { kind: "bulk", preset });
+    assert.equal(entryEnv(name), env);
+  }
+  assert.equal(entryEnv("OPENAI_API_KEY"), "OPENAI_API_KEY");
+  assert.deepEqual(presetForEnv("[npm.pkg.github.com] _authToken"), { kind: "unmapped" });
+});
+
+test("a preset's ask rules travel with its other rules", () => {
+  const ask = [{ host: "a.example", methods: ["DELETE"], path: "/x" }];
+  const p = { name: "p", allow: [{ host: "a.example", methods: ["GET"], path: "/**" }], ask, deny: [], inject: [{ host: "a.example", scheme: "bearer" }] };
+  assert.deepEqual(rehost(p, "b.example").ask, [{ ...ask[0], host: "b.example" }]);
+  const t = { ...p, host_params: { r: "^[a-z]+$" }, ask: [{ ...ask[0], host: "{r}.example" }], allow: [{ ...p.allow[0], host: "{r}.example" }], inject: [{ host: "{r}.example", scheme: "bearer" }] };
+  assert.deepEqual(fillPreset(t, { r: ["eu"] }).ask, [{ ...ask[0], host: "eu.example" }]);
+  assert.equal("ask" in fillPreset({ ...t, ask: undefined }, { r: ["eu"] }), false);
+});
+
+test("a credential with ask rules alone is of its preset", () => {
+  const ask = [{ host: "upload.example", methods: ["POST"], path: "/legacy" }];
+  const p = { name: "up", allow: [], ask, deny: [], inject: [{ host: "upload.example", scheme: "bearer" }], placeholder: "up_scro" };
+  assert.equal(presetPart([p], ask, p.inject), "up_scro");
+  assert.equal(presetAskUpdate([p], { allow: [], ask, inject: p.inject }), null);
 });
 
 test("rehost", () => {

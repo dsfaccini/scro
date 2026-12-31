@@ -33,6 +33,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/lifetimecap"
 	"github.com/dsfaccini/scro/proxy/internal/mcp"
 	"github.com/dsfaccini/scro/proxy/internal/mcpoauth"
+	"github.com/dsfaccini/scro/proxy/internal/npm"
 	"github.com/dsfaccini/scro/proxy/internal/passroute"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
@@ -419,6 +420,10 @@ func (p *Proxy) serveRequest(ctx context.Context, bw *bufio.Writer, req *http.Re
 	// upstream with its own headers, locked or not: it opens no credential.
 	if s.route == routeCredentialed && !isUpgrade(req) && p.carriesOwnLogin(req, s.host) {
 		return p.serveOwnLogin(ctx, bw, req, s, l)
+	}
+	// So does a public read of a package registry.
+	if s.route == routeCredentialed && !isUpgrade(req) && publicRegistryRead(req, s.urlHost) {
+		return p.servePublicRegistryRead(ctx, bw, req, s, l)
 	}
 	// A Key Vault no credential of the token names is another login's to reach:
 	// only a placeholder, which would earn an opaque 401 there, is refused.
@@ -1073,9 +1078,10 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	// A %2F inside one path segment passes on the rest-json rows of the
 	// sigv4 host table, on Cloud Storage, whose object names hold "/" and
 	// travel encoded in one segment (C336), on api.cloudflare.com, whose
-	// KV key names do, and on searchconsole.googleapis.com, whose siteUrl and
-	// feedpath parameters carry percent-encoded URLs.
-	encodedSlash := s.aws != nil && s.aws.Protocol == sigv4.ProtocolRestJSON || s.gcp != nil && s.gcp.API == gcp.APIStorage || s.cloudflare || s.searchConsole
+	// KV key names do, on searchconsole.googleapis.com, whose siteUrl and
+	// feedpath parameters carry percent-encoded URLs, and on
+	// registry.npmjs.org, whose scoped package names do.
+	encodedSlash := s.aws != nil && s.aws.Protocol == sigv4.ProtocolRestJSON || s.gcp != nil && s.gcp.API == gcp.APIStorage || s.cloudflare || s.searchConsole || s.npm
 	candidates, kind, detail := p.match(tok, req, s.host, encodedSlash, pick)
 	if candidates == nil {
 		msg := ""
@@ -1172,7 +1178,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.reject(bw, req, s, awsRefusal[r], name, &l)
 		}
 	}
-	fwd, err := forwarded(req.Header, extraHeaders(cred.Gate, s.cloudflare, s.r2 != nil))
+	fwd, err := forwarded(req.Header, extraHeaders(cred.Gate, s.cloudflare, s.r2 != nil, s.npm))
 	if err != nil {
 		return p.reject(bw, req, s, headerRefusal(err), "", &l)
 	}
@@ -1369,7 +1375,11 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 				}
 				return resp.Write(bw) == nil && keep
 			}
-			return writeSimple(bw, req, d.Status, d.ContentType, d.Body, !keep) == nil && keep
+			answer := d.Body
+			if s.npm {
+				answer = npm.GateRefusal(answer)
+			}
+			return writeSimple(bw, req, d.Status, d.ContentType, answer, !keep) == nil && keep
 		}
 		i := slices.IndexFunc(candidates, func(c store.Credential) bool { return c.ID == d.CredentialID })
 		if i < 0 {
@@ -2139,8 +2149,9 @@ func (p *Proxy) refuseUnnamedVault(bw *bufio.Writer, req *http.Request, s *sessi
 // carry it: a pass route, which what the client holds authorizes, and on a
 // host of the Google or the Azure host table a request with no Authorization
 // (docs/design/google-cloud.md §3), whose session is terminated only for a
-// token that may use a credential on the host (newSession), and a discovery
-// document on Entra's token host.
+// token that may use a credential on the host (newSession), a public read of
+// a package registry (publicRegistryRead), and a discovery document on Entra's
+// token host.
 func (p *Proxy) forwardUncredentialed(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, l requestLog, extra []string, why string) bool {
 	fwd, err := forwarded(req.Header, headerSet{names: extra})
 	if err != nil {

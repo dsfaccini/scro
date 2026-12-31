@@ -15,12 +15,12 @@ resolver lookup through the proxy process's read-through fetch.
 |---|---|---|---|---|
 | `read` | Any GET/HEAD outside the locked category, any GraphQL query | allow | 24 h, 100 uses | repo |
 | `pr.create` | Open a pull request | allow | 24 h, 100 uses | repo, base |
-| `pr.edit` | Title, body, draft state, reviewers requested | allow | 24 h, 100 uses | repo, base |
+| `pr.edit` | Title, body, draft state, reviewers requested, Agent Merge turned off | allow | 24 h, 100 uses | repo, base |
 | `pr.retarget` | Change a PR's base branch (D19) | allow; `ask` when the new base is the default branch or `release/*` | 24 h, 100 uses | repo, base |
 | `pr.close` / `pr.reopen` | Close or reopen a PR | allow | 24 h, 100 uses | repo |
 | `pr.update_branch` | Merge the base into the PR head | allow | 24 h, 100 uses | repo |
 | `pr.merge` | Merge a PR (REST or GraphQL, any merge method); a chatops merge command freezes the PR's head branch until the PR closes (spar-08 §2) | ask | 24 h, 100 uses | repo, base, sensitive, fork |
-| `pr.auto_merge` | Enable auto-merge or add to merge queue; freezes the PR's head branch until the PR closes, or auto-merge is off and the PR is out of GitHub's merge queue (D176, C225), or, for a bot's queue, until the PR closes | ask | 24 h, 100 uses | repo, base, sensitive, fork |
+| `pr.auto_merge` | Enable auto-merge or add to merge queue; freezes the PR's head branch until the PR closes, or auto-merge is off and the PR is out of GitHub's merge queue (D176, C225), or, for a bot's queue or Copilot's Agent Merge, until the PR closes (C-bot-start-routes) | ask | 24 h, 100 uses | repo, base, sensitive, fork |
 | `review.comment` | Submit a COMMENT review, review comments, replies | allow | 24 h, 100 uses | repo |
 | `review.request_changes` | Submit a REQUEST_CHANGES review | allow | 24 h, 100 uses | repo |
 | `review.approve` | Submit an APPROVE review; a chatops approve command (`@coderabbitai approve`) freezes the PR's head branch until the PR closes (spar-10 §1c) | ask | 1 h, 20 uses | repo, base |
@@ -51,7 +51,7 @@ resolver lookup through the proxy process's read-through fetch.
 | `workflow.approve` | Approve a fork PR's workflow run | ask | none | repo, workflow |
 | `workflow.manage` | Enable or disable a workflow | ask | none | repo, workflow |
 | `status.set` | Create a commit status or check run | ask | none | repo, context |
-| `bot.invoke` | Make a bot or AI agent act with its own token and the repo's secrets: mention it in a comment, issue, PR or review (a chatops command), assign it an issue or PR, or request its review (spar-07 H5) | ask | none | repo, bot, command |
+| `bot.invoke` | Make a bot or AI agent act with its own token and the repo's secrets: mention it in a comment, issue, PR or review (a chatops command), assign it an issue or PR, request its review (spar-07 H5), or start it by a route of its own (C-bot-start-routes) | ask | none | repo, bot, command |
 | `deployment.create` | Create a deployment or deployment status | ask | none | repo, environment |
 | `environment.approve` | Approve or reject a pending deployment | ask | none | repo, environment |
 | `secret.write` | Set or delete an Actions, Dependabot or agent secret, or an org private registry; Codespaces secrets are `codespace.access` | ask | none | repo, secret |
@@ -193,9 +193,36 @@ reads as the text `@login`: assigning `Copilot` or `copilot-swe-agent[bot]`
 matches `@copilot`. A GitHub App's account (`…[bot]`) that matches no command,
 a GraphQL `botLogins` or `botIds` entry, an assignee id that is not a user's
 (`BOT_kgDO…`), and `agent_assignment` (the Copilot coding agent) are
-`bot.invoke`. To make the gate ask before someone else's bot, add its mention
+`bot.invoke`. An `agent_assignment` with any content, such as custom
+instructions, has no `command`; on an issue the approval page lists the field
+as not shown. To make the gate ask before someone else's bot, add its mention
 to the list. A user account by GraphQL id is not looked up, so a machine user
 the list names is caught by login only.
+
+Some REST routes start a bot by themselves (C-bot-start-routes). Each is a
+`bot.invoke`:
+
+| Route | `bot` | `command` |
+|---|---|---|
+| Request a Copilot code review; also `pr.edit`, as any review request is | `@copilot` | `review request` |
+| Enable or change Agent Merge; also `pr.auto_merge` with the same `command` | `@copilot` | `agent merge` |
+| Run an automation | `@copilot` | `run automation {id}`; none when the request adds a `context` |
+| Start an agent task; also `git.push` to its `head_ref`, when it names one | `@copilot` | none |
+| Assign a code scanning or Dependabot alert to a bot; also `write.other`, as any alert update is | the bot | `assign`; none when `agent_assignment` tells the agent more |
+| Send code scanning alerts to agentic autofix | `@copilot` | `agentic autofix` |
+| Trigger a Dependabot version update, of one entry or a multi-ecosystem group | `@dependabot` | `version update` |
+
+What an automation, autofix or version update works from is on GitHub: the
+automation's stored instructions, the alerts, `dependabot.yml`. The approval
+page names it and does not show it. The page shows as a bot text what the
+request itself tells the bot: a `context`, a task's `prompt` or
+`custom_instructions` for an alert. Such free text has no `command`, so a rule
+for one command never covers it.
+
+Agent Merge freezes the PR's head branch until the PR closes, and GitHub's
+auto-merge state never ends that freeze. The freeze stops the agent's pushes,
+not Copilot's own, and the approval page says so. Turning Agent Merge off is
+`pr.edit`, and the freeze stays.
 
 ## Loophole warnings
 
