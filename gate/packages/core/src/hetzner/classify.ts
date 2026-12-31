@@ -190,9 +190,10 @@ export const canonicalBodyWithoutName = (body: Readonly<Record<string, unknown>>
   const rest: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(body)) {
     if (key === "name") continue
-    rest[key] = value
+    Object.defineProperty(rest, key, { value, enumerable: true, writable: true, configurable: true })
   }
-  const { name, user_data: userData } = body
+  const name = Object.hasOwn(body, "name") ? body["name"] : undefined
+  const userData = Object.hasOwn(body, "user_data") ? body["user_data"] : undefined
   const segments = typeof name === "string" && typeof userData === "string" ? userDataSegments(name, userData) : undefined
   if (segments === undefined) return canonicalJson(rest)
   delete rest["user_data"]

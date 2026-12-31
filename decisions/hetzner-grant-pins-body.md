@@ -14,9 +14,9 @@ A `namePrefix` grant pins `bodyNoNameHmac` instead, the keyed HMAC of
 its cloud-init `user_data`, so that form leaves out the name there too:
 
 - The gate splits a `user_data` string at each occurrence of the request's own
-  `name`. The canonical form is then the array `[members without user_data,
-  segments]`. A body with no split stays an object, so no text in `user_data`
-  can pass for an occurrence of the name.
+  `name`. The canonical form is then the array `[members without name or
+  user_data, segments]`. A body with no split stays an object, so no text in
+  `user_data` can pass for an occurrence of the name.
 - An occurrence next to an ASCII letter, digit or hyphen stays pinned:
   `preview-1` does not match inside `preview-10`. Any other character ends the
   name, `.` and `_` included, so `preview-1.example.com` matches.
@@ -29,6 +29,6 @@ Accepted limit: a longer name can also equal text with another meaning, such as
 an image or a path. A later create may then change that text, but only to its
 own server name, which the signed prefix bounds.
 
-A body whose `user_data` does not repeat the name keeps the HMAC it had before
-this rule. A `namePrefix` grant signed before the rule, for a body that does
-repeat it, covers no later create, and the gate asks again.
+A body whose `user_data` is not split keeps the HMAC it had before this rule.
+A `namePrefix` grant signed before the rule, for a body whose `user_data`
+repeats an eligible name, covers no later create, and the gate asks again.

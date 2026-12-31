@@ -588,9 +588,8 @@ describe("Hetzner Cloud gate core", () => {
       const digestOf = (text: string) => sha256(utf8(text)).pipe(Effect.map(Hex.encode))
       const resolver = HetznerResolver.of({ fetch: () => Effect.die("no lookup"), selfAddresses: Effect.succeed([]), hmacBodyWithoutName: digestOf })
 
-      const requestOf = (body: Readonly<Record<string, unknown>>) =>
+      const requestOfText = (text: string) =>
         Effect.gen(function* () {
-          const text = JSON.stringify(body)
           const { actions } = yield* classifyHetznerWithLookups(callOf("POST", "https://api.hetzner.cloud/v1/servers", text)).pipe(
             Effect.provideService(HetznerResolver, resolver),
           )
@@ -600,14 +599,17 @@ describe("Hetzner Cloud gate core", () => {
         })
 
       /** Whether a grant of `width` on the create `approved` covers the create `next`. */
-      const covers = (width: "server" | "namePrefix", approved: Readonly<Record<string, unknown>>, next: Readonly<Record<string, unknown>>) =>
+      const coversText = (width: "server" | "namePrefix", approvedText: string, nextText: string) =>
         Effect.gen(function* () {
           const scope = Result.getOrThrow(
-            hetznerGrantScopeFor(hetznerDefaultPolicy, { agentId: "agent-a", ...(yield* requestOf(approved)), width, limit: { minutes: 60, uses: 20 } }),
+            hetznerGrantScopeFor(hetznerDefaultPolicy, { agentId: "agent-a", ...(yield* requestOfText(approvedText)), width, limit: { minutes: 60, uses: 20 } }),
           )
           const grant = { id: "gr_1", scope, createdAt: 1000, used: 0 }
-          return hetznerGrantCovers(hetznerDefaultPolicy, grant, { agentId: "agent-a", now: 2000, ...(yield* requestOf(next)) })
+          return hetznerGrantCovers(hetznerDefaultPolicy, grant, { agentId: "agent-a", now: 2000, ...(yield* requestOfText(nextText)) })
         })
+
+      const covers = (width: "server" | "namePrefix", approved: Readonly<Record<string, unknown>>, next: Readonly<Record<string, unknown>>) =>
+        coversText(width, JSON.stringify(approved), JSON.stringify(next))
 
       it.effect("covers a create whose user_data differs only in the server's own name", () =>
         Effect.gen(function* () {
@@ -671,6 +673,8 @@ describe("Hetzner Cloud gate core", () => {
           }
           assert.strictEqual(canonicalOf(bodyOf("ci-421", "host ci-421")), '[{"location":"fsn1","server_type":"cx23"},["host ",""]]')
           assert.isFalse(yield* covers("namePrefix", bodyOf("ci-42"), bodyOf("ci-43")))
+          assert.isTrue(yield* covers("namePrefix", bodyOf("ci-421", "host ci-421"), bodyOf("ci-422", "host ci-422")))
+          assert.isFalse(yield* covers("namePrefix", bodyOf("ci-421", "host ci-421"), bodyOf("ci-42", "host ci-42")))
         }),
       )
 
@@ -685,6 +689,21 @@ describe("Hetzner Cloud gate core", () => {
           }
           assert.isFalse(yield* covers("namePrefix", bodyOf("preview-1", "host preview-10"), bodyOf("preview-2", "host preview-20")))
           assert.isTrue(yield* covers("namePrefix", bodyOf("preview-1", "preview-1 joins preview-10"), bodyOf("preview-2", "preview-2 joins preview-10")))
+          assert.isTrue(yield* covers("namePrefix", bodyOf("preview-1", "host: preview-1\npeer: preview-2"), bodyOf("preview-3", "host: preview-3\npeer: preview-2")))
+          assert.isFalse(yield* covers("namePrefix", bodyOf("preview-1", "host: preview-1\npeer: preview-2"), bodyOf("preview-2", "host: preview-2\npeer: preview-2")))
+        }),
+      )
+
+      it.effect("pins top-level __proto__ members instead of dropping them", () =>
+        Effect.gen(function* () {
+          const approvedSplit = '{"name":"preview-1","server_type":"cx23","location":"fsn1","user_data":"host preview-1"}'
+          const approvedPlain = '{"name":"preview-1","server_type":"cx23","location":"fsn1"}'
+          for (const protoValue of ["null", '"evil"', "123", '{"a":1}']) {
+            const withProtoSplit = `{"__proto__":${protoValue},"name":"preview-2","server_type":"cx23","location":"fsn1","user_data":"host preview-2"}`
+            const withProtoPlain = `{"__proto__":${protoValue},"name":"preview-2","server_type":"cx23","location":"fsn1"}`
+            assert.isFalse(yield* coversText("namePrefix", approvedSplit, withProtoSplit), `split ${protoValue}`)
+            assert.isFalse(yield* coversText("namePrefix", approvedPlain, withProtoPlain), `plain ${protoValue}`)
+          }
         }),
       )
 
