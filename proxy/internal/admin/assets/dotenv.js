@@ -1449,6 +1449,14 @@ export function presetSocketUpdate(presets, c) {
 // store-time policy choice beside the default ask mode (C365).
 export const STORE_CHOICE_GATES = new Set(["cloudflare", "mcp"]);
 
+// offersStoreChoice reports whether a credential of gate (and preset name)
+// offers a store-time policy choice on the vault page. cloudflare-r2 carries
+// gate cloudflare for R2 S3 uploads but holds an S3 key pair rather than an
+// api.cloudflare.com token, so the Cloudflare store-choice flow cannot read its
+// accounts and does not apply to it.
+export const offersStoreChoice = (gate, preset = "") =>
+  STORE_CHOICE_GATES.has(gate) && !(gate === "cloudflare" && preset === "cloudflare-r2");
+
 export const LLM_GATE = "llm";
 
 export const LLM_TIER1_PRESETS = new Set(["openai", "anthropic", "gemini", "openrouter"]);
