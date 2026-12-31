@@ -65,7 +65,7 @@ machine ──HTTPS_PROXY──▶ proxy process ──secret attached──▶ 
    address outside the token's source CIDRs, gets `407`. A token set to
    bind at its first use takes the address of its first connection as its
    source CIDR then, while the vault is unlocked.
-2. **Route.** For a credentialed host, one that a credential's allow rules
+2. **Route.** For a credentialed host, one that a credential's allow or ask rules
    name, the proxy process terminates TLS with the proxy CA, which the
    machine trusts through `SSL_CERT_FILE`, `SSL_CERT_DIR`,
    `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`: for a token that may use a
@@ -103,7 +103,8 @@ machine ──HTTPS_PROXY──▶ proxy process ──secret attached──▶ 
   on the vault page`. It comes as JSON, as a GraphQL error for
   `POST /graphql`, and as `remote:` lines for git. The `407` from the proxy
   listener is plain text.
-- A gate's deny passes through verbatim with its status. The GitHub gate's
+- A gate's deny passes through with its status (verbatim except on
+  `registry.npmjs.org`, where the proxy repeats `message` in `error` for npm). The GitHub gate's
   start with `scro: denied`, e.g. `scro: denied repo.delete on …`.
 
 Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
@@ -140,7 +141,8 @@ Deeper: [`ARCHITECTURE.md`](ARCHITECTURE.md), "Request path" and "Refusals".
      flow, which gives each its gate. Rotate the
      imported keys afterwards: they sat on the machine.
    - **Import from a machine**, to take the keys `scro key import` finds on the
-     machine: `.env` files, AWS profiles and the `gh` token
+     machine: `.env` files, AWS profiles, the npm, PyPI and crates.io tokens
+     in `~/.npmrc`, `~/.pypirc` and `~/.cargo`, and the `gh` token
      ([`intake.md`](intake.md)). One tap opens an intake and
      shows a code; `scro key import` encrypts what it finds to a one-time key
      your device made and uploads it through the proxy process, which cannot

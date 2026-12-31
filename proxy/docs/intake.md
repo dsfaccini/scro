@@ -103,8 +103,8 @@ The plaintext is strict JSON, under the canonical-action parser's rules
   path, with `~` for the home directory. Sources: `.env` files, the
   profiles of the AWS shared credentials and config files, where botocore
   reads them (`AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`, else
-  `~/.aws/credentials` and `~/.aws/config`; C60), the `gh` token, and other
-  CLIs' configs.
+  `~/.aws/credentials` and `~/.aws/config`; C60), the `gh` token, and the
+  package registries' logins below.
 - **AWS profiles:** one entry per key, named `[name] aws_access_key_id` and
   so on; the page joins a profile's two keys into one credential from the
   preset `aws`, whose one ciphertext holds `{access key id}:{secret access
@@ -149,8 +149,22 @@ The plaintext is strict JSON, under the canonical-action parser's rules
   `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth logout --no-revoke`, which clears the login
   without revoking the token at GitHub (C452). A CLI before C452 uploads
   it as `GH_TOKEN`.
-- **Other CLIs' configs:** `name` is the key exactly as the file writes it,
-  such as `//registry.npmjs.org/:_authToken` in `~/.npmrc`.
+- **Package registries' logins:** one entry per token, whose `name` the page
+  maps to a preset and a placeholder name (`dotenv.js` `REGISTRY_ENTRIES`;
+  C-package-registry-presets):
+
+  | `name` | From | Preset | `env_name` |
+  |---|---|---|---|
+  | `[registry.npmjs.org] _authToken` | `//registry.npmjs.org/:_authToken` in `~/.npmrc` | `npm` | `NPM_TOKEN` |
+  | `[pypi] password` | `password` of `[pypi]` in `~/.pypirc` | `pypi` | `TWINE_PASSWORD` |
+  | `[testpypi] password` | `password` of `[testpypi]` in `~/.pypirc` | `testpypi` | `TWINE_PASSWORD` |
+  | `[registry] token` | `token` of `[registry]` in `~/.cargo/credentials.toml` or `~/.cargo/credentials` | `crates-io` | `CARGO_REGISTRY_TOKEN` |
+
+  The CLI lists as skipped, and leaves on disk, a login for another registry,
+  a login with a password, a `.pypirc` section whose `repository` is on
+  another host, a file that is a symlink, and any but the last of a key set
+  twice. It ignores a value in `~/.npmrc` that names a variable, such as
+  `${NPM_TOKEN}`.
 
 ## 3. The agent host routes, for `scro key import`
 

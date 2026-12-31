@@ -86,7 +86,8 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   that on a confirmed non-PR a PR-only command emits `bot.invoke`
   (D68→D136→C187, D88, D101, D189, D191, C-chatops-issue-scope,
   C-chatops-word-repos).
-- Making a bot or AI agent act (mention, assignment, review request) is
+- Making a bot or AI agent act (mention, assignment, review request, or a
+  route that starts it, C-bot-start-routes) is
   `bot.invoke`: `ask`, no grant, high-impact; the default commands list the
   common bots. It names the bot and a short `command`, both rule conditions
   (D244, D277).
@@ -273,6 +274,8 @@ Terms are in `../GLOSSARY.md`. `DECISIONS.md` holds the reasons.
   issue body or comment, discussion comment, or commit comment), a PR-only
   chatops command emits `bot.invoke` instead of denying for a missing PR base
   (C-chatops-issue-scope).
+- Enabling Copilot's Agent Merge is `pr.auto_merge` and `bot.invoke`, and
+  freezes the head branch until the PR closes (C-bot-start-routes).
 - A freeze matches its repo by name; renaming a repo is `repo.settings`,
   `deny` by default (D295).
 

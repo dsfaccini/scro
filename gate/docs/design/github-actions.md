@@ -317,6 +317,11 @@ A gate module `pypi` for `upload.pypi.org`, beside `github` and `aws`
 
 ### 4.2 npm preset
 
+The preset `npm` is built (C-package-registry-presets): it asks where the
+table below denies publish, unpublish, dist-tags, visibility,
+maintainer writes and trusted publishers, and allows staging as the table does. The rest of this section is
+the plan as written before it.
+
 - npm ends publishing directly with a granular token in January 2027
   ([npm access tokens]).
 - npm's staged publishing asks a person to approve each staged version on

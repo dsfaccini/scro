@@ -362,6 +362,10 @@ var providerKeyPages = map[string]bool{
 	"https://fish.audio":               true,
 	"https://console.scaleway.com":     true,
 	"https://dev.meta.ai":              true,
+	"https://www.npmjs.com":            true,
+	"https://pypi.org":                 true,
+	"https://test.pypi.org":            true,
+	"https://crates.io":                true,
 }
 
 // docsOrigin is the one other origin index.html names: the help's link, opened

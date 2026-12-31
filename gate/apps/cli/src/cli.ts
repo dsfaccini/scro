@@ -874,7 +874,7 @@ const makeImportCommand = <const Name extends string>(name: Name) =>
         Flag.withDefault(false),
       ),
       source: Flag.Literals("source", sourceIds).pipe(
-        Flag.withDescription("Read only this source: env (.env files), aws (~/.aws profiles) or gh (gh's login, which it lists and never uploads). Repeat for several; the default reads all three."),
+        Flag.withDescription("Read only this source: env (.env files), aws (~/.aws profiles), npm (the npm token in ~/.npmrc), pypi (~/.pypirc), cargo (~/.cargo/credentials.toml) or gh (gh's login, which it lists and never uploads). Repeat for several; the default reads all."),
         Flag.atLeast(0),
       ),
       timeout: Flag.String("timeout").pipe(
@@ -901,14 +901,14 @@ const makeImportCommand = <const Name extends string>(name: Name) =>
   ).pipe(
     Command.withDescription(
       [
-        "Move the credentials on this machine into the vault: .env files and ~/.aws profiles. It lists gh's login as left behind and never uploads it.",
+        "Move the credentials on this machine into the vault: .env files, ~/.aws profiles, and the npm, PyPI and crates.io tokens in ~/.npmrc, ~/.pypirc and ~/.cargo. It lists gh's login as left behind and never uploads it.",
         "It lists what it found (never a value), asks before it uploads, and encrypts every entry to a one-time key the vault page made.",
         "The person opens an intake on the vault page and seals what they keep; then scro key import replaces exactly the sealed values with placeholders and leaves the rest as it was.",
         "The person runs it with the code the vault page shows. An agent never runs it unless the person is there and gave it the code.",
       ].join(" "),
     ),
     Command.withExamples([
-      { command: "scro key import", description: "Read .env files here, ~/.aws profiles and gh's login, then ask for the code" },
+      { command: "scro key import", description: "Read every source, then ask for the code" },
       { command: "scro key import ../api/.env --source env", description: "Read only .env files: those here and ../api/.env" },
       { command: "scro key import --code ABCDE12345 --yes", description: "No questions, for a script the person runs" },
     ]),

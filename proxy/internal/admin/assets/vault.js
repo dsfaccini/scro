@@ -505,7 +505,7 @@ export function envMember(names) {
 
 // putManyAction builds credential.put_many from sealed items, each {id,
 // ciphertext, allow, deny, inject, gate, group, env, replaces} and
-// optionally placeholder, folder and, for a new credential, label, absent
+// optionally ask, placeholder, folder and, for a new credential, label, absent
 // when empty, in any order. It returns the action, its credentials sorted by id with
 // ciphertext_sha256 in place of the ciphertext and env sorted, and the
 // request's ciphertexts (base64url) in the same order (docs/formats.md,
@@ -538,6 +538,7 @@ export async function putManyAction(items, intake) {
       env: envMember(it.env),
       replaces: it.replaces,
     };
+    if (it.ask && it.ask.length) c.ask = it.ask;
     if (it.placeholder) c.placeholder = it.placeholder;
     if (it.folder) c.folder = it.folder;
     if (it.label) c.label = it.label;

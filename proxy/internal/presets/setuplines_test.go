@@ -69,6 +69,7 @@ type setupLinesPreset struct {
 	Name        string            `json:"name"`
 	Title       string            `json:"title"`
 	Allow       any               `json:"allow"`
+	Ask         any               `json:"ask,omitempty"`
 	Deny        any               `json:"deny"`
 	Inject      any               `json:"inject"`
 	Placeholder string            `json:"placeholder"`
@@ -97,7 +98,7 @@ var servedNoProxy = []string{"localhost", "::1", "0.0.0.0/8", "10.0.0.0/8", "100
 	ReleaseAssetsHost}
 
 func cred(id string, p Preset, env []string, placeholder string) store.Credential {
-	return store.Credential{ID: id, Allow: p.Allow, Deny: p.Deny, Inject: p.Inject, Gate: p.Gate, Env: env, Placeholder: placeholder}
+	return store.Credential{ID: id, Allow: p.Allow, Ask: p.Ask, Deny: p.Deny, Inject: p.Inject, Gate: p.Gate, Env: env, Placeholder: placeholder}
 }
 
 func buildSetupLinesFile() setupLinesFile {
@@ -107,7 +108,11 @@ func buildSetupLinesFile() setupLinesFile {
 		if params == nil {
 			params = map[string]string{}
 		}
-		ps = append(ps, setupLinesPreset{p.Name, p.Title, p.Allow, p.Deny, p.Inject, p.PlaceholderValue(), append([]string{}, p.Setup...), params, p.MintNotes})
+		var ask any
+		if len(p.Ask) > 0 {
+			ask = p.Ask
+		}
+		ps = append(ps, setupLinesPreset{p.Name, p.Title, p.Allow, ask, p.Deny, p.Inject, p.PlaceholderValue(), append([]string{}, p.Setup...), params, p.MintNotes})
 	}
 	awsTwo := AWS().Fill(map[string][]string{RegionParam: {"us-east-1", "eu-west-1"}}, nil)
 	awsOne := AWS().Fill(map[string][]string{RegionParam: {"eu-west-1"}}, []string{"bedrock-runtime", "sts"})
@@ -163,6 +168,9 @@ func buildSetupLinesFile() setupLinesFile {
 		}},
 		{Name: "Azure", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{azureOne}},
 		{Name: "two Azure service principals of one tenant", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{azureOne, azureTwo}},
+		{Name: "PyPI ask-only preset", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{
+			cred("pypi-k3n9x2ab", PyPI(), []string{"TWINE_PASSWORD", "UV_PUBLISH_TOKEN"}, "scro-pypi-k3n9x2ab"),
+		}},
 		{Name: "no credentials", CAHash: "a1b2c3d4", NoProxy: servedNoProxy, Credentials: []store.Credential{}},
 	}
 	for i := range cases {

@@ -736,11 +736,11 @@ func TestAWSRefusalShapes(t *testing.T) {
 // any other such name, which no forwarded or declared name matches.
 func TestForwardedHeaderName(t *testing.T) {
 	t.Parallel()
-	_, err := forwarded(http.Header{"X-Amz-Meta-A ": {"v"}}, extraHeaders(sigv4.Gate, false))
+	_, err := forwarded(http.Header{"X-Amz-Meta-A ": {"v"}}, extraHeaders(sigv4.Gate, false, false))
 	if !errors.Is(err, errHeaderName) || headerRefusal(err) != refHeaderName {
 		t.Fatalf("forwarded = %v", err)
 	}
-	fwd, err := forwarded(http.Header{"Content-Type ": {"v"}, "X-Amz-Meta-A": {"v"}}, extraHeaders(sigv4.Gate, false))
+	fwd, err := forwarded(http.Header{"Content-Type ": {"v"}, "X-Amz-Meta-A": {"v"}}, extraHeaders(sigv4.Gate, false, false))
 	if err != nil || len(fwd) != 1 || fwd["x-amz-meta-a"] != "v" {
 		t.Fatalf("forwarded = %v, %v", fwd, err)
 	}

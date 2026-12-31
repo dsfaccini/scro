@@ -757,7 +757,7 @@ func (a *credentialPutManyAction) check(limits) error {
 		return fmt.Errorf("credentials must hold 1 to %d credentials", maxPutManyItems)
 	}
 	for i, c := range a.Credentials {
-		host, gate, where := presetGates.gatedHost(c.Allow)
+		host, gate, where := presetGates.gatedHost(slices.Concat(c.Allow, c.Ask))
 		switch {
 		case host != "" && gate != sigv4.Gate && gate != gcp.Gate:
 			return fmt.Errorf("credentials[%d]: %s is %s; store it with credential.put, not credential.put_many (D134)", i, host, where)

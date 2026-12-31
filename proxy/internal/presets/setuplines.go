@@ -141,7 +141,7 @@ func PlaceholderOf(c store.Credential) string {
 		return c.Placeholder
 	}
 	var hosts []string
-	for _, r := range c.Allow {
+	for _, r := range slices.Concat(c.Allow, c.Ask) {
 		hosts = append(hosts, r.Host)
 	}
 	if g := gatewayPlaceholder(hosts); PlaceholderShape.MatchString(g) {

@@ -1,6 +1,6 @@
 ---
 name: scro
-description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud), Polar (polar CLI, Polar SDKs), Slack (Slack SDKs, Bolt, slack.com/api) or Session Syncer broker admin calls on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS, Azure or Polar ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack/Session Syncer broker scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
+description: Load before you run gh, git push, GitHub API, AWS (aws, boto3, botocore), Azure (az, Azure SDKs), Google Cloud (gcloud, google-genai, google-auth, Vertex AI), Gmail, Google Drive or Google Calendar (gws, gog), Cloudflare (cf, Wrangler), railway, fly (flyctl), Hetzner Cloud (hcloud), Polar (polar CLI, Polar SDKs), Slack (Slack SDKs, Bolt, slack.com/api), Session Syncer broker admin calls, or npm, PyPI, TestPyPI or crates.io on a machine where scro gates them (HTTPS_PROXY points at a scro proxy, or the scro CLI or MCP server is installed). Load when a request fails with "scro:", AWS, Azure or Polar ScroApprovalPending, Google/Railway/Fly SCRO_APPROVAL_PENDING, Cloudflare 9428, or Hetzner/Slack/Session Syncer broker scro_approval_pending. Load when asked to install scro, set it up, or move keys into it, or when a command needs an API key this machine lacks. Load when asked what scro allows, or how to change what it allows. Skip otherwise on machines without scro.
 ---
 
 # Working under scro
@@ -42,6 +42,7 @@ Read a file when its row matches, before you run the command:
 | You call Slack's API, with an SDK, Bolt or `curl` | `references/slack.md` |
 | You enroll or revoke a machine on a Session Syncer broker, or call its admin API | `references/ss-broker.md` |
 | You run `e2b` | `references/e2b.md` |
+| You publish or yank with `npm`, `pnpm`, `bun`, `uv`, `twine` or `cargo`, or set up trusted publishing | `references/package-registries.md` |
 | You connect, adopt or call an MCP server through scro | `references/mcp.md` |
 | You use a PostgreSQL target on `pg.scro.agent`, or see a `SCRO_PG_`, `SCRO_PENDING_APPROVAL` or `SCRO_OUTCOME_UNKNOWN` code | `references/postgres.md` |
 | A gate message has no row under "Act on every gate message" | `references/gate-messages.md` |

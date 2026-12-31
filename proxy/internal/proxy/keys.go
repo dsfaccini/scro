@@ -843,7 +843,7 @@ func (p *Proxy) tokenReply(tok store.Token) tokenReplyBody {
 			preset = named[0].Name
 		}
 		var hosts []string
-		for _, r := range c.Allow {
+		for _, r := range slices.Concat(c.Allow, c.Ask) {
 			hosts = append(hosts, r.Host)
 		}
 		if c.Gate == "pg" && p.cfg.PGBroker != nil {

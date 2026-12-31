@@ -197,7 +197,7 @@ func TestSecretPage(t *testing.T) {
 		}
 	}
 	for _, p := range All() {
-		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "google-search-console", "azure", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user", "fishaudio", "scaleway", "meta"}, p.Name) && p.SecretPage != "" {
+		if !slices.Contains([]string{"github", "aws", "gcp", "google-workspace", "google-search-console", "azure", "cloudflare", "railway", "railway-project", "fly", "polar", "polar-sandbox", "slack", "slack-user", "fishaudio", "scaleway", "meta", "npm", "pypi", "testpypi", "crates-io"}, p.Name) && p.SecretPage != "" {
 			t.Errorf("%s has a secret page", p.Name)
 		}
 	}
@@ -324,6 +324,10 @@ func TestPresetEnv(t *testing.T) {
 		"fishaudio":      "FISH_API_KEY",
 		"scaleway":       "SCW_SECRET_KEY",
 		"meta":           "META_API_KEY",
+		"npm":            "NODE_AUTH_TOKEN NPM_CONFIG_TOKEN NPM_TOKEN",
+		"pypi":           "TWINE_PASSWORD UV_PUBLISH_TOKEN",
+		"testpypi":       "TWINE_PASSWORD UV_PUBLISH_TOKEN",
+		"crates-io":      "CARGO_REGISTRY_TOKEN",
 
 		"pydantic-ai-gateway": "PYDANTIC_AI_GATEWAY_API_KEY",
 		"refuseless":          "REFUSELESS_API_KEY",
@@ -522,6 +526,9 @@ func TestPresetsReturnFreshSlices(t *testing.T) {
 		if len(p.Allow) > 0 {
 			p.Allow[0].Methods[0] = "MUTATED"
 		}
+		if len(p.Ask) > 0 {
+			p.Ask[0].Methods[0] = "MUTATED"
+		}
 		if len(p.Deny) > 0 {
 			p.Deny[0].Path = "/x"
 		}
@@ -534,7 +541,7 @@ func TestPresetsReturnFreshSlices(t *testing.T) {
 		}
 	}
 	for _, p := range All() {
-		if len(p.Allow) > 0 && p.Allow[0].Methods[0] == "MUTATED" || len(p.Deny) > 0 && p.Deny[0].Path == "/x" || len(p.Inject) > 0 && p.Inject[0].Host == "x" || p.Env[0] == "X" || p.HostParams[RegionParam] == "x" {
+		if len(p.Allow) > 0 && p.Allow[0].Methods[0] == "MUTATED" || len(p.Ask) > 0 && p.Ask[0].Methods[0] == "MUTATED" || len(p.Deny) > 0 && p.Deny[0].Path == "/x" || len(p.Inject) > 0 && p.Inject[0].Host == "x" || p.Env[0] == "X" || p.HostParams[RegionParam] == "x" {
 			t.Fatalf("%s shares state between calls", p.Name)
 		}
 	}

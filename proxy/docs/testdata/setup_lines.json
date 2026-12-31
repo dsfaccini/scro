@@ -744,6 +744,24 @@
           "path": "/token"
         }
       ],
+      "ask": [
+        {
+          "host": "searchconsole.googleapis.com",
+          "methods": [
+            "PUT",
+            "DELETE"
+          ],
+          "path": "/webmasters/v3/sites/*"
+        },
+        {
+          "host": "searchconsole.googleapis.com",
+          "methods": [
+            "PUT",
+            "DELETE"
+          ],
+          "path": "/webmasters/v3/sites/*/sitemaps/*"
+        }
+      ],
       "deny": [],
       "inject": [
         {
@@ -3519,6 +3537,18 @@
           "path": "/**"
         }
       ],
+      "ask": [
+        {
+          "host": "api.scaleway.com",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/**"
+        }
+      ],
       "deny": [
         {
           "host": "api.scaleway.com",
@@ -3626,6 +3656,22 @@
             "*"
           ],
           "path": "/api/v2/**"
+        }
+      ],
+      "ask": [
+        {
+          "host": "api.tailscale.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/api/v2/device/*"
+        },
+        {
+          "host": "api.tailscale.com",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/v2/device/*/expire"
         }
       ],
       "deny": [
@@ -4237,6 +4283,183 @@
           "path": "/v2/**"
         }
       ],
+      "ask": [
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/instances/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v2/instances/*/halt"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v2/instances/halt"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v2/instances/*/restore"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/bare-metals/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v2/bare-metals/*/halt"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v2/bare-metals/halt"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/blocks/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/blocks/snapshots/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/snapshots/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/databases/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/databases/*/dbs/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/v2/databases/*/restore"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/kubernetes/clusters/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/kubernetes/clusters/*/delete-with-linked-resources"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/object-storage/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/object-storage/*/bucket/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/registry/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/vfs/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/domains/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/load-balancers/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/firewalls/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/vpcs/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/vpns/*"
+        },
+        {
+          "host": "api.vultr.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v2/reserved-ips/*"
+        }
+      ],
       "deny": [
         {
           "host": "api.vultr.com",
@@ -4724,6 +4947,29 @@
             "GET"
           ],
           "path": "/unstable/builds/*"
+        }
+      ],
+      "ask": [
+        {
+          "host": "api.e2b.app",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/sandboxes/*"
+        },
+        {
+          "host": "api.e2b.app",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/templates/*"
+        },
+        {
+          "host": "api.e2b.app",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/volumes/*"
         }
       ],
       "deny": [
@@ -5744,6 +5990,100 @@
           "path": "/v1/webhooks/*"
         }
       ],
+      "ask": [
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/*/projects/*/promote/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/*/deployments/*/aliases"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/*/aliases/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/*/projects/*/env"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/*/projects/*/env/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/*/domains/*/records"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "PATCH"
+          ],
+          "path": "/*/domains/records/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/*/domains/*/records/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/*/webhooks"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/*/webhooks/*"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "POST"
+          ],
+          "path": "/*/deployments"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "PATCH"
+          ],
+          "path": "/*/deployments/*/cancel"
+        },
+        {
+          "host": "api.vercel.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/*/deployments/*"
+        }
+      ],
       "deny": [
         {
           "host": "api.vercel.com",
@@ -5876,6 +6216,22 @@
             "GET"
           ],
           "path": "/v1/user"
+        }
+      ],
+      "ask": [
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v1/organizations/*/databases/*/branches/*"
+        },
+        {
+          "host": "api.planetscale.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v1/organizations/*/databases/*/branches/*/backups/*"
         }
       ],
       "deny": [
@@ -6095,6 +6451,15 @@
           "path": "/v1/instances/*/exec"
         }
       ],
+      "ask": [
+        {
+          "host": "api.agent37.com",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/v1/instances/*"
+        }
+      ],
       "deny": [
         {
           "host": "api.agent37.com",
@@ -6148,6 +6513,392 @@
           "host": "sandbox.agent37.app",
           "scheme": "header",
           "name": "X-Agent37-Key"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
+      "name": "npm",
+      "title": "npm",
+      "allow": [
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/npm/v1/security/advisories/bulk"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/npm/v1/security/audits/quick"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "GET"
+          ],
+          "path": "/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/stage/package/*"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/stage/package/*/*"
+        }
+      ],
+      "ask": [
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "PUT"
+          ],
+          "path": "/*"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "PUT"
+          ],
+          "path": "/*/*"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "PUT",
+            "DELETE"
+          ],
+          "path": "/-/package/*/dist-tags/*"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "PUT",
+            "DELETE"
+          ],
+          "path": "/-/package/*/*/dist-tags/*"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/package/*/access"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/package/*/*/access"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/package/*/trust"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/package/*/*/trust"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/-/package/*/trust/*"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/-/package/*/*/trust/*"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/-/package/*/collaborators/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/-/package/*/*/collaborators/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "PUT",
+            "DELETE"
+          ],
+          "path": "/*/-rev/*"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "PUT",
+            "DELETE"
+          ],
+          "path": "/*/*/-rev/*"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/*/-/*/-rev/*"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/*/*/-/*/-rev/*"
+        }
+      ],
+      "deny": [
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/-/npm/v1/tokens/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/-/npm/v1/oidc/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "path": "/-/npm/v1/user/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/-/org/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/-/team/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/-/user/**"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/-/v1/login"
+        },
+        {
+          "host": "registry.npmjs.org",
+          "methods": [
+            "PUT"
+          ],
+          "path": "/-/v1/login"
+        }
+      ],
+      "inject": [
+        {
+          "host": "registry.npmjs.org",
+          "scheme": "bearer"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [],
+      "host_params": {}
+    },
+    {
+      "name": "pypi",
+      "title": "PyPI",
+      "allow": [],
+      "ask": [
+        {
+          "host": "upload.pypi.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/legacy"
+        }
+      ],
+      "deny": [],
+      "inject": [
+        {
+          "host": "upload.pypi.org",
+          "scheme": "basic",
+          "name": "__token__"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [
+        "export TWINE_USERNAME=__token__"
+      ],
+      "host_params": {}
+    },
+    {
+      "name": "testpypi",
+      "title": "TestPyPI",
+      "allow": [
+        {
+          "host": "test.pypi.org",
+          "methods": [
+            "POST"
+          ],
+          "path": "/legacy"
+        }
+      ],
+      "deny": [
+        {
+          "host": "test.pypi.org",
+          "methods": [
+            "*"
+          ],
+          "path": "/_/oidc/**"
+        }
+      ],
+      "inject": [
+        {
+          "host": "test.pypi.org",
+          "scheme": "basic",
+          "name": "__token__"
+        }
+      ],
+      "placeholder": "scro",
+      "setup": [
+        "export TWINE_USERNAME=__token__"
+      ],
+      "host_params": {}
+    },
+    {
+      "name": "crates-io",
+      "title": "crates.io",
+      "allow": [
+        {
+          "host": "crates.io",
+          "methods": [
+            "GET"
+          ],
+          "path": "/api/v1/crates/**"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "GET"
+          ],
+          "path": "/api/v1/users/**"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "GET"
+          ],
+          "path": "/api/v1/summary"
+        }
+      ],
+      "ask": [
+        {
+          "host": "crates.io",
+          "methods": [
+            "PUT"
+          ],
+          "path": "/api/v1/crates/new"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/api/v1/crates/*/*/yank"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "PUT"
+          ],
+          "path": "/api/v1/crates/*/*/unyank"
+        }
+      ],
+      "deny": [
+        {
+          "host": "crates.io",
+          "methods": [
+            "PUT"
+          ],
+          "path": "/api/v1/crates/*/owners"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "DELETE"
+          ],
+          "path": "/api/v1/crates/*/owners"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/v1/me/tokens/**"
+        },
+        {
+          "host": "crates.io",
+          "methods": [
+            "*"
+          ],
+          "path": "/api/v1/trusted_publishing/**"
+        }
+      ],
+      "inject": [
+        {
+          "host": "crates.io",
+          "scheme": "header",
+          "name": "Authorization"
         }
       ],
       "placeholder": "scro",
@@ -8328,6 +9079,78 @@
         "export AZURE_STORAGE_AUTH_MODE=login",
         "# Azure: these credentials name several service principals (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee), so no AZURE_CLIENT_ID line: set it beside the placeholder you use",
         "export AZURE_CLIENT_SECRET=scro-azure-k3n9x2ab"
+      ]
+    },
+    {
+      "name": "PyPI ask-only preset",
+      "ca_hash": "a1b2c3d4",
+      "no_proxy": [
+        "localhost",
+        "::1",
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "161.26.0.0/16",
+        "166.8.0.0/14",
+        "168.63.129.16/32",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.0.0.0/24",
+        "192.0.2.0/24",
+        "192.88.99.0/24",
+        "192.168.0.0/16",
+        "198.18.0.0/15",
+        "198.51.100.0/24",
+        "203.0.113.0/24",
+        "224.0.0.0/4",
+        "240.0.0.0/4",
+        "release-assets.githubusercontent.com"
+      ],
+      "credentials": [
+        {
+          "id": "pypi-k3n9x2ab",
+          "ciphertext": null,
+          "allow": [],
+          "ask": [
+            {
+              "host": "upload.pypi.org",
+              "methods": [
+                "POST"
+              ],
+              "path": "/legacy"
+            }
+          ],
+          "deny": [],
+          "inject": [
+            {
+              "host": "upload.pypi.org",
+              "scheme": "basic",
+              "name": "__token__"
+            }
+          ],
+          "env": [
+            "TWINE_PASSWORD",
+            "UV_PUBLISH_TOKEN"
+          ],
+          "placeholder": "scro-pypi-k3n9x2ab",
+          "updated_at": "0001-01-01T00:00:00Z",
+          "mac": null
+        }
+      ],
+      "lines": [
+        "roots=/etc/ssl/certs/ca-certificates.crt; [ -f \"$roots\" ] || roots=/etc/ssl/cert.pem",
+        "(scro_bundle=\"$HOME/.config/scro/ca-bundle.pem\"; scro_ca=\"$HOME/.config/scro/ca.pem\"; scro_t=$(mktemp \"$scro_bundle.XXXXXX\") \u0026\u0026 { { { [ ! -r \"$roots\" ] || cat \"$roots\"; } \u0026\u0026 [ -s \"$scro_ca\" ] \u0026\u0026 cat \"$scro_ca\"; } \u003e| \"$scro_t\" \u0026\u0026 chmod 644 \"$scro_t\" \u0026\u0026 [ ! -d \"$scro_bundle\" ] \u0026\u0026 mv -f \"$scro_t\" \"$scro_bundle\" || rm -f \"$scro_t\"; }) || :",
+        "export SSL_CERT_FILE=\"$HOME/.config/scro/ca-bundle.pem\"",
+        "export SSL_CERT_DIR=\"$HOME/.config/scro/certs\"",
+        "export REQUESTS_CA_BUNDLE=\"$SSL_CERT_FILE\"",
+        "export NODE_EXTRA_CA_CERTS=\"$HOME/.config/scro/ca.pem\"",
+        "export NODE_USE_ENV_PROXY=\"${NODE_USE_ENV_PROXY:-1}\"",
+        "export NO_PROXY=localhost,::1,127.0.0.1,0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,161.26.0.0/16,166.8.0.0/14,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4,release-assets.githubusercontent.com",
+        "export no_proxy=\"$NO_PROXY\"",
+        "export TWINE_USERNAME=__token__",
+        "export TWINE_PASSWORD=scro-pypi-k3n9x2ab",
+        "export UV_PUBLISH_TOKEN=scro-pypi-k3n9x2ab"
       ]
     },
     {
