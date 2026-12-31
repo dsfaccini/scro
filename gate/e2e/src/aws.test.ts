@@ -45,7 +45,7 @@ const ProxyState = Schema.Struct({ credentials: Schema.Array(Schema.Struct({ id:
 const AwsIntent = Schema.Struct({
   actions: Schema.Array(Schema.Struct({ action: Schema.String })),
   facts: Schema.Array(Schema.Struct({ key: Schema.String, value: Schema.String })),
-  documents: Schema.optionalKey(Schema.Array(Schema.Struct({ key: Schema.String, text: Schema.optionalKey(Schema.String) }))),
+  documents: Schema.optionalKey(Schema.Array(Schema.Struct({ key: Schema.String, text: Schema.optionalKey(Schema.String), document: Schema.optionalKey(Schema.Unknown) }))),
 })
 const intentOf = (text: string) => Schema.decodeUnknownSync(Schema.fromJsonString(AwsIntent))(text)
 
@@ -446,6 +446,33 @@ print(s3.generate_presigned_url("get_object", Params={"Bucket": ${JSON.stringify
     neverReached("s3:DeleteObject", mark)
     const deleteId = approvalIdIn(deleted)
     if (deleteId !== undefined) await denyApproval(stack.browser, deleteId)
+  })
+
+  it("7b. aws s3 cp of a file it sends in parts names no bucket owner: one approved grant covers every part, once scro confirmed the owner on S3", async () => {
+    const file = join(stack.agent.home, "large.bin")
+    writeFileSync(file, randomBytes(9 * 1024 * 1024))
+    const upload = () => aws(["s3", "cp", file, `s3://${bucket}/large/large.bin`, "--no-progress"])
+    const mark = fake.requests.length
+    const asked = await upload()
+    const id = approvalIdIn(asked)
+    if (id === undefined) throw new Error(`no approval in ${output(asked)}`)
+    neverReached("s3:CreateMultipartUpload", mark)
+    const approved = await approveOnce(stack.browser, stack.phone, id, { width: "exact", limit: { minutes: 15, uses: 10 } })
+    expect(intentOf(approved.intent).documents?.find((d) => d.key === "lookup:0:bucket-owner")?.document).toBe(fake.world.account)
+
+    const sent = await upload()
+    expect(sent.code, output(sent)).toBe(0)
+    reachedOnce("s3:CreateMultipartUpload", mark)
+    expect(fake.calls("s3:UploadPart", mark).map((r) => [r.verified, r.status])).toEqual([
+      [true, 200],
+      [true, 200],
+    ])
+    reachedOnce("s3:CompleteMultipartUpload", mark)
+
+    const elsewhere = await aws(["s3", "cp", file, `s3://${bucket}/large/other.bin`, "--no-progress"])
+    const otherId = approvalIdIn(elsewhere)
+    if (otherId === undefined) throw new Error(`no approval in ${output(elsewhere)}`)
+    await denyApproval(stack.browser, otherId)
   })
 
   it("8. Converse with a document's s3Location asks as object.read; without one, and by inference profile ARN, it is allowed; the gate round trip per call is measured", async () => {

@@ -81,8 +81,10 @@ import {
   awsPayloadVisibilityOf,
   type AwsPolicy,
   awsTargetKinds,
+  bucketOwnerKey,
   callAccount,
   targetAccount,
+  verifiedBucketOwner,
 } from "./policy"
 import { AwsDocument, type AwsReadCall, type AwsValue, type ReadableCall, readAwsCall } from "./read"
 import { type AwsSignedAction, lookedUpText } from "./recheck"
@@ -575,7 +577,8 @@ export const gatherAwsIntent = (call: AuthorizeRequest, decision: AwsDecision, p
     const visibility = awsPayloadVisibilityOf(policy)
     const { facts: members, documents, unshown, truncated, policyRedacted, llmFindings, truncatedBound } = carried(read.success, classification, visibility)
     const hidesBody = call.body_streamed === true || read.success.opaqueBody === true
-    const allFindings = [...classification.findings, ...llmFindings]
+    const ownerChecked = new Set(decision.actions.flatMap(({ action }) => (verifiedBucketOwner(action) === undefined ? [] : [action.targets.bucket?.where])))
+    const allFindings = [...classification.findings.filter((f) => f.kind !== "no-bucket-owner" || !ownerChecked.has(f.where)), ...llmFindings]
     const omitted = hidesBody && unshown !== wholeBody ? (unshown.length === 0 ? wholeBody : ["Body", ...unshown]) : unshown
     const facts: ReadonlyArray<IntentFact> = [
       {
@@ -660,6 +663,25 @@ export const awsIntentTargetText = (target: AwsGrantTarget): string =>
 
 const presentKinds = (targets: AwsGrantTargets): ReadonlyArray<AwsTargetKind> => awsTargetKinds.filter((k) => targets[k] !== undefined)
 
+/** The documents the lookups of the action at `index` read, by their key within the action. */
+const lookedUpOf = (intent: AwsIntent, index: number): ReadonlyArray<IntentDocument> => {
+  const prefix = lookupKeyPrefix(index)
+  return intent.documents.flatMap((d) => (d.key.startsWith(prefix) ? [{ ...d, key: d.key.slice(prefix.length) }] : []))
+}
+
+/** The action's targets as the approval names them: a bucket owner a lookup confirmed counts as the account of the bucket and its key. */
+export const awsShownTargets = (intent: AwsIntent, index: number): AwsGrantTargets => {
+  const targets = intent.actions[index]?.targets ?? {}
+  const owner = lookedUpOf(intent, index).find((d) => d.key === bucketOwnerKey)?.document
+  if (typeof owner !== "string") return targets
+  const { bucket, key } = targets
+  return {
+    ...targets,
+    ...(bucket === undefined ? {} : { bucket: { ...bucket, account: owner } }),
+    ...(key === undefined ? {} : { key: { ...key, account: owner } }),
+  }
+}
+
 /** The actions as the person signed them, with what their lookups read: what the re-check and the standing deny compare. */
 export const awsIntentSignedActions = (intent: AwsIntent): ReadonlyArray<AwsSignedAction> =>
   intent.actions.map((a, i) => {
@@ -668,13 +690,12 @@ export const awsIntentSignedActions = (intent: AwsIntent): ReadonlyArray<AwsSign
       const target = a.targets[kind]
       if (target !== undefined) targets[kind] = awsIntentTargetText(target)
     }
-    const prefix = lookupKeyPrefix(i)
-    const read = intent.documents.flatMap((d) => (d.key.startsWith(prefix) ? [{ key: d.key.slice(prefix.length), document: d.document }] : []))
+    const current = lookedUpText(lookedUpOf(intent, i))
     return {
       action: a.action,
       ...(a.operation === undefined ? {} : { operation: a.operation }),
       targets,
-      ...(read.length === 0 ? {} : { current: lookedUpText(read) }),
+      ...(current === undefined ? {} : { current }),
     }
   })
 
@@ -743,7 +764,9 @@ export const awsIntentCallAction = (intent: AwsIntent, index: number): AwsCallAc
     }
   }
   const { account, id, stamp } = intent.credential
+  const documents = lookedUpOf(intent, index)
   return {
+    ...(documents.length === 0 ? {} : { lookup: { _tag: "Found" as const, documents } }),
     action: action.action,
     ...(action.operation === undefined ? {} : { operation: action.operation }),
     targets,

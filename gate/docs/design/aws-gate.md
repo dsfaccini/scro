@@ -421,7 +421,9 @@ account (spar §1 item 6).
   its `bucketOwner`, a destination's the `Account`, `AccountId` or
   `BucketAccountId` beside it, a batch inference job's bucket its
   `s3BucketOwner`). Without one, the owner is unknown, and a bucket or
-  destination with no owner gets the finding "no expected owner" (C69).
+  destination with no owner gets the finding "no expected owner" (C69), unless
+  the bucket owner check of section 8 confirms it. The confirmed owner counts
+  for grants and the approval page, never for a rule (C-aws-s3-upload-grants).
 - **S3 locations in job and command configurations** are bucket targets
   (C69; spar-12 §3.4): each `s3Uri` a Bedrock job create reads or writes,
   and SSM's `OutputS3BucketName` on `SendCommand`, the associations and the
@@ -669,6 +671,14 @@ another's. Where this section left a gap:
   entry's `VersionId`, a copy source's `?versionId=`) and on a Secrets
   Manager call with `VersionId`; `versionStage` with `VersionStage`. The
   intent signs them and a grant keeps them.
+- **EC2 settings** (C-aws-ec2-grant-settings): the target tables name only
+  some of the ids an EC2 request carries, so the five EC2 actions a grant may
+  cover get the fact `settings`: the region and each request member as
+  canonical JSON, less idempotency tokens, `DryRun`, `MaxResults` and
+  `NextToken`. The fact is absent, so the request gets no grant, when it opens
+  a port to the internet, carries a secret member such as `UserData`, launches
+  from a launch template or an SSM parameter, names an S3 bucket or a URL,
+  names several targets, or is too long to sign.
 - **Rows beside the primary**, each in its operation's `also` list
   (`operation-actions.ts`), which the every-operation test checks:
   `CreateUser` and `CreateRole` with a non-empty `Tags` add
@@ -1250,10 +1260,21 @@ warnings, high-impact), `policy.ts` (rules, credential map, default policy,
   such reads, a recursive one covers both. Every other fact, `versionId`,
   `versionStage`, `parameterVersion` and `parameterFilters` among them, must
   be equal. A grant needs the credential's account; an S3 action's
-  grant needs its bucket and key, its owner the credential's account; a
+  grant needs its bucket and key, its owner, named by the request or
+  confirmed by the bucket owner check, the credential's account; a
   target named `*` (a filtered `BatchGetSecretValue`) or an action a
   selector picks targets for gets none. `keyPrefix` covers deeper keys too.
   `approval.finish`'s check is `checkedAwsGrant`.
+- **An upload grant covers the whole upload** (C-aws-s3-upload-grants): an
+  `object.put` grant from `PutObject`, `CreateMultipartUpload`, `UploadPart`,
+  `CompleteMultipartUpload` or `AbortMultipartUpload` covers all five on its
+  key or key prefix (`operationMatch: "upload"`), each for one use; a grant
+  from a create-only put covers only create-only calls. Any other `object.put`
+  operation, a copy among them, keeps its one operation.
+- **An EC2 grant repeats one request** (C-aws-ec2-grant-settings):
+  `ec2.data_read` and `ec2.tag_write` for at most 1 h and 20 uses,
+  `ec2.instance_write`, `ec2.storage_write` and `ec2.network_write` for 15 min
+  and 10 uses, each with the same `settings`. The other EC2 rows get no grant.
 - **High-impact** adds `iam.credential_remove` and `iam.federation_remove`
   (every `iam.*` write); `awsAgentProposalIssue` also flags credential-map
   changes as high-impact. `AwsPolicyEdit` has one edit for the credential
@@ -1496,6 +1517,7 @@ only when classifying or rendering an `ask`, never for an `allow`.
 | passed role | IAM `GetRole`, `ListAttachedRolePolicies`, `ListRolePolicies`. Query `POST`, `Action=GetRole&Version=2010-05-08&RoleName=…` | show the role's trust policy and policy names before the person lets a service assume it | deny as unreviewable, as the GitHub flow denies an `ask` it cannot show; a role ARN in another or an unknown account fails without a fetch, since `GetRole` reads only the credential's account (spar-13 §3.1) |
 | bucket policy | S3 `GetBucketPolicy`. rest-xml `GET https://s3.{r}.amazonaws.com/{bucket}?policy`; `404` with code `NoSuchBucketPolicy` means none | diff for `bucket.policy_write` | deny as unreviewable |
 | ACL | S3 `GetBucketAcl`, `GetObjectAcl`. `GET …/{bucket}?acl`, `GET …/{bucket}/{key}?acl` | diff for `bucket.acl_write` | deny as unreviewable |
+| bucket owner | S3 `GetBucketAcl`, as above, with the credential's account as the expected owner | whether a grant may cover an `object.read`, `object.put` or `object.delete` that is the call's one ask and names no expected owner (C-aws-s3-upload-grants) | the call asks, without a grant |
 | ownership controls | S3 `GetBucketOwnershipControls`. `GET …/{bucket}?ownershipControls` (`requestUri` verified at 1.42.63); `404` with code `OwnershipControlsNotFoundError` means none (inference: the model names no error; the code is Moto's mock of S3, unchecked against AWS until the live smoke) | current ownership for `PutBucketOwnershipControls` and `DeleteBucketOwnershipControls` under `bucket.acl_write` | deny as unreviewable |
 | public access block | S3 `GetPublicAccessBlock`. `GET …/{bucket}?publicAccessBlock`; `404` with code `NoSuchPublicAccessBlockConfiguration` means none | which flags a write turns off | deny as unreviewable |
 | secret resource policy | Secrets Manager `GetResourcePolicy`. `POST https://secretsmanager.{r}.amazonaws.com/`, `x-amz-target: secretsmanager.GetResourcePolicy`, `{"SecretId": "…"}` | diff for `secret.policy_write`, but beside a `CreateSecret`, whose secret has no policy yet; it returns the policy, not the value | deny as unreviewable |
@@ -1528,11 +1550,13 @@ only when classifying or rendering an `ask`, never for an `allow`.
   configuration bodies, so a general dependency would add surface (spar §3
   G18). Anything else is a failed lookup.
 - **The key needs the read permissions.** The person's IAM policy on the
-  stored key must allow these reads, or every ask that needs one is denied.
+  stored key must allow these reads, or every ask that needs one is denied; for
+  the bucket owner check, it gets no grant instead.
   Setup lists them.
 - **A failed lookup denies**, as for GitHub, and is not retried inside one
   authorize call (`seam.md` §2; spar §3 G16). It never turns a decision into
-  `allow`.
+  `allow`. The bucket owner check is the exception: when it fails, the call
+  asks without a grant, and the re-check at the retry leaves it out.
 
 ## 9. What the gate takes from the proxy
 

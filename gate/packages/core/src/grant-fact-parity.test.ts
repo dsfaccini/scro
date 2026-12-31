@@ -363,6 +363,70 @@ describe("grant-fact mutation sensitivity suite", () => {
         },
         { field: "credentialKey", mutate: (a) => ({ ...a, call: { ...a.call, credentialKey: { id: "aws-other", stamp: "a".repeat(32) } } }) },
         { field: "facts.createsOnly", mutate: (a) => ({ ...a, facts: { ...a.facts, createsOnly: false } }) },
+        { field: "operation-non-upload", mutate: (a) => ({ ...a, call: { ...a.call, operation: "PutObjectTagging" } }) },
+      ],
+    })
+  })
+
+  it("aws:ec2.instance_write binds targets, region, credentialKey, and facts.settings", () => {
+    const ec2Base: AwsCallAction = {
+      action: "ec2.instance_write",
+      targets: {
+        image: { name: "ami-1", account: { _tag: "Credential" }, region: "us-east-1", where: "ImageId" },
+        subnet: { name: "subnet-1", account: { _tag: "Credential" }, region: "us-east-1", where: "SubnetId" },
+      },
+      facts: {
+        settings: ['region=us-east-1', 'ImageId="ami-1"', 'InstanceType="t3.micro"', "MaxCount=1", "MinCount=1", 'SubnetId="subnet-1"'],
+      },
+      unresolved: [],
+      call: {
+        serviceModel: "ec2",
+        operation: "RunInstances",
+        region: "us-east-1",
+        credentialAccount: "111122223333",
+        credentialKey: { id: "aws-cred1", stamp: "a".repeat(32) },
+      },
+    }
+    const scope = awsGrantScopeOf({ agentId, action: ec2Base, width: "exact", limit })
+    assert.isDefined(scope)
+    if (scope === undefined) return
+    const grant: AwsGrant = { id: "g5b", scope, createdAt: now - 1000, used: 0 }
+    verifyCase({
+      gate: "aws",
+      actionName: "ec2.instance_write",
+      baseline: ec2Base,
+      covers: (action) => awsGrantCovers(awsDefaultPolicy, grant, { agentId, action, now }),
+      mutations: [
+        {
+          field: "settings-instance-type",
+          mutate: (a) => ({
+            ...a,
+            facts: {
+              ...a.facts,
+              settings: ['region=us-east-1', 'ImageId="ami-1"', 'InstanceType="p5.48xlarge"', "MaxCount=1", "MinCount=1", 'SubnetId="subnet-1"'],
+            },
+          }),
+        },
+        {
+          field: "settings-absent",
+          mutate: (a) => ({ ...a, facts: {} }),
+        },
+        {
+          field: "region",
+          mutate: (a) => ({
+            ...a,
+            call: { ...a.call, region: "eu-west-1" },
+            targets: {
+              image: { name: "ami-1", account: { _tag: "Credential" as const }, region: "eu-west-1", where: "ImageId" },
+              subnet: { name: "subnet-1", account: { _tag: "Credential" as const }, region: "eu-west-1", where: "SubnetId" },
+            },
+            facts: {
+              ...a.facts,
+              settings: ['region=eu-west-1', 'ImageId="ami-1"', 'InstanceType="t3.micro"', "MaxCount=1", "MinCount=1", 'SubnetId="subnet-1"'],
+            },
+          }),
+        },
+        { field: "credentialKey", mutate: (a) => ({ ...a, call: { ...a.call, credentialKey: { id: "aws-other", stamp: "a".repeat(32) } } }) },
       ],
     })
   })
