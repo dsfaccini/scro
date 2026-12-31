@@ -8,7 +8,6 @@ import {
   R21SignInStarted,
   type SessionBinding,
   checkGateSessionEnvelopeDowngrade,
-  clearCookieFreeSessionToken,
   clearCookieFreeSessionTokenIfMatches,
   clearSignInTx,
   computeHandoffBindingId,
@@ -209,7 +208,7 @@ async function readSessionAuthHeaders(): Promise<SessionAuthHeaders> {
   return { headers: { "X-Scro-Session": token }, sessionToken: token }
 }
 
-export function clearSessionBinding(retire?: { readonly token: string | null } | "all"): void {
+export function clearSessionBinding(retire?: { readonly token: string | null }): void {
   sessionEpoch += 1
   authorityResetEpoch += 1
   authorityObserved = false
@@ -219,12 +218,8 @@ export function clearSessionBinding(retire?: { readonly token: string | null } |
   activeVaultUrl = null
   sessionBootstrapInFlight = null
   vaultUrlRead = undefined
-  if (isCookieFreeOrigin()) {
-    if (retire === "all") {
-      void clearCookieFreeSessionToken().catch(() => undefined)
-    } else if (retire !== undefined) {
-      void clearCookieFreeSessionTokenIfMatches(retire.token).catch(() => undefined)
-    }
+  if (isCookieFreeOrigin() && retire !== undefined) {
+    void clearCookieFreeSessionTokenIfMatches(retire.token).catch(() => undefined)
   }
 }
 
@@ -571,10 +566,11 @@ export const postJson = async <T>(path: string, body: unknown, schema: Schema.De
     snap,
     sessionToken,
   )
-  if (path === "/api/logout") {
-    clearSessionBinding({ token: sessionToken })
-  } else if (path === "/api/logout-everywhere") {
-    clearSessionBinding("all")
+  if (path === "/api/logout" || path === "/api/logout-everywhere") {
+    clearSessionBinding()
+    if (isCookieFreeOrigin()) {
+      await clearCookieFreeSessionTokenIfMatches(sessionToken).catch(() => undefined)
+    }
   }
   return result
 }
@@ -769,6 +765,7 @@ export const finishBoundSignIn = async (ceremonyId: string | null, code: string)
   if (finished.sessionToken !== undefined && finished.sessionToken !== "") {
     await saveCookieFreeSessionToken(finished.sessionToken)
     if (!isSnapshotCurrent(finishSnap)) {
+      void clearCookieFreeSessionTokenIfMatches(finished.sessionToken).catch(() => undefined)
       throw new StaleSessionError("Sign-in was superseded while storing session token.")
     }
   }

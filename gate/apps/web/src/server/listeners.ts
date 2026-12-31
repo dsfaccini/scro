@@ -27,6 +27,7 @@ const hstsHeaderName = "strict-transport-security"
 const hstsHeaderValue = "max-age=31536000"
 const defaultCloseGraceMillis = 5_000
 const maxActivatedFds = 16
+const maxRawCloseBodyBytes = 64 * 1024
 const activationProbeHeader = "x-scro-activation-probe"
 const activationProbeAckHeader = "x-scro-activation-probe-ack"
 const activationProbeTimeoutMillis = 500
@@ -387,12 +388,50 @@ const waitForResponseFinish = (res: ServerResponse): Promise<void> =>
 
 const headerSafe = (value: string): boolean => !/[\r\n\0]/.test(value)
 
-const writeCloseConnectionResponse = async (response: Response, res: ServerResponse): Promise<boolean> => {
+const isBodylessStatus = (status: number): boolean =>
+  status === 204 || status === 304 || (status >= 100 && status < 200)
+
+const canWriteRawClose = (res: ServerResponse): boolean => {
   const socket = res.socket
-  if (socket === null || socket.destroyed || res.headersSent) return false
-  const bodyBytes = response.body === null ? Buffer.alloc(0) : Buffer.from(await response.arrayBuffer())
-  if (socket.destroyed) return true
-  const statusText = response.statusText !== "" ? response.statusText : (STATUS_CODES[response.status] ?? "")
+  return (
+    socket !== null &&
+    !socket.destroyed &&
+    socket.writable &&
+    !socket.writableEnded &&
+    !res.headersSent &&
+    !res.writableEnded
+  )
+}
+
+const armHalfCloseAfterFlush = (socket: NonNullable<ServerResponse["socket"]>, err?: Error | null): void => {
+  if (err !== undefined && err !== null) {
+    if (!socket.destroyed) socket.destroy()
+    return
+  }
+  if (!socket.destroyed) {
+    socket.end()
+    const destroyTimer = setTimeout(() => {
+      if (!socket.destroyed) socket.destroy()
+    }, flushCloseDestroyGraceMillis)
+    destroyTimer.unref()
+    socket.once("close", () => clearTimeout(destroyTimer))
+  }
+}
+
+const writeRawCloseFrame = async (
+  response: Response,
+  res: ServerResponse,
+  bodyBytes: Buffer,
+  bodyless: boolean,
+): Promise<boolean> => {
+  if (!canWriteRawClose(res)) return false
+  const socket = res.socket
+  if (socket === null) return false
+  const candidateStatusText =
+    response.statusText !== "" && headerSafe(response.statusText)
+      ? response.statusText
+      : (STATUS_CODES[response.status] ?? "")
+  const statusText = headerSafe(candidateStatusText) ? candidateStatusText : ""
   const lines: Array<string> = [`HTTP/1.1 ${response.status}${statusText === "" ? "" : ` ${statusText}`}`]
   response.headers.forEach((value, name) => {
     const lower = name.toLowerCase()
@@ -404,9 +443,10 @@ const writeCloseConnectionResponse = async (response: Response, res: ServerRespo
   for (const cookie of response.headers.getSetCookie()) {
     if (headerSafe(cookie)) lines.push(`set-cookie: ${cookie}`)
   }
-  lines.push(`content-length: ${bodyBytes.byteLength}`)
+  if (!bodyless) lines.push(`content-length: ${bodyBytes.byteLength}`)
   lines.push("connection: close")
   const head = Buffer.from(`${lines.join("\r\n")}\r\n\r\n`, "latin1")
+  const frame = bodyless || bodyBytes.byteLength === 0 ? head : Buffer.concat([head, bodyBytes])
   // Write the complete HTTP/1.1 response directly and half-close with FIN
   // instead of letting http.ServerResponse call destroySoon() immediately,
   // which can drop the response with EPIPE/RST on small UDS buffers while an
@@ -420,33 +460,52 @@ const writeCloseConnectionResponse = async (response: Response, res: ServerRespo
     }
     socket.once("close", done)
     socket.once("error", done)
-    const onFlushed = () => {
+    socket.write(frame, (err?: Error | null) => {
       socket.removeListener("close", done)
       socket.removeListener("error", done)
-      if (!socket.destroyed) {
-        socket.end()
-        const destroyTimer = setTimeout(() => {
-          if (!socket.destroyed) socket.destroy()
-        }, flushCloseDestroyGraceMillis)
-        destroyTimer.unref()
-        socket.once("close", () => clearTimeout(destroyTimer))
-      }
+      armHalfCloseAfterFlush(socket, err)
       done()
-    }
-    if (bodyBytes.byteLength === 0) {
-      socket.write(head, onFlushed)
-    } else {
-      socket.write(head)
-      socket.write(bodyBytes, onFlushed)
-    }
+    })
   })
   return true
 }
 
-const writeWebResponse = async (response: Response, res: ServerResponse, closeConnection: boolean): Promise<void> => {
-  if (closeConnection && (await writeCloseConnectionResponse(response, res))) {
-    return
+const drainBodyToResponse = async (
+  res: ServerResponse,
+  initialChunks: ReadonlyArray<Uint8Array>,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<void> => {
+  try {
+    for (const chunk of initialChunks) {
+      if (chunk.byteLength === 0) continue
+      const ok = res.write(chunk)
+      if (!ok && !res.destroyed) {
+        await new Promise<void>((resolve) => {
+          res.once("drain", resolve)
+          res.once("close", resolve)
+        })
+      }
+    }
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value !== undefined && value.byteLength > 0) {
+        const ok = res.write(value)
+        if (!ok && !res.destroyed) {
+          await new Promise<void>((resolve) => {
+            res.once("drain", resolve)
+            res.once("close", resolve)
+          })
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock()
+    if (!res.writableEnded) res.end()
   }
+}
+
+const writeNodeHeaders = (response: Response, res: ServerResponse, closeConnection: boolean): void => {
   const headers: Record<string, string | Array<string>> = {}
   response.headers.forEach((value, name) => {
     if (name === "set-cookie") return
@@ -456,40 +515,76 @@ const writeWebResponse = async (response: Response, res: ServerResponse, closeCo
   if (setCookies.length > 0) headers["set-cookie"] = setCookies
   if (closeConnection) headers.connection = "close"
   res.writeHead(response.status, response.statusText, headers)
-  if (response.body === null) {
-    res.end()
-  } else {
-    const reader = response.body.getReader()
-    try {
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (value !== undefined && value.byteLength > 0) {
-          const ok = res.write(value)
-          if (!ok && !res.destroyed) {
-            await new Promise<void>((resolve) => {
-              res.once("drain", resolve)
-              res.once("close", resolve)
-            })
+}
+
+const finishCloseConnection = async (res: ServerResponse): Promise<void> => {
+  await waitForResponseFinish(res)
+  const socket = res.socket
+  if (socket !== null && !socket.destroyed) {
+    armHalfCloseAfterFlush(socket)
+  }
+}
+
+const writeWebResponse = async (response: Response, res: ServerResponse, closeConnection: boolean): Promise<void> => {
+  const bodyless = isBodylessStatus(response.status)
+  if (closeConnection && canWriteRawClose(res)) {
+    if (bodyless || response.body === null) {
+      if (bodyless && response.body !== null) {
+        void response.body.cancel().catch(() => undefined)
+      }
+      if (await writeRawCloseFrame(response, res, Buffer.alloc(0), bodyless)) {
+        return
+      }
+    } else {
+      const rawCl = response.headers.get("content-length")
+      const clNum = rawCl === null ? Number.NaN : Number(rawCl)
+      if (!Number.isFinite(clNum) || clNum <= maxRawCloseBodyBytes) {
+        const reader = response.body.getReader()
+        const chunks: Array<Uint8Array> = []
+        let total = 0
+        let overflowed = false
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (value !== undefined && value.byteLength > 0) {
+            chunks.push(value)
+            total += value.byteLength
+            if (total > maxRawCloseBodyBytes) {
+              overflowed = true
+              break
+            }
           }
         }
+        if (!overflowed) {
+          reader.releaseLock()
+          const bodyBytes = Buffer.concat(chunks, total)
+          if (await writeRawCloseFrame(response, res, bodyBytes, false)) {
+            return
+          }
+          writeNodeHeaders(response, res, true)
+          if (!res.writableEnded) res.end(bodyBytes)
+          await finishCloseConnection(res)
+          return
+        }
+        // Body exceeded maxRawCloseBodyBytes: stream already-read chunks plus remainder with backpressure.
+        writeNodeHeaders(response, res, true)
+        await drainBodyToResponse(res, chunks, reader)
+        await finishCloseConnection(res)
+        return
       }
-    } finally {
-      reader.releaseLock()
-      if (!res.writableEnded) res.end()
     }
   }
-  if (closeConnection) {
-    await waitForResponseFinish(res)
-    const socket = res.socket
-    if (socket !== null && !socket.destroyed) {
-      socket.end()
-      const destroyTimer = setTimeout(() => {
-        if (!socket.destroyed) socket.destroy()
-      }, flushCloseDestroyGraceMillis)
-      destroyTimer.unref()
-      socket.once("close", () => clearTimeout(destroyTimer))
+  writeNodeHeaders(response, res, closeConnection)
+  if (bodyless || response.body === null) {
+    if (bodyless && response.body !== null) {
+      void response.body.cancel().catch(() => undefined)
     }
+    res.end()
+  } else {
+    await drainBodyToResponse(res, [], response.body.getReader())
+  }
+  if (closeConnection) {
+    await finishCloseConnection(res)
   }
 }
 
@@ -718,8 +813,11 @@ export interface SeamActivatedListenerOptions {
 }
 
 const tokensMatch = (received: string | ReadonlyArray<string> | undefined, expected: string): boolean => {
-  if (typeof received !== "string" || received.length !== expected.length) return false
-  return timingSafeEqual(Buffer.from(received, "utf8"), Buffer.from(expected, "utf8"))
+  if (typeof received !== "string") return false
+  const actualBuf = Buffer.from(received, "utf8")
+  const expectedBuf = Buffer.from(expected, "utf8")
+  if (actualBuf.byteLength !== expectedBuf.byteLength) return false
+  return timingSafeEqual(actualBuf, expectedBuf)
 }
 
 const probeActivatedUnixPath = (
@@ -728,6 +826,17 @@ const probeActivatedUnixPath = (
   ackToken: string,
 ): Promise<{ readonly status: number; readonly ackMatches: boolean }> =>
   new Promise((resolve, reject) => {
+    let settled = false
+    const settleResolve = (value: { readonly status: number; readonly ackMatches: boolean }) => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    const settleReject = (err: Error) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
     const req = httpRequest(
       {
         socketPath,
@@ -742,14 +851,20 @@ const probeActivatedUnixPath = (
       },
       (res) => {
         const ackMatches = tokensMatch(res.headers[activationProbeAckHeader], ackToken)
+        res.on("error", settleReject)
+        res.on("close", () => {
+          if (!res.complete) {
+            settleReject(new Error("activation probe response closed before completion"))
+          }
+        })
         res.resume()
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, ackMatches }))
+        res.on("end", () => settleResolve({ status: res.statusCode ?? 0, ackMatches }))
       },
     )
     req.on("timeout", () => {
       req.destroy(new Error(`timed out after ${activationProbeTimeoutMillis}ms`))
     })
-    req.on("error", reject)
+    req.on("error", settleReject)
     req.end()
   })
 
@@ -759,7 +874,9 @@ const probeActivatedUnixPath = (
  * unlinking any Unix socket path. When `expectedUnixPath` is set, rejects any
  * TCP socket address (object) or mismatched Unix socket path string, verifies
  * the directory/socket permissions, and confirms via an authenticated
- * in-process self-dial probe that `fd` serves `expectedUnixPath`.
+ * in-process self-dial probe that `fd` serves `expectedUnixPath`. Incoming
+ * non-probe requests wait behind a verification barrier and never reach
+ * `baseFetch` if verification fails.
  */
 export const startSeamActivatedListener = async (
   fd: number,
@@ -769,8 +886,25 @@ export const startSeamActivatedListener = async (
   assertSocketFd(fd, "seam")
   const seamNodeHandler = toNodeHandler(createSeamHandler(baseFetch), "http")
   let activeProbe: { readonly reqToken: string; readonly ackToken: string; seen: boolean } | undefined
+  let resolveReady: (() => void) | undefined
+  let rejectReady: ((err: Error) => void) | undefined
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve
+    rejectReady = reject
+  })
+  ready.catch(() => undefined)
+  const failActivation = async (err: Error): Promise<never> => {
+    rejectReady?.(err)
+    await closeHttpServer(server)
+    throw err
+  }
   const server = createHttpServer((req, res) => {
-    if (activeProbe !== undefined && tokensMatch(req.headers[activationProbeHeader], activeProbe.reqToken)) {
+    if (
+      activeProbe !== undefined &&
+      req.method === "HEAD" &&
+      req.url === "/api/health" &&
+      tokensMatch(req.headers[activationProbeHeader], activeProbe.reqToken)
+    ) {
       activeProbe.seen = true
       res.writeHead(204, {
         [activationProbeAckHeader]: activeProbe.ackToken,
@@ -779,37 +913,51 @@ export const startSeamActivatedListener = async (
       res.end()
       return
     }
-    void seamNodeHandler(req, res)
+    ready.then(
+      () => {
+        void seamNodeHandler(req, res)
+      },
+      () => {
+        if (!res.headersSent && !res.destroyed) {
+          res.writeHead(503, { "content-type": "text/plain; charset=utf-8", connection: "close" })
+          res.end("Service Unavailable")
+        } else {
+          res.socket?.destroy()
+        }
+      },
+    )
   })
   server.keepAliveTimeout = 5_000
   await listenOnFd(server, fd)
   if (!server.listening) {
-    await closeHttpServer(server)
-    throw new Error(`activated seam listener on fd ${fd} is not listening`)
+    return await failActivation(new Error(`activated seam listener on fd ${fd} is not listening`))
   }
   const addr = server.address()
   if (options?.expectedUnixPath !== undefined) {
     if (typeof addr === "object" && addr !== null) {
-      await closeHttpServer(server)
-      throw new Error(
-        `activated seam listener on fd ${fd} must be a Unix domain socket, not a TCP socket (${addr.address}:${addr.port})`,
+      return await failActivation(
+        new Error(
+          `activated seam listener on fd ${fd} must be a Unix domain socket, not a TCP socket (${addr.address}:${addr.port})`,
+        ),
       )
     }
     if (typeof addr === "string" && addr !== options.expectedUnixPath) {
-      await closeHttpServer(server)
-      throw new Error(
-        `activated seam listener on fd ${fd} bound path (${addr}) does not match expected SCRO_GATE_SEAM_SOCKET (${options.expectedUnixPath})`,
+      return await failActivation(
+        new Error(
+          `activated seam listener on fd ${fd} bound path (${addr}) does not match expected SCRO_GATE_SEAM_SOCKET (${options.expectedUnixPath})`,
+        ),
       )
     }
     try {
       verifyPrivateDir(dirname(options.expectedUnixPath))
       verifyPrivateSocket(options.expectedUnixPath)
     } catch (cause) {
-      await closeHttpServer(server)
       const detail = cause instanceof Error ? cause.message : String(cause)
-      throw new Error(
-        `activated seam listener on fd ${fd} expected SCRO_GATE_SEAM_SOCKET (${options.expectedUnixPath}) verification failed: ${detail}`,
-        { cause },
+      return await failActivation(
+        new Error(
+          `activated seam listener on fd ${fd} expected SCRO_GATE_SEAM_SOCKET (${options.expectedUnixPath}) verification failed: ${detail}`,
+          { cause },
+        ),
       )
     }
     const probe = {
@@ -826,19 +974,22 @@ export const startSeamActivatedListener = async (
         )
       }
     } catch (cause) {
-      await closeHttpServer(server)
       const detail = cause instanceof Error ? cause.message : String(cause)
-      throw new Error(
-        `activated seam listener on fd ${fd} does not serve expected SCRO_GATE_SEAM_SOCKET (${options.expectedUnixPath}): ${detail}`,
-        { cause },
+      return await failActivation(
+        new Error(
+          `activated seam listener on fd ${fd} does not serve expected SCRO_GATE_SEAM_SOCKET (${options.expectedUnixPath}): ${detail}`,
+          { cause },
+        ),
       )
     } finally {
       activeProbe = undefined
     }
   } else if (addr !== null && typeof addr === "object" && (!Number.isInteger(addr.port) || addr.port <= 0)) {
-    await closeHttpServer(server)
-    throw new Error(`activated seam listener on fd ${fd} must be bound to a non-zero TCP port, got ${addr.port}`)
+    return await failActivation(
+      new Error(`activated seam listener on fd ${fd} must be bound to a non-zero TCP port, got ${addr.port}`),
+    )
   }
+  resolveReady?.()
 
   let closing: Promise<void> | undefined
   const close = (): Promise<void> => {

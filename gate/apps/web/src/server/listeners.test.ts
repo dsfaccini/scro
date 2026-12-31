@@ -150,4 +150,115 @@ describe("listener body cancellation flush-before-close", () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it("omits content-length and body for 204 No Content on an unread-body POST", async () => {
+    const ui = await startUiListener(
+      { hostname: "127.0.0.1", port: 0, uiOnly: true },
+      async () => new Response(null, { status: 204, statusText: "No Content" }),
+    )
+    try {
+      const result = await new Promise<{
+        readonly status: number
+        readonly connection: string | undefined
+        readonly contentLength: string | undefined
+        readonly body: string
+      }>((resolve, reject) => {
+        let settled = false
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: ui.port,
+            path: "/api/nocontent",
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "transfer-encoding": "chunked",
+            },
+          },
+          (res) => {
+            const chunks: Array<Buffer> = []
+            res.on("data", (chunk: Buffer) => chunks.push(chunk))
+            res.on("end", () => {
+              settled = true
+              req.destroy()
+              resolve({
+                status: res.statusCode ?? 0,
+                connection: res.headers.connection,
+                contentLength: res.headers["content-length"],
+                body: Buffer.concat(chunks).toString("utf8"),
+              })
+            })
+            res.on("error", (err) => {
+              if (!settled) reject(err)
+            })
+          },
+        )
+        req.on("error", (err) => {
+          if (!settled) reject(err)
+        })
+        req.write('{"unread":true}')
+      })
+      assert.strictEqual(result.status, 204)
+      assert.strictEqual(result.connection, "close")
+      assert.isUndefined(result.contentLength)
+      assert.strictEqual(result.body, "")
+    } finally {
+      await ui.close()
+    }
+  })
+
+  it("streams >64 KiB responses with backpressure on closeConnection without truncating", async () => {
+    const payload = Buffer.alloc(96 * 1024, "z").toString("utf8")
+    const ui = await startUiListener(
+      { hostname: "127.0.0.1", port: 0, uiOnly: true },
+      async () => new Response(payload, { status: 413, headers: { "content-type": "text/plain" } }),
+    )
+    try {
+      const result = await new Promise<{
+        readonly status: number
+        readonly connection: string | undefined
+        readonly body: string
+      }>((resolve, reject) => {
+        let settled = false
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: ui.port,
+            path: "/api/large-response",
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "transfer-encoding": "chunked",
+            },
+          },
+          (res) => {
+            const chunks: Array<Buffer> = []
+            res.on("data", (chunk: Buffer) => chunks.push(chunk))
+            res.on("end", () => {
+              settled = true
+              req.destroy()
+              resolve({
+                status: res.statusCode ?? 0,
+                connection: res.headers.connection,
+                body: Buffer.concat(chunks).toString("utf8"),
+              })
+            })
+            res.on("error", (err) => {
+              if (!settled) reject(err)
+            })
+          },
+        )
+        req.on("error", (err) => {
+          if (!settled) reject(err)
+        })
+        req.write('{"unread":true}')
+      })
+      assert.strictEqual(result.status, 413)
+      assert.strictEqual(result.connection, "close")
+      assert.strictEqual(result.body.length, payload.length)
+      assert.strictEqual(result.body, payload)
+    } finally {
+      await ui.close()
+    }
+  })
 })

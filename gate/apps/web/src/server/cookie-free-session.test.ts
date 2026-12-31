@@ -816,6 +816,137 @@ describe("cookie-free MagicDNS session transport (http://scro-gate.localhost)", 
     assert.include(seenAuthHeaders, "v2.tok_B")
   })
 
+  it("uses compare-and-delete on /api/logout-everywhere, awaits deletion before resolving, and retires orphaned tokens on superseded finishBoundSignIn", async () => {
+    const uiKey = await makeFullTestUiKeyRecord()
+    const records = new Map<string, unknown>([
+      ["primary", uiKey],
+      [SESSION_TOKEN_RECORD_ID, "v2.tok_A"],
+    ])
+    const fakeIdb = makeFakeIndexedDb(records)
+    const storage = makeMemoryStorage()
+    const local = makeMemoryStorage()
+    const binding = {
+      gate_binding_id: Buffer.from("gbind-logout-001").toString("base64url"),
+      vault_id: vaultId,
+      device_id: "PzziuxOowBRnjNH4Y9JZwDjnD15kmmBpl7SSlOADCZo",
+      ui_device_id: uiKey.uiDeviceId,
+      enforcement_generation: "1",
+      device_revocation_version: "1",
+      global_signout_epoch: "1",
+    }
+
+    let releaseLogoutEverywhere: (() => void) | null = null
+    let logoutEverywhereStarted: (() => void) | null = null
+    const logoutEverywhereReady = new Promise<void>((resolve) => {
+      logoutEverywhereStarted = resolve
+    })
+    let holdLogoutEverywhere = true
+
+    vi.resetModules()
+    const client = await import("../lib/client")
+    const proofMod = await import("../lib/device-proof")
+
+    await withPatchedGlobals(
+      {
+        window: { location: { origin: uiOrigin } },
+        indexedDB: fakeIdb,
+        sessionStorage: storage,
+        localStorage: local,
+        fetch: async (input: unknown): Promise<Response> => {
+          const path = String(input)
+          if (path === "/api/session") {
+            return new Response(
+              JSON.stringify({
+                setupRequired: false,
+                passkeysAvailable: true,
+                vault: "unlocked",
+                signedIn: true,
+                vaultUrl: `${vaultOrigin}/`,
+                sessionTransport: "header",
+                vaultId,
+                enforcementMode: "enforced",
+                enforcementGeneration: "1",
+                sessionBinding: binding,
+              }),
+              { status: 200 },
+            )
+          }
+          if (path === "/api/logout-everywhere") {
+            if (holdLogoutEverywhere) {
+              holdLogoutEverywhere = false
+              logoutEverywhereStarted?.()
+              await new Promise<void>((resolve) => {
+                releaseLogoutEverywhere = resolve
+              })
+            }
+            return new Response(JSON.stringify({ ok: true }), { status: 200 })
+          }
+          if (path === "/api/signin/finish") {
+            return new Response(
+              JSON.stringify({ ok: true, sessionToken: "v2.tok_orphan", sessionBinding: binding }),
+              { status: 200 },
+            )
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        },
+      },
+      async () => {
+        // 1. Delayed /api/logout-everywhere carrying tok_A MUST NOT wipe Tab B's replacement tok_B.
+        const delayedLogout = client.postJson("/api/logout-everywhere", {}, Ok)
+        await logoutEverywhereReady
+        records.set(SESSION_TOKEN_RECORD_ID, "v2.tok_B")
+        releaseLogoutEverywhere?.()
+        await delayedLogout
+        assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), "v2.tok_B")
+
+        // 2. Same-token /api/logout-everywhere awaits IDB delete before postJson resolves.
+        await client.postJson("/api/logout-everywhere", {}, Ok)
+        assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), undefined)
+
+        // 3. Superseded finishBoundSignIn retires its orphaned token after IDB write commits.
+        const ceremonyId = Buffer.from("ceremony-orphan1").toString("base64url")
+        const txBindingId = Buffer.from("tx-binding-orph1").toString("base64url")
+        let putStartedResolve: (() => void) | null = null
+        let releasePutResolve: (() => void) | null = null
+        const putStarted = new Promise<void>((resolve) => {
+          putStartedResolve = resolve
+        })
+        const holdIdb = makeFakeIndexedDb(records, {
+          onPutStarted: () => {
+            putStartedResolve?.()
+            return new Promise<void>((resolve) => {
+              releasePutResolve = resolve
+            })
+          },
+        })
+        await withPatchedGlobals({ indexedDB: holdIdb }, async () => {
+          proofMod.saveSignInTx({
+            ceremony_id: ceremonyId,
+            signin_tx_binding_id: txBindingId,
+            ui_bind_nonce_hash: "",
+            vault_id: vaultId,
+            enforcement_generation: "1",
+            vault_origin: vaultOrigin,
+            signinToken: "signin.tok.orphan",
+          })
+          const finishPending = client.finishBoundSignIn(ceremonyId, "code-orphan")
+          await putStarted
+          client.clearSessionBinding()
+          releasePutResolve?.()
+          let err: unknown = null
+          try {
+            await finishPending
+          } catch (cause) {
+            err = cause
+          }
+          assert.isNotNull(err)
+          assert.strictEqual(await proofMod.loadCookieFreeSessionToken(), null)
+          assert.strictEqual(records.get(SESSION_TOKEN_RECORD_ID), undefined)
+        })
+      },
+    )
+  })
+
   it("rejects finishBoundSignIn before publishing session or clearing SignInTx when IDB put fails or transaction aborts", async () => {
     const uiKey = await makeFullTestUiKeyRecord()
     const ceremonyId = Buffer.from("ceremony-fail-01").toString("base64url")
@@ -968,6 +1099,7 @@ const makeFakeIndexedDb = (
   options?: {
     readonly failPut?: () => Error
     readonly abortTxOnPut?: boolean
+    readonly onPutStarted?: () => Promise<void>
   },
 ) => ({
   open: () => {
@@ -1030,28 +1162,33 @@ const makeFakeIndexedDb = (
                 onerror: null,
               }
               queueMicrotask(() => {
-                if (options?.failPut !== undefined) {
-                  const err = options.failPut()
-                  putReq.error = err
-                  tx.error = err
-                  aborted = true
-                  putReq.onerror?.()
-                  tx.onabort?.()
-                  pendingOps -= 1
-                  return
-                }
-                if (options?.abortTxOnPut === true) {
+                void (async () => {
+                  if (options?.onPutStarted !== undefined) {
+                    await options.onPutStarted()
+                  }
+                  if (options?.failPut !== undefined) {
+                    const err = options.failPut()
+                    putReq.error = err
+                    tx.error = err
+                    aborted = true
+                    putReq.onerror?.()
+                    tx.onabort?.()
+                    pendingOps -= 1
+                    return
+                  }
+                  if (options?.abortTxOnPut === true) {
+                    putReq.onsuccess?.()
+                    pendingOps -= 1
+                    aborted = true
+                    tx.error = new Error("Transaction aborted")
+                    tx.onabort?.()
+                    return
+                  }
+                  records.set(key, value)
                   putReq.onsuccess?.()
                   pendingOps -= 1
-                  aborted = true
-                  tx.error = new Error("Transaction aborted")
-                  tx.onabort?.()
-                  return
-                }
-                records.set(key, value)
-                putReq.onsuccess?.()
-                pendingOps -= 1
-                scheduleComplete()
+                  scheduleComplete()
+                })()
               })
               return putReq
             },

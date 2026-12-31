@@ -740,6 +740,104 @@ console.log(JSON.stringify({ threw, calls }))
       assert.match(result.threw, /does not serve expected SCRO_GATE_SEAM_SOCKET/)
       assert.deepStrictEqual(result.calls, [])
 
+      // Test that an incoming request arriving on miswired sockA while sockB is
+      // being probed is held behind the verification barrier, answers 503, and
+      // never invokes baseFetch.
+      const barrierDir = makeTempDir("scro-sa-seam-barrier-")
+      const barrierSockA = join(barrierDir, "seam-a.sock")
+      const barrierSockB = join(barrierDir, "seam-b.sock")
+      const barrierScriptPath = join(barrierDir, "seam-barrier.mjs")
+      writeFileSync(
+        barrierScriptPath,
+        `
+import { createServer, request as httpRequest } from "node:http"
+import { resolveSystemdActivatedFds, startSeamActivatedListener } from ${JSON.stringify(bundlePath)}
+const activated = resolveSystemdActivatedFds(process.env, process.pid, { requireSeam: true })
+const calls = []
+let sockAResponseStatus = null
+let probeDoneResolve
+const probeDone = new Promise((resolve) => {
+  probeDoneResolve = resolve
+})
+const decoyB = createServer((req, res) => {
+  const probeReq = httpRequest(
+    { socketPath: ${JSON.stringify(barrierSockA)}, host: "localhost", path: "/api/health", method: "GET" },
+    (probeRes) => {
+      sockAResponseStatus = probeRes.statusCode ?? null
+      probeRes.resume()
+      probeRes.on("end", () => {
+        probeDoneResolve()
+      })
+    },
+  )
+  probeReq.on("error", () => {
+    probeDoneResolve()
+  })
+  // Close the decoy probe with 404 only after GET /api/health has been written
+  // to sockA so sockA receives it while verification is still pending.
+  probeReq.on("socket", (sock) => {
+    const failProbe = () => {
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(404, { connection: "close" })
+        res.end("wrong-socket")
+      }
+    }
+    if (sock.connecting) {
+      sock.once("connect", () => setTimeout(failProbe, 30).unref())
+    } else {
+      setTimeout(failProbe, 30).unref()
+    }
+  })
+  probeReq.end()
+})
+await new Promise((resolve) => decoyB.listen(${JSON.stringify(barrierSockB)}, resolve))
+const { chmodSync } = await import("node:fs")
+chmodSync(${JSON.stringify(barrierSockB)}, 0o600)
+let threw = ""
+try {
+  await startSeamActivatedListener(
+    activated.seamFd,
+    async (req) => {
+      calls.push(req.method + " " + new URL(req.url).pathname)
+      return new Response("should-not-invoke")
+    },
+    { expectedUnixPath: ${JSON.stringify(barrierSockB)} },
+  )
+} catch (err) {
+  threw = err instanceof Error ? err.message : String(err)
+} finally {
+  await probeDone
+  decoyB.closeAllConnections()
+  await new Promise((resolve) => decoyB.close(resolve))
+}
+console.log(JSON.stringify({ threw, calls, sockAResponseStatus }))
+`,
+      )
+      try {
+        const barrierSpec = {
+          fds: [
+            { kind: "tcp", host: "127.0.0.1" },
+            { kind: "unix", path: barrierSockA },
+          ],
+          env: { SCRO_SOCKET_ACTIVATED: "1", LISTEN_FDS: "2", LISTEN_FDNAMES: "ui:seam" },
+        }
+        const barrierOut = await execFileAsync("python3", [
+          "-c",
+          pythonLauncher,
+          JSON.stringify(barrierSpec),
+          barrierScriptPath,
+          bundlePath,
+        ])
+        const barrierRes: { threw: string; calls: Array<string>; sockAResponseStatus: number | null } = JSON.parse(
+          barrierOut.stdout.trim(),
+        )
+        assert.match(barrierRes.threw, /does not serve expected SCRO_GATE_SEAM_SOCKET/)
+        assert.deepStrictEqual(barrierRes.calls, [], "baseFetch must never run on a miswired fd")
+        assert.strictEqual(barrierRes.sockAResponseStatus, 503)
+      } finally {
+        rmSync(barrierDir, { recursive: true, force: true })
+      }
+
       // Positive control: sockA fd with expectedUnixPath === sockA succeeds without invoking baseFetch for the probe.
       const okSockDir = makeTempDir("scro-sa-seam-match-")
       const okSockA = join(okSockDir, "seam-a.sock")
