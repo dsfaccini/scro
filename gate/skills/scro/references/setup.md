@@ -80,6 +80,34 @@ https://scro.dev/docs/llms.txt lists every page.
 - **Links for the person.** `scro github token-url`, `scro cloudflare
   token-url` and `scro token request` print them (`references/commands.md`).
 
+## Laptop deployment and whole-agent confinement
+
+- On the person's own machine (never an agent factory), an admin can install
+  `scro-proxy` and `scro-gate` under the dedicated OS user (`scro` on Linux,
+  `_scro` on macOS) with `sudo scro setup laptop` (never run it inside a
+  confined session). Use two owned HTTPS names (recommended), or `--magicdns`
+  for a Tailscale vault name plus loopback-only cookie-free
+  `http://scro-gate.localhost:8444`. Upgrade with
+  `sudo scro setup laptop --upgrade --bundle ./dist`; remove with
+  `sudo scro setup laptop --remove` (add `--purge-data` only to delete vault
+  and gate data).
+- Run agent harnesses under whole-agent confinement with
+  `scro run --confinement=whole-agent -- COMMAND`. On Linux this uses
+  root-owned `bwrap --unshare-net` and an in-process UDS-to-TCP proxy bridge at
+  `/run/scro-bridge/proxy.sock`. On macOS this uses deny-default `system.sb`
+  Seatbelt with a single leased loopback port, no blanket `mach-lookup`,
+  closed Keychain/IOKit HID/Authorization Services/GUI/cross-process access,
+  `XCRUN_CACHE_PATH` and root-owned CLT `git` path handling, `.git`
+  `file-write-unlink` and linked-worktree protection, and kernel-backed nested
+  detection. On macOS, `sudo scro setup laptop` currently refuses port `443`
+  and `--tailnet-ip` (use non-privileged loopback ports such as `8443` and
+  `8444`).
+- Diagnose confinement rules with
+  `scro forwarder confinement why <target> --profile whole-agent` (add
+  `--kind host` for hosts/ports). `scro doctor` passively checks laptop
+  directory permissions, unit files, macOS Time Machine exclusions, and
+  confinement binary readiness.
+
 ## Managed CLI shims in detail
 
 - `scro setup gh`, `scro setup aws`, `scro setup gcloud`, `scro setup cloudflare`

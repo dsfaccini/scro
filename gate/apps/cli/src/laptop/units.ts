@@ -217,6 +217,7 @@ const gateEnvVars = (
     ...(options.includeSocketActivated ? [[socketActivatedEnv, "1"] as const] : []),
     ...(options.includeHostPort ? [["HOST", "127.0.0.1"] as const, ["PORT", String(input.uiPort)] as const] : []),
     ["SCRO_GATE_DATABASE", `${input.gateDataDir}/scro.db`],
+    ["SCRO_GATE_DEPLOYMENT", "laptop"],
     ["SCRO_GATE_SEAM_SOCKET", input.gateSeamSocketPath],
     ["SCRO_GATE_PROXY_FETCH_SOCKET", input.proxyFetchSocketPath],
     ["SCRO_GATE_UI_ONLY", "true"],

@@ -8,8 +8,8 @@
  */
 import { execFile } from "node:child_process"
 import { X509Certificate } from "node:crypto"
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs"
-import { access, open, readdir, realpath, stat } from "node:fs/promises"
+import { closeSync, constants, fstatSync, openSync, readSync, type Stats } from "node:fs"
+import { access, lstat, open, readdir, realpath, stat } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { Effect, Option, Schema } from "effect"
 import { parse as parseYaml } from "yaml"
@@ -29,6 +29,7 @@ import { gitCredentialLines, proxyUrlOf, readEnvFile, storedAgentIdShape } from 
 import { googleSecrets, googleType, jsonObject } from "./keys/google-root"
 import { createPrivateGroupChecker, type GroupDatabase, isDirectoryWritableByOthers } from "./keys/setup-trust"
 import { envFileOf, sessionLabelShape } from "./run"
+import { defaultLaptopPaths, type LaptopPaths } from "./system-services"
 import { adcPath, gcloudConfigDir } from "./setup/gcloud-config"
 import { workspaceTokenNames } from "./setup/google-workspace"
 import { cfLogoutWithheldFix, wranglerLogoutWithheldFix } from "./shims/cloudflare"
@@ -54,6 +55,7 @@ export interface Finding {
 export const doctorPlaces: ReadonlyArray<string> = [
   "the environment",
   "~/.config/scro permissions",
+  "laptop deployment service units and permissions",
   "shell rc files",
   ".env files here",
   "~/.aws",
@@ -3823,6 +3825,188 @@ const confinementNotes = (machine: { readonly home: string; readonly env: Readon
     }
   })
 
+export interface LaptopDoctorDeps {
+  readonly platform?: string
+  readonly paths?: LaptopPaths
+  readonly runTmutil?: (dir: string) => Promise<{ readonly code: number; readonly stdout: string } | undefined>
+  readonly resolveBwrap?: () => Promise<string | undefined>
+  readonly checkSeatbelt?: () => Promise<boolean>
+}
+
+const runTmutilDefault = (dir: string): Promise<{ readonly code: number; readonly stdout: string } | undefined> =>
+  new Promise((resolveRun) => {
+    const child = execFile(
+      "/usr/bin/tmutil",
+      ["isexcluded", dir],
+      { env: { PATH: "/usr/bin:/bin" }, timeout: 5_000, maxBuffer: 64 * 1024, encoding: "utf8" },
+      (error, stdout) => {
+        if (error !== null && "code" in error && error.code === "ENOENT") {
+          resolveRun(undefined)
+          return
+        }
+        const code = error === null ? 0 : typeof error.code === "number" ? error.code : 1
+        resolveRun({ code, stdout })
+      },
+    )
+    child.stdin?.end()
+  })
+
+const checkSeatbeltDefault = (): Promise<boolean> =>
+  access(SEATBELT_BINARY, constants.X_OK)
+    .then(() => stat(SEATBELT_BINARY).then((s) => s.isFile(), () => false))
+    .catch(() => false)
+
+/**
+ * Passive checks for an installed laptop deployment (`sudo scro setup laptop`).
+ * Never writes, never escalates, never reads `0600` secret files (such as
+ * `laptop.json`, `laptop-seam.secret`, or TLS private keys), and returns no
+ * notes when no laptop deployment is installed.
+ */
+export const laptopNotes = (
+  _machine: { readonly home: string; readonly env: Readonly<Record<string, string>> },
+  deps: LaptopDoctorDeps = {},
+) =>
+  Effect.promise(async (): Promise<ReadonlyArray<Finding>> => {
+    const platform = deps.platform ?? process.platform
+    const paths = deps.paths ?? defaultLaptopPaths(platform)
+    const [launchSt, proxyUnitSt, gateUnitSt] = await Promise.all([
+      lstat(paths.launchConfigPath).catch(() => undefined),
+      lstat(paths.proxyServicePath).catch(() => undefined),
+      lstat(paths.gateServicePath).catch(() => undefined),
+    ])
+    if (launchSt === undefined && proxyUnitSt === undefined && gateUnitSt === undefined) {
+      return []
+    }
+
+    const out: Array<Finding> = []
+    const upgradeHint = "sudo scro setup laptop --upgrade --bundle <dir>"
+
+    // 1. Permissions and regular-directory checks on stat-able data, runtime, and TLS directories.
+    const dirStats = new Map<string, Stats>()
+    for (const dir of [paths.proxyDataDir, paths.gateDataDir, paths.runDir, paths.tlsDir]) {
+      const st = await lstat(dir).catch(() => undefined)
+      if (st === undefined) continue
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        out.push({
+          source: dir,
+          what: st.isSymbolicLink()
+            ? "laptop deployment directory path is a symlink (expected a real directory)"
+            : "laptop deployment directory path is not a regular directory",
+          fix: `Remove the unexpected entry and run ${upgradeHint}.`,
+          note: true,
+        })
+        continue
+      }
+      dirStats.set(dir, st)
+      if ((st.mode & 0o077) !== 0) {
+        const mode = (st.mode & 0o777).toString(8).padStart(4, "0")
+        out.push({
+          source: dir,
+          what: `laptop deployment directory has overly permissive mode ${mode} (expected 0700)`,
+          fix: `Run ${upgradeHint} (or sudo chmod 0700 ${shellArg(dir)}).`,
+          note: true,
+        })
+      }
+    }
+
+    // 2. Service units (and Linux socket units) present, regular non-symlink files, and not group/world-writable.
+    const unitChecks: Array<readonly [string, string, Stats | undefined]> = [
+      ["proxy", paths.proxyServicePath, proxyUnitSt],
+      ["gate", paths.gateServicePath, gateUnitSt],
+    ]
+    if (platform === "linux") {
+      const socketCandidates: ReadonlyArray<readonly [string, string | undefined]> = [
+        ["proxy listener socket", paths.proxyProxySocketUnitPath],
+        ["vault listener socket", paths.proxyVaultSocketUnitPath],
+        ["proxy fetch socket", paths.proxyFetchSocketUnitPath],
+        ["gate UI socket", paths.gateUiSocketUnitPath],
+        ["gate seam socket", paths.gateSeamSocketUnitPath],
+      ]
+      for (const [label, unitPath] of socketCandidates) {
+        if (unitPath === undefined) continue
+        const st = await lstat(unitPath).catch(() => undefined)
+        unitChecks.push([label, unitPath, st])
+      }
+    }
+    for (const [label, unitPath, st] of unitChecks) {
+      if (st === undefined) {
+        out.push({
+          source: unitPath,
+          what: `laptop deployment ${label} unit is missing`,
+          fix: `Run ${upgradeHint} to reinstall the missing unit.`,
+          note: true,
+        })
+      } else if (st.isSymbolicLink() || !st.isFile()) {
+        out.push({
+          source: unitPath,
+          what: st.isSymbolicLink()
+            ? `laptop deployment ${label} unit is a symlink (expected a regular file)`
+            : `laptop deployment ${label} unit is not a regular file`,
+          fix: `Run ${upgradeHint} to replace it with a regular root-owned unit file.`,
+          note: true,
+        })
+      } else if ((st.mode & 0o022) !== 0) {
+        const mode = (st.mode & 0o777).toString(8).padStart(4, "0")
+        out.push({
+          source: unitPath,
+          what: `laptop deployment ${label} unit is writable by group or other users (mode ${mode})`,
+          fix: `Run sudo chmod 0644 ${shellArg(unitPath)} or ${upgradeHint}.`,
+          note: true,
+        })
+      }
+    }
+
+    // 3. macOS Time Machine exclusion check on stat-able data directories.
+    if (platform === "darwin") {
+      const runTmutil = deps.runTmutil ?? runTmutilDefault
+      for (const dir of [paths.proxyDataDir, paths.gateDataDir]) {
+        if (!dirStats.has(dir)) continue
+        try {
+          const res = await runTmutil(dir)
+          if (res !== undefined && res.code === 0 && /\[Included\]/i.test(res.stdout)) {
+            out.push({
+              source: dir,
+              what: "laptop deployment data directory is included in Time Machine backups",
+              fix: `Run sudo tmutil addexclusion ${shellArg(dir)} to keep CA keys and vault data out of backups.`,
+              note: true,
+            })
+          }
+        } catch {
+          // Ignore passive tmutil failures.
+        }
+      }
+    }
+
+    // 4. Confinement readiness check.
+    if (platform === "linux") {
+      const resolveBwrap = deps.resolveBwrap ?? (() => resolveBwrapBinary())
+      const bwrap = await resolveBwrap().catch(() => undefined)
+      if (bwrap === undefined) {
+        out.push({
+          source: "whole-agent confinement",
+          what: "root-owned bubblewrap (bwrap) was not found at /usr/bin/bwrap or /bin/bwrap",
+          fix: "Laptop deployments require whole-agent confinement (scro run --confinement=whole-agent). Install bubblewrap (e.g. sudo apt-get install -y bubblewrap).",
+          note: true,
+        })
+      }
+    } else if (platform === "darwin") {
+      const checkSeatbelt = deps.checkSeatbelt ?? checkSeatbeltDefault
+      const ok = await checkSeatbelt().catch(() => false)
+      if (!ok) {
+        out.push({
+          source: "whole-agent confinement",
+          what: `${SEATBELT_BINARY} is missing or not executable`,
+          fix: `Laptop deployments require whole-agent confinement (scro run --confinement=whole-agent). Ensure ${SEATBELT_BINARY} is present and executable.`,
+          note: true,
+        })
+      }
+    }
+
+    return out
+  })
+
+export const checkLaptopDeployment = laptopNotes
+
 /** Every bypass and note scro doctor finds, in the order it reads the places. */
 export const runDoctor = Effect.gen(function* () {
   const machine = yield* AgentMachine
@@ -3838,6 +4022,7 @@ export const runDoctor = Effect.gen(function* () {
     ...fromEnvironment(machine.env),
     ...(yield* scroDirNotes(machine.home)),
     ...(yield* confinementNotes(machine)),
+    ...(yield* laptopNotes(machine)),
     ...(yield* fromRcFiles),
     ...imported.findings,
     ...ghHosts,

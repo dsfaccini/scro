@@ -1,14 +1,17 @@
 # Laptop deployment
 
-Status: accepted design. Implementation pending.
+Status: implemented and qualified on Linux and macOS (macOS service setup uses unprivileged loopback ports until launchd multi-socket activation is added).
+
+See [`gate/docs/deploy/laptop.md`](../../gate/docs/deploy/laptop.md) for the
+user guide. This document records the design, platform comparison, and
+implemented architecture.
 
 The proxy process and gate process run on the person's machine under a
 dedicated OS user. Confined agents reach scro through the proxy listener.
 This design compares macOS and Linux confinement, explains the browser
 approval flow and identifies what the deployment trades for local setup.
 Terms are in [the glossary](../../GLOSSARY.md). Section 10 distinguishes
-local command confinement from full laptop deployment. Paths are repo-relative. Current behavior
-refers to the code and docs at `6efc9704`, checked on 2026-12-12.
+local command confinement from full laptop deployment. Paths are repo-relative.
 
 ## Summary
 
@@ -21,9 +24,9 @@ refers to the code and docs at `6efc9704`, checked on 2026-12-12.
   kernel and needs a profile that closes host execution and credential
   forwarding (section 3).
 - Give the agent a TLS proxy on loopback. CLI and MCP poll through the
-  agent host. Use separate HTTPS names for the gate app and vault page.
-  The no-domain route needs a tailnet and leaves a browser session
-  isolation problem (section 4).
+  agent host. Use separate HTTPS names for the gate app and vault page
+  (recommended), or the Tailscale MagicDNS route with a loopback-only
+  cookie-free `http://scro-gate.localhost:<uiPort>` gate UI (section 4).
 - The laptop replaces the VM, firewall and custody transfer. Root can read
   credentials during an unlock window, a proxy restart locks the vault,
   and proposed deadlines run through sleep (sections 5 and 6).
@@ -541,10 +544,15 @@ host's subtree (`gate/apps/web/src/server/config.ts`).
   laptop's approver. Verify self-access, listener binding and certificate
   renewal before offering it. Tailscale publishes the certificate name in
   transparency logs ([Tailscale HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates)).
-  With only one name, the gate app would use `http://localhost:PORT` on
-  the laptop, so the phone cannot use both endpoints. The gate permits
-  HTTP only on literal `localhost`, excluding IP literals and other
-  `.localhost` names (`WebConfig` in `gate/apps/web/src/server/config.ts`).
+  With only one name, the gate app runs on
+  `http://scro-gate.localhost:<uiPort>` on the laptop, so the phone cannot
+  use both endpoints. `WebConfig` (`gate/apps/web/src/server/config.ts`)
+  permits HTTP on literal `localhost` and on `http://scro-gate.localhost[:PORT]`
+  when `SCRO_GATE_COOKIE_FREE_SESSION=true` (enforcing R21
+  `enforcementGeneration >= 1` and cookie-free `X-Scro-Session` /
+  `X-Scro-SignIn` plus IndexedDB `K_ui` `X-Scro-Device-Proof`, zero
+  `Set-Cookie` headers), while continuing to reject other HTTP origins and
+  all `localhost` / `*.localhost` vault origins (D41).
 
   A localhost gate uses a non-Secure, host-only session cookie. Cookies
   do not isolate ports ([RFC 6265](https://www.rfc-editor.org/rfc/rfc6265)
@@ -553,9 +561,10 @@ host's subtree (`gate/apps/web/src/server/config.ts`).
   protects browser JSON POSTs (`readJson` in
   `gate/apps/web/src/server/http.ts`), but does not prevent that disclosure.
   Blocking agent access to the gate port also leaves the browser's cookie
-  scope intact. Keep this route experimental until the gate has an
-  isolated session. A dedicated approver profile that never visits other
-  localhost apps is a workaround to evaluate, not a port boundary.
+  scope intact. **Implemented solution (`--magicdns`):** the gate uses
+  `http://scro-gate.localhost:<uiPort>` (strictly loopback, never on
+  `--tailnet-ip`) with enforced cookie-free sessions as described above. See
+  section 11.
 
 **The unlock.** The browser unwraps the vault key with the PRF output and
 sends it over TLS to the vault listener
@@ -609,23 +618,21 @@ approver device.
   its held calls. The gate checks for pending approvals whose request
   record is gone, at its own start and after a proxy restart, and expires
   those approvals (`docs/design/upgrade-robustness.md`, "restart check").
-- **Sleep interrupts service.** Today the vault compares a Go monotonic
-  deadline set with `now.Add(d)` (`proxy/internal/vault/vault.go`). The
-  clocks Go 1.27.4 uses on macOS arm64 and Linux amd64 stop during sleep
+- **Sleep interrupts service (implemented).** Because standard monotonic
+  clocks stop during sleep
   ([Apple Mach time](https://developer.apple.com/documentation/kernel/mach),
-  [Linux clock_gettime(2)](https://man7.org/linux/man-pages/man2/clock_gettime.2.html)).
-  Consequently a vault window can remain open past its displayed end.
-  Approval state uses epoch deadlines, normally one hour pending and
-  15 minutes to consume an approved row before extensions
-  (`gate/packages/core/src/approval.ts`). A transport hold is shorter
-  (section 4.3).
-- **Proposed suspend behavior.** Time asleep counts toward the displayed
-  vault unlock, approval and retry deadlines and toward the hold or restart
-  wait budget. On wake, lock an overdue vault before forwarding, expire
-  overdue approvals before use, and end elapsed holds and waits without a
-  fresh budget. A disconnected request follows the existing wait and retry
-  path. Sleep alone does not trigger the gate's restart rule. The native
-  build must verify suspend behavior on both platforms.
+  [Linux clock_gettime(2)](https://man7.org/linux/man-pages/man2/clock_gettime.2.html)),
+  both processes use suspend-aware dual clocks:
+  - The proxy vault tracks `CLOCK_BOOTTIME` on Linux (`clock_linux.go`),
+    wall clock minus `kern.boottime` on Darwin (`clock_darwin.go`), and the
+    wall clock (`ContinuousNow` in `proxy/internal/vault/vault.go`) with a
+    bounded-slice wake timer so overdue windows lock before forwarding.
+  - The gate uses wall-clock epoch deadlines and `awaitUntilWallClock`
+    (`gate/apps/web/src/server/wall-clock.ts`) for holds and waits so time
+    asleep counts toward every approval, retry, and hold budget without
+    granting a fresh budget on wake. Sleep alone does not trigger the gate's
+    restart rule. Properties are checked in
+    `verification/tla/SuspendDeadline.tla`.
 
 - **One machine.** The proxy listener stays on loopback, so a cloud box, a
   CI job or a second laptop cannot use it. A person with two machines runs
@@ -662,8 +669,8 @@ Against `gate/docs/deploy/vm.md` and `gate/docs/agent-machine.md`:
 |---|---|---|
 | The VM and its firewall (`gate/docs/deploy/vm.md` 1) | A provider account, a VM, a firewall | None |
 | Install and custody transfer (`gate/docs/deploy/vm.md` 3; `gate/docs/deploy/README.md`, "The custody transfer") | Host kit, Docker, then the person takes root back | One admin step from the person's own terminal: the dedicated OS user and two system services, as the token forwarder's setup makes its own (token forwarder §4.4). No custody transfer, as long as no agent ran the install |
-| DNS (`gate/docs/deploy/vm.md` 2) | Two names, the UI origin and the vault host | Two owned names for the recommended setup. The experimental no-domain route uses the laptop's tailnet name for the vault and literal localhost for the gate |
-| Certificates | Caddy by ACME | Two HTTPS certificates on the laptop, or one for the experimental route (section 4.4) |
+| DNS (`gate/docs/deploy/vm.md` 2) | Two names, the UI origin and the vault host | Two owned names for the recommended setup. The `--magicdns` route uses the laptop's tailnet name for the vault and `http://scro-gate.localhost:<uiPort>` for the gate |
+| Certificates | Caddy by ACME | Two HTTPS certificates on the laptop, or one via `tailscale cert` for `--magicdns` (section 4.4) |
 | Set up the proxy and gate processes (`gate/docs/deploy/vm.md` 4, 5) | Setup code, first passkey, unlock, sign-in | The same, plus the service and launch configuration |
 | Join the tailnet (`gate/docs/agent-machine.md` 1) | Each machine in the tailnet model | None for agents. The laptop joins for the no-domain route or phone approval. The phone joins to approve |
 | Source CIDRs | The machine's address, which can change (`gate/docs/deploy/README.md`, model table) | Loopback, which stays |
@@ -745,11 +752,11 @@ deployment saves the VM, firewall and custody transfer (section 6) and
 exposes unlocked credentials to root on the laptop (section 5).
 
 Each OS qualifies independently. Verify a whole-agent profile against all
-the requirements in section 3.1, including the end-to-end checks.
-Implementation and verification are pending. Profiles that fail or
-remain unverified are unsupported. If macOS cannot be verified, ship
-Linux first only after its profile passes. Defer any OS without a passing
-profile.
+the requirements in section 3.1, including the end-to-end checks. Both Linux
+(`bwrap --unshare-net` with an in-process UDS-to-TCP bridge) and macOS
+(deny-default `system.sb` Seatbelt) have implemented and qualified
+profiles; section 11 records the current release details. Profiles that fail
+or remain unverified stay unsupported.
 
 ### Implementation recommendations
 
@@ -764,8 +771,8 @@ profile.
    bubblewrap candidates in option B and evaluate option C separately.
    Options A and D leave required routes open. The release gate applies to
    either mechanism, and the profile for each OS is open (Q3).
-3. **Two owned HTTPS names** even for laptop-only approval. Keep the
-   no-domain route experimental until its browser session can be isolated.
+3. **Two owned HTTPS names** even for laptop-only approval, or `--magicdns`
+   with cookie-free `http://scro-gate.localhost:<uiPort>` sessions.
 4. **Use explicit loopback source CIDRs** for the native transports and
    keep the current amber notice on both surfaces. Let displayed deadlines
    elapse through suspend (sections 4.1 and 5).
@@ -796,31 +803,56 @@ data-only forwarder session leases and Linux `bwrap` namespaces in
 shared-loopback compatibility mode (`~/.config/scro/confinement.json`,
 default `none`), and defines `confinement`, `confinement file`, and
 `session lease` in `GLOSSARY.md`. Full laptop deployment (running the proxy
-and gate processes under a dedicated local OS user with whole-agent OS
-qualification) remains gated on section 8.
+and gate processes under a dedicated local OS user with qualified whole-agent
+profiles on Linux and macOS) is implemented and documented in
+`gate/docs/deploy/laptop.md` (see section 11).
 
-## 11. Open implementation choices
+## 11. Implementation status and resolved choices
 
-Q1 and the OS rollout condition are decided in section 8.
+Q1 and the OS rollout condition are decided in section 8. Choices resolved in
+the implementation:
 
-- **Q2. `proxy/PRODUCT.md` describes "A remote proxy" that "runs on a VM",
-   says the machine "runs no service that holds a credential", and lists "a
-   sandbox runner" and "a local service that holds or watches for
-   credentials" as out of scope.**
-   a) Amend those lines for laptop deployments. b) Keep them and name the
-   deployment as an exception in its decision only.
-   **Recommended: a,** as the token forwarder's Q1 amended "Machine".
-- **Q3. Which confinement profile should each OS use?**
-   a) Start with the native candidates in option B and evaluate C
-   separately. b) Require microVM profiles on both platforms. Both choices
-   use the release gate in section 8.
-   **Recommended: a.**
-- **Q4. Which browser setup do we support?**
-   a) Two owned HTTPS names, with optional phone approvals over the tailnet.
-   b) Also pursue the no-domain route using a tailnet vault name and a
-   localhost gate app for laptop-only approvals, once the gate session is
-   isolated. **Recommended: a for the first release.**
-- **Q5. How should both approval surfaces show a same-address match?**
-   a) Keep the current amber banner. b) Use a quiet line for approvals
-   positively identified as local to a laptop deployment. Keep current
-   behavior for other matches. **Recommended: a initially** (section 5).
+- **Q2 (`proxy/PRODUCT.md`).** Amended to allow verified laptop deployments
+  under a dedicated OS user (`_scro` on macOS, `scro` on Linux) with private
+  `0600` Unix-socket seams, `0700` data directories, no proxy CA in OS
+  keychains, and whole-agent confinement (`bwrap --unshare-net` on Linux,
+  deny-default `system.sb` Seatbelt on macOS). Unconfined machines and agent
+  factories remain out of scope.
+- **Q3 (Confinement profile per OS).**
+  - **Linux:** implemented and qualified with root-owned `bwrap --unshare-net
+    --unshare-ipc --unshare-uts --new-session`, isolated
+    `$HOME`/`/tmp`/`/dev/shm`/`/run`, workspace persistence overlays, strict
+    env allowlist, and an in-process read-only UDS-to-TCP proxy bridge at
+    `/run/scro-bridge/proxy.sock` (`scro run --confinement=whole-agent`).
+  - **macOS:** implemented and qualified with deny-default Seatbelt
+    (`(version 1) (deny default) (import "system.sb")`), a single leased
+    loopback port, no blanket `mach-lookup`, closed Keychain/IOKit
+    HID/Authorization Services/GUI/cross-process access, `XCRUN_CACHE_PATH` and
+    root-owned CLT `git` path handling, `.git` `file-write-unlink` rename
+    protection, linked-worktree `.git` protection, and kernel-backed nested
+    detection.
+- **Q4 (Browser setup).** Both modes are implemented in `sudo scro setup
+  laptop`:
+  - **Two owned HTTPS names (recommended):** ACME DNS-01 certificates, with
+    optional `--tailnet-ip` on Linux for phone approvals (port `443` and
+    `--tailnet-ip` are currently refused on macOS until launchd multi-socket
+    activation is wired).
+  - **Tailscale MagicDNS (`--magicdns`):** vault on
+    `https://<machine>.<tailnet>.ts.net` (issued via `tailscale cert`) and
+    loopback-only UI on `http://scro-gate.localhost:<uiPort>` using R21
+    enforced cookie-free sessions (`X-Scro-Session` / `X-Scro-SignIn` plus
+    IndexedDB `K_ui` `X-Scro-Device-Proof`, zero `Set-Cookie` headers).
+- **Q5 (Same-address notice).** Kept amber on both the gate app and the vault
+  page.
+- **Seam transport and suspend deadlines.** Private Unix-socket seams
+  (`SCRO_GATE_SEAM_SOCKET`, `SCRO_GATE_PROXY_FETCH_SOCKET`) with
+  `SCRO_GATE_UI_ONLY=true` and `SCRO_GATE_TRUST_PROXY=false` are implemented.
+  Vault unlock windows, approval deadlines, and hold budgets use
+  suspend-aware dual clocks modeled in `verification/tla/SuspendDeadline.tla`.
+- **Telemetry.** `SCRO_GATE_DEPLOYMENT=laptop` is emitted in both Linux
+  systemd and macOS LaunchDaemon gate units, and `gate_uds_seam` and
+  `gate_cookie_free_session` optional flags are recorded when active
+  (`docs/design/telemetry.md` §2.2).
+- **Doctor.** Passive `laptopNotes` checks in `scro doctor` inspect
+  directory modes, unit presence/writability, macOS `tmutil` exclusions, and
+  confinement tool availability without reading `0600` secret files.
