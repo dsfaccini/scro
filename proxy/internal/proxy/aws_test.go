@@ -1066,3 +1066,35 @@ func TestAWSMintGuardPartial(t *testing.T) {
 		t.Fatalf("upstream hits %d", len(up.received()))
 	}
 }
+
+// TestAWSSigV4MultiEncodingScrubbed verifies that a SigV4 secret access key
+// echoed percent-encoded or base64-encoded at any alignment is scrubbed from
+// response bodies and headers.
+func TestAWSSigV4MultiEncodingScrubbed(t *testing.T) {
+	t.Parallel()
+	h, up := newAWSHarness(t)
+	addSigV4(h, "aws-enc", awsRuntime)
+	pct := strings.ReplaceAll(testAWSSecret, "/", "%2F")
+	b64Off1 := base64.StdEncoding.EncodeToString(append([]byte{0x11}, []byte(testAWSSecret)...))
+	core1 := base64.RawStdEncoding.EncodeToString(append([]byte{0x11}, []byte(testAWSSecret)...))
+	core1 = core1[2 : len(core1)-1]
+	if (1+len(testAWSSecret))%3 == 0 {
+		core1 = base64.RawStdEncoding.EncodeToString(append([]byte{0x11}, []byte(testAWSSecret)...))[2:]
+	}
+	up.setAnswer(func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Amzn-Requestid", pct)
+		io.WriteString(w, `{"p":"`+pct+`","b":"`+b64Off1+`"}`)
+	})
+	invoke := "POST /model/m/invoke HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n\r\n{}"
+	r := h.awsDo(awsRuntime, invoke)
+	if r.status != 200 {
+		t.Fatalf("status %d body %q", r.status, r.body)
+	}
+	if r.header.Get("X-Amzn-Requestid") != Redacted {
+		t.Fatalf("header = %q, want %q", r.header.Get("X-Amzn-Requestid"), Redacted)
+	}
+	if strings.Contains(r.body, pct) || strings.Contains(r.body, core1) || strings.Count(r.body, Redacted) != 2 {
+		t.Fatalf("body = %q", r.body)
+	}
+}

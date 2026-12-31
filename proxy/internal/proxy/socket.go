@@ -17,6 +17,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/allowlist"
 	"github.com/dsfaccini/scro/proxy/internal/passroute"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/store"
 	"github.com/dsfaccini/scro/proxy/internal/wsframe"
@@ -282,8 +283,9 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	outCtx, ended, cancel := checkAtSend(s.watch.start(ctx), check)
 	defer cancel()
-	resp, forms, err := p.dialSocket(outCtx, req, u, s, cred, inj, fwd, offered)
+	resp, forms, red, err := p.dialSocket(outCtx, req, u, s, cred, inj, fwd, offered)
 	defer clearAll(forms)
+	defer red.Clear()
 	if f := ended.Load(); f != nil {
 		return p.rejectFault(bw, req, s, *f, &l)
 	}
@@ -304,7 +306,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 			return p.reject(bw, req, s, refUpstreamEncoding, "", &l)
 		}
 		p.logRequest(l, "allow", resp.StatusCode, "")
-		return writeUpstream(bw, req, resp, forms...) == nil && !p.isStopping()
+		return writeUpstream(bw, req, resp, red) == nil && !p.isStopping()
 	}
 	// The standard library hands over the switched connection only as the
 	// body's io.ReadWriteCloser.
@@ -332,7 +334,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 		up.Close()
 		return p.rejectFault(bw, req, s, *f, &l)
 	}
-	head := scrubHeader(resp.Header, forms...)
+	head := scrubHeader(resp.Header, red)
 	for _, name := range []string{"Sec-Websocket-Accept", "Sec-Websocket-Protocol", "Sec-Websocket-Extensions"} {
 		head.Del(name)
 	}
@@ -350,7 +352,7 @@ func (p *Proxy) serveUpgrade(ctx context.Context, bw *bufio.Writer, req *http.Re
 	}
 	p.cfg.Counters.CarriedSocket(presets.CounterName(cred))
 	p.logRequest(l, "socket", http.StatusSwitchingProtocols, "")
-	p.carry(sock, s, req, tok, cred, up, forms, l)
+	p.carry(sock, s, req, tok, cred, up, forms, red, l)
 	return false
 }
 
@@ -368,18 +370,18 @@ func (e socketDialError) Error() string { return e.detail }
 // which the caller clears when the socket closes. Its error is a
 // socketDialError, or errClientGone for a client that left during the
 // round trip, which gets no answer.
-func (p *Proxy) dialSocket(ctx context.Context, req *http.Request, u *url.URL, s *session, cred store.Credential, inj store.Injection, fwd map[string]string, offered []string) (*http.Response, [][]byte, error) {
+func (p *Proxy) dialSocket(ctx context.Context, req *http.Request, u *url.URL, s *session, cred store.Credential, inj store.Injection, fwd map[string]string, offered []string) (*http.Response, [][]byte, *redact.Redactor, error) {
 	secret, err := p.cfg.Vault.OpenSecret(cred)
 	defer clear(secret)
 	if errors.Is(err, ErrVaultLocked) {
-		return nil, nil, socketDialError{kind: p.lockedRefusal()}
+		return nil, nil, nil, socketDialError{kind: p.lockedRefusal()}
 	}
 	if err != nil {
-		return nil, nil, socketDialError{kind: refCredentialUnavailable}
+		return nil, nil, nil, socketDialError{kind: refCredentialUnavailable}
 	}
 	out, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+s.urlHost+req.RequestURI, nil)
 	if err != nil || out.URL.RequestURI() != u.RequestURI() {
-		return nil, nil, socketDialError{kind: refTargetNotExact}
+		return nil, nil, nil, socketDialError{kind: refTargetNotExact}
 	}
 	out.Header = headerFrom(fwd)
 	out.Header.Set("Upgrade", "websocket")
@@ -389,22 +391,23 @@ func (p *Proxy) dialSocket(ctx context.Context, req *http.Request, u *url.URL, s
 	if len(offered) > 0 {
 		out.Header.Set("Sec-WebSocket-Protocol", strings.Join(offered, ", "))
 	}
-	forms, err := attach(out, cred, inj, secret, p.cfg.Now())
+	forms, spec, err := attach(out, cred, inj, secret, p.cfg.Now())
 	if err != nil {
-		return nil, nil, socketDialError{kind: refInjectionFailed, detail: err.Error()}
+		return nil, nil, nil, socketDialError{kind: refInjectionFailed, detail: err.Error()}
 	}
+	red := newRedactorSpec(spec)
 	resp, err := p.upstream.Do(out)
 	clear(secret)
 	if clientGone(ctx) {
 		if err == nil {
 			resp.Body.Close()
 		}
-		return nil, forms, errClientGone
+		return nil, forms, red, errClientGone
 	}
 	if err != nil {
-		return nil, forms, socketDialError{kind: refUpstreamFailed, detail: upstreamError(err, forms...)}
+		return nil, forms, red, socketDialError{kind: refUpstreamFailed, detail: upstreamError(err, red)}
 	}
-	return resp, forms, nil
+	return resp, forms, red, nil
 }
 
 // socketMatch runs the handshake's match for req, an upgrade on host (§4
@@ -601,7 +604,7 @@ type pumped struct {
 // It ends when either side ends, or when a cause ends the socket's
 // authority (§6), and closes both connections; serveTerminated closes the
 // client's.
-func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok store.Token, cred store.Credential, up io.ReadWriteCloser, forms [][]byte, l requestLog) {
+func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok store.Token, cred store.Credential, up io.ReadWriteCloser, forms [][]byte, red *redact.Redactor, l requestLog) {
 	conn, br := s.watch.conn, s.watch.br
 	start := p.cfg.Now()
 	// lastByte is when a byte last went either way, by cfg.Now.
@@ -610,7 +613,7 @@ func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok st
 	activity := func() { lastByte.Store(p.cfg.Now().UnixNano()) }
 	toUp := &countingWriter{w: up, activity: activity}
 	toClient := wsframe.NewWriter(conn)
-	pump := socketPump(forms, activity)
+	pump, sr := socketPumpWithReader(red, activity)
 	copied := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(toUp, br)
@@ -706,6 +709,8 @@ func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok st
 		<-pumpDone
 	}
 	<-drained
+	sr.Clear()
+	red.Clear()
 	clearAll(forms)
 	if p.socketClosed != nil {
 		p.socketClosed(forms)
@@ -716,21 +721,26 @@ func (p *Proxy) carry(sock *carriedSocket, s *session, req *http.Request, tok st
 		"closed_by", end.by, "reason", end.cause.String(), "code", end.code)
 }
 
-// socketPump is the Pump of a carried socket, which scrubs forms from the
-// provider's frames: one scrubReader serves every data message, reset at
+// socketPump is the Pump of a carried socket, which scrubs matches from the
+// provider's frames: one redact.Reader serves every data message, reset at
 // each, as ScrubControl keeps control frames out of it. So the socket's
 // memory stays the same however many messages it carries, and a chunk in
-// which no wire form occurs is never copied.
-func socketPump(forms [][]byte, activity func()) *wsframe.Pump {
-	sr := newScrubReader(nil, forms...)
+// which no pattern occurs is never copied.
+func socketPump(red *redact.Redactor, activity func()) *wsframe.Pump {
+	pump, _ := socketPumpWithReader(red, activity)
+	return pump
+}
+
+func socketPumpWithReader(red *redact.Redactor, activity func()) (*wsframe.Pump, *redact.Reader) {
+	sr := newScrubReader(nil, red)
 	return &wsframe.Pump{
 		Scrub: func(r io.Reader) io.Reader {
-			sr.reset(r)
+			sr.Reset(r)
 			return sr
 		},
-		ScrubControl: func(b []byte) []byte { return redact(b, forms) },
+		ScrubControl: func(b []byte) []byte { return red.RedactBytes(b) },
 		Activity:     activity,
-	}
+	}, sr
 }
 
 // later is the later of a and b.

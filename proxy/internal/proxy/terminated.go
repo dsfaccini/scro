@@ -37,6 +37,7 @@ import (
 	"github.com/dsfaccini/scro/proxy/internal/passroute"
 	"github.com/dsfaccini/scro/proxy/internal/presets"
 	"github.com/dsfaccini/scro/proxy/internal/railway"
+	"github.com/dsfaccini/scro/proxy/internal/redact"
 	routegate "github.com/dsfaccini/scro/proxy/internal/route"
 	"github.com/dsfaccini/scro/proxy/internal/sigv4"
 	"github.com/dsfaccini/scro/proxy/internal/sipcall"
@@ -258,10 +259,10 @@ func writeSimple(bw *bufio.Writer, req *http.Request, status int, contentType st
 }
 
 // writeUpstream relays an upstream response with hop-by-hop fields removed and
-// every secret scrubbed from header values and the body. Each body chunk is
-// flushed as the scrub releases it (D141).
-func writeUpstream(bw *bufio.Writer, req *http.Request, up *http.Response, secrets ...[]byte) error {
-	h := scrubHeader(up.Header, secrets...)
+// every match from red scrubbed from header values and the body. Each body
+// chunk is flushed as the scrub releases it (D141).
+func writeUpstream(bw *bufio.Writer, req *http.Request, up *http.Response, red *redact.Redactor) error {
+	h := scrubHeader(up.Header, red)
 	// Never let an untrusted upstream forge scro-originated pending-approval headers.
 	h.Del("Scro-Approval-Id")
 	h.Del("Scro-Approval-Url")
@@ -276,7 +277,13 @@ func writeUpstream(bw *bufio.Writer, req *http.Request, up *http.Response, secre
 			out.ContentLength = up.ContentLength
 		}
 	} else {
-		out.Body = io.NopCloser(flushBeforeRead{bw, newScrubReader(up.Body, secrets...)})
+		var body io.Reader = up.Body
+		if !red.Empty() {
+			sr := newScrubReader(up.Body, red)
+			defer sr.Clear()
+			body = sr
+		}
+		out.Body = io.NopCloser(flushBeforeRead{bw, body})
 		out.ContentLength = -1
 		if req.ProtoAtLeast(1, 1) {
 			out.TransferEncoding = []string{"chunked"}
@@ -298,8 +305,8 @@ type writerOnly struct{ io.Writer }
 // not wrapped in flushBeforeRead: with a known length Response.Write copies it
 // through bw's ReadFrom, which reads into bw's own buffer, and a flush during
 // that read would corrupt it.
-func writeObject(bw *bufio.Writer, req *http.Request, up *http.Response, secrets ...[]byte) error {
-	h := scrubHeader(up.Header, secrets...)
+func writeObject(bw *bufio.Writer, req *http.Request, up *http.Response, red *redact.Redactor) error {
+	h := scrubHeader(up.Header, red)
 	h.Del("Scro-Approval-Id")
 	h.Del("Scro-Approval-Url")
 	out := &http.Response{
@@ -979,18 +986,12 @@ func newRequestID() string {
 }
 
 // upstreamError describes a transport error without the URL it carries.
-func upstreamError(err error, secrets ...[]byte) string {
+func upstreamError(err error, red *redact.Redactor) string {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		err = ue.Err
 	}
-	msg := err.Error()
-	for _, s := range secrets {
-		if len(s) > 0 {
-			msg = strings.ReplaceAll(msg, string(s), Redacted)
-		}
-	}
-	return "upstream request failed: " + msg
+	return "upstream request failed: " + red.RedactString(err.Error())
 }
 
 func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *http.Request, s *session, tok store.Token, l requestLog) bool {
@@ -1452,6 +1453,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.rejectWith(bw, req, s, kind, kind.messageWith(req, "{credential}", cred.ID), "", &l)
 		}
 		defer clear(token)
+		defer clearAll(secrets)
 		sent, rootSecrets, googleCacheKey = token, secrets, cacheKey
 	}
 	if inj.Scheme == store.SchemeAzureOAuth {
@@ -1460,6 +1462,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.rejectWith(bw, req, s, kind, kind.messageWith(req, "{credential}", cred.ID), "", &l)
 		}
 		defer clear(token)
+		defer clearAll(secrets)
 		sent, rootSecrets = token, secrets
 	}
 	if inj.Scheme == store.SchemeMCPOAuth {
@@ -1468,14 +1471,20 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			return p.reject(bw, req, s, kind, "", &l)
 		}
 		defer clear(token)
+		defer clearAll(secrets)
 		sent, rootSecrets = token, secrets
 	}
-	forms, err := attach(out, cred, inj, sent, p.cfg.Now())
+	forms, spec, err := attach(out, cred, inj, sent, p.cfg.Now())
 	if err != nil {
 		return p.reject(bw, req, s, refInjectionFailed, err.Error(), &l)
 	}
-	forms = longestFirst(append(forms, rootSecrets...))
+	if len(rootSecrets) > 0 {
+		spec.Seeds = append(spec.Seeds, rootSecrets...)
+		forms = append(forms, rootSecrets...)
+	}
 	defer clearAll(forms)
+	red := newRedactorSpec(spec)
+	defer red.Clear()
 	client := p.upstream
 	if s.aws != nil && s.aws.IsS3() || s.r2 != nil {
 		client = p.s3Upstream
@@ -1505,6 +1514,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		}
 		if f := ended.Load(); f != nil {
 			clear(secret)
+			red.Clear()
 			clearAll(forms)
 			p.rejectFault(bw, req, s, *f, &l)
 			// The client reads the refusal while it still sends.
@@ -1513,7 +1523,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 			}
 			return false
 		}
-		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, forms...), &l)
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, red), &l)
 	}
 	defer resp.Body.Close()
 	p.RecordUpstreamDetail(cred.ID, cred.Stamp(), resp.StatusCode, elevenLabsMissingPermission(req, u.Hostname(), resp))
@@ -1537,7 +1547,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	// checksum (C63).
 	if s.aws != nil && sigv4.ObjectRead(req.Method, u) && resp.StatusCode < 300 && undecodedEncoding(req, resp) {
 		p.logRequest(l, "allow", resp.StatusCode, "")
-		return writeObject(bw, req, resp, forms...) == nil && keep
+		return writeObject(bw, req, resp, red) == nil && keep
 	}
 	if undecodedEncoding(req, resp) {
 		if len(createdIDPath) > 0 {
@@ -1555,7 +1565,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 	if guarded {
 		data, err := io.ReadAll(io.LimitReader(resp.Body, MintGuardMaxBytes+1))
 		if err != nil {
-			return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, forms...), &l)
+			return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, red), &l)
 		}
 		if len(data) > MintGuardMaxBytes {
 			return p.reject(bw, req, s, refMintGuardTooLarge, "", &l)
@@ -1590,7 +1600,7 @@ func (p *Proxy) serveCredentialed(ctx context.Context, bw *bufio.Writer, req *ht
 		resp.Body = mcp.NewObserver(resp.Body, p.mcpSchemas, cred.ID, cred.Stamp(), resp.Header.Get("Content-Type"))
 	}
 	p.logRequest(l, "allow", resp.StatusCode, "")
-	if writeUpstream(bw, req, resp, forms...) != nil || !keep || p.isStopping() {
+	if writeUpstream(bw, req, resp, red) != nil || !keep || p.isStopping() {
 		return false
 	}
 	// A streamed body the transport has not closed after reading to its end
@@ -2332,7 +2342,7 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 		if p.isStopping() {
 			return p.reject(bw, req, s, refRestarting, "", &l)
 		}
-		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, nil), &l)
 	}
 	up := tls.Client(raw, &tls.Config{
 		ServerName: s.name,
@@ -2351,7 +2361,7 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 		if p.isStopping() {
 			return p.reject(bw, req, s, refRestarting, "", &l)
 		}
-		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, nil), &l)
 	}
 	if !p.track(up, false) {
 		up.Close()
@@ -2413,10 +2423,10 @@ func (p *Proxy) serveOwnUpgrade(ctx context.Context, bw *bufio.Writer, req *http
 		return p.reject(bw, req, s, refRestarting, "", &l)
 	}
 	if writeErr != nil {
-		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(writeErr), &l)
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(writeErr, nil), &l)
 	}
 	if readErr != nil {
-		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(readErr), &l)
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(readErr, nil), &l)
 	}
 	resp.Header.Del("Scro-Approval-Id")
 	resp.Header.Del("Scro-Approval-Url")
@@ -2505,7 +2515,7 @@ func (p *Proxy) forwardBare(ctx context.Context, bw *bufio.Writer, req *http.Req
 		return false
 	}
 	if err != nil {
-		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err), &l)
+		return p.reject(bw, req, s, refUpstreamFailed, upstreamError(err, nil), &l)
 	}
 	defer resp.Body.Close()
 	if why == ownLoginReason {
@@ -2515,7 +2525,7 @@ func (p *Proxy) forwardBare(ctx context.Context, bw *bufio.Writer, req *http.Req
 		return p.reject(bw, req, s, refUpstreamEncoding, "", &l)
 	}
 	p.logRequest(l, "allow", resp.StatusCode, why)
-	return writeUpstream(bw, req, resp) == nil && keep && !p.isStopping()
+	return writeUpstream(bw, req, resp, nil) == nil && keep && !p.isStopping()
 }
 
 // undecodedEncoding reports whether resp would relay a body that still carries
@@ -2568,6 +2578,8 @@ func (p *Proxy) serveAgent(ctx context.Context, bw *bufio.Writer, req *http.Requ
 	out.Header = headerFrom(fwd)
 	ts := strconv.FormatInt(p.cfg.Now().Unix(), 10)
 	secret := p.cfg.GateProcess.SeamSecret.Reveal()
+	red := newRedactor([]byte(secret))
+	defer red.Clear()
 	agentAddr := s.agentAddr()
 	agentCreds := AgentCredentials(tok, p.cfg.Credentials.Credentials())
 	agentID := tok.CanonicalAgentID()
@@ -2591,12 +2603,12 @@ func (p *Proxy) serveAgent(ctx context.Context, bw *bufio.Writer, req *http.Requ
 		if p.isStopping() {
 			return p.reject(bw, req, s, refRestarting, "", &l)
 		}
-		return p.reject(bw, req, s, refAgentUnavailable, upstreamError(err, []byte(secret)), &l)
+		return p.reject(bw, req, s, refAgentUnavailable, upstreamError(err, red), &l)
 	}
 	defer resp.Body.Close()
 	if undecodedEncoding(req, resp) {
 		return p.reject(bw, req, s, refAgentEncoding, "", &l)
 	}
 	p.logRequest(l, "agent", resp.StatusCode, "")
-	return writeUpstream(bw, req, resp, []byte(secret)) == nil && keep
+	return writeUpstream(bw, req, resp, red) == nil && keep
 }
