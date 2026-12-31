@@ -503,3 +503,42 @@ test("approval.begin tells the gate the page reads grant durations, and an older
   assert.deepEqual(await begins((b) => !("supports_choice_cap" in b)), [current, { ...id, supports_choice_cap: true }, id]);
   assert.deepEqual(await begins(() => false, "not_pending"), [current], "only bad_request falls back");
 });
+
+test("parseRuleLines accepts intra-segment * globs and refuses invalid **, dot segments, forbidden chars, and mixed *", async () => {
+  const { RULE_METHODS, rulePathError, unknownMethod } = await import("./assets/dotenv.js");
+  const linesMatch = /const lines = [\s\S]*?\nfunction parseRuleLines\([\s\S]*?\n\}/.exec(app);
+  assert.ok(linesMatch, "lines and parseRuleLines must exist in app.js");
+  class RulesError extends Error {
+    constructor(field, message) {
+      super(message);
+      this.field = field;
+    }
+  }
+  const parseRuleLines = new Function(
+    "RulesError", "unknownMethod", "RULE_METHODS", "rulePathError",
+    `${linesMatch[0]}; return parseRuleLines;`,
+  )(RulesError, unknownMethod, RULE_METHODS, rulePathError);
+
+  assert.deepEqual(
+    parseRuleLines("allow", "Allow rules", "PUT registry.npmjs.org/wait-for-git*\nGET api.example.com/v1/*.tgz\n* api.example.com/pre*post/**"),
+    [
+      { host: "registry.npmjs.org", methods: ["PUT"], path: "/wait-for-git*" },
+      { host: "api.example.com", methods: ["GET"], path: "/v1/*.tgz" },
+      { host: "api.example.com", methods: ["*"], path: "/pre*post/**" },
+    ],
+  );
+  for (const [line, pattern] of [
+    ["GET api.example.com/v1/a**", /"\*\*" must be a whole segment/],
+    ["GET api.example.com/v1/**b", /"\*\*" must be a whole segment/],
+    ["GET api.example.com/v1/a**b", /"\*\*" must be a whole segment/],
+    ["GET api.example.com/v1/***", /"\*\*" must be a whole segment/],
+    ["GET api.example.com/**/items", /only as the final segment/],
+    ["GET api.example.com/a*/../b", /dot segments/],
+    ["GET api.example.com/a*%2fb", /forbidden character/],
+    ["GET api.example.com/a*\\b", /forbidden character/],
+    ["GET api.example.com/a*\x00b", /forbidden character/],
+    ["* GET api.example.com/v1/**", /"\*" must be the only method/],
+  ]) {
+    assert.throws(() => parseRuleLines("allow", "Allow rules", line), pattern, line);
+  }
+});

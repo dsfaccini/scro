@@ -30,6 +30,38 @@ const runPropose = (host: FakeKeyHostOptions, ...args: Array<string>) =>
   })
 
 describe("scro key rules propose", () => {
+  it.effect("sends * within a segment in allow, ask, deny and remove rules as written", () =>
+    Effect.gen(function* () {
+      const host = "registry.npmjs.org"
+      const { r, world } = yield* runPropose(
+        { request: { status: 201, body: { request_id: id, expires_at: expiresAt, url } }, requestResult: () => applied },
+        "custom-abc12345",
+        ...["PUT /wait-for-git*", "POST /-/package/wait-for-git*/trust", "GET /@scope/*", "GET /a*b*c/**"].flatMap((rule) => ["--allow", rule.replace(" ", ` ${host}`)]),
+        "--ask",
+        `DELETE ${host}/*.tgz`,
+        "--deny",
+        `* ${host}/pre*post`,
+        "--remove-deny",
+        `* ${host}/old*`,
+      )
+      assert.strictEqual(r.code, 0, printed(r))
+      assert.deepStrictEqual(world.request, {
+        credential: "custom-abc12345",
+        rules: {
+          allow: [
+            { host, methods: ["PUT"], path: "/wait-for-git*" },
+            { host, methods: ["POST"], path: "/-/package/wait-for-git*/trust" },
+            { host, methods: ["GET"], path: "/@scope/*" },
+            { host, methods: ["GET"], path: "/a*b*c/**" },
+          ],
+          ask: [{ host, methods: ["DELETE"], path: "/*.tgz" }],
+          deny: [{ host, methods: ["*"], path: "/pre*post" }],
+          remove_deny: [{ host, methods: ["*"], path: "/old*" }],
+        },
+      })
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("proposes additive rules and custom host widening, prints Vault link, and waits until applied", () =>
     Effect.gen(function* () {
       const { r, world } = yield* runPropose(
@@ -170,6 +202,13 @@ describe("scro key rules propose", () => {
         ["unknown method", ["custom-abc12345", "--allow", "BREW api.example.com/v1/**"], /is not a method/],
         ["star mixed with method", ["custom-abc12345", "--allow", "GET,* api.example.com/v1/**"], /"\*" must be the only method/],
         ["double-star mid-path", ["custom-abc12345", "--allow", "GET api.example.com/**/items"], /only as the final segment/],
+        ...["a**", "**b", "a**b", "***", "a*b**"].map(
+          (seg) => [`double star in ${seg}`, ["custom-abc12345", "--allow", `GET api.example.com/v1/${seg}`], /"\*\*" must be a whole segment/] as const,
+        ),
+        ...["a*%2fb", "a*%2Fb", "a*%5cb", "a*%5Cb", "a*%252fb", "a*\\b", "a*\0"].map(
+          (seg) => [`forbidden character in ${seg}`, ["custom-abc12345", "--deny", `GET api.example.com/v1/${seg}`], /forbidden character/] as const,
+        ),
+        ["dotdot after a glob", ["custom-abc12345", "--allow", "GET api.example.com/a*/../b"], /dot segments/],
         ["dot segment", ["custom-abc12345", "--allow", "GET api.example.com/v1/../admin"], /dot segments/],
         ["bad host wildcard", ["custom-abc12345", "--host", "*.example.com", "--allow", "GET api.example.com/v1/**"], /not a valid host name/],
         ["bad port", ["custom-abc12345", "--host", "api.example.com:99999", "--allow", "GET api.example.com/v1/**"], /port must be a number/],

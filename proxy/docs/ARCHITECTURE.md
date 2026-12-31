@@ -589,8 +589,11 @@ in snake case.
 ## Allowlist
 
 - A rule is `{host, methods, path}`. `host` is lowercase, port 443 implied.
-  `methods` is a list or `["*"]`. `path` is a segment glob: `*` matches one
-  segment, a final `**` matches zero or more segments.
+  `methods` is a list or `["*"]`. `path` is a path glob: a segment
+  that is only `*` matches one segment; a `*` beside other characters, as in
+  `app-*`, `*.tgz` or `pre*post`, matches zero or more characters within its
+  segment; a final `**` matches zero or more segments. `**` is always a whole
+  segment: `a**` is refused (C-path-rule-globs).
 - The method `WEBSOCKET` names a WebSocket upgrade, which is a `GET` with an
   `Upgrade` header. An allow rule matches an upgrade only by `WEBSOCKET`, so
   its route is a socket route; a deny or ask rule matches one on its host and
@@ -610,9 +613,12 @@ in snake case.
   segments or other empty segments) also passes for `{siteUrl}` and
   `{feedpath}`. On all of those hosts a deny or ask rule also matches the path
   with each `%2F` read as a `/`, so it holds however the server decodes one.
+  There the `*` of a glob such as `app-*` matches no `%2F` in an allow rule,
+  and does in a deny or ask rule; a segment that is only `*` matches it in
+  each.
 - Deny rules win over allow rules. Presets ship deny rules for every route whose
-  response contains a new credential. A literal segment in a deny rule also matches
-  it followed by `.suffix` or `:suffix` (D31, D146). On AWS one route, `POST /`,
+  response contains a new credential. A segment in a deny or ask rule also matches
+  what it matches followed by `.suffix` or `:suffix` (D31, D146). On AWS one route, `POST /`,
   serves many operations, so the AWS gate's locked actions deny the minting
   ones and the mint guard withholds any IAM, STS or SSM answer that carries a
   new credential (`PRODUCT.md` "Allowlist", C52).
@@ -2594,7 +2600,7 @@ together with the gate PM.
   and no other host takes one with the gate `aws`, else `403`. A `sigv4`
   injection off the table gets `403` too.
 - A fetch `GET` path must match the gate's `SCRO_PROXY_GATE_{ID}_FETCH_PATHS`
-  (segment globs, comma-separated) as well as the allowlist. When the variable
+  (path globs, comma-separated) as well as the allowlist. When the variable
   is unset, `hetzner` defaults to `/v1/servers/*`, `polar` to
   `polar.DefaultFetchPaths` and `route` defaults to
   `/api/v2/device/*,/v1/servers/*` and the Polar item paths in

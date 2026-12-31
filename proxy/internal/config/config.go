@@ -227,7 +227,7 @@ type Gate struct {
 	// FetchQueries holds the lowercase hex SHA-256 of each GraphQL query a fetch
 	// POST may send. Empty rejects every fetch POST. Never set for the gate aws.
 	FetchQueries map[string]struct{}
-	// FetchPaths are the segment globs a fetch GET path must match (D47).
+	// FetchPaths are the path globs a fetch GET path must match (D47).
 	// Empty rejects every fetch GET. For the gate aws each is
 	// {service model}:{glob}, the service model a rest-json one
 	// (docs/design/aws-proxy.md §9).
