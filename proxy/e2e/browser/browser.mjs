@@ -806,6 +806,7 @@ await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document"
         leadFindings,
         hasGrantReach: Boolean(document.getElementById("grant-reach")),
         notesBar: Boolean(document.querySelector("details.ceremony-notes")),
+        notesText: document.querySelector("details.ceremony-notes")?.textContent?.replace(/\s+/g, " ").trim() ?? "",
         marqueeCount: document.querySelectorAll(".marquee-sm, .marquee-md, .marquee-lg").length,
       };
     });
@@ -819,7 +820,7 @@ await openApprovalFixture("apr_bedrockllm000000", "aws-approval-policy-document"
       && Boolean(elevated && elevated.hasTriangle && elevated.role === null && elevated.cls.includes("tone-warning") && elevated.text.includes("DB_POOL"))
       && Boolean(cut && cut.hasTriangle && cut.role === null && cut.cls.includes("tone-warning"))
       && cf.leadFindings.length === 1 && cf.leadFindings[0].text.includes("Edge route overlap") && cf.leadFindings[0].role === "alert"
-      && !cf.hasGrantReach && !cf.notesBar && cf.marqueeCount === 0, cf);
+      && !cf.hasGrantReach && cf.notesBar && cf.notesText.includes("Body cut short") && cf.marqueeCount === 0, cf);
     await capture("ceremony-cf-deploy");
     for (const scheme of SCHEMES) {
       await page.setViewportSize({ width: 320, height: 700 });
