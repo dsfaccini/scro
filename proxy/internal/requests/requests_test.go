@@ -274,3 +274,83 @@ func TestEvictionSparesHeldAndPending(t *testing.T) {
 		t.Error("a younger protected record evicted first")
 	}
 }
+
+// A backward wall-clock step between two inserts must not stall expiry of the
+// entry with the earlier ArrivedAt behind an entry with a later ArrivedAt.
+func TestWallClockRollbackDoesNotHideOlderEntry(t *testing.T) {
+	c := &clock{now: time.Date(2026, 11, 1, 12, 30, 0, 0, time.UTC)}
+	tab := New(c.Now, 0)
+	tab.Held(record("req_1"))
+
+	c.now = c.now.Add(-30 * time.Minute) // 12:00
+	tab.Held(record("req_2"))
+
+	c.now = c.now.Add(61 * time.Minute) // 13:01 (req_1 age=31m, req_2 age=61m)
+	if _, ok := tab.Lookup("req_2"); ok {
+		t.Fatal("req_2 survived past 1h wall age after backward clock rollback")
+	}
+	if tab.Holds("req_2") {
+		t.Fatal("Holds kept req_2 past 1h wall age after backward clock rollback")
+	}
+	if tab.Len() != 1 {
+		t.Fatalf("len %d, want 1", tab.Len())
+	}
+	if _, ok := tab.Lookup("req_1"); !ok {
+		t.Fatal("req_1 evicted while wall age is only 31m")
+	}
+
+	c.now = c.now.Add(29 * time.Minute) // 13:30 (req_1 age=60m)
+	if _, ok := tab.Lookup("req_1"); ok || tab.Len() != 0 {
+		t.Fatalf("req_1 survived at 60m wall age: ok=%v len=%d", ok, tab.Len())
+	}
+}
+
+// With a continuous clock, an entry expires after TTL even if NTP rolled the
+// wall clock backward across a suspend window.
+func TestContinuousClockExpiresAcrossRollbackAndSuspend(t *testing.T) {
+	c := &clock{now: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)}
+	cont := 100 * time.Minute
+	hasCont := true
+	tab := NewWithClocks(c.Now, func() (time.Duration, bool) {
+		return cont, hasCont
+	}, 0)
+
+	tab.Held(record("req_1"))
+
+	// Simulate 30m backward NTP step combined with 60m suspend.
+	c.now = c.now.Add(-30 * time.Minute) // 11:30 (wall age -30m)
+	cont += 60 * time.Minute             // 160m (cont age 60m)
+	if _, ok := tab.Lookup("req_1"); ok {
+		t.Fatal("req_1 survived past 1h continuous age after NTP rollback + suspend")
+	}
+	if tab.Holds("req_1") || tab.Len() != 0 {
+		t.Fatalf("req_1 kept by Holds: len=%d", tab.Len())
+	}
+
+	// Normal suspend advancing both wall and continuous clocks expires cleanly at TTL.
+	tab.Held(record("req_2"))
+	c.now = c.now.Add(TTL - time.Second)
+	cont += TTL - time.Second
+	if _, ok := tab.Lookup("req_2"); !ok {
+		t.Fatal("req_2 evicted before TTL")
+	}
+	c.now = c.now.Add(time.Second)
+	cont += time.Second
+	if _, ok := tab.Lookup("req_2"); ok || tab.Len() != 0 {
+		t.Fatalf("req_2 survived suspend reaching TTL: ok=%v len=%d", ok, tab.Len())
+	}
+
+	// An entry recorded while contNow was unavailable does not block continuous
+	// expiry of later entries recorded once contNow is available again.
+	hasCont = false
+	tab.Held(record("req_nocont"))
+	hasCont = true
+	tab.Held(record("req_withcont"))
+	cont += TTL
+	if _, ok := tab.Lookup("req_withcont"); ok {
+		t.Fatal("req_withcont survived past continuous TTL behind !hasCont entry")
+	}
+	if _, ok := tab.Lookup("req_nocont"); !ok {
+		t.Fatal("req_nocont evicted before wall TTL")
+	}
+}

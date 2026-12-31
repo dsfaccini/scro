@@ -71,7 +71,7 @@ import { WebConfig } from "../config"
 import { bodyKey, retryKey } from "../crypto"
 import { readLocalMeta } from "../sessions"
 import { findTeardown, recordTeardownCreate, spendTeardown, type TeardownCall } from "../teardown/store"
-import { awaitUntilWallClock } from "../wall-clock"
+import { awaitUntilWallClockDeadline } from "../wall-clock"
 import type { ApprovalRecordOf, ServedGate } from "./served-gate"
 
 /**
@@ -325,9 +325,16 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
     credential: T["credential"],
     signal: AbortSignal,
     commitFreeze: Effect.Effect<void, never, R>,
+    holdGuard?: {
+      readonly deadlineMs: number
+      readonly onExpired: Effect.Effect<Outcome, never, ApprovalSignals>
+    },
   ) =>
     Effect.gen(function* () {
       if (!module.intentMatchesCredential(record.intent, credential)) return Option.none<Outcome>()
+      if (holdGuard !== undefined && (yield* Clock.currentTimeMillis) >= holdGuard.deadlineMs) {
+        return Option.some(yield* holdGuard.onExpired)
+      }
       const changed = yield* recheck(call, policy, module.signedActions(record.intent), gate.withFreshLookups)
       const sql = yield* SqlClient.SqlClient
       if (Option.isSome(changed)) {
@@ -349,6 +356,9 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
           return Option.some(
             deny(403, "expired", `scro: approval ${record.id} for ${storedApprovalSummary(record, decision)} expired\nRetry to ask again.`, record.id),
           )
+        }
+        if (holdGuard !== undefined && now >= holdGuard.deadlineMs) {
+          return Option.some(yield* holdGuard.onExpired)
         }
         const applied = yield* Effect.result((yield* gate.approvals).apply(record.id, { _tag: "Consume", at: now }))
         if (Result.isFailure(applied)) {
@@ -595,12 +605,19 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
         const store = yield* gate.approvals
         const woken = yield* (yield* ApprovalSignals).listen(id)
         const before = yield* store.find(id)
-        if (module.holdMillis > 0 && Option.isSome(before) && before.value.state._tag === "Pending") {
-          yield* awaitUntilWallClock(module.holdMillis, Effect.raceFirst(Deferred.await(woken), callAborted(signal)))
+        const holdDeadlineMs = module.holdMillis > 0 ? (yield* Clock.currentTimeMillis) + module.holdMillis : undefined
+        let timedOut = false
+        if (holdDeadlineMs !== undefined && Option.isSome(before) && before.value.state._tag === "Pending") {
+          const waitResult = yield* awaitUntilWallClockDeadline(
+            holdDeadlineMs,
+            Effect.raceFirst(Deferred.await(woken), callAborted(signal)),
+          )
           yield* gate.expireOverdue
+          timedOut = !signal.aborted && (Option.isNone(waitResult) || (yield* Clock.currentTimeMillis) >= holdDeadlineMs)
         }
         const after = yield* store.find(id)
-        return Option.isSome(after) ? after.value : yield* Effect.die(`approval ${id} vanished`)
+        const record = Option.isSome(after) ? after.value : yield* Effect.die(`approval ${id} vanished`)
+        return { record, timedOut, holdDeadlineMs }
       }),
     )
 
@@ -754,47 +771,8 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
       const summary = created ? agentSummary(record.intent) : storedApprovalSummary(record, decision)
       if (created) yield* gate.opened(record)
 
-      const after = yield* hold(record.id, signal)
-      // The agent's connection or the window closed while it held: approving later lets one retry through.
-      if (signal.aborted) {
-        return after.state._tag === "Pending"
-          ? pendingDeny(403, "abandoned", abandonedMessage, record.id)
-          : abandoned(record.id)
-      }
-      const used = deny(
-        403,
-        "used",
-        `scro: approval ${record.id} for ${summary} was already used by another request\nAsk again: ${link}`,
-        record.id,
-      )
-      switch (after.state._tag) {
-        case "Approved": {
-          // A later request that joined may have moved the approval to its own fingerprint: the tap was for that one.
-          if (after.fingerprint !== fingerprint) {
-            const another = deny(
-              403,
-              "used",
-              `scro: approval ${record.id} for ${summary} is for another request that reads the same, not this one\nRetry to ask again.`,
-              record.id,
-            )
-            return Option.getOrElse(
-              yield* spendGrants(call, policy, capturedVersion, decision, credential, hmac, signal, commitFreeze),
-              () => another,
-            )
-          }
-          const outcome = yield* consumeApproved(call, policy, capturedVersion, decision, after, credential, signal, commitFreeze)
-          if (Option.isSome(outcome)) return outcome.value
-          return Option.getOrElse(
-            yield* spendGrants(call, policy, capturedVersion, decision, credential, hmac, signal, commitFreeze),
-            () => used,
-          )
-        }
-        case "Consumed":
-          return Option.getOrElse(
-            yield* spendGrants(call, policy, capturedVersion, decision, credential, hmac, signal, commitFreeze),
-            () => used,
-          )
-        case "Pending": {
+      const waitingOutcome = (): Effect.Effect<Outcome, never, ApprovalSignals> =>
+        Effect.gen(function* () {
           if (yield* (yield* ApprovalSignals).stopping) {
             const message = `scro: scro is restarting. Your request is waiting for approval (approval ${record.id})\nRun scro approval wait ${record.id}, which waits through the restart.`
             return pendingDeny(403, "waiting", message, record.id)
@@ -814,7 +792,57 @@ export const handlerFor = <T extends GateTypes, R>(gate: ServedGate<T, R>) => {
               ? `scro: ${subject} is waiting for approval (approval ${record.id})${notes}\nApprove it at ${link}, then run the same request again within 15 minutes.${stop}`
               : `scro: ${summary} is waiting for approval${notes}\nApprove it at ${link} (approval ${record.id}), then retry the same command within 15 minutes.${stop}`
           return pendingDeny(403, "waiting", message, record.id)
+        })
+
+      const { record: after, timedOut, holdDeadlineMs } = yield* hold(record.id, signal)
+      // The agent's connection or the window closed while it held: approving later lets one retry through.
+      if (signal.aborted) {
+        return after.state._tag === "Pending"
+          ? pendingDeny(403, "abandoned", abandonedMessage, record.id)
+          : abandoned(record.id)
+      }
+      const used = deny(
+        403,
+        "used",
+        `scro: approval ${record.id} for ${summary} was already used by another request\nAsk again: ${link}`,
+        record.id,
+      )
+      switch (after.state._tag) {
+        case "Approved": {
+          if (timedOut) {
+            return yield* waitingOutcome()
+          }
+          // A later request that joined may have moved the approval to its own fingerprint: the tap was for that one.
+          if (after.fingerprint !== fingerprint) {
+            const another = deny(
+              403,
+              "used",
+              `scro: approval ${record.id} for ${summary} is for another request that reads the same, not this one\nRetry to ask again.`,
+              record.id,
+            )
+            return Option.getOrElse(
+              yield* spendGrants(call, policy, capturedVersion, decision, credential, hmac, signal, commitFreeze),
+              () => another,
+            )
+          }
+          const holdGuard =
+            holdDeadlineMs === undefined
+              ? undefined
+              : { deadlineMs: holdDeadlineMs, onExpired: waitingOutcome() }
+          const outcome = yield* consumeApproved(call, policy, capturedVersion, decision, after, credential, signal, commitFreeze, holdGuard)
+          if (Option.isSome(outcome)) return outcome.value
+          return Option.getOrElse(
+            yield* spendGrants(call, policy, capturedVersion, decision, credential, hmac, signal, commitFreeze),
+            () => used,
+          )
         }
+        case "Consumed":
+          return Option.getOrElse(
+            yield* spendGrants(call, policy, capturedVersion, decision, credential, hmac, signal, commitFreeze),
+            () => used,
+          )
+        case "Pending":
+          return yield* waitingOutcome()
         case "Denied":
           return deny(403, "denied-by-person", deniedMessage(after, summary, yield* Clock.currentTimeMillis), record.id)
         case "Expired":

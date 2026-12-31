@@ -51,7 +51,7 @@ import {
 } from "./action-executions"
 import { bearerMatches } from "./authorize"
 import { heldApprovalsPerAgent, pendingApprovalsCap } from "./flow"
-import { awaitUntilWallClock } from "../wall-clock"
+import { awaitUntilWallClockDeadline } from "../wall-clock"
 
 const strict: SchemaAST.ParseOptions = { onExcessProperty: "error" }
 const dispatchWindowMs = 60_000
@@ -138,6 +138,7 @@ type ConsumeOutcome =
   | { readonly _tag: "BasisChanged"; readonly reason: string }
   | { readonly _tag: "DuplicateIdempotency" }
   | { readonly _tag: "Expired" }
+  | { readonly _tag: "HoldTimedOut" }
   | { readonly _tag: "NotApproved" }
   | { readonly _tag: "Consumed"; readonly dispatchDeadlineMs: number }
 
@@ -152,6 +153,7 @@ const consumeAndDispatchInTx = (input: {
   readonly capturedPolicyVersion: number
   readonly signal: AbortSignal
   readonly resourceRef: string
+  readonly holdDeadlineMs?: number
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -192,6 +194,10 @@ const consumeAndDispatchInTx = (input: {
           const approvalEnd = approvalDeadline(found.value.state)
           if (approvalEnd === undefined || approvalEnd <= now) {
             const out: ConsumeOutcome = { _tag: "Expired" }
+            return out
+          }
+          if (input.holdDeadlineMs !== undefined && now >= input.holdDeadlineMs) {
+            const out: ConsumeOutcome = { _tag: "HoldTimedOut" }
             return out
           }
           if (input.action.operation.kind === "mutation") {
@@ -613,7 +619,7 @@ export const authorizeAction = (request: Request) =>
       const bodyShaHex = Array.from(new Uint8Array(digestBuf), (b) => b.toString(16).padStart(2, "0")).join("")
       const hmacHex = yield* bodyHmac(bodyKey(secretStr), bodyShaHex)
 
-      const tryConsumeApproved = (approvalId: string) =>
+      const tryConsumeApproved = (approvalId: string, holdDeadlineMs?: number) =>
         Effect.gen(function* () {
           const postHoldTargets = yield* proxyTargets.list.pipe(Effect.option)
           if (Option.isNone(postHoldTargets)) {
@@ -644,6 +650,7 @@ export const authorizeAction = (request: Request) =>
             capturedPolicyVersion: capturedVersion,
             signal: request.signal,
             resourceRef,
+            ...(holdDeadlineMs === undefined ? {} : { holdDeadlineMs }),
           })
           if (consumed._tag === "Consumed") {
             const permitHash = yield* actionPermitHash(
@@ -699,6 +706,19 @@ export const authorizeAction = (request: Request) =>
                 "expired",
                 `scro: approval ${approvalId} expired; retry to ask again`,
                 { approvalId, approvalUrl: `${config.origin}/approvals/${approvalId}` },
+              ),
+            )
+          }
+          if (consumed._tag === "HoldTimedOut") {
+            const approvalUrl = `${config.origin}/approvals/${approvalId}`
+            return Response.json(
+              denyDecision(
+                action.operation.action_id,
+                action.operation.request_id,
+                403,
+                "pending_approval",
+                `scro: approval required (${approvalId}) — approve in scro and retry with identical arguments`,
+                { pendingApproval: true, approvalId, approvalUrl },
               ),
             )
           }
@@ -809,34 +829,38 @@ export const authorizeAction = (request: Request) =>
       }
 
       const approvalUrl = `${config.origin}/approvals/${approvalId}`
-      const wakeResult: "woken" | "aborted" | "timeout" = yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* signals.hold(approvalId)
-          const waiter = yield* signals.listen(approvalId)
-          const abortDeferred = yield* Deferred.make<void>()
-          const onAbort = () => {
-            Effect.runFork(Deferred.succeed(abortDeferred, undefined))
-          }
-          request.signal.addEventListener("abort", onAbort, { once: true })
-          if (request.signal.aborted) {
-            onAbort()
-          }
-          return yield* awaitUntilWallClock(
-            pgGate.module.holdMillis,
-            Effect.raceFirst(
-              Deferred.await(waiter).pipe(Effect.as<"woken">("woken")),
-              Deferred.await(abortDeferred).pipe(Effect.as<"aborted">("aborted")),
-            ),
-          ).pipe(
-            Effect.map(Option.getOrElse((): "woken" | "aborted" | "timeout" => "timeout")),
-            Effect.ensuring(
-              Effect.sync(() => {
-                request.signal.removeEventListener("abort", onAbort)
+      const holdDeadlineMs = pgGate.module.holdMillis > 0 ? (yield* Clock.currentTimeMillis) + pgGate.module.holdMillis : undefined
+      const wakeResult: "woken" | "aborted" | "timeout" =
+        holdDeadlineMs === undefined
+          ? "timeout"
+          : yield* Effect.scoped(
+              Effect.gen(function* () {
+                yield* signals.hold(approvalId)
+                const waiter = yield* signals.listen(approvalId)
+                const abortDeferred = yield* Deferred.make<void>()
+                const onAbort = () => {
+                  Effect.runFork(Deferred.succeed(abortDeferred, undefined))
+                }
+                request.signal.addEventListener("abort", onAbort, { once: true })
+                if (request.signal.aborted) {
+                  onAbort()
+                }
+                return yield* awaitUntilWallClockDeadline(
+                  holdDeadlineMs,
+                  Effect.raceFirst(
+                    Deferred.await(waiter).pipe(Effect.as<"woken">("woken")),
+                    Deferred.await(abortDeferred).pipe(Effect.as<"aborted">("aborted")),
+                  ),
+                ).pipe(
+                  Effect.map(Option.getOrElse((): "woken" | "aborted" | "timeout" => "timeout")),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      request.signal.removeEventListener("abort", onAbort)
+                    }),
+                  ),
+                )
               }),
-            ),
-          )
-        }),
-      )
+            )
 
       yield* pgGate.expireOverdue
       if (!request.signal.aborted) {
@@ -848,7 +872,9 @@ export const authorizeAction = (request: Request) =>
             )
           }
           if (wakeResult === "woken" && updated.value.state._tag === "Approved") {
-            return yield* tryConsumeApproved(approvalId)
+            if (holdDeadlineMs !== undefined && (yield* Clock.currentTimeMillis) < holdDeadlineMs) {
+              return yield* tryConsumeApproved(approvalId, holdDeadlineMs)
+            }
           }
           if (wakeResult === "woken" && updated.value.state._tag === "Denied") {
             return Response.json(
