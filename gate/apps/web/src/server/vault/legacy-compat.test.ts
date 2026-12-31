@@ -36,6 +36,7 @@ import { mcpDefaultPolicy, mcpGateId } from "@scro/core/mcp"
 import { buildPgIntentFromAction, classifyPgActionV1, pgGrantOffer, PgPolicy } from "@scro/core/pg"
 import { polarDefaultPolicy } from "@scro/core/polar"
 import { railwayDefaultPolicy } from "@scro/core/railway"
+import { buildRouteIntent, classifyRoute, routeDefaultPolicy, routeGrantOffer, routePolicyRules } from "@scro/core/route"
 import { slackDefaultPolicy } from "@scro/core/slack"
 import { ssbrokerDefaultPolicy } from "@scro/core/ssbroker"
 import { Effect, Fiber, Layer, Result, Schema } from "effect"
@@ -510,15 +511,26 @@ describe("legacy-compat matrix across all servedGates", () => {
         })
       }
 
-      // 16. route (explicitly offers no grants)
+      // 16. route
       mark(routeGate.module.id)
-      assert.isNull(
-        routeGate.pages.grantOffer(
-          routeGate.module.defaultPolicy,
-          { version: 3, agentId: "a", request: { method: "GET", url: "https://x", sentUrl: "https://x", bodyHmac: "a".repeat(64), bodyTruncated: false }, actions: [], facts: [], agentText: [], credential: { id: "r1" } },
-          null,
-        ),
-      )
+      const routeRequest = asRequest({
+        ...callFor({ method: "DELETE", url: "https://api.example.com/v2/instances/i-1", candidates: ["r1"], body: "" }),
+        gate: "route",
+        ask_rule: "DELETE api.example.com/v2/instances/*",
+      })
+      const routeClassified = yield* classifyRoute(routeRequest)
+      const routeDecision = evaluateWith(routePolicyRules, routeDefaultPolicy, { agentId: routeRequest.agent_id, actions: routeClassified.actions })
+      const routeIntent = buildRouteIntent({
+        call: routeRequest,
+        url: routeClassified.url,
+        decision: routeDecision,
+        gathered: { facts: [], agentText: [], unreviewable: [] },
+        credential: { id: "r1" },
+        bodyHmac: "a".repeat(64),
+      })
+      const routeOffer = routeGrantOffer(routeDefaultPolicy, routeIntent)
+      assert.isNotNull(routeOffer, "route: expected non-null GrantOffer")
+      if (routeOffer !== null) assertMatrixForOffer({ gate: routeGate, policy: routeDefaultPolicy, intent: routeIntent, offer: routeOffer })
 
       // Fail if a new gate is added to servedGates without joining the legacy-compat matrix.
       assert.deepStrictEqual(

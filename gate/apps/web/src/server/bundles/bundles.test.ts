@@ -201,9 +201,32 @@ describe("grant bundles", () => {
 
       const unknownGate = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
         name: "bad-gate",
-        members: [{ gate: "route", scope: { action: "http.post" } }],
+        members: [{ gate: "nogate", scope: { action: "http.post" } }],
       })
       assert.strictEqual(unknownGate.status, 409)
+
+      // A generic gate grant pins the ask rule that held a request, so no template can hold one ahead of it (C-route-grants).
+      const routeMember = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
+        name: "bad-route",
+        members: [
+          {
+            gate: "route",
+            scope: {
+              action: "route.call",
+              width: "rulePattern",
+              credential: "example-key",
+              rule: "DELETE api.example.com/v2/instances/*",
+              method: "DELETE",
+              host: "api.example.com",
+              path: "/v2/instances/*",
+            },
+            defaultLimit: { minutes: 15, uses: 5 },
+            maxLimit: { minutes: 60, uses: 10 },
+          },
+        ],
+      })
+      assert.strictEqual(routeMember.status, 409)
+      assert.include(JSON.stringify(routeMember.body), "Gate route has no policy and cannot join a grant bundle.")
 
       const missingExclusion = yield* agentCall(agent, "POST", "/v1/agent/bundles/proposals", {
         name: "bad-excl",

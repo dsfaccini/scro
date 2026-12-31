@@ -60,6 +60,7 @@ import {
   gatherRouteIntent,
   routeApprovalContext,
   routeDefaultPolicy,
+  routeGrantOffer,
   RouteResolver,
   routePolicyRules,
   routePresenter,
@@ -881,8 +882,8 @@ const unfreezeChange = Effect.runSync(
 const signinNonce = nonceOf(16, 12)
 const signinChange = Effect.runSync(canonicalChange({ kind: "ui.session", nonce: signinNonce, origin: "https://scro.example" }))
 
-const routeApproval = async (method: string, requestId: string, nonce: string) => {
-  const body = new TextEncoder().encode("opaque fixture body")
+const routeApproval = async (method: string, requestId: string, nonce: string, ruled?: { readonly path: string; readonly askRule: string }) => {
+  const body = new TextEncoder().encode(ruled === undefined ? "opaque fixture body" : "")
   const call = Schema.decodeUnknownSync(AuthorizeRequest)({
     request_id: requestId,
     gate: "route",
@@ -891,12 +892,13 @@ const routeApproval = async (method: string, requestId: string, nonce: string) =
     credential_ids: ["example-key"],
     credential_stamps: { "example-key": "aa".repeat(16) },
     method,
-    url: "https://api.example.test/v1/widgets/fixture?mode=preview",
-    headers: { "content-type": "text/plain" },
+    url: `https://api.example.test${ruled?.path ?? "/v1/widgets/fixture?mode=preview"}`,
+    headers: ruled === undefined ? { "content-type": "text/plain" } : {},
     body_b64: Base64Url.encode(body),
     body_truncated: false,
     body_sha256: createHash("sha256").update(body).digest("hex"),
     signing: null,
+    ...(ruled === undefined ? {} : { ask_rule: ruled.askRule }),
   })
   const classified = await Effect.runPromise(classifyRoute(call))
   const decision = evaluateWith(routePolicyRules, routeDefaultPolicy, { agentId: call.agent_id, actions: classified.actions })
@@ -910,9 +912,11 @@ const routeApproval = async (method: string, requestId: string, nonce: string) =
     signed: { change: canonical(intent), nonce },
     view: routePresenter.approval(intent),
     context: routeApprovalContext(intent),
-    grant: null,
+    grant: routeGrantOffer(routeDefaultPolicy, intent),
   }
 }
+
+const routeGrantModel = await routeApproval("DELETE", `req_${"G".repeat(22)}`, nonceOf(32, 28), { path: "/v2/instances/i-1", askRule: "DELETE api.example.test/v2/instances/*" })
 
 // AWS approvals: the AWS gate module's intent over a request botocore sends, under the
 // default policy with the credential map naming the credential's account.
@@ -1628,6 +1632,11 @@ const cases = [
   await valid("aws-approval-media", "An AWS upload shows its request metadata and the warning about the omitted body.", awsMediaModel),
   await valid("route-approval-post", "POST to a generic route with an opaque body.", await routeApproval("POST", `req_${"P".repeat(22)}`, nonceOf(32, 26))),
   await valid("route-approval-delete", "DELETE to the same generic route with an opaque body.", await routeApproval("DELETE", `req_${"D".repeat(22)}`, nonceOf(32, 27))),
+  await valid("route-approval-grant-pattern", "DELETE held by an ask rule: the page picks the rulePattern width, whose label names the method, the host and the rule's path pattern, tone warning.", routeGrantModel, {
+    width: "rulePattern",
+    limit: { minutes: 30, uses: 5 },
+  }),
+  await valid("route-approval-grant-exact", "The same DELETE with the exact width.", routeGrantModel, { width: "exact", limit: { minutes: 30, uses: 5 } }),
   await valid("aws-approval-grant-key-prefix", "An AWS put under a key prefix: the page picks the keyPrefix width, whose label names the bucket, the prefix and the owner account, tone warning.", awsPutModel, {
     width: "keyPrefix",
     limit: { minutes: 30, uses: 5 },

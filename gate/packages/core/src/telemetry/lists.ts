@@ -15,7 +15,7 @@ import { llmActionNames, llmGrantWidths } from "../llm"
 import { mcpActionNames, mcpGrantWidths } from "../mcp"
 import { polarActionNames, polarGrantWidths } from "../polar"
 import { railwayActionNames, railwayGrantWidths } from "../railway"
-import { RouteActionName } from "../route"
+import { RouteActionName, routeGrantWidths } from "../route"
 import { slackActionNames, slackGrantWidths } from "../slack"
 import { ssbrokerActionNames, ssbrokerGrantWidths } from "../ssbroker"
 
@@ -60,6 +60,7 @@ export const grantWidths: ReadonlyArray<string> = [
     ...polarGrantWidths,
     ...llmGrantWidths,
     ...mcpGrantWidths,
+    ...routeGrantWidths,
   ]),
 ]
 
