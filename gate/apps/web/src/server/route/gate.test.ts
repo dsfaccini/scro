@@ -11,6 +11,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Fiber, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { utf8 } from "../../../../../packages/core/src/digest"
+import { wrongSelections } from "../../../test/approval-picks"
 import { approvalDetail, approve, begin, callFor, decode, newAuthenticator, ntfyUrl, pendingApprovals, queue, runOutHold, setUp, TestBrowser, TestWorld, vaultCall, worldLayer } from "../../../test/harness"
 import type { ServedGate } from "../authorize/served-gate"
 import { handlerFor } from "../authorize/flow"
@@ -280,6 +281,33 @@ describe("the generic route gate", () => {
 
       const policyReply = yield* browser.get(getPolicy, "/api/policy?gate=route")
       assert.strictEqual(policyReply.status, 404)
+    }).pipe(Effect.provide(layerWith(testGate)))
+  })
+
+  it.effect("escapes invisible query characters in requestSentence and keeps every approval sentence picker consistent", () => {
+    const testGate = makeTestRouteGate(RouteResolver.of({ fetch: () => Effect.die("no lookup"), selfAddresses: Effect.succeed([]) }))
+    return Effect.gen(function* () {
+      const { browser } = yield* signedIn
+      const cases = [
+        routeCall("DELETE", "https://api.example.com/v2/instances/i-1", "example-key", "DELETE api.example.com/v2/instances/*"),
+        routeCall("DELETE", "https://api.example.com/v2/instances/exact-1", "example-key", "DELETE api.example.com/v2/instances/exact-1"),
+        routeCall("POST", "https://api.example.com/v2/instances/i-1/halt?mode=soft\u202e&x=1", "example-key", "POST api.example.com/v2/instances/*/halt", '{"ok":true}'),
+        routeCall("POST", "https://registry.npmjs.org/-/package/left-pad/trust", "npm-key", "POST registry.npmjs.org/-/package/*/trust", "{}"),
+      ] as const
+      for (const call of cases) {
+        yield* ask(testGate, call)
+      }
+      const ids = yield* pendingApprovals(browser)
+      assert.lengthOf(ids, cases.length)
+      for (const id of ids) {
+        const detail = yield* approvalDetail(browser, id)
+        assert.deepStrictEqual(wrongSelections(detail), [], detail.summary)
+        if (detail.intent.includes("\\u202e") || detail.intent.includes("\u202e")) {
+          const sentence = (detail.parts ?? []).map((p) => p.text).join("")
+          assert.notInclude(sentence, "\u202e")
+          assert.include(sentence, "⟨U+202E⟩")
+        }
+      }
     }).pipe(Effect.provide(layerWith(testGate)))
   })
 })

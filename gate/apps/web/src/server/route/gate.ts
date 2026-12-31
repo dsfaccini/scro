@@ -5,7 +5,7 @@
  * read-through fetch, opens an approval that may offer a timed grant
  * (C-route-grants) and never Stop asking, and notifies the person.
  */
-import { approvalSchemas, choice, EditConflict, type GrantError, type Sentence, sentence, titleSentence } from "@scro/core"
+import { approvalSchemas, choice, EditConflict, type GrantError, revealInvisible, type Sentence, sentence, titleSentence } from "@scro/core"
 import {
   checkedRouteGrant,
   parseRouteIntent,
@@ -126,7 +126,7 @@ const routeApprovalPages: ApprovalPages<RouteGateTypes, GateServices> = {
     const summary = routeIntentSummary(intent)
     const [, method, place] = /^([A-Z]+) (\S+)$/.exec(summary) ?? []
     if (method === undefined || place === undefined) return titleSentence(summary)
-    return routeSentence(method, targets?.query === undefined ? place : `${place}?${targets.query}`)
+    return routeSentence(method, revealInvisible(targets?.query === undefined ? place : `${place}?${targets.query}`))
   },
   requestReach: (intent) => routeIntentSummary(intent),
   letsThrough: routeLetsThrough,

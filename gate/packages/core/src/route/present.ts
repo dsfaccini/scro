@@ -60,9 +60,15 @@ export const routeGrantView = (intent: object, scope: RouteGrantScope): GrantPre
 export const routeOfferedScope = (policy: RoutePolicy, intent: RouteIntent, width: RouteGrantWidth): RouteGrantScope | undefined => {
   const action = routeAskedAction(intent)
   const cap = routeGrantCap(policy)
-  return action === undefined || cap === "none"
-    ? undefined
-    : routeGrantScopeOf({ agentId: intent.agentId, action, bodyHmac: routeIntentBodyHmac(intent), width, limit: cap })
+  if (action === undefined || cap === "none") return undefined
+  const bodyHmac = routeIntentBodyHmac(intent)
+  const scope = routeGrantScopeOf({ agentId: intent.agentId, action, bodyHmac, width, limit: cap })
+  if (scope === undefined) return undefined
+  const group = grantOfferGroup(instanceOf(intent))
+  if (group !== undefined && routeGrantScopeOf({ agentId: intent.agentId, groupId: group.id, action, bodyHmac, width, limit: cap }) === undefined) {
+    return undefined
+  }
+  return scope
 }
 
 export const routeGrantOffer = (policy: RoutePolicy, intent: RouteIntent): GrantOffer | null => {

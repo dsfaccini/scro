@@ -53,18 +53,36 @@ export const RouteGrant = grantSchema(RouteGrantScope)
 export type RouteGrant = typeof RouteGrant.Type
 
 /** Forwarded headers that change how an answer reads and not what the request does. */
-const unpinnedHeaders: ReadonlySet<string> = new Set(["accept", "user-agent", "if-none-match", "if-modified-since", "range"])
+const unpinnedHeaders: ReadonlySet<string> = new Set(["accept", "user-agent", "if-modified-since", "range"])
+/**
+ * Declared or standard headers that carry a secret or session credential:
+ * their values never enter an intent or grant scope (gate/AGENTS.md,
+ * `proxy/internal/gate/gate.go` `recordHeaders`), and a request carrying one
+ * gets no timed grant.
+ */
+const secretHeaders: ReadonlySet<string> = new Set([
+  "npm-otp",
+  "cf-preview-upload-config-token",
+  "mcp-session-id",
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+])
 const maxPinnedHeaders = 1024
 /** Stands for headers too long to keep. A kept one always holds a `: `, so it never reads as this. */
 export const headersTooLong = "(too long)"
+/** Stands for headers that carry a credential or line break and cannot be kept. */
+export const headersUnpinnable = "(unpinnable)"
 
 /** The headers a grant keeps, one `name: value` a line, sorted by name; `undefined` without any. */
 export const pinnedHeaders = (headers: AuthorizeRequest["headers"]): string | undefined => {
-  const kept = Object.entries(headers)
-    .filter(([name]) => !unpinnedHeaders.has(name))
-    .map(([name, value]) => `${name}: ${value}`)
-    .toSorted()
-    .join("\n")
+  const entries: Array<string> = []
+  for (const [rawName, value] of Object.entries(headers)) {
+    const name = rawName.toLowerCase()
+    if (secretHeaders.has(name) || /[\r\n]/.test(name) || /[\r\n]/.test(value)) return headersUnpinnable
+    if (!unpinnedHeaders.has(name)) entries.push(`${name}: ${value}`)
+  }
+  const kept = entries.toSorted().join("\n")
   return kept === "" ? undefined : kept.length > maxPinnedHeaders ? headersTooLong : kept
 }
 
@@ -77,16 +95,18 @@ export const routeGrantCap = (policy: Pick<RoutePolicy, "grantCaps">): GrantCap 
  */
 const askEachTime: ReadonlySet<string> = new Set([polarHost, "registry.npmjs.org", "upload.pypi.org", "crates.io"])
 
+const hostnameOf = (host: string): string => {
+  const colon = host.lastIndexOf(":")
+  return (colon >= 0 && !host.endsWith("]") ? host.slice(0, colon) : host).toLowerCase()
+}
+
 /** Why a request gets no grant, without its final period, or `undefined` when it can. The cap is checked apart. */
 export const routeGrantIssue = ({ kind, credential, rule, method, host, path, headers, body }: RouteTargets): string | undefined => {
-  if ((kind !== undefined && kind !== "generic") || (host !== undefined && askEachTime.has(host))) return "Each request to this route needs its own approval"
-  return kind === undefined || credential === undefined || rule === undefined || method === undefined || host === undefined || path === undefined || body === undefined || headers === headersTooLong || path.includes("*")
+  if ((kind !== undefined && kind !== "generic") || (host !== undefined && askEachTime.has(hostnameOf(host)))) return "Each request to this route needs its own approval"
+  return kind === undefined || credential === undefined || rule === undefined || method === undefined || host === undefined || path === undefined || body === undefined || headers === headersTooLong || headers === headersUnpinnable || path.includes("*")
     ? "scro cannot tell which later requests are like this one"
     : undefined
 }
-
-/** Room the vault page needs for a longer limit and a group id. */
-const spareBytes = 256
 
 export interface RouteGrantOptions {
   readonly agentId: string
@@ -122,7 +142,7 @@ export const routeGrantScopeOf = ({ agentId, groupId, action, bodyHmac, width, l
   }
   // A longer scope would make the vault page refuse the whole approval, this request only included.
   const text = Result.getOrUndefined(canonicalJson(scope))
-  return text !== undefined && utf8(text).length <= renderBounds.grantScope - spareBytes ? scope : undefined
+  return text !== undefined && utf8(text).length <= renderBounds.grantScope ? scope : undefined
 }
 
 export const checkedRouteGrant = (
@@ -132,12 +152,17 @@ export const checkedRouteGrant = (
   signedText: string,
 ): Result.Result<RouteGrantScope, GrantError> => {
   const fail = (reason: string, message: string) => Result.fail(new GrantError({ reason, message }))
-  if (scope.groupId !== undefined && scope.groupId !== groupOf(request.instanceId)) return fail("scope-mismatch", "the grant names another session or group")
+  const groupId = groupOf(request.instanceId)
+  if (scope.groupId !== undefined && scope.groupId !== groupId) return fail("scope-mismatch", "the grant names another session or group")
   const issue = routeGrantIssue(request.action.targets)
   if (issue !== undefined) return fail("not-grantable", issue)
   const cap = routeGrantCap(policy)
   if (cap === "none") return fail("not-grantable", "route.call cannot be granted")
   if (!fitsCap(scope.limit, cap)) return fail("cap-exceeded", `route.call grants are capped at ${cap.minutes} min and ${cap.uses} uses`)
+  // Ensure the request would have been offered at the cap (including the session's group id when present).
+  if (routeGrantScopeOf({ ...request, groupId, width: scope.width, limit: cap }) === undefined) {
+    return fail("scope-mismatch", "the grant is not one offered for this approval")
+  }
   const expected = routeGrantScopeOf({ ...request, groupId: scope.groupId, width: scope.width, limit: scope.limit })
   return expected !== undefined && Result.getOrUndefined(canonicalJson(expected)) === signedText
     ? Result.succeed(expected)

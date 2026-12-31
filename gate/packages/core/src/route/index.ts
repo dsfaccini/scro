@@ -236,7 +236,8 @@ export const classifyRoute = (call: AuthorizeRequest) => {
     method: parsed.method,
     path: parsed.path,
     kind: parsed.kind,
-    body: hasBody(call),
+    // A streamed call carries no body digest (constant HMAC over "-"), so leave `body` absent to fail closed on grants.
+    ...(call.body_streamed === true ? {} : { body: hasBody(call) }),
     ...(resource === undefined ? {} : { resource }),
     ...(credential === undefined ? {} : { credential }),
     ...(call.ask_rule === undefined || call.ask_rule === "" ? {} : { rule: call.ask_rule }),

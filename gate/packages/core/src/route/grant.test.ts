@@ -7,8 +7,10 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
 import type { AuthorizeRequest } from "../authorize-request"
+import { utf8 } from "../digest"
 import type { GrantOffer } from "../render-model"
-import { decodeRenderModel } from "../render-model"
+import { decodeRenderModel, renderBounds } from "../render-model"
+import { unshownKey } from "../unshown"
 import { canonicalJson } from "../intent"
 import { evaluateWith } from "../policy"
 import {
@@ -53,12 +55,14 @@ interface Sent {
   readonly headers?: AuthorizeRequest["headers"]
   readonly body?: string
   readonly bodyHmac?: string
+  readonly bodyStreamed?: boolean
   readonly agentId?: string
   readonly instanceId?: string
 }
 
 const callOf = (sent: Sent): AuthorizeRequest => {
   const credential = sent.credential ?? "example-key"
+  const streamed = sent.bodyStreamed === true
   return {
     request_id: "req_1",
     gate: "route",
@@ -70,9 +74,10 @@ const callOf = (sent: Sent): AuthorizeRequest => {
     method: sent.method ?? "DELETE",
     url: sent.url ?? instance,
     headers: sent.headers ?? {},
-    body_b64: Base64Url.encode(sent.body ?? ""),
-    body_truncated: false,
-    body_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    body_b64: streamed ? "" : Base64Url.encode(sent.body ?? ""),
+    body_truncated: streamed,
+    body_sha256: streamed ? "" : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ...(streamed ? { body_streamed: true } : {}),
     signing: null,
     ...(sent.rule === null ? {} : { ask_rule: sent.rule ?? rule }),
   }
@@ -193,9 +198,16 @@ describe("the generic gate's grant offer", () => {
       ["/v2/snapshots/i-1", rule],
       ["/v2/instances/i-1", "/v2/instances/*"],
       ["/v2/instances/i-1", ""],
+      // Malformed ask rules rejected to mirror allowlist.Validate.
+      ["/v2/instances/i-1", "DELETE api.example.com/v2/**/i-1"],
+      ["/v2/instances/i-1", "DELETE api.example.com/v2/inst**ces/i-1"],
+      ["/v2/instances/i-1", "DELETE api.example.com/v2//instances/*"],
+      ["/v2/instances/i-1", "DELETE api.example.com/v2/../instances/*"],
+      ["/v2/instances/i-1", "DELETE api.example.com/v2/\x01/*"],
     ] as const) {
       assert.isUndefined(patternOf(path, askRule), `${path} under ${askRule}`)
     }
+    assert.isUndefined(patternOf("/v2/instances/i-1", "WEBSOCKET api.example.com/v2/instances/*", "WEBSOCKET"))
   })
 
   it("offers only the exact request where the pattern does not hold, and nothing where scro cannot pin the request", () => {
@@ -228,11 +240,101 @@ describe("the generic gate's grant offer", () => {
       ["DELETE", "https://registry.npmjs.org/left-pad/-rev/1-a"],
       ["POST", "https://upload.pypi.org/legacy/"],
       ["DELETE", "https://crates.io/api/v1/crates/left-pad/1.0.0/yank"],
+      // Non-443 ports on ask-each-time hosts still require per-request approval.
+      ["POST", "https://api.polar.sh:8443/v1/refunds"],
+      ["PUT", "https://registry.npmjs.org:8443/left-pad"],
+      ["POST", "https://upload.pypi.org:8443/legacy/"],
+      ["DELETE", "https://crates.io:8443/api/v1/crates/left-pad/1.0.0/yank"],
     ] as const) {
       const sent = { method, url, rule: `* ${url.split("/")[2] ?? ""}/**` }
       assert.isNull(offered(sent), url)
       assert.strictEqual(routeNoGrantReason(routeDefaultPolicy, intentOf(sent)), "Each request to this route needs its own approval", url)
     }
+  })
+
+  it("never records secret-bearing headers or header newlines in intents and offers no grant for them", () => {
+    for (const [name, secret] of [
+      ["npm-otp", "654321"],
+      ["NPM-OTP", "654321"],
+      ["cf-preview-upload-config-token", "eyJ.secret.preview"],
+      ["mcp-session-id", "sess-secret-value"],
+      ["authorization", "Bearer secret-tok"],
+      ["cookie", "sid=secret-cookie"],
+      ["x-title", "line1\nopenai-project: forged"],
+    ] as const) {
+      const sent: Sent = { headers: { [name]: secret, "content-type": "application/json" } }
+      const intent = intentOf(sent)
+      assert.notInclude(Result.getOrThrow(canonicalJson(intent)), secret, name)
+      assert.isNull(routeGrantOffer(routeDefaultPolicy, intent), name)
+      assert.isDefined(routeNoGrantReason(routeDefaultPolicy, intent), name)
+    }
+  })
+
+  it("pins if-none-match so create-only preconditions cannot be dropped under a grant", () => {
+    const createOnly: Sent = {
+      method: "PUT",
+      url: instance,
+      rule: "PUT api.example.com/v2/instances/*",
+      body: "{}",
+      headers: { "content-type": "application/json", "if-none-match": "*" },
+    }
+    for (const width of ["exact", "rulePattern"] as const) {
+      const grant = grantOf(createOnly, width)
+      assert.isTrue(covers(grant, createOnly), width)
+      assert.isFalse(covers(grant, { ...createOnly, headers: { "content-type": "application/json" } }), `${width}: dropped if-none-match`)
+      assert.isFalse(covers(grant, { ...createOnly, headers: { "content-type": "application/json", "if-none-match": '"v1"' } }), `${width}: changed if-none-match`)
+    }
+  })
+
+  it("offers no grant for streamed requests whose body digest is absent, and never lets one ride a grant", () => {
+    const streamed: Sent = { method: "POST", url: instance, rule: "POST api.example.com/v2/instances/*", bodyStreamed: true, bodyHmac: oneBody }
+    const intent = intentOf(streamed)
+    assert.isTrue(intent.facts.some((f) => f.key === unshownKey && f.value === "the body"))
+    assert.isNull(routeGrantOffer(routeDefaultPolicy, intent))
+    assert.isDefined(routeNoGrantReason(routeDefaultPolicy, intent))
+    const buffered = grantOf({ method: "POST", url: instance, rule: "POST api.example.com/v2/instances/*", body: "{}", bodyHmac: oneBody }, "rulePattern")
+    assert.isFalse(covers(buffered, streamed))
+  })
+
+  it("keeps offered group scopes within renderBounds.grantScope and accepted by checkedRouteGrant near the size limit", () => {
+    const instanceId = `jwt:trust1:${"k".repeat(120)}`
+    const groupId = instanceId
+    // Probe queries around the 4 KiB grantScope boundary: every offered grant must pass checkedRouteGrant with and without groupId.
+    let sawOfferedNearBoundary = false
+    let sawUnofferedOverBoundary = false
+    for (const qLen of [3500, 3600, 3650, 3700, 3750, 3800, 3850]) {
+      const sent: Sent = { url: `${instance}?q=${"x".repeat(qLen)}`, instanceId }
+      const intent = intentOf(sent)
+      const offer = routeGrantOffer(routeDefaultPolicy, intent)
+      const action = routeAskedAction(intent)
+      if (action === undefined) return assert.fail("no action")
+      if (offer === null) {
+        sawUnofferedOverBoundary = true
+        continue
+      }
+      if (qLen >= 3700) sawOfferedNearBoundary = true
+      for (const choice of offer.choices) {
+        const base = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(JSON.parse(choice.scope))
+        for (const withGroup of [false, true]) {
+          const scope = Schema.decodeUnknownSync(RouteGrantScope)({
+            ...base,
+            ...(withGroup ? { groupId } : {}),
+            limit: { minutes: 60, uses: 10 },
+          })
+          const text = Result.getOrThrow(canonicalJson(scope))
+          assert.isAtMost(utf8(text).length, renderBounds.grantScope, `qLen=${qLen} withGroup=${withGroup}`)
+          const checked = checkedRouteGrant(
+            routeDefaultPolicy,
+            { agentId: intent.agentId, instanceId, action, bodyHmac: hmacOf(sent) },
+            scope,
+            text,
+          )
+          assert.isTrue(Result.isSuccess(checked), `qLen=${qLen} withGroup=${withGroup}: ${Result.isFailure(checked) ? checked.failure.message : ""}`)
+        }
+      }
+    }
+    assert.isTrue(sawOfferedNearBoundary, "expected at least one offered grant near the 4 KiB boundary")
+    assert.isTrue(sawUnofferedOverBoundary, "expected oversized query to be omitted from offer")
   })
 
   it("offers none for an intent from before the targets a grant pins", () => {

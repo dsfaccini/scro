@@ -16,16 +16,22 @@ interface ParsedRule {
   readonly segments: ReadonlyArray<string>
 }
 
-/** An ask rule as the proxy process writes one (`allowlist.FormatRule`); `undefined` for anything else. */
+/** An ask rule as the proxy process writes one (`allowlist.FormatRule`, validated as `allowlist.Validate`); `undefined` for anything else. */
 const parseRule = (rule: string): ParsedRule | undefined => {
-  const [, methods, host, path] = /^(\*|[A-Z]+(?:,[A-Z]+)*) ([a-z0-9.-]+(?::\d+)?)\/([^\s?#%\\;]*)$/.exec(rule) ?? []
+  const [, methods, host, path] = /^(\*|[A-Z]+(?:,[A-Z]+)*) ([a-z0-9.-]+(?::\d+)?)\/([!$&'()*+,\-./0-9:<=>@A-Z[\]^_`a-z{|}~]*)$/.exec(rule) ?? []
   if (methods === undefined || host === undefined || path === undefined) return undefined
-  return { methods: methods.split(","), host: host.replace(/:443$/, ""), segments: path === "" ? [] : path.split("/") }
+  const segments = path === "" ? [] : path.split("/")
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i] ?? ""
+    if (s === "" || s === "." || s === "..") return undefined
+    if (s.includes("**") && !(s === "**" && i === segments.length - 1)) return undefined
+  }
+  return { methods: methods.split(","), host: host.replace(/:443$/, ""), segments }
 }
 
 /** As the proxy process's `methodMatches` for a request that is no WebSocket upgrade. */
 const methodMatches = (methods: ReadonlyArray<string>, method: string): boolean =>
-  methods.some((m) => m === "*" || m === method || (m === "GET" && method === "HEAD"))
+  methods.some((m) => m !== "WEBSOCKET" && (m === "*" || m === method || (m === "GET" && method === "HEAD")))
 
 const segmentsOf = (path: string): ReadonlyArray<string> => (path === "/" ? [] : path.slice(1).split("/"))
 

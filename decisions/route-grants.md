@@ -3,8 +3,13 @@
 - **What a grant keeps.** The machine (and session group), the credential, the
   text of the ask rule that held the request, the method, the host, the query,
   the body by its body HMAC, and the forwarded headers except `accept`,
-  `user-agent`, `if-none-match`, `if-modified-since` and `range`. The approval
-  shows neither the body nor every header, so a request that changes one asks.
+  `user-agent`, `if-modified-since` and `range`. The approval shows neither the
+  body nor every header, so a request that changes one asks; conditional write
+  preconditions (`if-match`, `if-none-match`) stay pinned. A request carrying a
+  secret-bearing header (`npm-otp`, `cf-preview-upload-config-token`,
+  `mcp-session-id`, `authorization`, `proxy-authorization`, `cookie`) or a
+  streamed body without a body digest gets no grant, and secret header values
+  never enter the intent or grant scope.
 - **Widths.** `exact` is the same path. `rulePattern` is the ask rule's path
   pattern, its `*` segments open. A final `**` instead keeps the approved path's
   own segments from there on, with `*` as the last one, since `/**` alone could
@@ -23,6 +28,10 @@
 - **No bundles.** `hasPolicy` is `false`, so a bundle template has no signed
   floor to be checked against and the bundle checks refuse the gate
   (C-grant-bundles).
+- **Agent reads.** `X-Scro-Agent-Credentials` carries `route:<credential-id>`
+  for ungated credentials with ask rules so `GET /v1/agent/grants`
+  (`scro grant list`) lists active generic gate grants filtered strictly to the
+  calling token's held `route` credentials.
 - **Telemetry.** No new counter: `approval_reach` counts `grant` for `route`,
   and `rulePattern` joins the grant widths of `grants_created` and
   `grants_active`.
