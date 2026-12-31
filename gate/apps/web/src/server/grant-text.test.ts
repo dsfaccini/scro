@@ -8,11 +8,11 @@ import { flyGrantText } from "./fly/pages"
 import { railwayGrantText } from "./railway/pages"
 
 describe("provider grant text formatters", () => {
-  it("cloudflareGrantText omits (unknown) and (none) sentinels", () => {
+  it("cloudflareGrantText discloses any zone on unknown worker.route_write, any domain on access/<name>, and omits (none)", () => {
     const base = { agentId: "laptop", action: "worker.route_write" as const, width: "anyOperation" as const, limit: { minutes: 15, uses: 5 } }
     assert.strictEqual(
       cloudflareGrantText({ ...base, targets: { account: "acc", zone: "(unknown)", resource: "worker/scro-docs" } }),
-      "worker.route_write (any operation) on worker/scro-docs",
+      "worker.route_write (any operation) on worker/scro-docs (on any zone)",
     )
     assert.strictEqual(
       cloudflareGrantText({ ...base, targets: { account: "acc", zone: "(none)", resource: "worker/scro-docs" } }),
@@ -24,11 +24,21 @@ describe("provider grant text formatters", () => {
     )
     assert.strictEqual(
       cloudflareGrantText({ ...base, width: "exact", operationId: "workers.domains.update", targets: { account: "acc", zone: "(unknown)", resource: "(none)" } }),
-      "worker.route_write (workers.domains.update) on account acc",
+      "worker.route_write (workers.domains.update) on any zone in account acc",
     )
     assert.strictEqual(
       cloudflareGrantText({ ...base, width: "exact", operationId: "workers.domains.update", targets: { account: "(unknown)", zone: "(unknown)", resource: "(unknown)" } }),
-      "worker.route_write (workers.domains.update)",
+      "worker.route_write (workers.domains.update) on any zone",
+    )
+    assert.strictEqual(
+      cloudflareGrantText({
+        agentId: "laptop",
+        action: "access.app_write",
+        width: "anyOperation",
+        targets: { account: "acc", resource: "access/app-admin" },
+        limit: { minutes: 15, uses: 5 },
+      }),
+      "access.app_write (any operation) on access/app-admin (on any domain)",
     )
     assert.strictEqual(
       cloudflareGrantText({ ...base, width: "exact", operationId: "workers.domains.update", targets: { account: "acc", zone: "example.com", resource: "(none)" } }),

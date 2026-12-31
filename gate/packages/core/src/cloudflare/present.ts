@@ -43,7 +43,8 @@ import { type CloudflareCredential, cloudflareGrantCapFor, type CloudflarePolicy
 import { cloudflarePolicyChange } from "./policy-diff"
 import type { CloudflarePolicyEdit } from "./proposal"
 import { cloudflareReachPhrase, cloudflareTargetNames, severalWorkersTarget } from "./reach-words"
-import type { CloudflareSignedAction } from "./recheck"
+import { type CloudflareSignedAction, unknownText } from "./recheck"
+import { isCloudflareWorkerPrefix } from "./workers"
 
 /** The types the Cloudflare gate module is built on: its lookups go through `CloudflareResolver` (§8.4). */
 export interface CloudflareGateTypes extends GateTypes {
@@ -459,9 +460,21 @@ const widthLabel = (scope: CloudflareGrantScope): string => {
   }
   if (width === teardownWidth) return "Create one D1 database, then delete only that database"
   if (width === "anyOperation" && !resource.startsWith("model/")) {
-    const shownZone = targets.zone !== undefined && targets.zone !== "(unknown)" && targets.zone !== "(none)" ? targets.zone : undefined
-    const shownType = targets.recordType !== undefined && targets.recordType !== "(unknown)" && targets.recordType !== "(none)" ? targets.recordType : undefined
-    const named = scope.resources === undefined ? namedTarget(cloudflareTargetNames, resource) : severalWorkersTarget(scope.resources)
+    const anyZone = action === "worker.route_write" && targets.zone === unknownText
+    const shownZone = anyZone
+      ? "on any zone"
+      : targets.zone !== undefined && targets.zone !== unknownText && targets.zone !== "(none)"
+        ? targets.zone
+        : undefined
+    const shownType = targets.recordType !== undefined && targets.recordType !== unknownText && targets.recordType !== "(none)" ? targets.recordType : undefined
+    const named =
+      scope.resources !== undefined
+        ? severalWorkersTarget(scope.resources)
+        : isCloudflareWorkerPrefix(targets.resource)
+          ? `any Worker starting with ${targets.resource.slice("worker/".length, -1)}`
+          : action === "access.app_write" && resource.startsWith("access/")
+            ? `any Access app named ${resource.slice("access/".length)} on any domain`
+            : namedTarget(cloudflareTargetNames, resource)
     const target = `${named}${shownZone === undefined ? "" : ` (${shownZone})`}${shownType === undefined ? "" : ` of type ${shownType}`}`
     return sentenceLabel(anySentence(action, phrase, target))
   }

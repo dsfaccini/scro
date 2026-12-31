@@ -12255,7 +12255,13 @@ function bundleTargetSummary(scope) {
   if (scope.targets && typeof scope.targets === "object") {
     for (const [k, val] of Object.entries(scope.targets)) {
       if (val === undefined || val === null || val === "") continue;
-      parts.push(`${k}: ${formatVal(val)}`);
+      if (scope.action === "worker.route_write" && k === "zone" && val === "(unknown)") {
+        parts.push("zone: (unknown — on any zone)");
+      } else if (scope.action === "access.app_write" && k === "resource" && typeof val === "string" && val.startsWith("access/")) {
+        parts.push(`resource: ${formatVal(val)} (on any domain)`);
+      } else {
+        parts.push(`${k}: ${formatVal(val)}`);
+      }
     }
   }
   if (scope.credential) parts.push(`credential: ${scope.credential}`);

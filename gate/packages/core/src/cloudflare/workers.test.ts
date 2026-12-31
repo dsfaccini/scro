@@ -301,10 +301,10 @@ describe("a Cloudflare grant of a bundle member", () => {
       const admin = member("access.app_write", { resource: "access/app-admin" })
       assert.isTrue(yield* covers(admin, createApp("app-admin")))
       for (const name of ["app-admin2", "app/admin", undefined]) assert.isFalse(yield* covers(admin, createApp(name)), name)
-      // The approval of a create says it covers creates, and not the changes an update by id makes.
+      // The approval of a create says it covers creates of any Access app with that name on any domain.
       const offer = cloudflareGrantOffer(cloudflareDefaultPolicy, yield* intentOf(cloudflareDefaultPolicy, createApp("app-admin")))
       const wide = offer?.choices.find((c) => c.width === "anyOperation")
-      assert.include(JSON.stringify(wide), "reate the Access app named app-admin")
+      assert.strictEqual(wide?.label, "Create any Access app named app-admin on any domain")
       assert.isFalse(yield* covers(admin, authorize({ method: "PUT", url: `${A}/access/apps/a1`, body: { name: "app-admin", type: "self_hosted", domain: "admin.example.com" } })))
     }),
   )
@@ -322,6 +322,49 @@ describe("a Cloudflare grant of a bundle member", () => {
       assert.isFalse(yield* covers(member("worker.route_write", { ...targets, zoneId: "1".repeat(32) }), attach({ service: "app-admin" })), "another zone id")
       assert.isFalse(yield* covers(member("worker.route_write", { resource: "worker/app-admin" }), attach({ service: "app-admin" })), "a zone the grant does not name")
       assert.isTrue(yield* covers(admin, authorize({ method: "POST", url: `${Z}/workers/routes`, body: { pattern: "admin.example.com/*", script: "app-admin" } })))
+    }),
+  )
+
+  it.effect("never downgrades malformed route fields or conflicting zone_id into a zone:(unknown) worker.route_write grant", () =>
+    Effect.gen(function* () {
+      const { resolver } = fakeCloudflare((url) =>
+        url === `${api}/zones/${zone}` ? envelope({ id: zone, name: "staging.example", account: { id: account } }) : undefined,
+      )
+      const classify = (call: ReturnType<typeof authorize>) =>
+        Effect.provideService(Effect.result(classifyCloudflareWithLookups(call)), CloudflareResolver, resolver)
+      for (const bad of [
+        authorize({ method: "PUT", url: `${A}/workers/domains`, body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone, zone_name: "" } }),
+        authorize({ method: "PUT", url: `${A}/workers/domains`, body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone, zone_name: "invalid/zone" } }),
+        authorize({ method: "PUT", url: `${A}/workers/domains`, body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone, zone_name: "prod.example" } }),
+        authorize({ method: "PUT", url: `${A}/workers/domains`, body: { service: "app-admin", hostname: "login.prod.example", zone_id: zone } }),
+        authorize({
+          method: "PUT",
+          url: `${A}/workers/scripts/app-admin/routes`,
+          body: [{ pattern: "a.staging.example/*", zone_id: zone }, { pattern: "b.prod.example/*" }],
+        }),
+      ]) {
+        const res = yield* classify(bad)
+        assert.isTrue(Result.isFailure(res), JSON.stringify(bad))
+        if (Result.isFailure(res)) assert.strictEqual(res.failure.code, "bad-value")
+      }
+
+      // Vault widthLabel discloses "on any zone" for worker.route_write with zone: "(unknown)" and prefix wording for worker/<prefix>*.
+      const unknownZoneIntent = yield* intentOf(
+        cloudflareDefaultPolicy,
+        authorize({ method: "PUT", url: `${A}/workers/domains`, body: { service: "app-admin", hostname: "login.example.com", zone_name: "example.com" } }),
+      )
+      const unknownOffer = cloudflareGrantOffer(cloudflareDefaultPolicy, unknownZoneIntent)
+      const unknownWide = unknownOffer?.choices.find((c) => c.width === "anyOperation")
+      assert.include(unknownWide?.label ?? "", "on any zone")
+
+      const prefixPresented = cloudflarePresenter.grant(
+        unknownZoneIntent,
+        "anyOperation",
+        scopeFrom(member("worker.route_write", { resource: "worker/app-*", zone: "(unknown)" })),
+      )
+      assert.include(prefixPresented.label, "any Worker starting with app-")
+      assert.include(prefixPresented.label, "on any zone")
+      assert.notInclude(prefixPresented.label, "the Worker app-*")
     }),
   )
 })
