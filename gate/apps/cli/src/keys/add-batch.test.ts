@@ -187,9 +187,46 @@ describe("scro key add-batch", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("asks cloudflare-r2's two parts and sends its account as its region", () =>
+    Effect.gen(function* () {
+      const accountId = "0a".repeat(16)
+      const { r, world, asked } = yield* addBatch(
+        {
+          offerResult: () =>
+            result("stored", {
+              credentials: [
+                { credential_id: "cloudflare-r2-aaaaaaaa", agents: ["buildbox"], env: ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"] },
+                { credential_id: "openai-bbbbbbbb", agents: [], env: [] },
+              ],
+            }),
+        },
+        { typed: ["1b".repeat(16), "2c".repeat(32), second] },
+        [
+          { preset: "cloudflare-r2", label: "uploads", account: accountId, for: ["buildbox"] },
+          { preset: "openai", label: "ci" },
+        ],
+      )
+      assert.strictEqual(r.code, 0, printed(r))
+      assert.strictEqual(asked.length, 3)
+      assert.deepStrictEqual(world.openedValues, ["1b".repeat(16) + ":" + "2c".repeat(32), second])
+      const sent = world.batch?.["credentials"]
+      assert.deepStrictEqual(Array.isArray(sent) ? sent[0] : undefined, {
+        value: 0,
+        preset: "cloudflare-r2",
+        label: "uploads",
+        folder: "",
+        for: ["buildbox"],
+        regions: [accountId],
+        allow: [],
+        drop_deny: [],
+      })
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("refuses a bad file before it calls scro, and never repeats a key written as key_name", () =>
     Effect.gen(function* () {
       const other = { preset: "openai", label: "ci" }
+      const accountId = "0a".repeat(16)
       for (const [credentials, says] of [
         [[other], /a batch holds 2 to 32 credentials/],
         [[{ ...other, secret: shared }, other], /the file must be JSON of the form/],
@@ -200,6 +237,12 @@ describe("scro key add-batch", () => {
         [[other, { preset: "custom", label: "x", host: ["a.example.com"], allow: ["GET a.example.com/**"], inject: ["header X-Key <- api_key"] }], /credentials\[1\]: a batch takes no credential with fields/],
         [[other, { ...other, allow: ["api.openai.com"] }], /credentials\[1\]: allow takes a rule/],
         [[other, { ...other, gate: "github" }], /credentials\[1\]: --gate accepts "llm" only/],
+        [[other, { preset: "cloudflare-r2", label: "uploads" }], /credentials\[1\]: cloudflare-r2 needs one account/],
+        [[other, { preset: "cloudflare-r2", label: "uploads", account: accountId.toUpperCase() }], /credentials\[1\]: cloudflare-r2 needs one account/],
+        [[other, { preset: "cloudflare-r2", label: "uploads", account: [accountId] }], /the file must be JSON of the form/],
+        [[other, { preset: "cloudflare-r2", label: "uploads", region: [accountId] }], /credentials\[1\]: cloudflare-r2 needs one account/],
+        [[other, { preset: "cloudflare-r2", label: "uploads", account: accountId, region: ["auto"] }], /credentials\[1\]: cloudflare-r2 takes account, not region/],
+        [[other, { preset: "cloudflare", label: "api", account: accountId }], /credentials\[1\]: account goes with cloudflare-r2/],
       ] satisfies ReadonlyArray<readonly [ReadonlyArray<unknown>, RegExp]>) {
         const { r, world, asked } = yield* addBatch({}, { typed: [shared] }, credentials)
         assert.strictEqual(r.code, 1)
