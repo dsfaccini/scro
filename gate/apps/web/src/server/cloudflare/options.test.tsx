@@ -445,16 +445,35 @@ describe("a Cloudflare approval's options", () => {
   )
 
   it("renders Cloudflare signed findings past renderBounds.context, unrepresented Hyperdrive bindings, and non-whole-body unshown facts on Gate Web", () => {
+    const sharedPrefix = "R".repeat(499)
     const extraFindings = Array.from({ length: renderBounds.context + 3 }, (_, i) => ({
       key: `finding:${i}:custom-risk`,
       label: `Finding: Risk ${i}`,
-      value: `Detail for risk ${i}`,
+      value: i === renderBounds.context ? `${sharedPrefix}-A` : i === renderBounds.context + 1 ? `${sharedPrefix}-B` : `Detail for risk ${i}`,
       code: false,
     }))
-    const hyperdriveFact = {
+    const routineKvFact = {
       key: `finding:${extraFindings.length}:store-binding`,
       label: "Finding: Store binding",
-      value: 'The code can reach the Hyperdrive "DB_POOL"',
+      value: 'The code can reach the KV "SESSION_KV"',
+      code: false,
+    }
+    const hyperdriveFact = {
+      key: `finding:${extraFindings.length + 1}:store-binding`,
+      label: "Finding: Kept store binding",
+      value: 'The code keeps the live Worker\'s Hyperdrive "DB_POOL"',
+      code: false,
+    }
+    const secretFact = {
+      key: `finding:${extraFindings.length + 2}:secret-binding`,
+      label: "Finding: Secret binding",
+      value: 'The code can read the secret "PROD_STRIPE_KEY"',
+      code: false,
+    }
+    const bindingsNotReadFact = {
+      key: `finding:${extraFindings.length + 3}:bindings-not-read`,
+      label: "Finding: Bindings not read",
+      value: "Worker metadata could not be read whole",
       code: false,
     }
     const partialUnshownFact = {
@@ -469,13 +488,14 @@ describe("a Cloudflare approval's options", () => {
       value: wholeBody,
       code: false,
     }
-    const allFacts = [...extraFindings, hyperdriveFact, partialUnshownFact, wholeBodyUnshownFact]
+    const findingFacts = [...extraFindings, routineKvFact, hyperdriveFact, secretFact, bindingsNotReadFact]
+    const allFacts = [...findingFacts, partialUnshownFact, wholeBodyUnshownFact]
     const intent = {
       request: { method: "PUT", url: `${A}/workers/scripts/api-worker` },
       actions: [],
       facts: allFacts,
     }
-    const detail: ApprovalDetail = {
+    const makeDetail = (context: NonNullable<ApprovalDetail["context"]>): ApprovalDetail => ({
       id: "apr_overflow_test",
       gate: "cloudflare",
       agentId: "laptop",
@@ -492,30 +512,14 @@ describe("a Cloudflare approval's options", () => {
         { title: "Deploy Worker", items: [{ label: "Method", ref: "/request/method", style: "code" }] },
         {
           title: "What scro found in the request",
-          items: [...extraFindings, hyperdriveFact].map((f, idx) => ({
+          items: findingFacts.map((f, idx) => ({
             label: f.label,
             ref: `/facts/${idx}/value`,
             style: "plain",
           })),
         },
       ],
-      context: [
-        {
-          label: "Upload cut",
-          text: "Part of this upload was too large for scro to read. The code may reach more than is listed.",
-          tone: "warning",
-        },
-        {
-          label: "Stores",
-          text: 'The code can reach 1 store: "SESSION_KV" (KV)',
-          tone: "info",
-        },
-        ...extraFindings.slice(0, renderBounds.context - 2).map((f) => ({
-          label: f.label,
-          text: f.value,
-          tone: "warning" as const,
-        })),
-      ],
+      context,
       targetChips: [],
       grantAction: null,
       grantCap: null,
@@ -534,16 +538,87 @@ describe("a Cloudflare approval's options", () => {
       previous: null,
       sameAddressAsAgent: "no",
       vaultUrl: "https://vault.example.test",
-    }
+    })
     const html = renderToStaticMarkup(
-      <GateApprovalDeciding detail={detail} busy={false} error={null} onApprove={noop} onDeny={noop} onLiftBlock={noop} pick={pickOnce} onPick={noop} />,
+      <GateApprovalDeciding
+        detail={makeDetail([
+          {
+            label: "Upload cut",
+            text: "Part of this upload was too large for scro to read. The code may reach more than is listed.",
+            tone: "warning",
+          },
+          {
+            label: "Stores",
+            text: 'The code can reach 1 store: "SESSION_KV" (KV)',
+            tone: "info",
+          },
+          {
+            label: "Secrets",
+            text: "The code can read 0 secrets: none",
+            tone: "warning",
+          },
+          {
+            label: `Finding: Risk ${renderBounds.context}`,
+            text: "R…",
+            tone: "warning",
+          },
+          ...extraFindings.slice(0, renderBounds.context - 4).map((f) => ({
+            label: f.label,
+            text: f.value,
+            tone: "warning" as const,
+          })),
+        ])}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
     )
-    // Findings sliced past renderBounds.context must still appear.
-    assert.include(html, `Detail for risk ${renderBounds.context}`)
+    // Findings sliced past renderBounds.context (including distinct prefix-sharing findings) must still appear.
+    assert.include(html, `${sharedPrefix}-A`)
+    assert.include(html, `${sharedPrefix}-B`)
     assert.include(html, `Detail for risk ${renderBounds.context + 2}`)
-    // Hyperdrive binding must not be hidden by routine Stores line.
+    // Legitimate <=32 finding renders once without duplication.
+    assert.strictEqual(html.split("Detail for risk 0").length - 1, 1)
+    // Routine KV collapses cleanly under matching Stores (count 1).
+    assert.notInclude(html, 'The code can reach the KV &quot;SESSION_KV&quot;')
+    // Kept Hyperdrive binding must not be hidden by routine Stores line.
     assert.include(html, "DB_POOL")
-    // Non-whole-body unshown fact must not be dropped when Upload cut is present.
+    // Zero-count Secrets spoof must not hide PROD_STRIPE_KEY.
+    assert.include(html, "PROD_STRIPE_KEY")
+    // Non-whole-body unshown fact must stay visible; whole-body unshown fact is covered by canonical Upload cut.
     assert.include(html, "rules[1].action_parameters")
+    assert.notInclude(html, "Body sent unseen")
+
+    // Contradictory Upload cut trailing sentence must NOT suppress Bindings not read or whole-body unshownKey.
+    const tamperedHtml = renderToStaticMarkup(
+      <GateApprovalDeciding
+        detail={makeDetail([
+          {
+            label: "Upload cut",
+            text: "Part of this upload was too large for scro to read. Nothing was missed.",
+            tone: "warning",
+          },
+          {
+            label: "Hyperdrive & AI",
+            text: 'The code can use 2 elevated bindings: "DB_POOL" (Hyperdrive), "AI" (AI)',
+            tone: "warning",
+          },
+        ])}
+        busy={false}
+        error={null}
+        onApprove={noop}
+        onDeny={noop}
+        onLiftBlock={noop}
+        pick={pickOnce}
+        onPick={noop}
+      />,
+    )
+    assert.include(tamperedHtml, "Worker metadata could not be read whole")
+    // Kept Hyperdrive collapses cleanly without double-rendering when valid Hyperdrive & AI is present.
+    assert.notInclude(tamperedHtml, "The code keeps the live Worker&#x27;s Hyperdrive")
   })
 })

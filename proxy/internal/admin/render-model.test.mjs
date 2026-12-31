@@ -523,9 +523,10 @@ function loadDeclutterHelpers() {
   const classMatch = /function classifyApprovalNotes\([\s\S]*?\n\}/.exec(appSource);
   const elevMatch = /const isElevatedGroupedLabel = [\s\S]*?;/.exec(appSource);
   const warnMatch = /const isWarnOrDanger = [\s\S]*?;/.exec(appSource);
+  const truncMsgMatch = /const TRUNCATED_UPLOAD_MESSAGE = [\s\S]*?;/.exec(appSource);
   const cutMatch = /const isVerifiedUploadCut = [\s\S]*?;/.exec(appSource);
   const groupedMatch = /const isGroupedBindingLine = [\s\S]*?;/.exec(appSource);
-  assert.ok(declMatch && classMatch && elevMatch && warnMatch && cutMatch && groupedMatch, "declutter/classify helpers must exist in app.js");
+  assert.ok(declMatch && classMatch && elevMatch && warnMatch && truncMsgMatch && cutMatch && groupedMatch, "declutter/classify helpers must exist in app.js");
   const src = `
 const isPolicyRedactedLine = (c) => /^Earlier turns withheld\\b|^Withheld by policy\\b/.test(c.label);
 const isTruncatedLine = (c) => /^Truncated \\(first [\\d,]+ chars shown\\)/.test(c.label);
@@ -533,6 +534,7 @@ const isUnshownLine = (c) => c.label === "Not shown here";
 const isChangedSinceLine = (c) => c.label === "Changed since your last approval" || c.label.startsWith("Changed: ");
 ${elevMatch[0]}
 ${warnMatch[0]}
+${truncMsgMatch[0]}
 ${cutMatch[0]}
 ${groupedMatch[0]}
 ${declMatch[0]}
@@ -654,16 +656,19 @@ function loadDenseApprovalHelpers() {
   const normMatch = /function normalizeFindingText\([\s\S]*?\n\}/.exec(appSource);
   const docGistMatch = /function documentKindGist\([\s\S]*?\n\}/.exec(appSource);
   const buildFindingMatch = /function buildFindingItem\([\s\S]*?\n\}/.exec(appSource);
+  const elevatedReMatch = /const ELEVATED_STORE_BINDING_RE = [\s\S]*?;/.exec(appSource);
   const isStoreMatch = /const isStoreBindingLabel = [\s\S]*?;/.exec(appSource);
   const isElevatedStoreMatch = /const isElevatedStoreBindingRow = [\s\S]*?;/.exec(appSource);
   const isSecretMatch = /const isSecretBindingLabel = [\s\S]*?;/.exec(appSource);
   const isUploadCutMatch = /const isUploadCutFindingLabel = [\s\S]*?;/.exec(appSource);
   const elevMatch = /const isElevatedGroupedLabel = [\s\S]*?;/.exec(appSource);
   const warnMatch = /const isWarnOrDanger = [\s\S]*?;/.exec(appSource);
+  const truncMsgMatch = /const TRUNCATED_UPLOAD_MESSAGE = [\s\S]*?;/.exec(appSource);
   const cutMatch = /const isVerifiedUploadCut = [\s\S]*?;/.exec(appSource);
-  const verifiedStoresMatch = /const isVerifiedGroupedStores = [\s\S]*?;/.exec(appSource);
-  const verifiedElevatedMatch = /const isVerifiedGroupedElevated = [\s\S]*?;/.exec(appSource);
-  const verifiedSecretsMatch = /const isVerifiedGroupedSecrets = [\s\S]*?;/.exec(appSource);
+  const groupedResMatch = /const GROUPED_STORES_RE = [\s\S]*?const GROUPED_SECRETS_RE = [\s\S]*?;/.exec(appSource);
+  const parseEntriesMatch = /const parseGroupedEntries = [\s\S]*?\n\};/.exec(appSource);
+  const extractRowNameMatch = /const extractBindingRowName = [\s\S]*?\n\};/.exec(appSource);
+  const verifiedSummaryMatch = /const isVerifiedGroupedSummary = [\s\S]*?\n\};/.exec(appSource);
   const isGroupedLineMatch = /const isGroupedBindingLine = [\s\S]*?;/.exec(appSource);
   const recordFactsMatch = /function recordFacts\([\s\S]*?\n\}/.exec(appSource);
   const toneRankMatch = /const FINDING_TONE_RANK = [\s\S]*?;/.exec(appSource);
@@ -688,8 +693,8 @@ function loadDenseApprovalHelpers() {
   const isOutboundMatch = /const isOutboundContentRow = [\s\S]*?;/.exec(appSource);
   assert.ok(
     secSetMatch && isFindingMatch && normMatch && docGistMatch && buildFindingMatch
-    && isStoreMatch && isElevatedStoreMatch && isSecretMatch && isUploadCutMatch && elevMatch && warnMatch && cutMatch
-    && verifiedStoresMatch && verifiedElevatedMatch && verifiedSecretsMatch && recordFactsMatch
+    && elevatedReMatch && isStoreMatch && isElevatedStoreMatch && isSecretMatch && isUploadCutMatch && elevMatch && warnMatch && truncMsgMatch && cutMatch
+    && groupedResMatch && parseEntriesMatch && extractRowNameMatch && verifiedSummaryMatch && recordFactsMatch
     && isGroupedLineMatch && toneRankMatch && lookupToneMatch
     && isPolicyRedactedMatch && isTruncatedMatch && isUnshownMatch && isChangedSinceMatch
     && sanitizeMatch && approvalWarningsMatch && gateLineRowMatch && gateLinesMatch
@@ -713,16 +718,19 @@ ${docGistMatch[0]}
 ${toneRankMatch[0]}
 ${lookupToneMatch[0]}
 ${buildFindingMatch[0]}
+${elevatedReMatch[0]}
 ${isStoreMatch[0]}
 ${isElevatedStoreMatch[0]}
 ${isSecretMatch[0]}
 ${isUploadCutMatch[0]}
 ${elevMatch[0]}
 ${warnMatch[0]}
+${truncMsgMatch[0]}
 ${cutMatch[0]}
-${verifiedStoresMatch[0]}
-${verifiedElevatedMatch[0]}
-${verifiedSecretsMatch[0]}
+${groupedResMatch[0]}
+${parseEntriesMatch[0]}
+${extractRowNameMatch[0]}
+${verifiedSummaryMatch[0]}
 ${isGroupedLineMatch[0]}
 ${recordFactsMatch[0]}
 ${isPolicyRedactedMatch[0]}
@@ -866,7 +874,7 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
   const warnings = approvalWarnings({ context });
   assert.deepEqual(warnings.map((w) => w.label), ["Upload cut", "Secrets", "Hyperdrive & AI", "Stores"]);
 
-  const classified = classifyApprovalNotes({ warnings, truncated: true, gate: "cloudflare" });
+  const classified = classifyApprovalNotes({ warnings, truncated: true });
   assert.deepEqual(classified.tier1Warnings.map((w) => w.label), ["Upload cut", "Secrets", "Hyperdrive & AI", "Stores"]);
   assert.deepEqual(classified.proxyNotes.map((n) => n.kind), ["truncated"], "proxy body_truncated must stay visible even when unsigned Upload cut is present");
   assert.equal(classified.unsignedNotes.length, 0);
@@ -874,7 +882,6 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
   const misleadingCut = classifyApprovalNotes({
     warnings: [{ label: "Upload cut", text: "Not too large for scro to read.", tone: "warning" }],
     truncated: true,
-    gate: "cloudflare",
   });
   assert.deepEqual(misleadingCut.proxyNotes.map((n) => n.kind), ["truncated"], "misleading Upload cut must never hide proxy body_truncated");
 
@@ -897,18 +904,22 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
 
   // Individual signed binding rows skip lead duplicate only on cloudflare with valid grouped lines; fail open otherwise.
   const signedRows = [
-    { label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: '"SESSION_KV"', section: "What scro found" },
-    { label: "Finding: Secret binding", ref: "/facts/1/value", style: "plain", value: '"STRIPE_KEY"', section: "What scro found" },
-    { label: "Finding: Bindings not read", ref: "/facts/2/value", style: "plain", value: "Cut at 64 KiB", section: "What scro found" },
-    { label: "Finding: Body not read past 64 KiB", ref: "/facts/3/value", style: "plain", value: "Body cut", section: "What scro found" },
-    { label: "Finding: Public workers.dev", ref: "/facts/4/value", style: "plain", value: "Publicly reachable", section: "What scro found" },
+    { label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: 'The code can reach the KV "SESSION_KV"', section: "What scro found" },
+    { label: "Finding: Store binding", ref: "/facts/1/value", style: "plain", value: 'The code can reach the Durable Object "CALL_ROOM"', section: "What scro found" },
+    { label: "Finding: Store binding", ref: "/facts/2/value", style: "plain", value: 'The code can reach the R2 "CALLS_R2"', section: "What scro found" },
+    { label: "Finding: Store binding", ref: "/facts/3/value", style: "plain", value: 'The code can reach the D1 "DB"', section: "What scro found" },
+    { label: "Finding: Secret binding", ref: "/facts/4/value", style: "plain", value: 'The code can read the secret "STRIPE_KEY"', section: "What scro found" },
+    { label: "Finding: Secret binding", ref: "/facts/5/value", style: "plain", value: 'The code can read the secret "SESSION_SECRET"', section: "What scro found" },
+    { label: "Finding: Bindings not read", ref: "/facts/6/value", style: "plain", value: "Cut at 64 KiB", section: "What scro found" },
+    { label: "Finding: Body not read past 64 KiB", ref: "/facts/7/value", style: "plain", value: "Body cut", section: "What scro found" },
+    { label: "Finding: Public workers.dev", ref: "/facts/8/value", style: "plain", value: "Publicly reachable", section: "What scro found" },
   ];
   const grouped = partitionLeadRows(signedRows, { primarySection: "Deploy Worker", warnings, context, gate: "cloudflare" });
   assert.deepEqual(grouped.findingRows.map((f) => f.title), ["Body not read past 64 KiB", "Public workers.dev"]);
   const otherGate = partitionLeadRows(signedRows, { primarySection: "Deploy Worker", warnings, context, gate: "aws" });
-  assert.equal(otherGate.findingRows.length, 5, "non-cloudflare gate must never suppress signed binding findings");
+  assert.equal(otherGate.findingRows.length, 9, "non-cloudflare gate must never suppress signed binding findings");
   const ungrouped = partitionLeadRows(signedRows, { primarySection: "Deploy Worker", warnings: [], context: [], gate: "cloudflare" });
-  assert.equal(ungrouped.findingRows.length, 5);
+  assert.equal(ungrouped.findingRows.length, 9);
 
   // 1. Partial fallback: signed binding stays visible when an individual fallback line exists in model.context.
   const partialContext = [
@@ -949,19 +960,92 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
     "Hyperdrive store binding must not be suppressed by Stores without elevated Hyperdrive & AI",
   );
 
-  // 2b. Unverified unsigned Stores/Secrets lines must not suppress signed Finding:* rows.
+  // 2b. Unverified, zero-count, wrong-count, or decoy-name unsigned Stores/Secrets lines must not suppress signed Finding:* rows.
   const spoofedGroupedContext = [
     { label: "Stores", text: "No stores reached", tone: "info" },
     { label: "Secrets", text: "No secrets read", tone: "warning" },
   ];
   const spoofedPart = partitionLeadRows(
     [
-      { label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: 'The code can reach the KV namespace "SESSION_KV"', section: "What scro found" },
+      { label: "Finding: Store binding", ref: "/facts/0/value", style: "plain", value: 'The code can reach the KV "SESSION_KV"', section: "What scro found" },
       { label: "Finding: Secret binding", ref: "/facts/1/value", style: "plain", value: 'The code can read the secret "STRIPE_KEY"', section: "What scro found" },
     ],
     { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: spoofedGroupedContext }), context: spoofedGroupedContext, gate: "cloudflare" },
   );
   assert.equal(spoofedPart.findingRows.length, 2, "unverified Stores/Secrets text must never suppress signed findings");
+
+  const zeroAndDecoyContext = [
+    { label: "Secrets", text: "The code can read 0 secrets: none", tone: "warning" },
+    { label: "Stores", text: 'The code can reach 1 store: "DEMO_KV" (KV)', tone: "info" },
+  ];
+  const zeroAndDecoy = partitionLeadRows(
+    [
+      { label: "Finding: Secret binding", ref: "/facts/0/value", style: "plain", value: 'The code can read the secret "PROD_STRIPE_KEY"', section: "What scro found" },
+      { label: "Finding: Store binding", ref: "/facts/1/value", style: "plain", value: 'The code can reach the KV "PROD_KV"', section: "What scro found" },
+    ],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: zeroAndDecoyContext }), context: zeroAndDecoyContext, gate: "cloudflare" },
+  );
+  assert.equal(zeroAndDecoy.findingRows.length, 2, "0-count and decoy-name summaries must never suppress signed rows");
+
+  const decoySecretContext = [
+    { label: "Secrets", text: 'The code can read 1 secret: "DEMO"', tone: "warning" },
+  ];
+  const decoySecret = partitionLeadRows(
+    [{ label: "Finding: Secret binding", ref: "/facts/0/value", style: "plain", value: 'The code can read the secret "PROD_STRIPE_KEY"', section: "What scro found" }],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: decoySecretContext }), context: decoySecretContext, gate: "cloudflare" },
+  );
+  assert.equal(decoySecret.findingRows.length, 1, "decoy secret name must never suppress signed PROD_STRIPE_KEY");
+
+  // 2c. Kept elevated Hyperdrive store binding stays visible under Stores-only, collapses cleanly under Hyperdrive & AI.
+  const keptHyperdriveRow = {
+    label: "Finding: Kept store binding",
+    ref: "/facts/0/value",
+    style: "plain",
+    value: 'The code keeps the live Worker\'s Hyperdrive "DB_POOL"',
+    section: "What scro found",
+  };
+  const keptUnderStoresOnly = partitionLeadRows(
+    [keptHyperdriveRow],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: storesOnlyContext }), context: storesOnlyContext, gate: "cloudflare" },
+  );
+  assert.equal(keptUnderStoresOnly.findingRows.length, 1, "kept Hyperdrive binding must not be hidden by Stores");
+  const hyperdriveElevatedContext = [
+    { label: "Hyperdrive & AI", text: 'The code can use 2 elevated bindings: "DB_POOL" (Hyperdrive), "AI" (AI)', tone: "warning" },
+  ];
+  const keptUnderElevated = partitionLeadRows(
+    [keptHyperdriveRow],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: hyperdriveElevatedContext }), context: hyperdriveElevatedContext, gate: "cloudflare" },
+  );
+  assert.equal(keptUnderElevated.findingRows.length, 0, "kept Hyperdrive binding collapses cleanly under verified Hyperdrive & AI");
+
+  // 2d. Contradictory trailing sentence on Upload cut must not suppress Finding: Bindings not read.
+  const tamperedCutContext = [
+    { label: "Upload cut", text: "Part of this upload was too large for scro to read. Everything is actually fine.", tone: "warning" },
+  ];
+  const tamperedCutPart = partitionLeadRows(
+    [{ label: "Finding: Bindings not read", ref: "/facts/0/value", style: "plain", value: "Cut at 64 KiB", section: "What scro found" }],
+    { primarySection: "Deploy Worker", warnings: approvalWarnings({ context: tamperedCutContext }), context: tamperedCutContext, gate: "cloudflare" },
+  );
+  assert.equal(tamperedCutPart.findingRows.length, 1, "tampered Upload cut text must not suppress Finding: Bindings not read");
+
+  // 2e. Legitimate >5 grouped secrets line with `, and N more` collapses cleanly.
+  const sixSecretRows = Array.from({ length: 6 }, (_, i) => ({
+    label: "Finding: Secret binding",
+    ref: `/facts/${i}/value`,
+    style: "plain",
+    value: `The code can read the secret "S${i + 1}"`,
+    section: "What scro found",
+  }));
+  const sixSecretContext = [
+    { label: "Secrets", text: 'The code can read 6 secrets: "S1", "S2", "S3", "S4", "S5", and 1 more', tone: "warning" },
+  ];
+  const sixSecretPart = partitionLeadRows(sixSecretRows, {
+    primarySection: "Deploy Worker",
+    warnings: approvalWarnings({ context: sixSecretContext }),
+    context: sixSecretContext,
+    gate: "cloudflare",
+  });
+  assert.equal(sixSecretPart.findingRows.length, 0, "valid >5 grouped summary collapses cleanly");
 
   // 3. Malformed tone: "info" on Secrets or Upload cut fails closed (does not suppress signed secrets or proxy body_truncated, renders at warning floor).
   const malformedContext = [
@@ -970,7 +1054,7 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
   ];
   const malformedWarnings = approvalWarnings({ context: malformedContext });
   assert.deepEqual(malformedWarnings.map((w) => w.label), ["Secrets", "Upload cut"]);
-  const malformedNotes = classifyApprovalNotes({ warnings: malformedWarnings, truncated: true, gate: "cloudflare" });
+  const malformedNotes = classifyApprovalNotes({ warnings: malformedWarnings, truncated: true });
   assert.equal(malformedNotes.proxyNotes.length, 1, "malformed info Upload cut must not suppress proxy body_truncated");
   const malformedRendered = gateLines(malformedNotes.tier1Warnings);
   for (const row of malformedRendered.children[1].children) {

@@ -11615,14 +11615,111 @@ const isChangedSinceLine = (c) => c.label === "Changed since your last approval"
 const isElevatedGroupedLabel = (label) =>
   label === "Secrets" || label === "Hyperdrive & AI" || label === "Upload cut";
 const isWarnOrDanger = (c) => c?.tone === "warning" || c?.tone === "danger";
+const TRUNCATED_UPLOAD_MESSAGE = "Part of this upload was too large for scro to read. The code may reach more than is listed.";
 const isVerifiedUploadCut = (c) =>
-  c?.label === "Upload cut" && isWarnOrDanger(c) && /^Part of this upload was too large for scro to read\./.test(String(c?.text ?? ""));
-const isVerifiedGroupedStores = (c) =>
-  c?.label === "Stores" && /^The code can reach \d+ stores?: /.test(String(c?.text ?? ""));
-const isVerifiedGroupedElevated = (c) =>
-  c?.label === "Hyperdrive & AI" && isWarnOrDanger(c) && /^The code can use \d+ elevated bindings?: /.test(String(c?.text ?? ""));
-const isVerifiedGroupedSecrets = (c) =>
-  c?.label === "Secrets" && isWarnOrDanger(c) && /^The code can read \d+ secrets?: /.test(String(c?.text ?? ""));
+  c?.label === "Upload cut" && isWarnOrDanger(c) && String(c?.text ?? "") === TRUNCATED_UPLOAD_MESSAGE;
+const GROUPED_STORES_RE = /^The code can reach ([1-9]\d*) stores?: ([\s\S]+)$/;
+const GROUPED_ELEVATED_RE = /^The code can use ([1-9]\d*) elevated bindings?: ([\s\S]+)$/;
+const GROUPED_SECRETS_RE = /^The code can read ([1-9]\d*) secrets?: ([\s\S]+)$/;
+const parseGroupedEntries = (body, includeType) => {
+  let rest = body;
+  let moreCount = 0;
+  const moreMatch = /, and ([1-9]\d*) more$/.exec(rest);
+  if (moreMatch) {
+    moreCount = Number(moreMatch[1]);
+    rest = rest.slice(0, moreMatch.index);
+  }
+  const entries = [];
+  let pos = 0;
+  while (pos < rest.length) {
+    let name = "";
+    if (rest.startsWith("(unnamed)", pos)) {
+      pos += "(unnamed)".length;
+    } else if (rest[pos] === '"') {
+      let end = pos + 1;
+      let escaped = false;
+      while (end < rest.length) {
+        const ch = rest[end];
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          break;
+        }
+        end++;
+      }
+      if (end >= rest.length || rest[end] !== '"') return null;
+      try {
+        const parsed = JSON.parse(rest.slice(pos, end + 1));
+        if (typeof parsed !== "string") return null;
+        name = parsed;
+      } catch {
+        return null;
+      }
+      pos = end + 1;
+    } else {
+      return null;
+    }
+    let type = null;
+    if (includeType) {
+      if (!rest.startsWith(" (", pos)) return null;
+      const close = rest.indexOf(")", pos + 2);
+      if (close < 0) return null;
+      type = rest.slice(pos + 2, close);
+      if (type === "") return null;
+      pos = close + 1;
+    }
+    entries.push({ name, type });
+    if (pos === rest.length) break;
+    if (!rest.startsWith(", ", pos)) return null;
+    pos += 2;
+  }
+  return entries.length > 0 ? { entries, moreCount } : null;
+};
+const extractBindingRowName = (row) => {
+  const value = String(row?.value ?? "");
+  const match = /(?:^|\s)"((?:[^"\\]|\\.)*)"$/.exec(value);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(`"${match[1]}"`);
+    return typeof parsed === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+const isVerifiedGroupedSummary = (contextLine, rows, { label, prefixRe, requireWarn, includeType, allowAiEntries = false, revealFn = rm.reveal }) => {
+  if (!rows.length || contextLine?.label !== label) return false;
+  if (requireWarn && !isWarnOrDanger(contextLine)) return false;
+  const text = String(contextLine?.text ?? "");
+  const match = prefixRe.exec(text);
+  if (!match) return false;
+  const listedCount = Number(match[1]);
+  const parsed = parseGroupedEntries(match[2], includeType);
+  if (!parsed || parsed.entries.length + parsed.moreCount !== listedCount) return false;
+  const rowNames = rows.map(extractBindingRowName);
+  if (rowNames.some((n) => n === null)) return false;
+  const used = new Array(rowNames.length).fill(false);
+  let nonAiShown = 0;
+  const allowEllipsis = text.length >= 450;
+  for (const entry of parsed.entries) {
+    if (allowAiEntries && entry.type?.toLowerCase() === "ai") continue;
+    nonAiShown++;
+    const normEntry = normalizeFindingText(entry.name, revealFn);
+    const idx = rowNames.findIndex((name, i) => {
+      if (used[i]) return false;
+      const normRow = normalizeFindingText(name, revealFn);
+      if (normEntry === normRow) return true;
+      return allowEllipsis && normEntry.endsWith("…") && normEntry.length > 1 && normRow.startsWith(normEntry.slice(0, -1));
+    });
+    if (idx < 0) return false;
+    used[idx] = true;
+  }
+  if (allowAiEntries) {
+    return listedCount >= rows.length && nonAiShown <= rows.length && rows.length <= nonAiShown + parsed.moreCount;
+  }
+  return listedCount === rows.length;
+};
 const isGroupedBindingLine = (c) =>
   c?.label === "Stores" || (isElevatedGroupedLabel(c?.label) && isWarnOrDanger(c));
 
@@ -12818,11 +12915,11 @@ function buildFindingItem(row, { contextTone = null } = {}) {
   return { tier: toneTier, title: rest || label, label, body };
 }
 
+const ELEVATED_STORE_BINDING_RE = /^(?:The code can reach the|The code keeps the live Worker's) (?:"(?:hyperdrive|ai_search_namespace|ai_search|agent_memory|ai)"|Hyperdrive|AI Search namespace|AI Search|AI|Agent Memory)(?:\s|$)/i;
 const isStoreBindingLabel = (label) =>
   label === "Finding: Store binding" || label === "Finding: Kept store binding";
 const isElevatedStoreBindingRow = (row) =>
-  isStoreBindingLabel(row.label)
-  && /^The code can reach the (?:Hyperdrive|AI Search namespace|AI Search|AI|Agent memory)\b/i.test(String(row?.value ?? ""));
+  isStoreBindingLabel(row.label) && ELEVATED_STORE_BINDING_RE.test(String(row?.value ?? ""));
 const isSecretBindingLabel = (label) =>
   label === "Finding: Secret binding" || label === "Finding: Kept secret binding";
 const isUploadCutFindingLabel = (label) =>
@@ -12854,10 +12951,6 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], context
       || row.label === "Region" || / region$/i.test(row.label));
 
   const isCloudflare = gate === "cloudflare";
-  const hasGroupedStores = isCloudflare && allContext.some(isVerifiedGroupedStores);
-  const hasGroupedElevated = isCloudflare && allContext.some(isVerifiedGroupedElevated);
-  const hasGroupedSecrets = isCloudflare && allContext.some(isVerifiedGroupedSecrets);
-  const hasVerifiedUploadCut = isCloudflare && allContext.some(isVerifiedUploadCut);
   const hasIndividualFallback = (row) => {
     const normLabel = normalizeFindingText(row.label, revealFn);
     const normValue = normalizeFindingText(row.value, revealFn);
@@ -12867,6 +12960,17 @@ function partitionLeadRows(rows, { primarySection = null, warnings = [], context
       return cText === normValue || (cText.endsWith("…") && cText.length > 1 && normValue.startsWith(cText.slice(0, -1)));
     });
   };
+  const findingCandidates = rows.filter((row) => row.style !== "document" && isFindingLeadRow(row) && !hasIndividualFallback(row));
+  const routineStoreRows = findingCandidates.filter((row) => isStoreBindingLabel(row.label) && !isElevatedStoreBindingRow(row));
+  const elevatedStoreRows = findingCandidates.filter((row) => isElevatedStoreBindingRow(row));
+  const secretRows = findingCandidates.filter((row) => isSecretBindingLabel(row.label));
+  const hasGroupedStores = isCloudflare && allContext.some((c) =>
+    isVerifiedGroupedSummary(c, routineStoreRows, { label: "Stores", prefixRe: GROUPED_STORES_RE, requireWarn: false, includeType: true, revealFn }));
+  const hasGroupedElevated = isCloudflare && allContext.some((c) =>
+    isVerifiedGroupedSummary(c, elevatedStoreRows, { label: "Hyperdrive & AI", prefixRe: GROUPED_ELEVATED_RE, requireWarn: true, includeType: true, allowAiEntries: true, revealFn }));
+  const hasGroupedSecrets = isCloudflare && allContext.some((c) =>
+    isVerifiedGroupedSummary(c, secretRows, { label: "Secrets", prefixRe: GROUPED_SECRETS_RE, requireWarn: true, includeType: false, revealFn }));
+  const hasVerifiedUploadCut = isCloudflare && allContext.some(isVerifiedUploadCut);
 
   const slot1Candidates = [];
   const findingRows = [];

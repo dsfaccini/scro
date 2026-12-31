@@ -1330,7 +1330,7 @@ func (h *Handler) credentialSetLabel(a parsedAction, body *credentialSetLabelAct
 // setRules returns the stored credential with body's id holding body's rules,
 // or why the change is refused: no credential has the id, or credential.put
 // would refuse these rules with the gate the credential carries (C205). A
-// credential stored with no gate may gain one: the gate its new allow rules'
+// credential stored with no gate may gain one: the gate its new allow or ask rules'
 // hosts carry, or the opt-in llm gate when checkLlmGate passes, with a group
 // by the group invariant (C366); one with a gate keeps it, since an absent
 // gate keeps the stored one.
