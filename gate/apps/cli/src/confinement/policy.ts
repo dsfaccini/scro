@@ -13,21 +13,97 @@ import { proxyUrlsOf } from "../keys/env-file"
 import { resolveGitLayout, type GitLayout } from "./git-layout"
 
 export type ConfinementBackend = "darwin-seatbelt" | "linux-bwrap" | "unsupported"
-export type ConfinementNetworkBoundary = "per-port-seatbelt" | "shared-loopback" | "unsupported"
+export type ConfinementProfile = "command" | "whole-agent"
+export type ConfinementNetworkBoundary =
+  | "per-port-seatbelt"
+  | "shared-loopback"
+  | "isolated-uds-bridge"
+  | "unsupported"
 
 export const DARWIN_TOKENS_DIR = "/Library/Application Support/scro/tokens"
+export const WHOLE_AGENT_BRIDGE_MOUNT_DIR = "/run/scro-bridge"
 export const defaultDarwinLeasePoolStart = 49_100
 export const defaultDarwinLeasePoolEnd = 49_199
+
+export const WHOLE_AGENT_WORKSPACE_PERSISTENCE_FILES: ReadonlyArray<string> = [
+  ".envrc",
+]
+
+export const WHOLE_AGENT_WORKSPACE_PERSISTENCE_DIRS: ReadonlyArray<string> = [
+  ".vscode",
+  ".claude",
+  ".gemini",
+]
+
+export const WHOLE_AGENT_WORKSPACE_PERSISTENCE_ENTRIES: ReadonlyArray<string> = [
+  ...WHOLE_AGENT_WORKSPACE_PERSISTENCE_FILES,
+  ...WHOLE_AGENT_WORKSPACE_PERSISTENCE_DIRS,
+]
+
+export const WHOLE_AGENT_FORBIDDEN_HOME_SUBPATHS: ReadonlyArray<string> = [
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".kube",
+  ".docker",
+  ".local/share/keyrings",
+  ".config/scro",
+  ".config/gh",
+  ".config/gcloud",
+  ".config/op",
+  ".claude",
+  ".codex",
+]
+
+export const WHOLE_AGENT_FORBIDDEN_SYSTEM_PATHS: ReadonlyArray<string> = [
+  "/run",
+  "/etc/shadow",
+]
+
+/**
+ * Validates that a whole-agent read-only bind target does not expose host HOME
+ * itself, scro config/secrets, credential/agent directories, `/run`, or
+ * `/etc/shadow`. Throws a `scro:` error when unsafe.
+ */
+export const assertSafeWholeAgentRoBind = (
+  roBind: string,
+  realHome: string,
+  realScroDir: string,
+): void => {
+  if (roBind === "" || !isAbsolute(roBind) || roBind.split("/").includes("..")) {
+    throw new Error(`scro: refusing unsafe extraRoBind (${roBind})`)
+  }
+  const normalized = normalize(roBind).replace(/\/+$/, "") || "/"
+  if (normalized === "/" || normalized === realHome) {
+    throw new Error(`scro: refusing unsafe extraRoBind (${roBind})`)
+  }
+  if (isWithin(normalized, realScroDir) || isWithin(realScroDir, normalized)) {
+    throw new Error(`scro: refusing extraRoBind overlapping scro config (${roBind})`)
+  }
+  for (const rel of WHOLE_AGENT_FORBIDDEN_HOME_SUBPATHS) {
+    const forbidden = join(realHome, rel)
+    if (isWithin(normalized, forbidden) || isWithin(forbidden, normalized)) {
+      throw new Error(`scro: refusing extraRoBind overlapping protected path ~/${rel} (${roBind})`)
+    }
+  }
+  for (const sysPath of WHOLE_AGENT_FORBIDDEN_SYSTEM_PATHS) {
+    if (isWithin(normalized, sysPath) || isWithin(sysPath, normalized)) {
+      throw new Error(`scro: refusing extraRoBind overlapping protected system path ${sysPath} (${roBind})`)
+    }
+  }
+}
 
 export const detectConfinementBackend = (platform: string = process.platform): ConfinementBackend =>
   platform === "darwin" ? "darwin-seatbelt" : platform === "linux" ? "linux-bwrap" : "unsupported"
 
-export const detectNetworkBoundary = (backend: ConfinementBackend): ConfinementNetworkBoundary =>
-  backend === "darwin-seatbelt"
-    ? "per-port-seatbelt"
-    : backend === "linux-bwrap"
-      ? "shared-loopback"
-      : "unsupported"
+export const detectNetworkBoundary = (
+  backend: ConfinementBackend,
+  profile: ConfinementProfile = "command",
+): ConfinementNetworkBoundary => {
+  if (backend === "unsupported") return "unsupported"
+  if (backend === "darwin-seatbelt") return "per-port-seatbelt"
+  return profile === "whole-agent" ? "isolated-uds-bridge" : "shared-loopback"
+}
 
 export type PolicyRuleAction = "allow" | "deny"
 export type PolicyPathMatch = "literal" | "subpath"
@@ -37,8 +113,12 @@ export type ConfinementPolicyCategory =
   | "workspace"
   | "git-config"
   | "git-hooks"
+  | "workspace-persistence"
   | "persistence-dotfile"
   | "persistence-dir"
+  | "host-home-secret"
+  | "runtime-ipc"
+  | "bridge-socket"
   | "scro-secrets"
   | "scro-ca"
   | "tokens-store"
@@ -76,6 +156,7 @@ export interface ConfinementNetworkPolicy {
   readonly defaultAction: PolicyRuleAction
   readonly allowedEndpoint?: string
   readonly allowedPort?: number
+  readonly bridgeSocketPath?: string
   readonly deniedPorts: ReadonlyArray<PolicyDeniedPort>
 }
 
@@ -87,6 +168,7 @@ export interface PolicyCertsLink {
 
 export interface ConfinementPolicy {
   readonly backend: ConfinementBackend
+  readonly profile: ConfinementProfile
   readonly networkBoundary: ConfinementNetworkBoundary
   readonly realHome: string
   readonly realCwd: string
@@ -112,8 +194,12 @@ export interface BuildConfinementPolicyInput {
   readonly home: string
   readonly cwd: string
   readonly backend?: ConfinementBackend
+  readonly profile?: ConfinementProfile
   readonly lease?: PolicyLeaseInfo
   readonly managementPort?: number
+  readonly bridgePort?: number
+  readonly bridgeSocketPath?: string
+  readonly extraRoBinds?: ReadonlyArray<string>
   readonly leasePool?: { readonly start: number; readonly end: number }
   readonly extraDeniedPorts?: ReadonlyArray<number>
   readonly tokensDir?: string
@@ -193,11 +279,23 @@ const resolveScroDir = async (
 
 const buildNetworkPolicy = (
   backend: ConfinementBackend,
+  profile: ConfinementProfile,
   input: BuildConfinementPolicyInput,
   extraPorts: ReadonlyArray<number>,
 ): ConfinementNetworkPolicy => {
-  const allowedPort = input.lease?.port
+  const allowedPort = backend === "linux-bwrap" && profile === "whole-agent"
+    ? (input.bridgePort ?? input.lease?.port)
+    : input.lease?.port
   const allowedEndpoint = allowedPort === undefined ? undefined : `localhost:${allowedPort}`
+  if (backend === "linux-bwrap" && profile === "whole-agent") {
+    return {
+      defaultAction: "deny",
+      ...(allowedEndpoint === undefined ? {} : { allowedEndpoint }),
+      ...(allowedPort === undefined ? {} : { allowedPort }),
+      ...(input.bridgeSocketPath === undefined ? {} : { bridgeSocketPath: input.bridgeSocketPath }),
+      deniedPorts: [],
+    }
+  }
   if (backend !== "darwin-seatbelt") {
     return {
       defaultAction: backend === "unsupported" ? "deny" : "allow",
@@ -298,7 +396,9 @@ export const buildConfinementPolicy = async (
   input: BuildConfinementPolicyInput,
 ): Promise<ConfinementPolicy> => {
   const backend = input.backend ?? detectConfinementBackend(process.platform)
-  const networkBoundary = detectNetworkBoundary(backend)
+  const profile: ConfinementProfile = input.profile ?? "command"
+  const isWholeAgentLinux = backend === "linux-bwrap" && profile === "whole-agent"
+  const networkBoundary = detectNetworkBoundary(backend, profile)
   const realpathFn = input.realpathFn ?? realpath
 
   const realHome =
@@ -332,21 +432,44 @@ export const buildConfinementPolicy = async (
     if (isWithin(realCwd, realScroDir)) {
       throw new Error("scro: refusing to start confined run inside ~/.config/scro")
     }
+    if (isWholeAgentLinux) {
+      if (realCwd === realHome) {
+        throw new Error("scro: refusing to start whole-agent confined run with working directory equal to HOME")
+      }
+      if (isWithin(realScroDir, realCwd)) {
+        throw new Error("scro: refusing to start whole-agent confined run with working directory containing ~/.config/scro")
+      }
+    }
   }
 
   const gitLayout = await resolveGitLayout(realCwd, realHome)
   const checkoutRoot = gitLayout.checkoutRoot
 
-  // Workspace writable roots (never realHome or / on either backend).
+  if (isWholeAgentLinux && input.refuseUnsafeCwd === true) {
+    if (checkoutRoot === "/" || checkoutRoot === realHome) {
+      throw new Error(`scro: refusing to bind unsafe checkout root (${checkoutRoot}) writable in whole-agent confinement`)
+    }
+    if (isWithin(realScroDir, checkoutRoot) || isWithin(checkoutRoot, realScroDir)) {
+      throw new Error(`scro: refusing to bind checkout root overlapping ~/.config/scro (${checkoutRoot}) writable in whole-agent confinement`)
+    }
+  }
+
+  // Workspace writable roots (never realHome or / on either backend; never overlapping realScroDir in whole-agent).
   const bwrapWorkspaceRoots: Array<string> = []
-  if (checkoutRoot !== realHome && checkoutRoot !== "/") {
+  const overlapsScroInWholeAgent = (root: string): boolean =>
+    isWholeAgentLinux && (isWithin(realScroDir, root) || isWithin(root, realScroDir))
+  if (checkoutRoot !== realHome && checkoutRoot !== "/" && !overlapsScroInWholeAgent(checkoutRoot)) {
     bwrapWorkspaceRoots.push(checkoutRoot)
   }
   for (const extraGitDir of [gitLayout.commonGitDir, gitLayout.gitDir]) {
+    if (extraGitDir === undefined || extraGitDir === "/" || extraGitDir === realHome) continue
+    if (overlapsScroInWholeAgent(extraGitDir)) {
+      if (input.refuseUnsafeCwd === true) {
+        throw new Error(`scro: refusing to bind git directory overlapping ~/.config/scro (${extraGitDir}) writable in whole-agent confinement`)
+      }
+      continue
+    }
     if (
-      extraGitDir !== undefined &&
-      extraGitDir !== "/" &&
-      extraGitDir !== realHome &&
       !bwrapWorkspaceRoots.some((root) => isWithin(extraGitDir, root)) &&
       !isWithin(realScroDir, extraGitDir)
     ) {
@@ -380,7 +503,7 @@ export const buildConfinementPolicy = async (
     backend === "darwin-seatbelt"
       ? (input.extraDeniedPorts ?? (await discoverOtherForwarderPorts(input.home)))
       : []
-  const network = buildNetworkPolicy(backend, input, extraPorts)
+  const network = buildNetworkPolicy(backend, profile, input, extraPorts)
 
   const filesystem: Array<PolicyFsRule> = []
 
@@ -417,7 +540,149 @@ export const buildConfinementPolicy = async (
       exists: true,
       isDir: true,
     })
-    if (realHome.startsWith("/tmp/")) {
+    if (isWholeAgentLinux) {
+      filesystem.push({
+        path: "/tmp/.X11-unix",
+        match: "subpath",
+        read: "deny",
+        write: "deny",
+        category: "runtime-ipc",
+        reason: "host X11 sockets are hidden by private --tmpfs /tmp in whole-agent confinement",
+        exists: true,
+        isDir: true,
+      })
+      if (realTmp !== undefined && realTmp !== "/tmp") {
+        filesystem.push({
+          path: join(realTmp, ".X11-unix"),
+          match: "subpath",
+          read: "deny",
+          write: "deny",
+          category: "runtime-ipc",
+          reason: "host X11 sockets are hidden by private --tmpfs /tmp in whole-agent confinement",
+          exists: true,
+          isDir: true,
+        })
+      }
+      filesystem.push({
+        path: "/dev/shm",
+        match: "subpath",
+        read: "allow",
+        write: "allow",
+        category: "tmp",
+        reason: "Linux whole-agent bwrap mounts a private writable tmpfs at /dev/shm",
+        exists: true,
+        isDir: true,
+      })
+      filesystem.push({
+        path: "/run",
+        match: "subpath",
+        read: "deny",
+        write: "deny",
+        category: "runtime-ipc",
+        reason: "host /run (including /run/dbus and /run/user/$UID) is hidden by private --tmpfs /run",
+        exists: true,
+        isDir: true,
+      })
+      filesystem.push({
+        path: "/run/dbus",
+        match: "subpath",
+        read: "deny",
+        write: "deny",
+        category: "runtime-ipc",
+        reason: "host D-Bus socket directory is hidden by private --tmpfs /run",
+        exists: true,
+        isDir: true,
+      })
+      filesystem.push({
+        path: "/run/user",
+        match: "subpath",
+        read: "deny",
+        write: "deny",
+        category: "runtime-ipc",
+        reason: "host /run/user/$UID IPC sockets (keyring, bus, wayland, pipewire) are hidden by private --tmpfs /run",
+        exists: true,
+        isDir: true,
+      })
+      filesystem.push({
+        path: WHOLE_AGENT_BRIDGE_MOUNT_DIR,
+        match: "subpath",
+        read: "allow",
+        write: "deny",
+        category: "bridge-socket",
+        reason: "read-only proxy bridge socket mount allows connecting without unlinking or replacing",
+        exists: true,
+        isDir: true,
+      })
+      filesystem.push({
+        path: realHome,
+        match: "subpath",
+        read: "deny",
+        write: "deny",
+        category: "host-home-secret",
+        reason: "host HOME is hidden behind an empty ephemeral tmpfs in whole-agent confinement",
+        exists: true,
+        isDir: true,
+      })
+      for (const secretRel of [
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".kube",
+        ".docker",
+        ".Xauthority",
+        ".local/share/keyrings",
+        ".config/systemd",
+        ".config/gh",
+        ".config/gcloud",
+        ".config/op",
+        ".claude",
+        ".codex",
+      ]) {
+        filesystem.push({
+          path: join(realHome, secretRel),
+          match: secretRel === ".Xauthority" ? "literal" : "subpath",
+          read: "deny",
+          write: "deny",
+          category: "host-home-secret",
+          reason: `host ~/${secretRel} is hidden behind the empty ephemeral sandbox HOME tmpfs`,
+          exists: true,
+          isDir: secretRel !== ".Xauthority",
+        })
+      }
+      for (const roBind of input.extraRoBinds ?? []) {
+        if (roBind === "") continue
+        assertSafeWholeAgentRoBind(roBind, realHome, realScroDir)
+        const entry = await canonicalIfExists(roBind, realpathFn)
+        if (entry !== undefined) {
+          assertSafeWholeAgentRoBind(entry.path, realHome, realScroDir)
+          filesystem.push({
+            path: entry.path,
+            sourcePath: roBind,
+            match: entry.isDir ? "subpath" : "literal",
+            read: "allow",
+            write: "deny",
+            category: "system-ro",
+            reason: entry.isDir
+              ? "verified script package directory is re-bound read-only inside isolated HOME"
+              : "executable file is re-bound read-only inside isolated HOME",
+            exists: true,
+            isDir: entry.isDir,
+          })
+          continue
+        }
+        filesystem.push({
+          path: roBind,
+          sourcePath: roBind,
+          match: "literal",
+          read: "allow",
+          write: "deny",
+          category: "system-ro",
+          reason: "executable file is re-bound read-only inside isolated HOME",
+          exists: false,
+          isDir: false,
+        })
+      }
+    } else if (realHome.startsWith("/tmp/")) {
       filesystem.push({
         path: realHome,
         match: "subpath",
@@ -455,11 +720,18 @@ export const buildConfinementPolicy = async (
   }
 
   // 2. Protected git config files.
+  const isIsolatedHomeLeak = (p: string): boolean =>
+    isWholeAgentLinux &&
+    isWithin(p, realHome) &&
+    !bwrapWorkspaceRoots.some((root) => isWithin(p, root))
   const seenConfigPaths = new Set<string>()
   for (const cfgFile of gitLayout.configFiles) {
     const entry = await canonicalIfExists(cfgFile, realpathFn)
     if (entry !== undefined) {
-      if (backend === "linux-bwrap" && (entry.path === "/" || isWithin(entry.path, realScroDir))) {
+      if (
+        backend === "linux-bwrap" &&
+        (entry.path === "/" || isWithin(entry.path, realScroDir) || isIsolatedHomeLeak(entry.path))
+      ) {
         continue
       }
       if (!seenConfigPaths.has(entry.path)) {
@@ -480,7 +752,7 @@ export const buildConfinementPolicy = async (
     }
     const absentPath = await canonicalizeTargetPath(cfgFile, realHome, realCwd, realpathFn)
     const parentPath = dirname(absentPath)
-    if (backend === "linux-bwrap" && isWithin(parentPath, realScroDir)) continue
+    if (backend === "linux-bwrap" && (isWithin(parentPath, realScroDir) || isIsolatedHomeLeak(absentPath))) continue
     if (!seenConfigPaths.has(absentPath)) {
       seenConfigPaths.add(absentPath)
       const parentInWorkspace = isBwrapWritableTarget(parentPath, bwrapWorkspaceRoots, realHome)
@@ -573,7 +845,7 @@ export const buildConfinementPolicy = async (
       if (hooksCandidate === undefined) continue
       const hooksEntry = await canonicalIfExists(hooksCandidate, realpathFn)
       if (hooksEntry !== undefined) {
-        if (hooksEntry.path !== "/" && !isWithin(realScroDir, hooksEntry.path)) {
+        if (hooksEntry.path !== "/" && !isWithin(realScroDir, hooksEntry.path) && !isIsolatedHomeLeak(hooksEntry.path)) {
           pushHookRule(
             hooksEntry.path,
             hooksCandidate,
@@ -587,16 +859,68 @@ export const buildConfinementPolicy = async (
       }
       const absentHooks = await canonicalizeTargetPath(hooksCandidate, realHome, realCwd, realpathFn)
       const parentPath = dirname(absentHooks)
-      if (!isWithin(realScroDir, absentHooks)) {
+      if (!isWithin(realScroDir, absentHooks) && !isIsolatedHomeLeak(absentHooks)) {
         const parentInWorkspace = isBwrapWritableTarget(parentPath, bwrapWorkspaceRoots, realHome)
         pushHookRule(absentHooks, hooksCandidate, "subpath", false, true, parentInWorkspace)
       }
     }
   }
 
-  // 4. Persistence dotfiles.
+  // 3b. Whole-agent Linux workspace persistence targets (existing top-level entries only).
+  // Absent entries are intentionally omitted so clean host repos are never polluted with
+  // 0-byte mountpoint files or empty directories; policy.ts and bwrap.ts stay in strict parity.
+  if (isWholeAgentLinux && checkoutRoot !== "/" && checkoutRoot !== realHome) {
+    const seenWp = new Set<string>()
+    const addWorkspacePersistenceRule = (
+      rulePath: string,
+      sourcePath: string,
+      isDir: boolean,
+      exists: boolean,
+      reason: string,
+    ) => {
+      if (
+        rulePath === "/" ||
+        isWithin(rulePath, realScroDir) ||
+        isIsolatedHomeLeak(rulePath) ||
+        seenWp.has(rulePath)
+      ) {
+        return
+      }
+      seenWp.add(rulePath)
+      filesystem.push({
+        path: rulePath,
+        sourcePath,
+        match: isDir ? "subpath" : "literal",
+        read: "allow",
+        write: "deny",
+        category: "workspace-persistence",
+        reason,
+        exists,
+        isDir,
+        parentInWorkspace: isBwrapWritableTarget(dirname(rulePath), bwrapWorkspaceRoots, realHome),
+      })
+    }
+    for (const rel of WHOLE_AGENT_WORKSPACE_PERSISTENCE_ENTRIES) {
+      const rawPath = join(checkoutRoot, rel)
+      const linkStat = await lstat(rawPath).catch(() => undefined)
+      if (linkStat === undefined) continue
+      const entry = await canonicalIfExists(rawPath, realpathFn)
+      if (entry === undefined) continue
+      // Never emit an unresolved symlink path or a target outside writable workspace roots:
+      // `bwrap --ro-bind <symlink> <symlink>` follows symlinks on both host and sandbox sides
+      // and could mount host secrets inside the isolated HOME.
+      if (!bwrapWorkspaceRoots.some((root) => isWithin(entry.path, root))) continue
+      if (isWithin(realScroDir, entry.path)) continue
+      const reason = entry.isDir
+        ? "existing workspace persistence directory is write-protected at the top level in whole-agent confinement"
+        : "existing workspace persistence file is write-protected in whole-agent confinement"
+      addWorkspacePersistenceRule(entry.path, rawPath, entry.isDir, true, reason)
+    }
+  }
+
+  // 4. Persistence dotfiles (command profile only; whole-agent isolates HOME behind tmpfs).
   const seenDotfiles = new Set<string>()
-  for (const rel of PERSISTENCE_DOTFILES) {
+  for (const rel of isWholeAgentLinux ? [] : PERSISTENCE_DOTFILES) {
     const rawPath = join(realHome, rel)
     const entry = await canonicalIfExists(rawPath, realpathFn)
     if (backend === "darwin-seatbelt") {
@@ -647,8 +971,9 @@ export const buildConfinementPolicy = async (
   }
 
   // 5. Persistence directories (.ssh, LaunchAgents on Darwin / systemd on Linux).
+  // Skipped in whole-agent Linux because isolated HOME tmpfs hides host ~/.ssh and ~/.config/systemd.
   const seenPersistenceDirs = new Set<string>()
-  for (const dir of persistenceDirsForBackend(backend, realHome)) {
+  for (const dir of isWholeAgentLinux ? [] : persistenceDirsForBackend(backend, realHome)) {
     const entry = await canonicalIfExists(dir, realpathFn)
     if (backend === "darwin-seatbelt") {
       if (!seenPersistenceDirs.has(dir)) {
@@ -796,6 +1121,7 @@ export const buildConfinementPolicy = async (
 
   return {
     backend,
+    profile,
     networkBoundary,
     realHome,
     realCwd,
@@ -821,6 +1147,11 @@ const readlinkSafe = async (path: string): Promise<string | undefined> => {
  * Matches rules in order (last match wins, matching Seatbelt SBPL and bwrap
  * mount precedence).
  */
+const darwinWholeAgentSuffix = (policy: ConfinementPolicy): string =>
+  policy.backend === "darwin-seatbelt" && policy.profile === "whole-agent"
+    ? " (macOS whole-agent Seatbelt profile is not yet qualified)"
+    : ""
+
 export const evaluatePolicyPath = async (
   policy: ConfinementPolicy,
   rawPath: string,
@@ -833,6 +1164,7 @@ export const evaluatePolicyPath = async (
     const hit = rule.match === "literal" ? resolved === rule.path : isWithin(resolved, rule.path)
     if (hit) matched = rule
   }
+  const suffix = darwinWholeAgentSuffix(policy)
   if (matched === undefined) {
     return {
       allowed: false,
@@ -843,7 +1175,7 @@ export const evaluatePolicyPath = async (
       backend: policy.backend,
       network_boundary: policy.networkBoundary,
       category: "other",
-      reason: "no confinement policy rule matched this path (fail-closed)",
+      reason: `no confinement policy rule matched this path (fail-closed)${suffix}`,
     }
   }
   const allowed = op === "read" ? matched.read === "allow" : matched.write === "allow"
@@ -856,7 +1188,7 @@ export const evaluatePolicyPath = async (
     backend: policy.backend,
     network_boundary: policy.networkBoundary,
     category: matched.category,
-    reason: matched.reason,
+    reason: `${matched.reason}${suffix}`,
   }
 }
 
@@ -962,6 +1294,7 @@ export const evaluatePolicyHost = (
   policy: ConfinementPolicy,
   rawTarget: string,
 ): PolicyEvaluationResult => {
+  const suffix = darwinWholeAgentSuffix(policy)
   const parsed = parseHostTarget(rawTarget)
   if (parsed === undefined) {
     return {
@@ -972,7 +1305,7 @@ export const evaluatePolicyHost = (
       backend: policy.backend,
       network_boundary: policy.networkBoundary,
       category: "external-host",
-      reason: "invalid host or URL target",
+      reason: `invalid host or URL target${suffix}`,
     }
   }
 
@@ -989,6 +1322,47 @@ export const evaluatePolicyHost = (
     }
   }
 
+  if (policy.networkBoundary === "isolated-uds-bridge") {
+    if (isLoopbackHost(parsed.host)) {
+      if (
+        parsed.port !== undefined &&
+        policy.network.allowedPort !== undefined &&
+        parsed.port === policy.network.allowedPort
+      ) {
+        return {
+          allowed: true,
+          kind: "host",
+          target: rawTarget,
+          resolved: parsed.resolved,
+          backend: policy.backend,
+          network_boundary: policy.networkBoundary,
+          category: "leased-endpoint",
+          reason: "this is the bridged proxy endpoint reachable via /run/scro-bridge/proxy.sock",
+        }
+      }
+      return {
+        allowed: false,
+        kind: "host",
+        target: rawTarget,
+        resolved: parsed.resolved,
+        backend: policy.backend,
+        network_boundary: policy.networkBoundary,
+        category: "loopback-port",
+        reason: "Linux whole-agent confinement isolates the network namespace (--unshare-net); non-bridge loopback ports are denied",
+      }
+    }
+    return {
+      allowed: false,
+      kind: "host",
+      target: rawTarget,
+      resolved: parsed.resolved,
+      backend: policy.backend,
+      network_boundary: policy.networkBoundary,
+      category: "external-host",
+      reason: "Linux whole-agent confinement isolates the network namespace (--unshare-net); direct external network access is denied",
+    }
+  }
+
   if (isLoopbackHost(parsed.host)) {
     if (parsed.port !== undefined) {
       const denied = policy.network.deniedPorts.find((d) => d.port === parsed.port)
@@ -1001,7 +1375,7 @@ export const evaluatePolicyHost = (
           backend: policy.backend,
           network_boundary: policy.networkBoundary,
           category: denied.category,
-          reason: denied.reason,
+          reason: `${denied.reason}${suffix}`,
         }
       }
       if (policy.network.allowedPort !== undefined && parsed.port === policy.network.allowedPort) {
@@ -1013,7 +1387,7 @@ export const evaluatePolicyHost = (
           backend: policy.backend,
           network_boundary: policy.networkBoundary,
           category: "leased-endpoint",
-          reason: "this is the active leased forwarder session endpoint",
+          reason: `this is the active leased forwarder session endpoint${suffix}`,
         }
       }
     }
@@ -1028,7 +1402,7 @@ export const evaluatePolicyHost = (
       reason:
         policy.networkBoundary === "shared-loopback"
           ? "Linux bwrap uses shared loopback without per-port firewalling"
-          : "macOS Seatbelt allows loopback destinations outside the denied management, lease-pool, and forwarder port list",
+          : `macOS Seatbelt allows loopback destinations outside the denied management, lease-pool, and forwarder port list${suffix}`,
     }
   }
 
@@ -1043,6 +1417,6 @@ export const evaluatePolicyHost = (
     reason:
       policy.networkBoundary === "shared-loopback"
         ? "outbound network is allowed under shared-loopback confinement"
-        : "outbound network to non-loopback hosts is allowed outside denied loopback ports",
+        : `outbound network to non-loopback hosts is allowed outside denied loopback ports${suffix}`,
   }
 }

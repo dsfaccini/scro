@@ -4,6 +4,7 @@ import { AttestationTransport } from "./attestation/live"
 import { startScro } from "./cli"
 import { ScroClient } from "./client"
 import { readableColors } from "./colors"
+import { innerBridgeArg, runInnerTcpToUdsBridge } from "./confinement/linux-bridge"
 import { ForwarderSystem } from "./forwarder/setup"
 import { runUserHomeHelperCli, userHomeHelperArg } from "./forwarder/user-home"
 import { ServiceSystem } from "./gateway/setup"
@@ -15,6 +16,11 @@ import { MachineNetwork } from "./setup/mint-request"
 
 if (process.argv[2] === userHomeHelperArg) {
   const code = await runUserHomeHelperCli(process.argv.slice(3))
+  process.exit(code)
+}
+
+if (process.argv[2] === innerBridgeArg) {
+  const code = await runInnerTcpToUdsBridge(process.argv.slice(3))
   process.exit(code)
 }
 

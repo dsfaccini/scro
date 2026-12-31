@@ -3047,8 +3047,8 @@ const runCommand = Command.make(
       Flag.withDescription("Hard lifetime for this command's session (e.g. 30m, 2h)"),
       Flag.optional,
     ),
-    confinement: Flag.Literals("confinement", ["none", "sandbox"]).pipe(
-      Flag.withDescription("Override saved local confinement mode for this run only (none or sandbox)"),
+    confinement: Flag.Literals("confinement", ["none", "sandbox", "whole-agent"]).pipe(
+      Flag.withDescription("Override saved local confinement mode for this run only (none, sandbox, or whole-agent)"),
       Flag.optional,
       Param.annotate(Question, { need: () => "skip" }),
     ),
@@ -3300,8 +3300,12 @@ const forwarderConfinementWhyCommand = Command.make(
       Flag.withDescription("Working directory to evaluate against (defaults to current working directory)"),
       Flag.optional,
     ),
+    profile: Flag.Literals("profile", ["command", "whole-agent"]).pipe(
+      Flag.withDescription("Confinement profile to evaluate (command or whole-agent; default: command)"),
+      Flag.withDefault("command"),
+    ),
   },
-  ({ target, kind, op, agent, cwd }) =>
+  ({ target, kind, op, agent, cwd, profile }) =>
     reported(
       Effect.gen(function* () {
         const machine = yield* AgentMachine
@@ -3340,12 +3344,16 @@ const forwarderConfinementWhyCommand = Command.make(
           backend === "darwin-seatbelt"
             ? (status?.lease_pool ?? { start: defaultDarwinLeasePoolStart, end: defaultDarwinLeasePoolEnd })
             : undefined
+        const bridgePort =
+          profile === "whole-agent" && inActiveSession && endpoint !== undefined ? endpoint.port : undefined
         const policy = yield* Effect.tryPromise({
           try: () =>
             buildConfinementPolicy({
               home: machine.home,
               cwd: effectiveCwd,
               backend,
+              profile,
+              ...(bridgePort === undefined ? {} : { bridgePort }),
               ...(managementPort === undefined ? {} : { managementPort }),
               ...(leasePool === undefined ? {} : { leasePool }),
             }),

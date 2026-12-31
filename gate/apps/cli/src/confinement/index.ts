@@ -15,10 +15,12 @@ export {
 } from "./config"
 export {
   CONFINEMENT_ACTIVE_ENV,
+  CONFINEMENT_PROFILE_ENV,
   STRIPPED_CHILD_ENV_NAMES,
   STRIPPED_CHILD_ENV_PREFIXES,
   applyLabelToProxyUrl,
   buildConfinedChildEnv,
+  buildWholeAgentChildEnv,
   extractEnvFileSettings,
   gitCredentialResetForProxy,
   isStrippedChildEnvName,
@@ -28,10 +30,27 @@ export {
   validatePwdMatchesCwd,
   type ConfinedChildEnvInput,
   type ExtractedEnvSettings,
+  type WholeAgentChildEnvInput,
 } from "./env-extract"
 export { resolveGitLayout, type GitLayout } from "./git-layout"
 export {
+  MAX_BRIDGE_CONNECTIONS,
+  innerBridgeArg,
+  rewriteProxyUrlForLocalPort,
+  runInnerTcpToUdsBridge,
+  startHostUdsToTcpBridge,
+  type BridgeTargetHost,
+  type HostUdsToTcpBridge,
+} from "./linux-bridge"
+export {
   DARWIN_TOKENS_DIR,
+  WHOLE_AGENT_BRIDGE_MOUNT_DIR,
+  WHOLE_AGENT_FORBIDDEN_HOME_SUBPATHS,
+  WHOLE_AGENT_FORBIDDEN_SYSTEM_PATHS,
+  WHOLE_AGENT_WORKSPACE_PERSISTENCE_DIRS,
+  WHOLE_AGENT_WORKSPACE_PERSISTENCE_ENTRIES,
+  WHOLE_AGENT_WORKSPACE_PERSISTENCE_FILES,
+  assertSafeWholeAgentRoBind,
   buildConfinementPolicy,
   canonicalizeTargetPath,
   defaultDarwinLeasePoolEnd,
@@ -48,6 +67,7 @@ export {
   type ConfinementNetworkPolicy,
   type ConfinementPolicy,
   type ConfinementPolicyCategory,
+  type ConfinementProfile,
   type PolicyCertsLink,
   type PolicyDeniedPort,
   type PolicyEvaluationResult,
@@ -62,6 +82,7 @@ export {
   resolveBwrapBinary,
   resolveEnvFileForPreflight,
   runConfinementPreflight,
+  runWholeAgentPreflight,
   type ConfinementPreflightDeps,
   type ConfinementPreflightResult,
   type ResolveBwrapOptions,

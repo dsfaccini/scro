@@ -1565,6 +1565,24 @@ describe("scro state reads (whoami policyVersions, grant list, block list, branc
       const parsedHost = yield* json(WhyReply)(hostJson)
       assert.strictEqual(parsedHost.kind, "host")
       assert.strictEqual(parsedHost.resolved, "localhost:49050")
+
+      const waFlagJson = yield* runCli(
+        { url, machine: machine.layer() },
+        "forwarder",
+        "confinement",
+        "why",
+        "https://api.github.com",
+        "--profile",
+        "whole-agent",
+        "--json",
+      )
+      assert.strictEqual(waFlagJson.code, 0, waFlagJson.err.join("\n"))
+      const parsedWa = yield* json(WhyReply)(waFlagJson)
+      assert.strictEqual(parsedWa.kind, "host")
+      if (parsedWa.backend === "linux-bwrap") {
+        assert.strictEqual(parsedWa.allowed, false)
+        assert.strictEqual(parsedWa.network_boundary, "isolated-uds-bridge")
+      }
     }).pipe(Effect.scoped, Effect.provide(worldLayer(world()))),
   )
 })
