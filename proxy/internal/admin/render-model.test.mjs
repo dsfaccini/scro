@@ -1047,6 +1047,67 @@ test("Q2b Cloudflare grouped bindings: calm Stores info, amber Secrets & Hyperdr
   });
   assert.equal(sixSecretPart.findingRows.length, 0, "valid >5 grouped summary collapses cleanly");
 
+  // 2f. Airtight parser bypass regressions:
+  //     (i) (AI) entry with omitted elevated store binding into `, and N more`,
+  //     (ii) premature `, and N more` with <5 shown items,
+  //     (iii) oversized type label (>42 chars) or padded/truncated ellipsis name.
+  const prodHyperdriveRow = {
+    label: "Finding: Store binding",
+    ref: "/facts/0/value",
+    style: "plain",
+    value: 'The code can reach the Hyperdrive "PROD_POSTGRES"',
+    section: "What scro found",
+  };
+  const aiOmittedContext = [
+    { label: "Hyperdrive & AI", text: 'The code can use 2 elevated bindings: "FAKE" (AI), and 1 more', tone: "warning" },
+  ];
+  const aiOmittedPart = partitionLeadRows([prodHyperdriveRow], {
+    primarySection: "Deploy Worker",
+    warnings: approvalWarnings({ context: aiOmittedContext }),
+    context: aiOmittedContext,
+    gate: "cloudflare",
+  });
+  assert.equal(aiOmittedPart.findingRows.length, 1, "(AI) entry with omitted store binding must not suppress PROD_POSTGRES");
+
+  const prematureMoreContext = [
+    { label: "Secrets", text: 'The code can read 2 secrets: "S1", and 1 more', tone: "warning" },
+  ];
+  const prematureMorePart = partitionLeadRows(
+    [
+      { label: "Finding: Secret binding", ref: "/facts/0/value", style: "plain", value: 'The code can read the secret "S1"', section: "What scro found" },
+      { label: "Finding: Secret binding", ref: "/facts/1/value", style: "plain", value: 'The code can read the secret "PROD_STRIPE_KEY"', section: "What scro found" },
+    ],
+    {
+      primarySection: "Deploy Worker",
+      warnings: approvalWarnings({ context: prematureMoreContext }),
+      context: prematureMoreContext,
+      gate: "cloudflare",
+    },
+  );
+  assert.equal(prematureMorePart.findingRows.length, 2, "premature , and N more with <5 entries must not suppress signed secrets");
+
+  const paddedTypeContext = [
+    { label: "Hyperdrive & AI", text: `The code can use 1 elevated binding: "P…" (KV ${"x".repeat(420)})`, tone: "warning" },
+  ];
+  const paddedTypePart = partitionLeadRows([prodHyperdriveRow], {
+    primarySection: "Deploy Worker",
+    warnings: approvalWarnings({ context: paddedTypeContext }),
+    context: paddedTypeContext,
+    gate: "cloudflare",
+  });
+  assert.equal(paddedTypePart.findingRows.length, 1, "oversized type label and ellipsis name must not suppress PROD_POSTGRES");
+
+  const paddedAiContext = [
+    { label: "Hyperdrive & AI", text: `The code can use 2 elevated bindings: "P…" (Hyperdrive), "${"A".repeat(420)}" (AI)`, tone: "warning" },
+  ];
+  const paddedAiPart = partitionLeadRows([prodHyperdriveRow], {
+    primarySection: "Deploy Worker",
+    warnings: approvalWarnings({ context: paddedAiContext }),
+    context: paddedAiContext,
+    gate: "cloudflare",
+  });
+  assert.equal(paddedAiPart.findingRows.length, 1, "padded AI entry with ellipsis name must not suppress PROD_POSTGRES");
+
   // 3. Malformed tone: "info" on Secrets or Upload cut fails closed (does not suppress signed secrets or proxy body_truncated, renders at warning floor).
   const malformedContext = [
     { label: "Secrets", text: 'The code can read 1 secret: "STRIPE_KEY"', tone: "info" },

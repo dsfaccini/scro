@@ -11667,7 +11667,7 @@ const parseGroupedEntries = (body, includeType) => {
       const close = rest.indexOf(")", pos + 2);
       if (close < 0) return null;
       type = rest.slice(pos + 2, close);
-      if (type === "") return null;
+      if (type === "" || type.length > 42) return null;
       pos = close + 1;
     }
     entries.push({ name, type });
@@ -11697,25 +11697,25 @@ const isVerifiedGroupedSummary = (contextLine, rows, { label, prefixRe, requireW
   const listedCount = Number(match[1]);
   const parsed = parseGroupedEntries(match[2], includeType);
   if (!parsed || parsed.entries.length + parsed.moreCount !== listedCount) return false;
+  if (parsed.moreCount > 0 && parsed.entries.length < 5) return false;
   const rowNames = rows.map(extractBindingRowName);
   if (rowNames.some((n) => n === null)) return false;
   const used = new Array(rowNames.length).fill(false);
   let nonAiShown = 0;
-  const allowEllipsis = text.length >= 450;
+  let aiShown = 0;
   for (const entry of parsed.entries) {
-    if (allowAiEntries && entry.type?.toLowerCase() === "ai") continue;
+    if (allowAiEntries && entry.type?.toLowerCase() === "ai") {
+      aiShown++;
+      continue;
+    }
     nonAiShown++;
     const normEntry = normalizeFindingText(entry.name, revealFn);
-    const idx = rowNames.findIndex((name, i) => {
-      if (used[i]) return false;
-      const normRow = normalizeFindingText(name, revealFn);
-      if (normEntry === normRow) return true;
-      return allowEllipsis && normEntry.endsWith("…") && normEntry.length > 1 && normRow.startsWith(normEntry.slice(0, -1));
-    });
+    const idx = rowNames.findIndex((name, i) => !used[i] && normEntry === normalizeFindingText(name, revealFn));
     if (idx < 0) return false;
     used[idx] = true;
   }
   if (allowAiEntries) {
+    if (nonAiShown < rows.length && aiShown > 0) return false;
     return listedCount >= rows.length && nonAiShown <= rows.length && rows.length <= nonAiShown + parsed.moreCount;
   }
   return listedCount === rows.length;
