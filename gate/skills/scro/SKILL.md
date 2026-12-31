@@ -190,8 +190,8 @@ minutes and uses.
    (`references/bundles.md`).
 2. Right before the task, run `scro bundle request NAME --wait`. The person
    activates it with one tap.
-3. As soon as the task is done, run `scro bundle revoke bda_…`.
-4. Propose removing a template nobody needs again:
+3. Once the task is done, run `scro bundle revoke bda_…`.
+4. Propose removing a template no one needs again:
    `scro bundle delete NAME --reason WHY`.
 
 ## Change the policy only by proposal
