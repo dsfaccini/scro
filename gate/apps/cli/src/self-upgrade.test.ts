@@ -895,6 +895,13 @@ describe("end-to-end upgrade flows, env sanitization, rollback, and post-upgrade
       const badVer = yield* runCli({ url: "http://127.0.0.1:9" }, "self", "upgrade", "--check", "--version", "not-a-semver")
       assert.strictEqual(badVer.code, 1)
       assert.include(badVer.err.join("\n"), "invalid --version")
+
+      // --json emits structured JSON output on stdout even when refusing early.
+      const jsonRefusal = yield* runCli({ url: "http://127.0.0.1:9" }, "self", "upgrade", "--check", "--version", "not-a-semver", "--json")
+      assert.strictEqual(jsonRefusal.code, 1)
+      const parsed = JSON.parse(jsonRefusal.out.join("\n"))
+      assert.strictEqual(parsed.ok, false)
+      assert.strictEqual(parsed.action, "refused")
     }),
   )
 })
