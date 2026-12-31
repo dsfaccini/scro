@@ -9,13 +9,12 @@ scro decides what you may do on the services it gates, such as GitHub, AWS and
 Cloudflare. Every request to them from this machine goes through the
 scro proxy. The proxy asks the scro gate first and attaches the credential
 only when the gate allows the request. A key of another service, such as
-Tailscale, can carry ask rules: a request that matches one goes to the
-generic gate, which asks the person. The gate gives
-one of three answers:
+Tailscale, can carry ask rules: a matching request goes to the generic
+gate, which asks the person. The gate gives one of three answers:
 
 - **allow**: the request goes through.
-- **ask**: the person must approve the request with a passkey, on their
-  phone or another device of theirs. scro holds the request while they
+- **ask**: the person must approve the request with a passkey on their phone
+  or another device. scro holds the request while they
   decide; approved in time, your command completes as usual. It holds for up
   to 90 seconds on GitHub, Azure, Google Cloud, Google Workspace, Fly.io,
   Hetzner Cloud, Polar, a Session Syncer broker and the generic gate, 50 seconds on Cloudflare and Railway,
